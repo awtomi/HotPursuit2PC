@@ -1575,6 +1575,15 @@ BandPool& Bands() {
 // its depth buffer around the sun each frame and dims the glare by how much of it is covered.
 std::vector<u8> g_readback;
 
+// Depth read-backs without the game's thread waiting (the sun test): the GS thread keeps its newest answer from the GPU,
+// keyed by the depth buffer and the rectangle's size (the rectangle follows the sun, so not by position). When the game
+// asks again, it gets that answer at once (a frame or two old) instead of waiting for the GS thread to finish everything
+// queued before the request: that wait, every frame the sun was on screen, was a stutter.
+std::mutex g_depthAnswerMutex;
+u64 g_depthAnswerKey = 0;
+std::vector<u8> g_depthAnswer;
+u64 DepthAnswerKey(u64 bitbltbuf, u64 trxreg) { return (bitbltbuf & 0x3F3F3FFFull) | ((trxreg & 0xFFF) << 32) | (((trxreg >> 32) & 0xFFF) << 44); }
+
 // Local-to-host transfers (TRXDIR 1): the source rectangle of BITBLTBUF/TRXPOS/TRXREG packed as the GS sends it (32-bit
 // formats 4 bytes a pixel, 24-bit 3, 16-bit 2), made on the GS thread when TRXDIR is written. The race reads 32x32 pixels of
 // its depth buffer around the sun each frame and dims the glare by how much of it is covered.
@@ -1591,6 +1600,11 @@ void PrepareReadBack() {
   if (gpu::Enabled() && (spsm == Z32 || spsm == Z24) && gpu::ReadDepth(sbp, static_cast<int>(sx), static_cast<int>(sy),
                                                                         static_cast<int>(w), static_cast<int>(h), z)) {
     for (std::size_t i = 0; i < px.size(); ++i) px[i] = spsm == Z24 ? z[i] >> 8 : z[i];  // (Z24 keeps the top 24 bits)
+    std::vector<u8> answer(px.size() * bytes);
+    for (std::size_t i = 0; i < px.size(); ++i) std::memcpy(&answer[i * bytes], &px[i], bytes);
+    std::lock_guard<std::mutex> lock(g_depthAnswerMutex);
+    g_depthAnswerKey = DepthAnswerKey(g_bitbltbuf, g_trxreg);
+    g_depthAnswer = std::move(answer);
   } else {
     if (gpu::Enabled()) gpu::Note("local to host from GS memory");
     DrawBarrier();
@@ -2471,9 +2485,13 @@ class GsThread {
   void Push(u32 type, u32 a, u64 v, u64 w = 0) {
     if (m_head - m_tailSeen >= kCmds) {  // the GS's progress is read only when the queue looks full (its cache line stays put)
       m_tailSeen = m_tail.load(std::memory_order_acquire);
-      while (m_head - m_tailSeen >= kCmds) {
-        Pause();
-        m_tailSeen = m_tail.load(std::memory_order_acquire);
+      if (m_head - m_tailSeen >= kCmds) {
+        const u64 t0 = __rdtsc();
+        while (m_head - m_tailSeen >= kCmds) {
+          Pause();
+          m_tailSeen = m_tail.load(std::memory_order_acquire);
+        }
+        m_waitCycles += __rdtsc() - t0;
       }
     }
     m_cmds[m_head % kCmds] = {type, a, v, w};
@@ -2503,15 +2521,23 @@ class GsThread {
     Push(kImage, 0, pos, n);
   }
   void PushPresent() {  // at most one refresh queued ahead of the GS: the shown picture stays current
-    while (m_presents.load(std::memory_order_acquire) >= 1) Pause();
+    if (m_presents.load(std::memory_order_acquire) >= 1) {
+      const u64 t0 = __rdtsc();
+      while (m_presents.load(std::memory_order_acquire) >= 1) Pause();
+      m_waitCycles += __rdtsc() - t0;
+    }
     m_presents.fetch_add(1);
     Push(kPresent, 0, 0);
     Publish();
   }
   void Flush() {
     Publish();
+    if (m_tail.load(std::memory_order_acquire) == m_head) return;
+    const u64 t0 = __rdtsc();
     while (m_tail.load(std::memory_order_acquire) != m_head) Pause();
+    m_waitCycles += __rdtsc() - t0;
   }
+  u64 WaitCycles() const { return m_waitCycles; }  // the game's thread waiting for the GS thread (queue full, refresh, flush)
   void Stop() {
     if (!m_thread.joinable()) return;
     Flush();
@@ -2569,7 +2595,7 @@ class GsThread {
   std::vector<Cmd> m_cmds;
   std::vector<u8> m_bytes;
   // each side's counters on cache lines of their own (written by one thread, read by the other)
-  alignas(64) u64 m_head = 0, m_byteHead = 0, m_lastPublished = 0, m_tailSeen = 0;  // game's thread only
+  alignas(64) u64 m_head = 0, m_byteHead = 0, m_lastPublished = 0, m_tailSeen = 0, m_waitCycles = 0;  // game's thread only
   alignas(64) std::atomic<u64> m_published{0};                       // written by the game's thread
   alignas(64) std::atomic<u64> m_tail{0};                            // written by the GS thread
   alignas(64) std::atomic<u64> m_byteTail{0};                        // written by the GS thread
@@ -2590,8 +2616,36 @@ GsThread& Gs() {
 }  // namespace
 
 void FlushGs() { if (Gs().On()) Gs().Flush(); }
+std::uint64_t GameWaitCycles() { return Gs().On() ? Gs().WaitCycles() : 0; }
+
+// The game's thread: its copy of the transfer registers, and a depth answer taken at the TRXDIR write (RegWrite).
+u64 g_hostBitbltbuf = 0, g_hostTrxreg = 0;
+std::vector<u8> g_hostAnswer;
+bool g_hostAnswerReady = false;
+void HostRegWrite(std::uint32_t reg, std::uint64_t v) {
+  if (reg == 0x50) g_hostBitbltbuf = v;
+  else if (reg == 0x52) g_hostTrxreg = v;
+  else if (reg == 0x53) {
+    g_hostAnswerReady = false;
+    static const bool wait = getenv("HP2_DEPTH_READ_WAIT") != nullptr;  // development: this frame's depth (stalls)
+    const u32 spsm = static_cast<u32>((g_hostBitbltbuf >> 24) & 0x3F);
+    if ((v & 3) != 1 || wait || (spsm != Z32 && spsm != Z24)) return;
+    std::lock_guard<std::mutex> lock(g_depthAnswerMutex);
+    if (g_depthAnswerKey != DepthAnswerKey(g_hostBitbltbuf, g_hostTrxreg)) return;
+    g_hostAnswer = g_depthAnswer;
+    g_hostAnswerReady = true;
+  }
+}
 
 std::size_t LocalToHost(std::uint8_t* out, std::size_t bytes) {
+  if (g_hostAnswerReady) {  // a depth answer from the GS thread's newest GPU read-back: no wait
+    const std::size_t n = std::min(bytes, g_hostAnswer.size());
+    if (n) std::memcpy(out, g_hostAnswer.data(), n);
+    if (bytes > n) std::memset(out + n, 0, bytes - n);
+    g_hostAnswer.erase(g_hostAnswer.begin(), g_hostAnswer.begin() + static_cast<std::ptrdiff_t>(n));
+    if (g_hostAnswer.empty()) g_hostAnswerReady = false;
+    return n;
+  }
   FlushGs();  // (the TRXDIR write and every drawing before it are done)
   const std::size_t n = std::min(bytes, g_readback.size());
   if (n) std::memcpy(out, g_readback.data(), n);
@@ -2615,7 +2669,10 @@ void ImageData(const std::uint8_t* data, std::size_t bytes) {
 }
 void RegWrite(std::uint32_t reg, std::uint64_t v) {
   if (reg >= 0x60 && reg <= 0x62) EventRegWrite(reg, v);
-  else if (Gs().On()) Gs().Push(GsThread::kReg, reg, v);
+  else if (Gs().On()) {
+    if (reg >= 0x50 && reg <= 0x53) HostRegWrite(reg, v);
+    Gs().Push(GsThread::kReg, reg, v);
+  }
   else DoRegWrite(reg, v);
 }
 void PrivWrite(std::uint32_t address, std::uint64_t value, std::uint32_t size) {

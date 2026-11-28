@@ -304,6 +304,68 @@ void AnchorClock() {  // once per refresh: exact again, and the cycle rate refin
 std::uint64_t g_idleTicks = 0;  // time with every game thread waiting (perf line: what is left of each refresh)
 std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (everything it starts included), in VU1 microprograms
                                                 // (CPU cycles, __rdtsc: a QueryPerformanceCounter per entry cost ~2 ms per refresh)
+
+// ---- stutter recorder: stutter.log next to the game (always on; a line per second and one per long stall) -----------------
+// Each refresh the game either finished a frame (a flip) or not. A stall is 3 or more refreshes without one (50 ms and up
+// at 60 fps: what a frame-time graph shows as a spike). The lines say where the game's thread spent the time (its code,
+// VU1 microprograms, waiting for the GS thread) and what the GS thread did (set-up, texture decodes, transfers), so a
+// spike seen in an overlay can be matched to its cause afterwards.
+FILE* g_stutter = nullptr;
+void StutterTick() {
+  if (!g_stutter) return;
+  struct Snap { std::uint64_t qpc, tsc, code, vu1, wait, draw, tex, xfer, decodes, flips; };
+  static Snap ring[16] = {};
+  static std::uint64_t lastFlipVblank = 0, secondStart = 0, drops = 0, maxGap = 0;
+  static Snap second = {};
+  const gs::Stats& st = gs::GetStats();
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  const Snap now = {static_cast<std::uint64_t>(q.QuadPart), __rdtsc(), g_codeTicks, g_vu1Ticks, gs::GameWaitCycles(), st.drawTicks,
+                    st.textureTicks, st.transferTicks, st.textureDecodes, st.flips};
+  ring[g_vblanks % 16] = now;
+  static LARGE_INTEGER qpf = {};
+  if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+  const auto report = [&](const Snap& a, const Snap& b, double per) {  // ms per refresh between two snapshots
+    const double secs = static_cast<double>(b.qpc - a.qpc) / static_cast<double>(qpf.QuadPart);
+    const double msPerCycle = b.tsc > a.tsc ? secs * 1000.0 / static_cast<double>(b.tsc - a.tsc) : 0.0;
+    const double msPerTick = 1000.0 / static_cast<double>(qpf.QuadPart);
+    char text[256];
+    snprintf(text, sizeof text,
+             "game code %.1f, VU1 %.1f, waiting for GS %.1f | GS set-up %.1f, textures %.1f (%llu decodes), transfers %.1f ms",
+             static_cast<double>(b.code - a.code) * msPerCycle / per, static_cast<double>(b.vu1 - a.vu1) * msPerCycle / per,
+             static_cast<double>(b.wait - a.wait) * msPerCycle / per, static_cast<double>(b.draw - a.draw) * msPerTick / per,
+             static_cast<double>(b.tex - a.tex) * msPerTick / per, static_cast<unsigned long long>(b.decodes - a.decodes),
+             static_cast<double>(b.xfer - a.xfer) * msPerTick / per);
+    return std::string(text);
+  };
+  if (!secondStart) {
+    secondStart = g_vblanks;
+    second = now;
+    lastFlipVblank = g_vblanks;
+    fprintf(g_stutter, "HotPursuit2Native 0.2.0 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+  }
+  const Snap& prev = ring[(g_vblanks + 15) % 16];
+  if (now.flips != prev.flips) {
+    const std::uint64_t gap = g_vblanks - lastFlipVblank;
+    if (gap >= 2) ++drops;
+    maxGap = std::max(maxGap, gap);
+    if (gap >= 3 && gap < 16) {
+      fprintf(g_stutter, "%8.2fs STALL %llu refreshes (%.0f ms) for one frame, per refresh: %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
+              static_cast<unsigned long long>(gap), static_cast<double>(now.qpc - ring[(g_vblanks - gap) % 16].qpc) * 1000.0 / static_cast<double>(qpf.QuadPart),
+              report(ring[(g_vblanks - gap) % 16], now, static_cast<double>(gap)).c_str());
+    }
+    lastFlipVblank = g_vblanks;
+  }
+  if (g_vblanks - secondStart >= 60) {
+    fprintf(g_stutter, "%8.2fs frames %llu, dropped %llu, longest %llu refreshes | %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
+            static_cast<unsigned long long>(now.flips - second.flips), static_cast<unsigned long long>(drops),
+            static_cast<unsigned long long>(maxGap), report(second, now, static_cast<double>(g_vblanks - secondStart)).c_str());
+    fflush(g_stutter);
+    secondStart = g_vblanks;
+    second = now;
+    drops = maxGap = 0;
+  }
+}
 // Tests (HP2_TURBO=n or max): refreshes n times faster than real time, or as soon as every game thread waits. The game's
 // logic follows the refresh count, so a scripted run (HP2_PRESS, --until) gives the same result in less time. Silent.
 double g_turbo = 1.0;
@@ -941,6 +1003,7 @@ void DeliverInterrupts() {
     if (g_untilVblank && ScriptTime(scriptTime) && scriptTime >= g_untilVblank) Stop("game time limit of the run (%.0f s of game time) reached", static_cast<double>(g_untilVblank) * 1001.0 / 60000.0);
     gs::VBlankStart();
     gs::Present();
+    StutterTick();
     PadPoll();
     if (gs::WindowClosed()) Stop("the window was closed");
     if (g_vsyncFlag1) Wr<std::uint32_t>(g_vsyncFlag1, 1);
@@ -1544,9 +1607,11 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
         break;
     }
     static const int allCommands = std::getenv("HP2_STREAMER_LOG") ? std::atoi(std::getenv("HP2_STREAMER_LOG")) : 0;  // development: 1 every command but the frequent 09 and 0E, 2 all
-    if (allCommands ? (allCommands > 1 || (id != 0x0E && id != 0x09)) : (id == 0x01 || id == 0x05 || id == 0x1E || id == 0x29 || id == 0x2C || id == 0x1B)) {
-      static int logged = 0;
-      if (logged++ < (allCommands ? 200000 : 400)) {
+    // (song starts and the music's pauses are always logged: a skipped song late in a session must still show)
+    const bool always = id == 0x01 || (id == 0x03 && na >= 2 && (s == g_music.voice[0] || s == g_music.voice[1]));
+    if (allCommands ? (allCommands > 1 || (id != 0x0E && id != 0x09)) : (always || id == 0x05 || id == 0x1E || id == 0x29 || id == 0x2C || id == 0x1B)) {
+      static int logged = 0, loggedAlways = 0;
+      if (always && !allCommands ? loggedAlways++ < 20000 : logged++ < (allCommands ? 200000 : 400)) {
         char args[128] = {};
         for (std::uint32_t k = 1, p = 0; k < na && k < 16 && p + 6 < sizeof args; ++k) p += static_cast<std::uint32_t>(snprintf(args + p, sizeof args - p, " %04X", c[i + 2 + k]));
         Log("streamer: vblank %llu cmd %02X stream %u args%s", static_cast<unsigned long long>(g_vblanks), id, s, args);
@@ -1574,7 +1639,7 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
         (ch.audioStarted ? !audio::StreamPlaying(k == 0 ? 0 : 2) : g_vblanks - ch.start >= ch.durationVblanks)) {
       ch.active = false;  // it ended: the slot leaves the reply
       static int logged = 0;
-      if (logged++ < 40) Log("streamer: vblank %llu %s ended", static_cast<unsigned long long>(g_vblanks), k == 0 ? "music" : "speech");
+      if (logged++ < 20000) Log("streamer: vblank %llu %s ended", static_cast<unsigned long long>(g_vblanks), k == 0 ? "music" : "speech");
     }
     if (!ch.active) continue;
     const std::uint64_t bytes = ch.audioStarted ? audio::StreamFramesPlayed(k == 0 ? 0 : 2) * 16 / 28  // per voice, PS-ADPCM bytes
@@ -2233,6 +2298,7 @@ int wmain(int argc, wchar_t** argv) {
       GetModuleFileNameW(nullptr, self, MAX_PATH);
       const std::wstring stem = std::filesystem::path(self).stem().wstring();
       g_log = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
+      g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
     Log("HotPursuit2Native 0.2.0 - native runtime, no emulator code.");
 

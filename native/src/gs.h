@@ -50,6 +50,8 @@ void OpenSettings();
 // A local-to-host transfer (TRXDIR 1) read by the game's DMA (VIF1, direction "to memory"): the next `bytes` of the
 // rectangle, after the GS has drawn everything queued before it; the rest (if any) zeros. Returns the bytes taken.
 std::size_t LocalToHost(std::uint8_t* out, std::size_t bytes);
+// The game's thread: CPU cycles it has waited for the GS thread so far (a full queue, a refresh, a flush).
+std::uint64_t GameWaitCycles();
 // The Aspect ratio setting is 16:9: the runtime keeps the game's widescreen patches written (ADR 0015). Any thread.
 bool Widescreen();
 // The Frame rate setting is 60: the runtime keeps the game's 60 fps patch written (ADR 0015). Any thread; applies at once.
