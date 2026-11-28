@@ -18,6 +18,8 @@
 #include <shobjidl.h>
 #include <xinput.h>
 
+#include "input_glyphs.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -503,30 +505,15 @@ void PaintTicker(Graphics& gr) {
   st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::ItemFamily(), FontStyleBold, 19, hc::silver, Align::Left, 0.2f, 2.4f);
 }
 
-void Hint(Graphics& gr, float& x, float y, const std::wstring& key, const std::wstring& what, ARGB ring) {
-  const bool round = g.controller && key.size() <= 2;
-  const float kw = round ? 26 : std::max(30.0f, st::PlainWidth(gr, key, 12, true) + 18);
-  st::Glyph(gr, RectF(x, y, kw, 26), key, round, ring);
-  x += kw + 8;
-  const float tw = st::PlainWidth(gr, what, 15);
-  st::Plain(gr, what, RectF(x, y, tw + 20, 26), 15, hc::text);
-  x += tw + 24;
-}
-
+// The legend at the bottom: the buttons of the device in use (a controller when one is connected, else the keyboard).
 void PaintHints(Graphics& gr) {
-  float x = 640;
-  const float y = 684;
-  if (g.controller) {
-    Hint(gr, x, y, L"A", L"Choose", 0xFF6BBF59);
-    Hint(gr, x, y, L"B", L"Go back", 0xFFD9453A);
-    if (!g.wizard) Hint(gr, x, y, L"LB RB", L"Pages", 0xFF8F959B);
-    if (!g.wizard) Hint(gr, x, y, L"START", L"Play", 0xFF8F959B);
-  } else {
-    Hint(gr, x, y, L"ENTER", L"Choose", 0xFF8F959B);
-    Hint(gr, x, y, L"ESC", L"Go back", 0xFF8F959B);
-    Hint(gr, x, y, L"← →", L"Change", 0xFF8F959B);
-    if (!g.wizard) Hint(gr, x, y, L"PGUP PGDN", L"Pages", 0xFF8F959B);
-  }
+  using glyphs::Role;
+  const glyphs::Device dev = g.controller ? glyphs::Device::Pad : glyphs::Device::Keyboard;
+  std::vector<st::LegendItem> items = {{glyphs::ForRole(dev, Role::Accept), L"Choose"}, {glyphs::ForRole(dev, Role::Back), L"Go back"}};
+  if (!g.controller) items.push_back({glyphs::ForRole(dev, Role::Change), L"Change"});
+  if (!g.wizard) items.push_back({glyphs::ForRole(dev, Role::Pages), L"Pages"});
+  if (!g.wizard) items.push_back({glyphs::ForRole(dev, Role::Play), L"Play"});
+  st::Legend(gr, 640, 684, 26, items, 15, false);
 }
 
 void PaintToast(Graphics& gr) {
@@ -1443,9 +1430,18 @@ void PollController() {
     return m ? reinterpret_cast<GetStateFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
   }();
   static WORD prev = 0;
-  static double heldSince = 0, lastRepeat = 0;
+  static double heldSince = 0, lastRepeat = 0, nextProbe = 0;
+  static int slot = -1;  // the first connected controller of slots 0-3; looked for about once a second while there is none
   XINPUT_STATE st{};
-  const bool connected = get && get(0, &st) == ERROR_SUCCESS;
+  bool connected = get && slot >= 0 && get(static_cast<DWORD>(slot), &st) == ERROR_SUCCESS;
+  if (!connected) {
+    slot = -1;
+    if (get && Clock() >= nextProbe) {
+      nextProbe = Clock() + 1.0;
+      slot = glyphs::ProbePadSlot();
+      connected = slot >= 0 && get(static_cast<DWORD>(slot), &st) == ERROR_SUCCESS;
+    }
+  }
   if (connected != g.controller) {
     g.controller = connected;
     g.dirty = true;
@@ -1776,7 +1772,7 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
-  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; };  // tex: 1 ready, 2 running with Real-ESRGAN
+  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; };  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
@@ -1787,11 +1783,16 @@ int DrawScreens(const fs::path* outDir) {
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
+      {L"home-pad", false, Step::Welcome, Page::Home, 0, 8, 1}, {L"controls-pad", false, Step::Welcome, Page::Controls, 0, 8, 1},
+      {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
   };
+  const char* padEnv = std::getenv("HP2_LAUNCHER_PAD");
+  const bool defaultPad = padEnv && std::atoi(padEnv) != 0;
   CLSID png{};
   if (outDir && !EncoderClsid(L"image/png", &png)) return 1;
   int failures = 0;
   for (const Screen& s : screens) {
+    g.controller = s.pad >= 0 ? s.pad != 0 : defaultPad;
     g.wizard = s.wizard;
     g.step = s.step;
     g.page = s.page;
@@ -1836,6 +1837,21 @@ int DrawScreens(const fs::path* outDir) {
     }
   }
   g.job.running = false;
+  g.controller = false;
+  for (int pad = 0; pad < 2; ++pad) {  // the in-game settings overlay, with the keyboard legend and with the controller legend
+    ui::SetLegendDevice(pad);
+    ui::Toggle();
+    std::vector<std::uint32_t> px;
+    if (!ui::Render(g.set, 1280, 720, px)) {
+      fwprintf(stderr, L"the settings overlay did not draw\n");
+      ++failures;
+    } else if (outDir) {
+      Bitmap b(1280, 720, 1280 * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(px.data()));
+      b.Save((*outDir / (pad ? L"overlay-pad.png" : L"overlay-keyboard.png")).c_str(), &png);
+    }
+    ui::Toggle();
+  }
+  ui::SetLegendDevice(-1);
   if (outDir)
     if (FILE* f = _wfopen((*outDir / L"launcher-fonts.txt").c_str(), L"w, ccs=UTF-8")) {  // which fonts this PC provided
       fwprintf(f, L"%ls\n", hp2style::FamilyNames().c_str());
