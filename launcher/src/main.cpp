@@ -719,6 +719,8 @@ void PaintControls(Graphics& gr) {
   const float by = top + static_cast<float>(ctl::kActionCount) * rh + 6;
   Button(gr, kCtlRestoreKeys, RectF(x, by, w / 2 - 10, 30), L"Restore Default Keyboard", ctl::kActionCount + 1, 0, 19);
   Button(gr, kCtlRestorePad, RectF(x + w / 2 + 10, by, w / 2 - 10, 30), L"Restore Default Controller", ctl::kActionCount + 1, 1, 19);
+  if (g.ctl.padLayout == ctl::kModern)  // (what PadPoll does with the A binding while a race is running)
+    Body(gr, L"Modern: A accelerates only in the menus; in a race the right trigger is the throttle.", RectF(x, by + 36, w, 22), hc::dim, 13, false);
 }
 
 void PaintSaves(Graphics& gr) {

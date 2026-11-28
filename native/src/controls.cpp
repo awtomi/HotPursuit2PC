@@ -74,8 +74,10 @@ Layout MakeClassic() {
   for (int a = 0; a < kActionCount; ++a) l.pad[a][0] = pad[a];
   return l;
 }
-// Today's racing games: throttle and brake on the triggers (A also accelerates, as it selects in the menus), handbrake
-// on B, speed boost on X, shifting on the bumpers, horn on the left stick's click, look back on the right stick's click.
+// Today's racing games: throttle and brake on the triggers (A is bound to Accelerate too because the game takes Cross as
+// "accept" in the menus, but PadPoll drops it while a race is running: DropWhileRacing), handbrake on B, speed boost on X
+// (R3: it has no visible effect in a race, so X does not drive the car), shifting on the bumpers, horn on the left stick's
+// click, look back on the right stick's click.
 Layout MakeModern() {
   Layout l;
   const std::uint8_t pad[kActionCount][2] = {{kRT, kA}, {kLT}, {kDLeft}, {kDRight}, {kB}, {kLS}, {kY}, {kRS}, {kX},
@@ -139,6 +141,10 @@ void Save(const std::wstring& ini, const Config& c) {
     WritePrivateProfileStringW(L"controller_custom", kActions[a].key, pair(c.customPad.pad[a][0], c.customPad.pad[a][1]).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"keyboard_custom", kActions[a].key, pair(c.customKeys.keys[a][0], c.customKeys.keys[a][1]).c_str(), ini.c_str());
   }
+}
+
+bool DropWhileRacing(int padLayout, int action, int source, bool racing) {
+  return racing && padLayout == kModern && action == kAccelerate && source == kA;
 }
 
 std::uint16_t Ps2Bit(int action) { return action >= 0 && action < kActionCount ? kActions[action].bit : 0; }
