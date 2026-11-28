@@ -570,13 +570,13 @@ const SettingRow kRows[] = {
     {3, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
     {4, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
     {5, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
-    {7, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
-    {8, L"Darkens alternate lines like a CRT television."},
-    {9, L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
+    {8, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
+    {9, L"Darkens alternate lines like a CRT television."},
+    {10, L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
         L"smooth, so the difference is small."},
     {0, L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
         L"kept for comparison."},
-    {11, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
+    {12, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
     {-1, L"What happens when you quit the game: come back to this launcher, or close it too."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
