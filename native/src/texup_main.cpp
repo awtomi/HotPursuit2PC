@@ -9,7 +9,9 @@
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
 //            Its 4x results are halved for --scale 2. All textures go through it in one run (one model load).
 //   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
-// --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind.
+// --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
+// --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
+// keeps, in the original and in each mip level the game would draw (cut-out foliage must not thin out or thicken).
 #include "texture_pack.h"
 #include "upscale.h"
 
@@ -63,7 +65,7 @@ int wmain(int argc, wchar_t** argv) {
   std::uint32_t scale = 4;
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
   fs::path tool;
-  bool force = false, mark = false, classify = false;
+  bool force = false, mark = false, classify = false, coverage = false;
   for (int i = 3; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
@@ -74,6 +76,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--force") force = true;
     else if (a == L"--mark") mark = true;
     else if (a == L"--classify") classify = true;
+    else if (a == L"--coverage") coverage = true;
     else {
       std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
       return 2;
@@ -92,6 +95,45 @@ int wmain(int argc, wchar_t** argv) {
   if (ml && !classify && !fs::is_regular_file(tool, ec)) {
     std::fwprintf(stderr, L"--filter %ls needs --tool <path of realesrgan-ncnn-vulkan.exe>\n", filter.c_str());
     return 2;
+  }
+  if (coverage) {  // (file alpha 128 = GS alpha 64: half opacity)
+    const auto share = [](const std::uint32_t* t, std::size_t n) {
+      std::size_t k = 0;
+      for (std::size_t i = 0; i < n; ++i) k += (t[i] >> 24) >= 128 ? 1 : 0;
+      return n ? static_cast<double>(k) / static_cast<double>(n) : 0.0;
+    };
+    double worst = 0;
+    int cut = 0;
+    for (const auto& f : fs::directory_iterator(in, ec)) {
+      std::uint64_t hash = 0;
+      const std::wstring name = f.path().filename().wstring();
+      if (!f.is_regular_file() || !texpack::ParseName(name, hash) || !fs::exists(out / name, ec)) continue;
+      std::uint32_t w = 0, h = 0, rw = 0, rh = 0;
+      std::vector<std::uint32_t> orig, rep;
+      if (!texpack::ReadPng(f.path().wstring(), w, h, orig) || !texpack::ReadPng((out / name).wstring(), rw, rh, rep)) continue;
+      const double o = share(orig.data(), orig.size());
+      if (o < 0.05 || o > 0.95) continue;  // (no cut-out: opaque or nearly empty)
+      texpack::Image img;
+      img.w = rw;
+      img.h = rh;
+      img.scale = texpack::ReplacementScale(rw, rh, w, h);
+      if (!img.scale) continue;
+      img.texels = std::move(rep);
+      texpack::BuildMips(img);
+      std::wprintf(L"%ls\toriginal %.3f", name.c_str(), o);
+      std::size_t at = 0;
+      for (std::uint32_t l = 0; l < img.levels; ++l) {
+        const std::size_t n = static_cast<std::size_t>(std::max(1u, img.w >> l)) * std::max(1u, img.h >> l);
+        const double c = share(img.texels.data() + at, n);
+        std::wprintf(L"\tlevel %u %.3f", l, c);
+        worst = std::max(worst, std::abs(c - o));
+        at += n;
+      }
+      std::wprintf(L"\n");
+      ++cut;
+    }
+    std::wprintf(L"hp2-texup: %d cut-out texture(s), largest coverage difference %.3f\n", cut, worst);
+    return 0;
   }
   if (!classify) fs::create_directories(out, ec);
 
