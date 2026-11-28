@@ -130,12 +130,12 @@ void* FindCode(std::uint32_t pc) {
 std::atomic<bool> g_sampleOn{false}, g_sampleQuit{false};
 std::thread g_sampler;
 struct SampleKey {
-  std::uint64_t rip, caller;  // caller: the first return address into this executable on the stack (system calls: who made them)
-  std::string group;          // "game" (the game's thread) or a group of the GS's threads (gs::ProfiledThreads)
-  bool operator==(const SampleKey& o) const { return rip == o.rip && caller == o.caller && group == o.group; }
+  std::uint64_t rip, caller, caller2;  // caller: the first return address into this executable on the stack (system calls: who made them); caller2: the next one
+  std::string group;                   // "game" (the game's thread) or a group of the GS's threads (gs::ProfiledThreads)
+  bool operator==(const SampleKey& o) const { return rip == o.rip && caller == o.caller && caller2 == o.caller2 && group == o.group; }
 };
 struct SampleKeyHash {
-  std::size_t operator()(const SampleKey& k) const { return std::hash<std::uint64_t>()(k.rip * 31 + k.caller) ^ std::hash<std::string>()(k.group); }
+  std::size_t operator()(const SampleKey& k) const { return std::hash<std::uint64_t>()(k.rip * 31 + k.caller * 17 + k.caller2) ^ std::hash<std::string>()(k.group); }
 };
 std::unordered_map<SampleKey, std::uint32_t, SampleKeyHash> g_samples;
 void StartSampler() {
@@ -164,21 +164,43 @@ void StartSampler() {
         HANDLE h = static_cast<HANDLE>(handle);
         if (SuspendThread(h) == static_cast<DWORD>(-1)) continue;
         CONTEXT c = {};
-        c.ContextFlags = CONTEXT_CONTROL;
+        c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         const bool ok = GetThreadContext(h, &c) != 0;
-        std::uint64_t stack[96] = {};
+        std::uint64_t caller = 0, caller2 = 0;
+        if (ok && (c.Rip < exeLo || c.Rip >= exeHi)) {  // real unwind (unwind tables) while the thread is stopped: the first two frames inside the exe
+          CONTEXT u = c;
+          for (int depth = 0; depth < 48 && !caller2 && u.Rip; ++depth) {
+            DWORD64 base = 0;
+            const RUNTIME_FUNCTION* rf = RtlLookupFunctionEntry(u.Rip, &base, nullptr);
+            if (!rf) {  // leaf without tables: the return address is at [rsp]
+              u.Rip = *reinterpret_cast<const std::uint64_t*>(u.Rsp);
+              u.Rsp += 8;
+            } else {
+              void* handlerData = nullptr;
+              DWORD64 frame = 0;
+              RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, u.Rip, const_cast<RUNTIME_FUNCTION*>(rf), &u, &handlerData, &frame, nullptr);
+            }
+            if (u.Rip >= exeLo && u.Rip < exeHi) {
+              if (!caller) caller = u.Rip;
+              else caller2 = u.Rip;
+            }
+          }
+        }
+        std::uint64_t stack[1024] = {};  // (driver frames are deep: 768 bytes only held stale values of earlier calls)
         if (ok) {  // (a shallow stack ends sooner: ReadProcessMemory fails instead of faulting; then a shorter read)
           SIZE_T got = 0;
-          if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(c.Rsp), stack, sizeof stack, &got))
-            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(c.Rsp), stack, 64, &got);
+          for (SIZE_T len : {sizeof stack, SIZE_T{2048}, SIZE_T{512}, SIZE_T{64}})
+            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(c.Rsp), stack, len, &got)) break;
         }
         ResumeThread(h);  // (before touching the heap: the thread may hold its lock)
         if (!ok) continue;
-        std::uint64_t caller = 0;
-        if (c.Rip < exeLo || c.Rip >= exeHi)
+        if (!caller && (c.Rip < exeLo || c.Rip >= exeHi))  // (unwind found nothing: scan the stack as before)
           for (std::uint64_t v : stack)
-            if (v >= exeLo && v < exeHi) { caller = v; break; }
-        ++g_samples[{c.Rip, caller, group}];
+            if (v >= exeLo && v < exeHi) {
+              if (!caller) caller = v;
+              else { caller2 = v; break; }
+            }
+        ++g_samples[{c.Rip, caller, caller2, group}];
       }
     }
     CloseHandle(self);
@@ -188,7 +210,7 @@ void ReportSamples() {
   if (!g_sampler.joinable()) return;
   g_sampleQuit = true;
   g_sampler.join();
-  SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+  SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
   SymInitialize(GetCurrentProcess(), nullptr, TRUE);
   std::vector<std::pair<std::uintptr_t, std::uint32_t>> starts;  // host code of each translated game function -> guest address
   for (std::uint32_t i = 0; i < g_table->function_count; ++i)
@@ -211,17 +233,43 @@ void ReportSamples() {
     sym->SizeOfStruct = sizeof(SYMBOL_INFO);
     sym->MaxNameLen = 199;
     DWORD64 disp = 0;
-    if (SymFromAddr(GetCurrentProcess(), rip, &disp, sym)) return sym->Name;
     wchar_t file[MAX_PATH] = L"?";
     if (m) GetModuleFileNameW(m, file, MAX_PATH);
-    snprintf(name, sizeof name, "[%ls]", std::filesystem::path(file).filename().c_str());
+    const std::wstring modName = std::filesystem::path(file).filename().wstring();
+    const bool ours = m != nullptr && m == GetModuleHandleW(nullptr);
+    const bool symOk = SymFromAddr(GetCurrentProcess(), rip, &disp, sym) != 0;
+    if (ours) {
+      if (symOk) return sym->Name;
+    } else if (symOk) {
+      snprintf(name, sizeof name, "%ls!%s+0x%llx", modName.c_str(), sym->Name, static_cast<unsigned long long>(disp));
+      return name;
+    } else {
+      snprintf(name, sizeof name, "%ls+0x%llx", modName.c_str(), static_cast<unsigned long long>(rip - reinterpret_cast<std::uint64_t>(m)));
+      return name;
+    }
+    snprintf(name, sizeof name, "[%ls]", modName.c_str());
     return name;
+  };
+  auto callerOf = [&](std::uint64_t ret) -> std::string {  // a return address: function (file:line of the call)
+    std::string s = nameOf(ret);
+    IMAGEHLP_LINE64 line = {};
+    line.SizeOfStruct = sizeof line;
+    DWORD ld = 0;
+    if (SymGetLineFromAddr64(GetCurrentProcess(), ret - 1, &ld, &line)) {
+      char buf[64];
+      snprintf(buf, sizeof buf, " (%s:%lu)", std::filesystem::path(line.FileName).filename().string().c_str(), static_cast<unsigned long>(line.LineNumber));
+      s += buf;
+    }
+    return s;
   };
   std::map<std::string, std::map<std::string, std::uint64_t>> byGroup;  // group -> name -> samples
   std::map<std::string, std::uint64_t> totals;
   for (const auto& [key, n] : g_samples) {
     totals[key.group] += n;
-    byGroup[key.group][key.caller ? nameOf(key.rip) + " <- " + nameOf(key.caller) : nameOf(key.rip)] += n;
+    std::string label = nameOf(key.rip);
+    if (key.caller) label += " <- " + callerOf(key.caller);
+    if (key.caller2) label += " <- " + callerOf(key.caller2);
+    byGroup[key.group][label] += n;
   }
   for (const auto& [group, names] : byGroup) {
     std::vector<std::pair<std::uint64_t, std::string>> top;
