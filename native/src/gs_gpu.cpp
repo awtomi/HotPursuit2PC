@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 
 #include "gfx_device.h"
+#include "gs_scale.h"
 #include "texture_pack.h"
 
 #include <windows.h>
@@ -281,6 +282,19 @@ bool SameKey(const Key& a, const Key& b) {
 int g_scale = 1;        // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
+// Internal resolution limits (ADR 0020): a target is (fbw * 64) x 1024 GS pixels times the scale, at most 16384 pixels per side. A
+// scale that does not fit, or whose allocation fails, lowers the scale of every target (they sample each other) to the next one
+// that does, once per requested scale; the notes go to native.log via TakeScaleNotes (main.cpp, every refresh).
+int g_cap = 1 << 20;     // highest scale allowed after a fallback (until the requested scale changes)
+int g_wanted = 0;        // the scale SetScale was last asked for
+std::string g_scaleNotes;
+std::mutex g_scaleNotesMutex;  // GS thread appends, main thread drains
+void AddScaleNote(const std::string& n) {
+  std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
+  if (!g_scaleNotes.empty()) g_scaleNotes += "; ";
+  g_scaleNotes += n;
+}
+void Flush();
 constexpr std::size_t kMaxVertices = 1 << 16;
 
 bool g_tried = false, g_ok = false;
@@ -501,24 +515,54 @@ Target* FindTarget(u32 page, u32 fbw, bool is16) {
     if (t->page == page && t->fbw == fbw && t->is16 == is16) return t;
   return nullptr;
 }
+int TextureLimit() { return g_dev && g_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? gpuscale::kLimit11 : gpuscale::kLimit10; }
+// Every target at a lower scale (they are recreated as the game draws): the pending batch first.
+void LowerScale(int to, const char* why) {
+  char line[200];
+  std::snprintf(line, sizeof line, "gpu: %dx %s, using %dx", g_scale, why, to);
+  AddScaleNote(line);
+  Flush();
+  DropAll();
+  g_scale = to;
+  g_cap = to;
+}
 Target* GetTarget(u32 page, u32 fbw, bool is16) {
   if (Target* t = FindTarget(page, fbw, is16)) return t;
+  const int w = static_cast<int>(std::max<u32>(fbw, 1) * 64);
+  if (const int fit = gpuscale::Fit(g_scale, static_cast<int>(fbw), kTargetHeight, TextureLimit()); fit != g_scale) {
+    char why[100];
+    std::snprintf(why, sizeof why, "does not fit (fbw %u: %d px wide)", fbw, w * g_scale);
+    LowerScale(fit, why);
+  }
   auto* t = new Target;
   t->page = page;
   t->fbw = fbw;
   t->is16 = is16;
-  t->w = static_cast<int>(std::max<u32>(fbw, 1) * 64);
+  t->w = w;
   t->h = kTargetHeight;
-  D3D11_TEXTURE2D_DESC d = {};
-  d.Width = static_cast<UINT>(t->w * g_scale);
-  d.Height = static_cast<UINT>(t->h * g_scale);
-  d.MipLevels = d.ArraySize = 1;
-  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  d.SampleDesc.Count = 1;
-  d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-  g_dev->CreateTexture2D(&d, nullptr, &t->tex);
-  g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv);
-  g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv);
+  for (;;) {  // (a failed allocation steps the scale down; at 1x the target stays empty: the caller draws nothing)
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = static_cast<UINT>(t->w * g_scale);
+    d.Height = static_cast<UINT>(t->h * g_scale);
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    t->tex = nullptr;
+    const HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, &t->tex);
+    if (gpuscale::Allocated(hr, t->tex != nullptr) &&
+        gpuscale::Allocated(g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv), t->rtv != nullptr) &&
+        gpuscale::Allocated(g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv), t->srv != nullptr))
+      break;
+    Release(t->srv);
+    Release(t->rtv);
+    Release(t->tex);
+    if (g_scale <= 1) {
+      delete t;
+      return nullptr;
+    }
+    LowerScale(gpuscale::Lower(g_scale), "allocation failed");
+  }
   const float zero[4] = {0, 0, 0, 0};
   if (t->rtv) g_ctx->ClearRenderTargetView(t->rtv, zero);
   g_targets.push_back(t);
@@ -539,16 +583,24 @@ Depth* GetDepth(u32 page, int w, int h) {
   d.Format = DXGI_FORMAT_R32_TYPELESS;  // depth view D32_FLOAT, shader view R32_FLOAT (ReadDepth)
   d.SampleDesc.Count = 1;
   d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-  g_dev->CreateTexture2D(&d, nullptr, &z->tex);
+  if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &z->tex))) z->tex = nullptr;  // (no depth test for now; the next frame's SetScale steps down)
   D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
   dv.Format = DXGI_FORMAT_D32_FLOAT;
   dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-  if (z->tex) g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv);
   D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
   sv.Format = DXGI_FORMAT_R32_FLOAT;
   sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
   sv.Texture2D.MipLevels = 1;
-  if (z->tex) g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv);
+  if (z->tex && (!gpuscale::Allocated(g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv), z->dsv != nullptr) ||
+                 !gpuscale::Allocated(g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv), z->srv != nullptr))) {  // (a failed view: as a failed texture)
+    Release(z->srv);
+    Release(z->dsv);
+    Release(z->tex);
+  }
+  if (!z->tex && g_scale > 1) {
+    g_cap = gpuscale::Lower(g_scale);
+    AddScaleNote("gpu: " + std::to_string(g_scale) + "x depth allocation failed, using " + std::to_string(g_cap) + "x");
+  }
   if (z->dsv) g_ctx->ClearDepthStencilView(z->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
   g_depthBuffers.push_back(z);
   return z;
@@ -1080,7 +1132,12 @@ void SetActive(bool on) {
 }
 
 void SetScale(int n) {
-  n = std::clamp(n, 1, 8);
+  n = std::clamp(n, 1, gpuscale::kScales[gpuscale::kScaleCount - 1]);
+  if (n != g_wanted) {  // a new choice: tried in full again
+    g_wanted = n;
+    g_cap = 1 << 20;
+  }
+  n = std::min(n, g_cap);
   if (n == g_scale) return;
   Flush();
   DropAll();  // (targets are recreated at the new size; the game redraws them in the next frames)
@@ -1128,15 +1185,22 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
   h = std::min(h, t->h - y);
   if (w <= 0 || h <= 0) return;
   Flush();
-  // each pixel N x N at internal resolution N
+  // each pixel N x N at internal resolution N, in bands of source rows (at 16x a whole upload would be hundreds of MB)
   const int n = g_scale;
-  std::vector<u32> scaled(static_cast<std::size_t>(w) * n * h * n);
-  for (int yy = 0; yy < h * n; ++yy)
-    for (int xx = 0; xx < w * n; ++xx)
-      scaled[static_cast<std::size_t>(yy) * w * n + xx] = rgba[static_cast<std::size_t>(yy / n) * stride + xx / n];
+  const int band = std::max(1, (64 << 20) / (4 * w * n * n));  // source rows per band: about 64 MB scaled
+  std::vector<u32> scaled(static_cast<std::size_t>(w) * n * std::min(h, band) * n);
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
-  const D3D11_BOX box = {static_cast<UINT>(x * n), static_cast<UINT>(y * n), 0, static_cast<UINT>((x + w) * n), static_cast<UINT>((y + h) * n), 1};
-  g_ctx->UpdateSubresource(t->tex, 0, &box, scaled.data(), static_cast<UINT>(w * n * 4), 0);
+  for (int y0 = 0; y0 < h; y0 += band) {
+    const int rows = std::min(band, h - y0);
+    for (int sy = 0; sy < rows; ++sy) {
+      u32* first = scaled.data() + static_cast<std::size_t>(sy) * n * w * n;  // one scaled row, copied n - 1 times
+      const u32* src = rgba.data() + static_cast<std::size_t>(y0 + sy) * stride;
+      for (int xx = 0; xx < w * n; ++xx) first[xx] = src[xx / n];
+      for (int r = 1; r < n; ++r) std::memcpy(first + static_cast<std::size_t>(r) * w * n, first, static_cast<std::size_t>(w) * n * 4);
+    }
+    const D3D11_BOX box = {static_cast<UINT>(x * n), static_cast<UINT>((y + y0) * n), 0, static_cast<UINT>((x + w) * n), static_cast<UINT>((y + y0 + rows) * n), 1};
+    g_ctx->UpdateSubresource(t->tex, 0, &box, scaled.data(), static_cast<UINT>(w * n * 4), 0);
+  }
   t->usedRows = std::max(t->usedRows, std::min(y + h, t->h));
   ++g_count.uploads;
 }
@@ -1308,6 +1372,13 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   return true;
 }
 
+std::string TakeScaleNotes() {
+  std::string out;
+  std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
+  out.swap(g_scaleNotes);
+  return out;
+}
+
 std::string StatsText() {
   if (g_tried && !g_ok) return "unavailable: " + g_error;
   if (!g_tried) return "not started (no primitive drawn yet)";
@@ -1326,6 +1397,7 @@ std::string StatsText() {
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
+  out += "; scale " + std::to_string(g_scale) + "x";
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB)";
   if (g_pack.hd + g_pack.loading + g_pack.none > g_packReported.hd + g_packReported.loading + g_packReported.none) {

@@ -18,6 +18,8 @@ struct Paths {
   fs::path game;       // HotPursuit2Native.exe
   fs::path recomp;     // hp2recomp.exe (empty: not found)
   fs::path package;    // hp2code.dll
+  fs::path texup;      // hp2-texup.exe (empty: not found)
+  fs::path textures;   // <game folder>\textures (HP2_TEX_DIR when set): dump\ is written by the game, replace\ by hp2-texup
   fs::path copiedDisc; // <dir>\disc: where a disc copied by the launcher goes
 };
 Paths FindPaths();
@@ -30,6 +32,7 @@ struct Config {
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
+  std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
 };
 Config LoadConfig(const Paths& p);
 void SaveConfig(const Paths& p, const Config& c);
@@ -53,7 +56,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, Textures };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -75,6 +78,19 @@ bool StartCopy(Progress& pr, const fs::path& from, const fs::path& to, void* win
 bool StartVerify(Progress& pr, const fs::path& folder, void* window, unsigned done);
 bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
 bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
+// The HD texture pack (ADR 0018): hp2-texup over textures\dump -> textures\replace, made on this PC.
+// realesrgan-ncnn-vulkan.exe (with its models folder) in <launcher folder>\tools\realesrgan or in cfg.esrganFolder; empty: none.
+fs::path FindRealesrgan(const Paths& p, const Config& c);
+bool CollectTextures(const Paths& p);  // [textures] collect in hp2native.ini: the game dumps the textures it uses
+void SetCollectTextures(const Paths& p, bool on);
+int CountTextures(const fs::path& folder);  // .png files in a folder
+// Runs hp2-texup (Real-ESRGAN with `esrgan`, else the built-in Lanczos filter) in a Job object, so Cancel (and closing the
+// launcher) ends it and the upscaler. On success the status holds the summary; incremental (finished textures are kept).
+// dumpFolder/replaceFolder default to textures\dump and textureseplace (the test hook --texpack-test passes its own).
+// After Cancel, hp2-texup's own leftovers in the replace folder (*.png.part, .texup-work*) are removed.
+bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder = {},
+                      const fs::path& replaceFolder = {});
+void CleanTexturePackTemp(const fs::path& replace);
 void JoinWorker();  // at exit
 
 // ---- the game ----

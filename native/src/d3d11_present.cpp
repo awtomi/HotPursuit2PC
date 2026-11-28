@@ -98,8 +98,17 @@ V VS(uint id : SV_VertexID) {
 }
 float3 Fetch(float2 uv) {
   // a picture larger than the screen (high internal resolution): the average of its pixels under each screen pixel
-  // (bilinear taps spread over the footprint, up to 4 x 4: a box filter, so supersampling smooths instead of aliasing)
+  // (bilinear taps spread over the footprint, up to 4 x 4, above 8 times up to 8 x 8: a box filter, so supersampling smooths instead of aliasing)
   const float2 ratio = srcSize.xy / dstSize.xy;
+  if (max(ratio.x, ratio.y) > 8.0) {  // 16x on a small window: a bilinear tap covers 2 texels, so ceil(ratio / 2) taps cover all of them
+    const float2 taps = ratio > 4.0 ? clamp(ceil(ratio * 0.5), 4.0, 8.0) : clamp(ceil(ratio), 1.0, 4.0);
+    const int2 n = (int2)taps;
+    float3 sum = 0;
+    for (int y = 0; y < n.y; ++y)
+      for (int x = 0; x < n.x; ++x)
+        sum += src.SampleLevel(linearS, uv + ((float2(x, y) + 0.5) / n - 0.5) * ratio * srcSize.zw, 0).rgb;
+    return sum / (n.x * n.y);
+  }
   if (max(ratio.x, ratio.y) > 1.05) {
     const int2 n = (int2)clamp(ceil(ratio), 1.0, 4.0);
     float3 sum = 0;

@@ -8,7 +8,7 @@ namespace ui {
 
 struct Settings {
   int renderer = 1;    // 0 software GS, 1 GPU (ADR 0014)
-  int resolution = 3;  // GPU internal resolution: 0 1x (native), 1 2x, 2 3x, 3 4x (default), 4 6x, 5 8x (above the screen's: supersampling)
+  int resolution = 3;  // GPU internal resolution: 0 1x (native), 1 2x, 2 3x, 3 4x (default), 4 6x, 5 8x, 6 16x (above the screen's: supersampling)
   int frameRate = 1;   // 0 30 frames per second (the game's own), 1 60 (the game's 60 fps patch, ADR 0015)
   int fullscreen = 1;  // 0 window, 1 borderless full screen (default)
   int vsync = 1;       // 0 off (tearing allowed when the system supports it), 1 on
@@ -28,7 +28,7 @@ struct SettingInfo {
   const wchar_t* label;
   int Settings::*field;
   int count;
-  const wchar_t* names[6];
+  const wchar_t* names[7];
 };
 int SettingCount();
 const SettingInfo& Setting(int i);
@@ -48,6 +48,8 @@ bool Navigate(Input in, Settings& s);
 bool TakeQuit();
 // The game runs with its widescreen patches (decided at start): a change between 16:9 and 4:3 shows "(restart)".
 void SetWidescreenActive(bool wide);
+// Tests / screenshots: show the controls legend of the pad (1) or the keyboard (0) whatever is connected; -1 detects it (default).
+void SetLegendDevice(int device);
 // Draws the menu (when visible) into a premultiplied BGRA image of the given size. Returns false when there is nothing to draw.
 bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>& out);
 

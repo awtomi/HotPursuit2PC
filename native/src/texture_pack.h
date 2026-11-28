@@ -1,7 +1,7 @@
 // Texture packs (ADR 0018): the GPU renderer's textures identified by a hash of their decoded texels, written to a folder
 // (dump mode) and replaced at run time by higher-resolution images from another folder. Folders, next to the executable
 // (or under HP2_TEX_DIR):
-//   textures\dump\     HP2_TEX_DUMP=1: every texture the game uses, once, as <hash>-<w>x<h>.png
+//   textures\dump\     HP2_TEX_DUMP=1 or [textures] collect=1 in hp2native.ini (the launcher): every texture the game uses, once, as <hash>-<w>x<h>.png
 //   textures\replace\  replacements (any sub-folders): <hash>[anything].png, the texture's size times 1, 2, 4, 8 or 16
 // Files hold the GS's texels as they are decoded (RGBA, palette applied) except alpha: the GS's 0..128 (128 = opaque) is
 // stored doubled (0..255) so that image editors and upscalers see ordinary transparency, and halved again on loading.

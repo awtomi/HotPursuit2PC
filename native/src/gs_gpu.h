@@ -30,7 +30,7 @@ struct Texture {
 };
 
 bool Enabled();  // active (SetActive) and a Direct3D 11 device
-// Between frames (GS thread): draw on the GPU or not (Renderer setting, HP2_GPU), and the internal resolution (1..8x).
+// Between frames (GS thread): draw on the GPU or not (Renderer setting, HP2_GPU), and the internal resolution (1..16x).
 // Either change drops the GPU targets; the game redraws them in the next frames.
 void SetActive(bool on);
 void SetScale(int n);
@@ -61,6 +61,7 @@ bool CoversPages(const std::vector<std::uint16_t>& pages);
 // An upload rewrote these GS pages in GS memory: targets covering them stand for older contents and are dropped (GS memory
 // is the truth there again).
 void MemoryWritten(const std::vector<std::uint16_t>& pages);
+std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for native.log
 std::string StatsText();  // draws, batches, targets, textures, unsupported cases since the last call
 
 }  // namespace gpu

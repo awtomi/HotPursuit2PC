@@ -217,6 +217,117 @@ void Glyph(Graphics& g, RectF r, const std::wstring& label, bool round, ARGB rin
            Align::Center, 0.0f, 0.0f);
 }
 
+namespace {
+GraphicsPath* RoundRect(RectF r, float k) {
+  auto* p = new GraphicsPath;
+  p->AddArc(r.X, r.Y, k * 2, k * 2, 180, 90);
+  p->AddArc(r.GetRight() - k * 2, r.Y, k * 2, k * 2, 270, 90);
+  p->AddArc(r.GetRight() - k * 2, r.GetBottom() - k * 2, k * 2, k * 2, 0, 90);
+  p->AddArc(r.X, r.GetBottom() - k * 2, k * 2, k * 2, 90, 90);
+  p->CloseFigure();
+  return p;
+}
+void GlyphText(Graphics& g, RectF r, const std::wstring& s, float size, ARGB c = col::silver) {
+  Outlined(g, s, RectF(r.X - 6, r.Y, r.Width + 12, r.Height), ItemFamily(), FontStyleBold, size, c, Align::Center, 0.0f, 0.0f);
+}
+}  // namespace
+
+float DrawGlyph(Graphics& g, float x, float y, float h, const glyphs::Glyph& gl, bool draw) {
+  using glyphs::Kind;
+  const SolidBrush dark(Color(235, 18, 22, 26));
+  switch (gl.kind) {
+    case Kind::FaceA: case Kind::FaceB: case Kind::FaceX: case Kind::FaceY: {
+      if (!draw) return h;
+      static const ARGB fills[4] = {0xFF3E9A32, 0xFFC93A30, 0xFF2F6FC4, 0xFFD9A81E};
+      static const wchar_t* names[4] = {L"A", L"B", L"X", L"Y"};
+      const int i = static_cast<int>(gl.kind) - static_cast<int>(Kind::FaceA);
+      SolidBrush fill{Color(fills[i])};
+      Pen edge(Color(0xB0, 0, 0, 0), 1.2f);
+      g.FillEllipse(&fill, x, y, h, h);
+      g.DrawEllipse(&edge, x, y, h, h);
+      GlyphText(g, RectF(x, y, h, h), names[i], h * 0.58f, i == 3 ? 0xFF1A1A1A : 0xFFF2F2F2);
+      return h;
+    }
+    case Kind::LB: case Kind::RB: case Kind::LT: case Kind::RT: {
+      const float w = h * 1.6f;
+      if (!draw) return w;
+      static const wchar_t* names[4] = {L"LB", L"RB", L"LT", L"RT"};
+      const bool trig = gl.kind == Kind::LT || gl.kind == Kind::RT;
+      const RectF r(x, y + h * 0.1f, w, h * 0.8f);
+      std::unique_ptr<GraphicsPath> p(RoundRect(r, h * (trig ? 0.34f : 0.2f)));
+      SolidBrush fill{Color(trig ? 0xFF3A444E : 0xFF2A323A)};
+      Pen edge(Color(col::silverLo), 1.4f);
+      g.FillPath(&fill, p.get());
+      g.DrawPath(&edge, p.get());
+      GlyphText(g, r, names[static_cast<int>(gl.kind) - static_cast<int>(Kind::LB)], h * 0.5f);
+      return w;
+    }
+    case Kind::Start: case Kind::Back: {
+      if (!draw) return h;
+      Pen edge(Color(col::silverLo), 1.4f);
+      g.FillEllipse(&dark, x, y, h, h);
+      g.DrawEllipse(&edge, x, y, h, h);
+      Pen ink(Color(col::silver), std::max(1.2f, h * 0.075f));
+      if (gl.kind == Kind::Start) {  // three lines
+        for (int i = -1; i <= 1; ++i) g.DrawLine(&ink, x + h * 0.28f, y + h * (0.5f + 0.15f * i), x + h * 0.72f, y + h * (0.5f + 0.15f * i));
+      } else {  // two overlapping squares
+        g.DrawRectangle(&ink, x + h * 0.27f, y + h * 0.34f, h * 0.27f, h * 0.24f);
+        g.DrawRectangle(&ink, x + h * 0.44f, y + h * 0.44f, h * 0.27f, h * 0.24f);
+      }
+      return h;
+    }
+    case Kind::DPad: {
+      if (!draw) return h;
+      const float a = h / 3;  // arm width; the cross is h x h
+      const RectF arms[4] = {RectF(x + a, y, a, a), RectF(x + a, y + 2 * a, a, a), RectF(x, y + a, a, a), RectF(x + 2 * a, y + a, a, a)};
+      const int bits[4] = {glyphs::kUp, glyphs::kDown, glyphs::kLeft, glyphs::kRight};
+      SolidBrush body{Color(0xFF2A323A)}, lit{Color(col::silver)};
+      Pen edge(Color(col::silverLo), 1.2f);
+      g.FillRectangle(&body, x + a, y, a, h);
+      g.FillRectangle(&body, x, y + a, h, a);
+      for (int i = 0; i < 4; ++i)
+        if (gl.dirs & bits[i]) g.FillRectangle(&lit, arms[i].X + 1.5f, arms[i].Y + 1.5f, arms[i].Width - 3, arms[i].Height - 3);
+      const PointF o[12] = {{x + a, y}, {x + 2 * a, y}, {x + 2 * a, y + a}, {x + h, y + a}, {x + h, y + 2 * a}, {x + 2 * a, y + 2 * a},
+                            {x + 2 * a, y + h}, {x + a, y + h}, {x + a, y + 2 * a}, {x, y + 2 * a}, {x, y + a}, {x + a, y + a}};
+      g.DrawPolygon(&edge, o, 12);
+      return h;
+    }
+    case Kind::StickL: case Kind::StickR: {
+      const bool arrow = !gl.label.empty();
+      const float w = arrow ? h * 1.55f : h;
+      if (!draw) return w;
+      Pen edge(Color(col::silverLo), 1.6f);
+      g.FillEllipse(&dark, x, y, h, h);
+      g.DrawEllipse(&edge, x, y, h, h);
+      GlyphText(g, RectF(x, y, h, h), gl.kind == Kind::StickL ? L"L" : L"R", h * 0.56f);
+      if (arrow) GlyphText(g, RectF(x + h, y, h * 0.55f, h), gl.label, h * 0.5f);
+      return w;
+    }
+    case Kind::Key: default: {
+      const float tw = PlainWidth(g, gl.label, h * 0.5f, true);
+      const float w = std::max(h * 1.15f, tw + h * 0.55f);
+      if (draw) Glyph(g, RectF(x, y, w, h), gl.label, false, col::silverLo);
+      return w;
+    }
+  }
+}
+
+float Legend(Graphics& g, float x, float y, float h, const std::vector<LegendItem>& items, float textSize, bool outlined, bool draw) {
+  float cx = x;
+  for (const LegendItem& it : items) {
+    if (it.glyphs.empty()) continue;  // this device has no such control
+    for (const glyphs::Glyph& gl : it.glyphs) cx += DrawGlyph(g, cx, y, h, gl, draw) + 5;
+    cx += 3;
+    const float tw = PlainWidth(g, it.text, textSize);
+    if (draw) {
+      if (outlined) Outlined(g, it.text, RectF(cx, y, tw + 20, h), ItemFamily(), FontStyleBold, textSize, col::silver, Align::Left, 0.2f, 2.0f);
+      else Plain(g, it.text, RectF(cx, y, tw + 20, h), textSize, col::text);
+    }
+    cx += tw + 22;
+  }
+  return cx - x;
+}
+
 void Mark(Graphics& g, float x, float y, float size, bool ok) {
   SolidBrush b(Color(ok ? 0x337BC86C : 0x33E0453A));
   g.FillEllipse(&b, x, y, size, size);

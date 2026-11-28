@@ -20,6 +20,10 @@ using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
 
+#include <vector>
+
+#include "input_glyphs.h"
+
 namespace hp2style {
 
 namespace col {
@@ -71,6 +75,17 @@ void Plain(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float 
 float PlainWidth(Gdiplus::Graphics& g, const std::wstring& s, float size, bool bold = false);
 // A round button glyph (controller) or a key cap (keyboard) with its label inside.
 void Glyph(Gdiplus::Graphics& g, Gdiplus::RectF r, const std::wstring& label, bool round, Gdiplus::ARGB ring);
+// A control glyph (glyphs::Glyph), height h, left edge x, top y; returns its width. Everything is drawn from shapes: coloured
+// circles for A/B/X/Y, rounded rectangles for the shoulders and triggers, a cross for the D-pad, small round Start/Back
+// buttons, circles for the sticks and key caps with the key name. draw=false only measures.
+float DrawGlyph(Gdiplus::Graphics& g, float x, float y, float h, const glyphs::Glyph& glyph, bool draw = true);
+// A row of legend items "glyphs + text" starting at x; returns the width used. outlined: the steel strip's lettering.
+struct LegendItem {
+  std::vector<glyphs::Glyph> glyphs;
+  std::wstring text;
+};
+float Legend(Gdiplus::Graphics& g, float x, float y, float h, const std::vector<LegendItem>& items, float textSize, bool outlined,
+             bool draw = true);
 // A tick or a cross in a small circle.
 void Mark(Gdiplus::Graphics& g, float x, float y, float size, bool ok);
 // A progress bar in the strip style.

@@ -185,6 +185,10 @@ Paths FindPaths() {
   p.recomp = first({p.dir / L"hp2recomp.exe", exeDir / L"hp2recomp.exe", exeDir.parent_path() / L"recomp" / L"hp2recomp.exe",
                     p.dir.parent_path() / L".cache" / L"build" / L"release" / L"recomp" / L"hp2recomp.exe"});
   p.package = p.game.parent_path() / L"hp2code.dll";
+  p.texup = first({p.dir / L"hp2-texup.exe", p.game.parent_path() / L"hp2-texup.exe", exeDir / L"hp2-texup.exe",
+                   exeDir.parent_path() / L"native" / L"hp2-texup.exe"});
+  p.textures = p.game.parent_path() / L"textures";
+  if (const wchar_t* t = _wgetenv(L"HP2_TEX_DIR")) p.textures = t;  // as the game reads it
   p.copiedDisc = p.dir / L"disc";
   return p;
 }
@@ -197,6 +201,7 @@ Config LoadConfig(const Paths& p) {
   c.playedSeconds = ReadIniInt(p, L"stats", L"played_seconds");
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
+  c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
   return c;
 }
 
@@ -207,6 +212,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
+  WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
 }
 
 DiscCheck QuickCheck(const fs::path& folder) {
@@ -459,6 +465,149 @@ bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void*
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     Finish(pr, L"", window, done, code == 0 ? 0 : code == 5 ? 5 : 6);
+  });
+  return true;
+}
+
+fs::path FindRealesrgan(const Paths& p, const Config& c) {
+  std::error_code ec;
+  for (const fs::path& dir : {p.dir / L"tools" / L"realesrgan", fs::path(c.esrganFolder)}) {
+    if (dir.empty()) continue;
+    const fs::path exe = dir / L"realesrgan-ncnn-vulkan.exe";
+    if (fs::is_regular_file(exe, ec) && fs::is_directory(dir / L"models", ec)) return exe;
+  }
+  return {};
+}
+
+bool CollectTextures(const Paths& p) {
+  return GetPrivateProfileIntW(L"textures", L"collect", 0, (p.dir / L"hp2native.ini").c_str()) != 0;
+}
+
+void SetCollectTextures(const Paths& p, bool on) {
+  WritePrivateProfileStringW(L"textures", L"collect", on ? L"1" : L"0", (p.dir / L"hp2native.ini").c_str());
+}
+
+int CountTextures(const fs::path& folder) {
+  int n = 0;
+  std::error_code ec;
+  for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+    if (it->path().extension() == L".png") ++n;
+  return n;
+}
+
+void CleanTexturePackTemp(const fs::path& replace) {
+  // hp2-texup's own temporary files only. The killed upscaler may still hold a file for a moment: try again a few times.
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    std::error_code ec;
+    std::vector<fs::path> mine;
+    for (fs::directory_iterator it(replace, ec), end; !ec && it != end; it.increment(ec)) {
+      const std::wstring n = it->path().filename().wstring();
+      if (it->is_directory(ec) && n.rfind(L".texup-work", 0) == 0) mine.push_back(it->path());
+      else if (n.size() > 9 && n.compare(n.size() - 9, 9, L".png.part") == 0) mine.push_back(it->path());
+    }
+    bool left = false;
+    for (const fs::path& f : mine) {
+      fs::remove_all(f, ec);
+      if (ec || fs::exists(f, ec)) left = true;
+    }
+    if (!left) return;
+    Sleep(100);
+  }
+}
+
+bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder,
+                      const fs::path& replaceFolder) {
+  if (!Begin(pr, Job::Textures)) return false;
+  g_worker = std::thread([&pr, p, esrgan, window, done, dumpFolder, replaceFolder] {
+    const fs::path dump = dumpFolder.empty() ? p.textures / L"dump" : dumpFolder;
+    const fs::path replace = replaceFolder.empty() ? p.textures / L"replace" : replaceFolder;
+    if (p.texup.empty())
+      return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
+    pr.SetStatus(L"Starting");
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE readEnd = nullptr, writeEnd = nullptr;
+    CreatePipe(&readEnd, &writeEnd, &sa, 0);
+    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = writeEnd;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + p.texup.wstring() + L"\" \"" + dump.wstring() + L"\" \"" +
+                       replace.wstring() + L"\" --progress --scale 4 ";
+    cmd += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
+    // A job object around hp2-texup (and so the upscaler it starts): ending it (Cancel, closing the launcher) ends them all.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+      limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    }
+    const BOOL started = CreateProcessW(p.texup.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, p.dir.c_str(), &si, &pi);
+    CloseHandle(writeEnd);
+    if (!started) {
+      CloseHandle(readEnd);
+      if (job) CloseHandle(job);
+      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(GetLastError())}), window, done);
+    }
+    if (job) AssignProcessToJobObject(job, pi.hProcess);  // (before it runs: whatever it starts is in the job too)
+    ResumeThread(pi.hThread);
+    std::thread ticker([&] {
+      while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT)
+        if (pr.cancel) {
+          if (job) TerminateJobObject(job, 1);
+          else TerminateProcess(pi.hProcess, 1);
+        }
+    });
+    std::FILE* log = _wfopen((p.dir / L"texup.log").c_str(), L"wb");
+    std::string pending, last, summary;
+    int made = 0, kept = 0, failed = 0;
+    auto line = [&](const std::string& l) {
+      if (log && l.rfind("progress ", 0) != 0) fprintf(log, "%s\n", l.c_str());
+      unsigned long long d = 0, t = 0;
+      if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
+        pr.bytes = d;
+        pr.total = t;
+        pr.fraction = t ? static_cast<double>(d) / static_cast<double>(t) : 0;
+        if (t) pr.SetStatus(i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
+      } else if (std::sscanf(l.c_str(), "hp2-texup: %d made, %d kept (already there), %d failed", &made, &kept, &failed) == 3) {
+        summary = l;
+      } else if (!l.empty()) {
+        last = l;
+      }
+    };
+    char buffer[4096];
+    DWORD got = 0;
+    while (ReadFile(readEnd, buffer, sizeof buffer, &got, nullptr) && got) {
+      pending.append(buffer, got);
+      for (std::size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
+        std::string l = pending.substr(0, nl);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        line(l);
+        pending.erase(0, nl + 1);
+      }
+    }
+    if (!pending.empty()) line(pending);
+    ticker.join();
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(readEnd);
+    if (job) CloseHandle(job);
+    if (log) fclose(log);
+    if (pr.cancel) {
+      CleanTexturePackTemp(replace);  // (killed mid-write: half-written .part files and the work folder)
+      return Finish(pr, L"Cancelled.", window, done);
+    }
+    if (summary.empty()) return Finish(pr, i18n::F(L"Making the textures failed: {0} (details in texup.log)", {Widen(last)}), window, done);
+    const std::wstring text = i18n::F(L"{0} made, {1} kept, {2} failed", {std::to_wstring(made), std::to_wstring(kept), std::to_wstring(failed)});
+    pr.SetStatus(text);
+    if (code != 0) return Finish(pr, i18n::F(L"Some textures failed: {0} (details in texup.log)", {text}), window, done);
+    pr.fraction = 1;
+    Finish(pr, L"", window, done);
   });
   return true;
 }

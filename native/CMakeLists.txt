@@ -4,11 +4,12 @@
 # for this runtime's own state layout by `hp2recomp package`.
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
-add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
+add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
                           src/texture_pack.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
+  hp2_add_test(test_input_glyphs SOURCES tests/test_input_glyphs.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # legend glyph mapping, device detector
 endif()
 target_link_libraries(hp2-native PRIVATE hp2recomp hp2vdisc user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # hp2vdisc: our own ISO 9660 view of the ROM folder
 # Symbols in every configuration (a separate .pdb; the code is unchanged): the HP2_SAMPLE profiler names functions with them.
@@ -25,4 +26,6 @@ if(BUILD_TESTING)
   target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_side_bars SOURCES tests/test_side_bars.cpp)
   target_include_directories(test_side_bars PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
+  target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

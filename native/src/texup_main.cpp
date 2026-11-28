@@ -1,6 +1,6 @@
 // hp2-texup: makes a texture pack from the textures the game dumped (ADR 0018), on the player's PC.
 //   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>]
-//             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify]
+//             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]
 // Each <hash>-<w>x<h>.png of the dump folder becomes the same name in the replace folder at `scale` times the size
 // (existing files are kept unless --force: hand-made replacements are not overwritten).
 //   lanczos  Lanczos-3, premultiplied alpha (default)
@@ -12,14 +12,19 @@
 // --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
 // --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
 // keeps, in the original and in each mip level the game would draw (cut-out foliage must not thin out or thicken).
+// --progress prints "progress <done> <total>" lines (flushed) as textures complete, for a front end (the launcher). Every
+// result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
+// half image that a rerun would keep (only "*.png.part" files, which nothing reads).
 #include "texture_pack.h"
 #include "upscale.h"
 
 #include <windows.h>
 
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,8 +32,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// Runs the upscaler on every PNG of `in`, results into `out`. Its window is hidden; waits for it.
-bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& in, const fs::path& out) {
+// Runs the upscaler on every PNG of `in`, results into `out`. Its window is hidden; waits for it (calling `tick` about
+// twice a second meanwhile).
+bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& in, const fs::path& out, const std::function<void()>& tick) {
   std::wstring cmd = L"\"" + tool.wstring() + L"\" -i \"" + in.wstring() + L"\" -o \"" + out.wstring() + L"\" -n " + model + L" -s 4 -f png -m \"" +
                      (tool.parent_path() / L"models").wstring() + L"\"";
   STARTUPINFOW si = {sizeof si};
@@ -38,7 +44,7 @@ bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& in
     std::fwprintf(stderr, L"cannot start %ls (error %lu)\n", tool.c_str(), GetLastError());
     return false;
   }
-  WaitForSingleObject(pi.hProcess, INFINITE);
+  while (WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT) tick();
   DWORD code = 1;
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hThread);
@@ -58,14 +64,14 @@ struct Job {
 int wmain(int argc, wchar_t** argv) {
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>] "
-                          L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify]\n");
+                          L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
   fs::path tool;
-  bool force = false, mark = false, classify = false, coverage = false;
+  bool force = false, mark = false, classify = false, coverage = false, progress = false;
   for (int i = 3; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
@@ -77,6 +83,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--mark") mark = true;
     else if (a == L"--classify") classify = true;
     else if (a == L"--coverage") coverage = true;
+    else if (a == L"--progress") progress = true;
     else {
       std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
       return 2;
@@ -135,7 +142,17 @@ int wmain(int argc, wchar_t** argv) {
     std::wprintf(L"hp2-texup: %d cut-out texture(s), largest coverage difference %.3f\n", cut, worst);
     return 0;
   }
-  if (!classify) fs::create_directories(out, ec);
+  if (!classify) {
+    fs::create_directories(out, ec);
+    // leftovers of an interrupted run (our own temporary files): half-written "*.png.part" and the work folders
+    std::vector<fs::path> stale;
+    for (const auto& f : fs::directory_iterator(out, ec)) {
+      const std::wstring n = f.path().filename().wstring();
+      if ((f.is_directory(ec) && n.rfind(L".texup-work", 0) == 0) || (n.size() > 9 && n.compare(n.size() - 9, 9, L".png.part") == 0))
+        stale.push_back(f.path());
+    }
+    for (const fs::path& s : stale) fs::remove_all(s, ec);
+  }
 
   const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh) {
     if (mark) texup::Mark(big, bw, bh, scale * 2);
@@ -145,6 +162,23 @@ int wmain(int argc, wchar_t** argv) {
   };
   int made = 0, kept = 0, failed = 0, rejected = 0;
   std::vector<Job> forTool;
+  // --progress: the textures that need work (the rest are kept), counted first
+  std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
+  const auto report = [&](std::size_t d) {
+    if (!progress || d == shown) return;
+    shown = d;
+    std::wprintf(L"progress %zu %zu\n", d, total);
+    std::fflush(stdout);
+  };
+  if (progress && !classify)
+    for (const auto& f : fs::directory_iterator(in, ec)) {
+      const std::wstring name = f.path().filename().wstring();
+      std::uint64_t hash = 0;
+      if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
+      if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
+      if (force || !fs::exists(out / name, ec)) ++total;
+    }
+  report(0);
   for (const auto& f : fs::directory_iterator(in, ec)) {
     const std::wstring name = f.path().filename().wstring();
     std::uint64_t hash = 0;
@@ -159,6 +193,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!texpack::ReadPng(f.path().wstring(), job.w, job.h, job.bgra)) {
       std::fwprintf(stderr, L"cannot read %ls\n", name.c_str());
       ++failed;
+      report(++done);
       continue;
     }
     texup::KindStats st;
@@ -176,12 +211,12 @@ int wmain(int argc, wchar_t** argv) {
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
     if (finish(name, big, job.w * scale, job.h * scale)) ++made;
     else ++failed;
+    report(++done);
   }
 
   if (!forTool.empty()) {
     // a work folder of our own next to the results: colour-only inputs, the tool's outputs (removed afterwards)
-    fs::path work = out / L".texup-work";
-    for (int k = 2; fs::exists(work, ec); ++k) work = out / (L".texup-work-" + std::to_wstring(k));
+    const fs::path work = out / L".texup-work";
     fs::create_directories(work / L"in", ec);
     fs::create_directories(work / L"out", ec);
     for (const Job& j : forTool)
@@ -191,14 +226,23 @@ int wmain(int argc, wchar_t** argv) {
     const auto result = [&](const Job& j, std::uint32_t& rw, std::uint32_t& rh, std::vector<std::uint32_t>& rgb) {
       return texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) && rw == j.w * 4 && rh == j.h * 4;
     };
-    if (!RunTool(tool, model, work / L"in", work / L"out")) {
+    // (progress while the tool runs: the results it has written so far)
+    const std::size_t before = done;
+    const auto polled = [&] {
+      if (!progress) return;
+      std::size_t n = 0;
+      std::error_code pec;
+      for (const auto& f : fs::directory_iterator(work / L"out", pec)) n += f.path().extension() == L".png" ? 1 : 0;
+      report(before + std::min(n, forTool.size()));
+    };
+    if (!RunTool(tool, model, work / L"in", work / L"out", polled)) {
       int again = 0;
       for (const Job& j : forTool) {
         std::uint32_t rw = 0, rh = 0;
         std::vector<std::uint32_t> rgb;
         if (result(j, rw, rh, rgb)) continue;
         ++again;
-        RunTool(tool, model, work / L"in" / j.name, work / L"out" / j.name);
+        RunTool(tool, model, work / L"in" / j.name, work / L"out" / j.name, polled);
       }
       std::wprintf(L"hp2-texup: %d texture(s) again one at a time\n", again);
     }
@@ -231,7 +275,9 @@ int wmain(int argc, wchar_t** argv) {
       else ++failed;
     }
     fs::remove_all(work, ec);  // (only this run's own work files)
+    done = before + forTool.size();
   }
+  report(total);
   if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   return failed ? 1 : 0;
 }

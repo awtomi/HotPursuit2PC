@@ -2071,6 +2071,7 @@ void PadPoll() {
       }
     }
   }
+  if (const std::string notes = gpu::TakeScaleNotes(); !notes.empty()) Log("gpu: %s", notes.c_str());  // (a scale fallback, always logged)
   if (g_vblanks % 600 == 0) {  // speed: refreshes per real second over the last 600 (60 = full speed)
     static LARGE_INTEGER last = {};
     LARGE_INTEGER now;

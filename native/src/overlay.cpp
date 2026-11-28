@@ -23,11 +23,12 @@ bool g_fromGame = false;            // opened from the game's Options > Display 
 bool g_sync = true;                 // copy the current settings into g_pend at the next use
 std::atomic<bool> g_quit{false};    // quit to Windows confirmed (TakeQuit)
 std::atomic<bool> g_wideActive{false};  // the game runs with its widescreen patches (chosen at start)
+std::atomic<int> g_legendOverride{-1};  // SetLegendDevice
 
 using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
-    {L"resolution", L"Internal resolution", &Settings::resolution, 6, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x"}},
+    {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
     {L"framerate", L"Frame rate", &Settings::frameRate, 2, {L"30 (original)", L"60"}},
     {L"fullscreen", L"Display mode", &Settings::fullscreen, 2, {L"Window", L"Full screen"}},
     {L"vsync", L"V-Sync", &Settings::vsync, 2, {L"Off", L"On"}},
@@ -73,7 +74,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 60 ? 1 : 0;
   if (const char* e = std::getenv("HP2_SIDEBARS")) s.sideBars = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_AA")) s.antialias = std::clamp(std::atoi(e), 0, 2);  // 2: right half only
-  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 5);  // 0 1x ... 5 8x
+  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 6);  // 0 1x ... 5 8x, 6 16x
   if (const char* e = std::getenv("HP2_VSYNC")) s.vsync = std::atoi(e) ? 1 : 0;
   return s;
 }
@@ -97,6 +98,7 @@ void SetOpenedFromGame(bool fromGame) { g_fromGame = fromGame; }
 
 bool TakeQuit() { return g_quit.exchange(false); }
 void SetWidescreenActive(bool wide) { g_wideActive = wide; }
+void SetLegendDevice(int device) { g_legendOverride = device; }
 
 namespace {
 bool Differs(const Settings& a, const Settings& b, int i) { return a.*kItems[i].field != b.*kItems[i].field; }
@@ -282,8 +284,18 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       g.DrawLine(&rule, x0 + 16, applyY - gap / 2, x1 - 16, applyY - gap / 2);
     }
     st::SteelStrip(g, RectF(x0, footY, x1 - x0, 30));
-    st::Outlined(g, L"↑↓ Select   ←→ Change   A / Enter Accept   B / Esc Back   Start Apply",
-                 RectF(x0 + 12, footY, x1 - x0 - 24, 30), st::ItemFamily(), FontStyleBold, 16, st::col::silver, st::Align::Center, 0.2f, 2.0f);
+    {  // the controls legend: the buttons of the device in use (a controller if one is connected, else the keyboard)
+      const int ov = g_legendOverride;
+      const glyphs::Device dev = ov >= 0 ? (ov ? glyphs::Device::Pad : glyphs::Device::Keyboard) : glyphs::Current();
+      using glyphs::Role;
+      std::vector<st::LegendItem> items = {{glyphs::ForRole(dev, Role::Select), i18n::T(L"Select")},
+                                           {glyphs::ForRole(dev, Role::Change), i18n::T(L"Change")},
+                                           {glyphs::ForRole(dev, Role::Accept), i18n::T(L"Accept")},
+                                           {glyphs::ForRole(dev, Role::Back), i18n::T(L"Back")},
+                                           {glyphs::ForRole(dev, Role::Apply), i18n::T(L"Apply")}};
+      const float gh = 22, lw = st::Legend(g, 0, 0, gh, items, 16, true, false) - 22;
+      st::Legend(g, x0 + (x1 - x0 - lw) / 2, footY + 4, gh, items, 16, true);
+    }
     if (dim) {
       SolidBrush veil{Color(150, 0, 0, 0)};
       g.FillRectangle(&veil, x0, y0, x1 - x0, y1 - y0);
