@@ -533,8 +533,8 @@ std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
 void PublishRendererSettings(const ui::Settings& s) {
-  static const int kScales[] = {1, 2, 3, 4, 6, 8};  // the Internal resolution choices
-  g_wantScale = kScales[std::clamp(s.resolution, 0, 5)];
+  static const int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices (gpuscale::kScales)
+  g_wantScale = kScales[std::clamp(s.resolution, 0, 6)];
   g_wantWide = s.aspect == 0 ? 1 : 0;
   g_want60 = s.frameRate == 1 ? 1 : 0;
   g_wantRenderer = s.renderer;

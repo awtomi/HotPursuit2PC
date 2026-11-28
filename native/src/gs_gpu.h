@@ -30,7 +30,7 @@ struct Texture {
 };
 
 bool Enabled();  // active (SetActive) and a Direct3D 11 device
-// Between frames (GS thread): draw on the GPU or not (Renderer setting, HP2_GPU), and the internal resolution (1..8x).
+// Between frames (GS thread): draw on the GPU or not (Renderer setting, HP2_GPU), and the internal resolution (1..16x).
 // Either change drops the GPU targets; the game redraws them in the next frames.
 void SetActive(bool on);
 void SetScale(int n);

@@ -27,7 +27,7 @@ std::atomic<bool> g_wideActive{false};  // the game runs with its widescreen pat
 using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
-    {L"resolution", L"Internal resolution", &Settings::resolution, 6, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x"}},
+    {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
     {L"framerate", L"Frame rate", &Settings::frameRate, 2, {L"30 (original)", L"60"}},
     {L"fullscreen", L"Display mode", &Settings::fullscreen, 2, {L"Window", L"Full screen"}},
     {L"vsync", L"V-Sync", &Settings::vsync, 2, {L"Off", L"On"}},
@@ -73,7 +73,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 60 ? 1 : 0;
   if (const char* e = std::getenv("HP2_SIDEBARS")) s.sideBars = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_AA")) s.antialias = std::clamp(std::atoi(e), 0, 2);  // 2: right half only
-  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 5);  // 0 1x ... 5 8x
+  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 6);  // 0 1x ... 5 8x, 6 16x
   if (const char* e = std::getenv("HP2_VSYNC")) s.vsync = std::atoi(e) ? 1 : 0;
   return s;
 }
