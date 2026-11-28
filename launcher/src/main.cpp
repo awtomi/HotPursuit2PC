@@ -886,7 +886,7 @@ void PaintTextures(Graphics& gr) {
   row(kTexFolder, 1, 252, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
                               L"Real-ESRGAN yourself and choose its folder above."
-                            : L"Upscaler: Real-ESRGAN (sharper; uses your graphics card).",
+                            : L"Upscaler: Real-ESRGAN for photographic textures (sharper; uses your graphics card), the built-in filter for flat menu and HUD art.",
        RectF(x, 290, w, 48), hc::text, 15);
   Section(gr, L"HD Textures", x, 346, 300);
   st::Plain(gr, F(L"{0} collected  ·  {1} HD textures made", {std::to_wstring(g.texDumped), std::to_wstring(g.texMade)}),

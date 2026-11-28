@@ -185,9 +185,9 @@ textures are not in any dump yet, and which ones they are has not been examined.
 The launcher has an **HD Textures** page (not part of setup; nothing happens unless the player uses it).
 - **Collect Textures** sets `[textures] collect=1` in `hp2native.ini`; the game then dumps as with `HP2_TEX_DUMP=1`
   (the environment variable still wins, `HP2_TEX_DUMP=0` turns it off). The dump goes to `textures\dump` next to the game.
-- **Make HD Textures** runs `hp2-texup <textures\dump> <textures\replace> --progress --scale 4` with `--filter esrgan
+- **Make HD Textures** runs `hp2-texup <textures\dump> <textures\replace> --progress --scale 4` with `--filter auto
   --tool <realesrgan-ncnn-vulkan.exe>` when that program (with its `models` folder) is in `<launcher folder>\tools\realesrgan`
-  or in the folder the player chose (`launcher.ini`, `[textures] esrgan_folder`), else `--filter lanczos`. It is disabled
+  or in the folder the player chose (`launcher.ini`, `[textures] esrgan_folder`), else `--filter lanczos` (`auto` sends flat art such as menus, HUD and fonts through Lanczos). It is disabled
   while `textures\dump` is empty. `hp2-texup` runs in a Windows job object (kill on close), so Cancel, or closing the
   launcher, ends it and the upscaler; the bar follows its `progress <done> <total>` lines (the upscaler's batch is
   followed by counting the result files). Result files are written under a temporary name and renamed, so a cancelled run

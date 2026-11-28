@@ -513,7 +513,7 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + p.texup.wstring() + L"\" \"" + (p.textures / L"dump").wstring() + L"\" \"" +
                        (p.textures / L"replace").wstring() + L"\" --progress --scale 4 ";
-    cmd += esrgan.empty() ? L"--filter lanczos" : L"--filter esrgan --tool \"" + esrgan.wstring() + L"\"";
+    cmd += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
     // A job object around hp2-texup (and so the upscaler it starts): ending it (Cancel, closing the launcher) ends them all.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job) {
