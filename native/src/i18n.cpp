@@ -283,6 +283,7 @@ const Row kRows[] = {
     {L"Quality (4x)", L"Calidad (4x)", L"Qualidade (4x)", L"Qualité (4x)", L"Qualität (4x)", L"Qualità (4x)"},
     {L"Ultra (6x)", L"Ultra (6x)", L"Ultra (6x)", L"Ultra (6x)", L"Ultra (6x)", L"Ultra (6x)"},
     {L"Maximum (8x)", L"Máximo (8x)", L"Máximo (8x)", L"Maximum (8x)", L"Maximum (8x)", L"Massima (8x)"},
+    {L"Extreme (16x)", L"Extremo (16x)", L"Extremo (16x)", L"Extrême (16x)", L"Extrem (16x)", L"Estrema (16x)"},
     // ---- in-game settings menu ----
     {L"(restart)", L"(reiniciar)", L"(reiniciar)", L"(redémarrer)", L"(Neustart)", L"(riavvio)"},
     {L"Apply changes", L"Aplicar cambios", L"Aplicar alterações", L"Appliquer les changements", L"Änderungen anwenden", L"Applica modifiche"},

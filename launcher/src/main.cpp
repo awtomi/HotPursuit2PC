@@ -195,7 +195,7 @@ void Toast(std::wstring s) {
   g.toastAt = Clock();
   g.dirty = true;
 }
-const wchar_t* kQuality[] = {L"Original (1x)", L"Performance (2x)", L"Balanced (3x)", L"Quality (4x)", L"Ultra (6x)", L"Maximum (8x)"};
+const wchar_t* kQuality[] = {L"Original (1x)", L"Performance (2x)", L"Balanced (3x)", L"Quality (4x)", L"Ultra (6x)", L"Maximum (8x)", L"Extreme (16x)"};
 std::wstring Recommendation() {
   return F(L"{0} for your {1} × {2} screen", {T(kQuality[g.recommended]), std::to_wstring(g.screenW), std::to_wstring(g.screenH)});
 }
