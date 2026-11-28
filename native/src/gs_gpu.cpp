@@ -288,6 +288,12 @@ constexpr int kTargetHeight = 1024;
 int g_cap = 1 << 20;     // highest scale allowed after a fallback (until the requested scale changes)
 int g_wanted = 0;        // the scale SetScale was last asked for
 std::string g_scaleNotes;
+std::mutex g_scaleNotesMutex;  // GS thread appends, main thread drains
+void AddScaleNote(const std::string& n) {
+  std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
+  if (!g_scaleNotes.empty()) g_scaleNotes += "; ";
+  g_scaleNotes += n;
+}
 void Flush();
 constexpr std::size_t kMaxVertices = 1 << 16;
 
@@ -514,8 +520,7 @@ int TextureLimit() { return g_dev && g_dev->GetFeatureLevel() >= D3D_FEATURE_LEV
 void LowerScale(int to, const char* why) {
   char line[200];
   std::snprintf(line, sizeof line, "gpu: %dx %s, using %dx", g_scale, why, to);
-  if (!g_scaleNotes.empty()) g_scaleNotes += "; ";
-  g_scaleNotes += line;
+  AddScaleNote(line);
   Flush();
   DropAll();
   g_scale = to;
@@ -594,7 +599,7 @@ Depth* GetDepth(u32 page, int w, int h) {
   }
   if (!z->tex && g_scale > 1) {
     g_cap = gpuscale::Lower(g_scale);
-    g_scaleNotes += std::string(g_scaleNotes.empty() ? "" : "; ") + "gpu: " + std::to_string(g_scale) + "x depth allocation failed, using " + std::to_string(g_cap) + "x";
+    AddScaleNote("gpu: " + std::to_string(g_scale) + "x depth allocation failed, using " + std::to_string(g_cap) + "x");
   }
   if (z->dsv) g_ctx->ClearDepthStencilView(z->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
   g_depthBuffers.push_back(z);
@@ -1369,6 +1374,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 
 std::string TakeScaleNotes() {
   std::string out;
+  std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
   out.swap(g_scaleNotes);
   return out;
 }
