@@ -143,7 +143,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     return false;
   };
-  int made = 0, kept = 0, failed = 0;
+  int made = 0, kept = 0, failed = 0, rejected = 0;
   std::vector<Job> forTool;
   for (const auto& f : fs::directory_iterator(in, ec)) {
     const std::wstring name = f.path().filename().wstring();
@@ -172,7 +172,8 @@ int wmain(int argc, wchar_t** argv) {
       forTool.push_back(std::move(job));
       continue;
     }
-    const auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
+    auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
+    if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
     if (finish(name, big, job.w * scale, job.h * scale)) ++made;
     else ++failed;
   }
@@ -209,13 +210,28 @@ int wmain(int argc, wchar_t** argv) {
         ++failed;
         continue;
       }
-      std::vector<std::uint32_t> big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos));
+      // The model sometimes writes black (or nearly black) images and still succeeds (149 of 402 in one run, drawn as
+      // black hillsides): its result must keep the brightness of a plain Lanczos enlargement, or that is used instead.
+      const std::vector<std::uint32_t> plain = texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos);
+      const auto brightness = [&](const std::vector<std::uint32_t>& img) {
+        double s = 0, n = 0;
+        for (std::size_t i = 0; i < img.size(); ++i)
+          if (plain[i] >> 24) s += ((img[i] >> 16) & 0xFF) + ((img[i] >> 8) & 0xFF) + (img[i] & 0xFF), n += 3;
+        return n ? s / n : 0.0;
+      };
+      const double want = brightness(plain), got = brightness(rgb);
+      if (want > 16 && (got < want * 0.6 || got > want * 1.6 + 16)) {
+        std::fwprintf(stderr, L"model result for %ls rejected (brightness %.0f, expected about %.0f): Lanczos instead\n", j.name.c_str(), got, want);
+        rgb = plain;
+        ++rejected;
+      }
+      std::vector<std::uint32_t> big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
       if (scale == 2) big = texup::Half(big, rw, rh);
       if (finish(j.name, big, j.w * scale, j.h * scale)) ++made;
       else ++failed;
     }
     fs::remove_all(work, ec);  // (only this run's own work files)
   }
-  if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed\n", made, kept, failed);
+  if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   return failed ? 1 : 0;
 }

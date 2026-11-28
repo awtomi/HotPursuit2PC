@@ -18,17 +18,18 @@ double Lanczos(double x) {
 }
 
 // One direction: `count` lines of `n` samples (stride `step` between samples, `lineStep` between lines) to n * scale.
-void Pass(const std::vector<float>& in, std::vector<float>& out, int n, int count, int scale, bool horizontal) {
+void Pass(const std::vector<float>& in, std::vector<float>& out, int n, int count, int scale, bool horizontal, bool tent) {
   const int m = n * scale;
+  const int lobes = tent ? 1 : kLobes;
   std::vector<std::vector<float>> weights(static_cast<std::size_t>(m));
   std::vector<int> first(static_cast<std::size_t>(m));
   for (int o = 0; o < m; ++o) {  // output o's centre in input coordinates
     const double c = (o + 0.5) / scale - 0.5;
-    const int i0 = static_cast<int>(std::floor(c)) - kLobes + 1;
+    const int i0 = static_cast<int>(std::floor(c)) - lobes + 1;
     double sum = 0;
     std::vector<float>& w = weights[static_cast<std::size_t>(o)];
-    for (int i = i0; i < i0 + 2 * kLobes; ++i) {
-      const double v = Lanczos(c - i);
+    for (int i = i0; i < i0 + 2 * lobes; ++i) {
+      const double v = tent ? std::max(0.0, 1.0 - std::abs(c - i)) : Lanczos(c - i);
       w.push_back(static_cast<float>(v));
       sum += v;
     }
@@ -71,8 +72,9 @@ std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::
     }
     a[i * kChannels + 3] = al;
   }
-  Pass(a, b, static_cast<int>(w), static_cast<int>(h), static_cast<int>(scale), true);    // (w * scale) x h, rows
-  Pass(b, a, static_cast<int>(h), static_cast<int>(ow), static_cast<int>(scale), false);  // columns of the result
+  const bool tent = filter == Filter::Bilinear;
+  Pass(a, b, static_cast<int>(w), static_cast<int>(h), static_cast<int>(scale), true, tent);    // (w * scale) x h, rows
+  Pass(b, a, static_cast<int>(h), static_cast<int>(ow), static_cast<int>(scale), false, tent);  // columns of the result
   for (std::size_t i = 0; i < ow * oh; ++i) {
     const float* p = &a[i * kChannels];
     const float al = std::clamp(p[3], 0.0f, 1.0f);
