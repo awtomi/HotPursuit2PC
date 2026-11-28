@@ -90,6 +90,8 @@ void Init() {
   std::filesystem::path root = dir ? std::filesystem::path(dir) : std::filesystem::path(ExeFolder()) / L"textures";
   const char* dump = std::getenv("HP2_TEX_DUMP");
   g_dump = dump && *dump && *dump != '0';
+  // The launcher's "Collect textures while playing": [textures] collect=1 in hp2native.ini (HP2_TEX_DUMP=0 still turns it off).
+  if (!dump && GetPrivateProfileIntW(L"textures", L"collect", 0, (ExeFolder() + L"hp2native.ini").c_str()) != 0) g_dump = true;
   g_sync = std::getenv("HP2_TEX_SYNC") != nullptr;
   const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons)
   std::error_code ec;
