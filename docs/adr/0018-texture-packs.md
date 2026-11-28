@@ -85,6 +85,15 @@ player's PC (download: the owner's decision, C1 untouched as the tool only reads
 - Proof: the main menu's grid texture (`A146C6DBC1DAF5ED`, 512×512) replaced by a 4× Lanczos image with a magenta frame
   (`--mark`) shows its frame around the menu's grid panel; the font atlases (4×) draw smoother letters.
 - `hp2-texup`: 416 textures at 2× in 11 s on one core.
+- Real-ESRGAN (downloaded with the owner's OK on 2026-11-28: `realesrgan-ncnn-vulkan-20220424-windows.zip`, 45,474,481
+  bytes as listed by GitHub, SHA-256 `abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d`; in
+  `.cache\tools\realesrgan-20220424`, not in git): `--filter auto --scale 4` on the 416 dumped textures in 43 s
+  (172 through `realesrgan-x4plus` on the GPU, 244 Lanczos), 325 MB of PNG. On photographic textures it is clearly
+  sharper than Lanczos (foliage, wood, railings, sign lettering), with some invented detail in foliage (extra twigs).
+- Race at 8× with that pack: 59.8–59.9 refreshes per second (one refresh late in 600 at worst), 56 replacements on the
+  GPU (215 MB), hashing at most 0.53 ms in one refresh. The scripted Quick Race picks a different track and car on each
+  run, so a pack dumped from one race only partly covers the next, and GS times of two runs are not comparable; a
+  same-scene A/B of the replaced textures' GPU cost is still to be done (fixed track in the script, or GPU timestamps).
 
 ## Plan for the upscaling step
 
