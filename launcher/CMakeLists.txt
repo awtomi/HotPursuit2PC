@@ -1,6 +1,6 @@
 # launcher: the player's front end of the native game (ADR 0016). First-run setup from the user's own disc (copy,
 # check, prepare with hp2recomp), then Play, settings (the same hp2native.ini as the in-game menu), memory card
-# backups, screenshots, disc & setup, about. Windows system libraries only (GDI+, DWM, shell, bcrypt).
+# backups, screenshots, disc & setup, about. Windows system libraries only (GDI+, DWM, shell, bcrypt, DXGI).
 
 # The supported disc's files, from the converter's manifest (path, size, SHA-256), as a C++ table.
 set(HP2_DISC_MANIFEST "${PROJECT_SOURCE_DIR}/converter/data/slus20362_rom_manifest.tsv")
@@ -26,7 +26,7 @@ add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/app
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp")  # the settings table and hp2native.ini, shared with the game
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi shell32 ole32 bcrypt)
+target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi shell32 ole32 bcrypt dxgi)
 
 if(BUILD_TESTING)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).

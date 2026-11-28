@@ -9,6 +9,7 @@
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
 #include <windows.h>
+#include <dxgi.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <objidl.h>
@@ -117,6 +118,7 @@ struct App {
   bool controller = false;
   int recommended = 3;  // internal resolution for this screen
   int screenW = 1920, screenH = 1080;
+  std::uint64_t vramBytes = 0;  // dedicated video memory of the adapter the game uses (0: unknown, nothing is gated)
   bool dirty = true;
   POINT lastMouse{-1, -1};
   int hoverTitle = 0;  // 1 minimise, 2 close
@@ -198,6 +200,28 @@ void Toast(std::wstring s) {
 const wchar_t* kQuality[] = {L"Original (1x)", L"Performance (2x)", L"Balanced (3x)", L"Quality (4x)", L"Ultra (6x)", L"Maximum (8x)", L"Extreme (16x)"};
 std::wstring Recommendation() {
   return F(L"{0} for your {1} × {2} screen", {T(kQuality[g.recommended]), std::to_wstring(g.screenW), std::to_wstring(g.screenH)});
+}
+
+// "Extreme (16x)" needs about 4 GiB of video memory for a race (ADR 0020): under 6 GiB it cannot be chosen here.
+constexpr std::uint64_t kExtremeVram = 6ull << 30;
+constexpr int kExtreme = 6;  // its index in kQuality
+bool ExtremeLocked() { return g.vramBytes && g.vramBytes < kExtremeVram; }
+// The first adapter DXGI lists: the one D3D11CreateDevice(nullptr, ...) gives the game. HP2_LAUNCHER_VRAM_MB overrides it.
+void ReadVideoMemory() {
+  g.vramBytes = 0;
+  if (wchar_t env[32]; GetEnvironmentVariableW(L"HP2_LAUNCHER_VRAM_MB", env, 32) && env[0]) {
+    g.vramBytes = static_cast<std::uint64_t>(_wtoi64(env)) << 20;
+    return;
+  }
+  IDXGIFactory1* factory = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return;
+  IDXGIAdapter1* adapter = nullptr;
+  if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
+    DXGI_ADAPTER_DESC1 d = {};
+    if (SUCCEEDED(adapter->GetDesc1(&d))) g.vramBytes = d.DedicatedVideoMemory;
+    adapter->Release();
+  }
+  factory->Release();
 }
 
 void ReadScreen() {
@@ -663,6 +687,8 @@ void PaintSettings(Graphics& gr) {
     Section(gr, RowLabel(focusedRow), hx, 182, hw);
     std::wstring help = T(kRows[focusedRow].help);
     if (kRows[focusedRow].setting == 1) help += L"\n\n" + F(L"Recommended: {0}.", {Recommendation()});
+    if (kRows[focusedRow].setting == 1 && ExtremeLocked())  // (greyed out, with its reason)
+      st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(hx, 470, hw, 22), 15, hc::faint);
     Body(gr, help, RectF(hx, 212, hw, 300), hc::text, 15.5f);
   } else {
     Body(gr, L"Pick a setting to see what it does.", RectF(hx, 182, hw, 60), hc::dim, 15.5f);
@@ -1189,6 +1215,8 @@ void ChangeOption(int id, int delta) {
   int count = 0;
   RowValue(row, &field, &count);
   *field = (*field + delta + count) % count;
+  if (kRows[row].setting == 1 && *field == kExtreme && ExtremeLocked())  // (greyed out: skipped)
+    *field = (*field + delta + count) % count;
   if (kRows[row].setting < 0) SaveConfig(g.paths, g.cfg);
   else ui::Save(g.set);
 }
@@ -1748,11 +1776,12 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
-  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; };  // tex: 1 ready, 2 running with Real-ESRGAN
+  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; };  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"setup", false, Step::Welcome, Page::Setup},        {L"about", false, Step::Welcome, Page::About},
+      {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
       {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
       {L"textures-running", false, Step::Welcome, Page::Textures, 2},
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
@@ -1777,6 +1806,13 @@ int DrawScreens(const fs::path* outDir) {
     g.job.started = Clock() - 20;
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
     if (s.page == Page::Settings) g.focus = kSetRow;
+    g.vramBytes = static_cast<std::uint64_t>(s.vramGiB) << 30;  // (both states of the 16x choice)
+    const int savedRes = g.set.resolution;
+    if (s.vramGiB < 6) {  // a small card with 16x already in the ini: shown as is, the quality row focused
+      g.set.resolution = kExtreme;
+      for (int r = 0; r < kRowCount; ++r)
+        if (kRows[r].setting == 1) g.focus = kSetRow + r;
+    }
     g.texDumped = s.tex ? 412 : 0;  // the HD texture page's states: nothing collected / ready / running (no files are read)
     g.texMade = s.tex == 1 ? 120 : 0;
     g.esrgan = s.tex == 2 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
@@ -1793,6 +1829,7 @@ int DrawScreens(const fs::path* outDir) {
       PaintAll(gr);
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
+    g.set.resolution = savedRes;
     if (g.widgets.empty()) {
       fwprintf(stderr, L"screen %ls has no controls\n", s.name);
       ++failures;
@@ -1922,6 +1959,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   GetClientRect(g.wnd, &rc);
   Resize(rc.right, rc.bottom);
   ReadScreen();
+  ReadVideoMemory();
 
   if (selftest || screenshot) {
     g.cw = static_cast<int>(kW * (screenshot ? 1.5f : 1.0f));
