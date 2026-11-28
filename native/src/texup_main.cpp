@@ -9,7 +9,9 @@
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
 //            Its 4x results are halved for --scale 2. All textures go through it in one run (one model load).
 //   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
-// --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind.
+// --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
+// --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
+// keeps, in the original and in each mip level the game would draw (cut-out foliage must not thin out or thicken).
 #include "texture_pack.h"
 #include "upscale.h"
 
@@ -59,11 +61,11 @@ int wmain(int argc, wchar_t** argv) {
                           L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify]\n");
     return 2;
   }
-  const fs::path in = argv[1], out = argv[2];
+  const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
   fs::path tool;
-  bool force = false, mark = false, classify = false;
+  bool force = false, mark = false, classify = false, coverage = false;
   for (int i = 3; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
@@ -74,6 +76,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--force") force = true;
     else if (a == L"--mark") mark = true;
     else if (a == L"--classify") classify = true;
+    else if (a == L"--coverage") coverage = true;
     else {
       std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
       return 2;
@@ -93,6 +96,45 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"--filter %ls needs --tool <path of realesrgan-ncnn-vulkan.exe>\n", filter.c_str());
     return 2;
   }
+  if (coverage) {  // (file alpha 128 = GS alpha 64: half opacity)
+    const auto share = [](const std::uint32_t* t, std::size_t n) {
+      std::size_t k = 0;
+      for (std::size_t i = 0; i < n; ++i) k += (t[i] >> 24) >= 128 ? 1 : 0;
+      return n ? static_cast<double>(k) / static_cast<double>(n) : 0.0;
+    };
+    double worst = 0;
+    int cut = 0;
+    for (const auto& f : fs::directory_iterator(in, ec)) {
+      std::uint64_t hash = 0;
+      const std::wstring name = f.path().filename().wstring();
+      if (!f.is_regular_file() || !texpack::ParseName(name, hash) || !fs::exists(out / name, ec)) continue;
+      std::uint32_t w = 0, h = 0, rw = 0, rh = 0;
+      std::vector<std::uint32_t> orig, rep;
+      if (!texpack::ReadPng(f.path().wstring(), w, h, orig) || !texpack::ReadPng((out / name).wstring(), rw, rh, rep)) continue;
+      const double o = share(orig.data(), orig.size());
+      if (o < 0.05 || o > 0.95) continue;  // (no cut-out: opaque or nearly empty)
+      texpack::Image img;
+      img.w = rw;
+      img.h = rh;
+      img.scale = texpack::ReplacementScale(rw, rh, w, h);
+      if (!img.scale) continue;
+      img.texels = std::move(rep);
+      texpack::BuildMips(img);
+      std::wprintf(L"%ls\toriginal %.3f", name.c_str(), o);
+      std::size_t at = 0;
+      for (std::uint32_t l = 0; l < img.levels; ++l) {
+        const std::size_t n = static_cast<std::size_t>(std::max(1u, img.w >> l)) * std::max(1u, img.h >> l);
+        const double c = share(img.texels.data() + at, n);
+        std::wprintf(L"\tlevel %u %.3f", l, c);
+        worst = std::max(worst, std::abs(c - o));
+        at += n;
+      }
+      std::wprintf(L"\n");
+      ++cut;
+    }
+    std::wprintf(L"hp2-texup: %d cut-out texture(s), largest coverage difference %.3f\n", cut, worst);
+    return 0;
+  }
   if (!classify) fs::create_directories(out, ec);
 
   const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh) {
@@ -101,7 +143,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     return false;
   };
-  int made = 0, kept = 0, failed = 0;
+  int made = 0, kept = 0, failed = 0, rejected = 0;
   std::vector<Job> forTool;
   for (const auto& f : fs::directory_iterator(in, ec)) {
     const std::wstring name = f.path().filename().wstring();
@@ -130,7 +172,8 @@ int wmain(int argc, wchar_t** argv) {
       forTool.push_back(std::move(job));
       continue;
     }
-    const auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
+    auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
+    if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
     if (finish(name, big, job.w * scale, job.h * scale)) ++made;
     else ++failed;
   }
@@ -144,22 +187,51 @@ int wmain(int argc, wchar_t** argv) {
     for (const Job& j : forTool)
       if (!texpack::WritePng((work / L"in" / j.name).wstring(), j.w, j.h, texup::OpaqueFilled(j.bgra, j.w, j.h))) ++failed;
     std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls)...\n", forTool.size(), tool.filename().c_str(), model.c_str());
-    const bool ran = RunTool(tool, model, work / L"in", work / L"out");
+    // (the tool stops at an image it cannot handle: what it wrote is kept, the rest goes through it one image at a time)
+    const auto result = [&](const Job& j, std::uint32_t& rw, std::uint32_t& rh, std::vector<std::uint32_t>& rgb) {
+      return texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) && rw == j.w * 4 && rh == j.h * 4;
+    };
+    if (!RunTool(tool, model, work / L"in", work / L"out")) {
+      int again = 0;
+      for (const Job& j : forTool) {
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint32_t> rgb;
+        if (result(j, rw, rh, rgb)) continue;
+        ++again;
+        RunTool(tool, model, work / L"in" / j.name, work / L"out" / j.name);
+      }
+      std::wprintf(L"hp2-texup: %d texture(s) again one at a time\n", again);
+    }
     for (const Job& j : forTool) {
       std::uint32_t rw = 0, rh = 0;
       std::vector<std::uint32_t> rgb;
-      if (!ran || !texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) || rw != j.w * 4 || rh != j.h * 4) {
+      if (!result(j, rw, rh, rgb)) {
         std::fwprintf(stderr, L"no 4x result for %ls\n", j.name.c_str());
         ++failed;
         continue;
       }
-      std::vector<std::uint32_t> big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos));
+      // The model sometimes writes black (or nearly black) images and still succeeds (149 of 402 in one run, drawn as
+      // black hillsides): its result must keep the brightness of a plain Lanczos enlargement, or that is used instead.
+      const std::vector<std::uint32_t> plain = texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos);
+      const auto brightness = [&](const std::vector<std::uint32_t>& img) {
+        double s = 0, n = 0;
+        for (std::size_t i = 0; i < img.size(); ++i)
+          if (plain[i] >> 24) s += ((img[i] >> 16) & 0xFF) + ((img[i] >> 8) & 0xFF) + (img[i] & 0xFF), n += 3;
+        return n ? s / n : 0.0;
+      };
+      const double want = brightness(plain), got = brightness(rgb);
+      if (want > 16 && (got < want * 0.6 || got > want * 1.6 + 16)) {
+        std::fwprintf(stderr, L"model result for %ls rejected (brightness %.0f, expected about %.0f): Lanczos instead\n", j.name.c_str(), got, want);
+        rgb = plain;
+        ++rejected;
+      }
+      std::vector<std::uint32_t> big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
       if (scale == 2) big = texup::Half(big, rw, rh);
       if (finish(j.name, big, j.w * scale, j.h * scale)) ++made;
       else ++failed;
     }
     fs::remove_all(work, ec);  // (only this run's own work files)
   }
-  if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed\n", made, kept, failed);
+  if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   return failed ? 1 : 0;
 }

@@ -20,6 +20,12 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ### Fixed
 
+- **HD textures no longer flash in races.** Road and tree textures from a texture pack switched between the HD and the
+  original look while racing. A replaced texture is now always drawn HD, from the moment it is loaded.
+- **Side bars: the EA logo is centred, and menu bars stay put.** The game draws its front end a few pixels off-centre,
+  and with matched bars the EA logo looked shifted to the left. The picture is now moved so the logo sits in the
+  middle. In menus the bars line up with the 4:3 picture's edges. They no longer drop out or jump when you move between
+  items: their colours blend over a quarter of a second.
 - **Smoke and dust no longer show square outlines.** The game's smoke sheets surround each puff with a faint haze
   (3% opacity) that ends in a hard square at the particle's edge. One particle hides it, but dozens of overlapping ones
   stacked it into visible boxes. That haze is now left out, and blending rounds down like the PS2 does.

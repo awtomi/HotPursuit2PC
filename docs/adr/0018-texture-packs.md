@@ -132,3 +132,49 @@ player's PC (download: the owner's decision, C1 untouched as the tool only reads
 - Filtering of replaced textures is always (tri)linear on the fine grid, also where the game asked for nearest sampling
   (it did so at its own size; at 4× the nearest look would be blocky again).
 - Replacements stay in video memory for the run (no eviction yet).
+
+## Revision (2026-11-28, after the owner's playtest): no switching between HD and original
+
+The owner raced with the 4× Real-ESRGAN pack and saw road and tree textures flash between low and high quality. Cause, from
+the code and the logs: races stream textures through the same GS memory every frame, so a texture cache slot (TEX0 + TEXA)
+is re-decoded several times per refresh with different textures. The video rule ("new texels in the slot twice within 30
+refreshes: no dumping, no replacement") therefore marked most race slots as videos for a while and then not. The same texture
+was drawn HD on some uploads and original on others. In the owner's log only 10,000–14,000 of the 20,000–27,000 uploads per
+10 s were even hashed.
+
+Changes:
+
+- **The replacement decision is the hash's alone.** Every texture the game uploaded (not GPU-drawn memory) is hashed and
+  looked up at every upload, also during movies (a movie frame never matches a pack file). A replacement, once loaded, is
+  drawn from then on for the rest of the run. The TexCache change counter is gone. The only switch left is the first
+  appearance, when a texture shows its original for the few frames its file takes to load (on the race's loading screen for
+  almost every race texture).
+- **Dumping no longer uses the slot rule.** A texture is written once it has been in use for 6 refreshes (on one upload or
+  several). A video's frames last fewer refreshes and are not written, a texture streamed every frame is, and one that comes
+  back after a pause of a second or more counts again.
+- **Measurement:** the GPU statistics line now says `pack uploads: N HD, N loading, N without`. With `HP2_TEX_TRACE=1` it
+  also counts *near-copy switches*: a slot whose texels went from a texture with a replacement to a nearly identical one
+  without (at least half the texels equal), naming the first few. These would show palette or unused-row differences that
+  change a texture's hash.
+
+Measured (release, 8×, 4× ESRGAN pack, Quick Race): about 3,200–3,400 uploads per 10 s drawn HD, none skipped and none
+loading after the start. Near-copy switches: 18–20, all on the loading screen and before the start, none during the race.
+59.9 refreshes per second. Hashing every upload costs 0.19 ms per refresh on the GS thread (it was 0.02–0.05 ms when the
+slot rule skipped half of them).
+
+**Alpha-test coverage** (`hp2-texup <dump> <replace> --coverage`: the share of texels an alpha test at half opacity keeps,
+in the original and in each mip level of its replacement). On the 147 cut-out textures of the 4× ESRGAN pack (foliage,
+fences, signs), every level is within about 0.015 of the original, and level 2 (the original's size) is within 0.005. The
+largest difference is 0.062, on one 8 × 8 texture. Foliage neither thins out nor thickens at a distance.
+
+**A bigger pack** with the new dump rule: three Quick Races with throttle (random tracks) dumped 1,509 textures (the
+first pack had 416). `hp2-texup --filter auto --scale 4` made them in 25 s for the 402 photographic ones through
+Real-ESRGAN, plus Lanczos for the other 1,107: 1,793 MB of PNG (`.cache\native\pack4`, not in git). hp2-texup now makes its
+folders absolute, because the upscaler runs in its work folder and relative paths failed every image. If the upscaler stops
+on one image, it keeps what it wrote and runs the rest one at a time. A race at 8× with it (a Viper on the autumn forest
+track with the log cabins): 59.8–59.9 refreshes per second, 290 MB of replacements on the GPU, about 6,000 HD uploads per
+10 s, 3 near-copy switches, all before the start.
+
+Not done yet: the owner's own track picked by name (Autumn Crest), which needs scripted menu navigation that the Quick
+Race script does not have (it picks a random track). About half of a race's uploads have no replacement. Some of those
+textures are not in any dump yet, and which ones they are has not been examined.

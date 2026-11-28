@@ -93,6 +93,16 @@ TEST(upscale_keeps_flat_images_and_alpha) {
     if ((v >> 24) >= 8) CHECK_EQ(v & 0xFFFFFFu, 0xFFFFFFu);
 }
 
+TEST(bilinear_alpha_keeps_smoke_haze_under_the_cut) {
+  // a smoke sheet's haze (file alpha 8 = GS 4/128) ending in a hard square: no enlarged texel may rise above it
+  std::vector<std::uint32_t> haze(16 * 16, 0x00808080u);
+  for (std::uint32_t y = 2; y < 14; ++y)
+    for (std::uint32_t x = 2; x < 14; ++x) haze[y * 16 + x] = 0x08808080u;
+  const auto big = texup::Upscale(haze, 16, 16, 4, texup::Filter::Bilinear);
+  for (std::uint32_t v : big) CHECK((v >> 24) <= 8u);
+  CHECK_EQ(big[(32u * 64u) + 32u] >> 24, 8u);
+}
+
 TEST(opaque_fill_grows_visible_colours_into_holes) {
   // 4 x 1: red, transparent, transparent, blue -> the holes take their nearest visible neighbour's colour
   const std::vector<std::uint32_t> img = {0xFFFF0000u, 0x00000000u, 0x00000000u, 0xFF0000FFu};

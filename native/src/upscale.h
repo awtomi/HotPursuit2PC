@@ -5,7 +5,9 @@
 
 namespace texup {
 
-enum class Filter { Nearest, Lanczos };
+// Bilinear (a tent, never outside the range of its inputs): for alpha, whose faint values the renderer compares exactly
+// (smoke haze at 4/128 is cut; Lanczos' ringing lifted it above the cut and drew square smoke).
+enum class Filter { Nearest, Lanczos, Bilinear };
 
 // BGRA texels with straight alpha (as texture_pack's files hold them), w x h, enlarged `scale` times each way.
 // Lanczos (3 lobes, edges clamped): colour is interpolated premultiplied by alpha, so transparent texels do not bleed
