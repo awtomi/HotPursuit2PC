@@ -48,6 +48,10 @@ struct Config {
   const std::uint16_t (*Keys() const)[kBindings];
 };
 
+// The Modern layout keeps A on Accelerate because the game takes Cross (Accelerate's PS2 button) as "accept" in every menu, but
+// during a race (not paused) the throttle is the right trigger only: true when `source` bound to `action` must be ignored.
+bool DropWhileRacing(int padLayout, int action, int source, bool racing);
+
 // The controller layout in use in the game (the F1 menu changes it while playing).
 void SetActivePadLayout(int layout);
 int ActivePadLayout();

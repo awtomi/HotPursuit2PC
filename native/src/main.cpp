@@ -1855,6 +1855,10 @@ void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsi
   }
   if (recv && rsize >= 32 && InRam(recv, 32)) memcpy(g_ram + Phys(recv), ret, 32);
 }
+// True while a race is running and not paused. Two game globals found by diffing RAM across the phases of a scripted run: both are
+// 1 only while racing (0 in the menus, car select, the intro camera and countdown, the pause menu and its dialogs; they flip at the
+// pause and resume), so the Modern controller layout can keep A as "accept" there and drop it as "accelerate" in the race.
+bool RaceInputActive() { return Rd<std::uint32_t>(0x002C9734) != 0 && Rd<std::uint32_t>(0x002D0228) != 0; }
 // Keyboard and the first XInput controller, read at every vertical blank.
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
 void PadPoll() {
@@ -1888,6 +1892,14 @@ void PadPoll() {
     if (pressed & 0x0020) axes[2] = 0xFF;  // keyboard steering: full lock on the left stick too
     if (pressed & 0x0080) axes[2] = 0x00;
   }
+  const bool racing = RaceInputActive();
+  {
+    static int lastRacing = -1, racingLogs = 0;
+    if (static_cast<int>(racing) != lastRacing) {  // (the Modern layout's A depends on it)
+      lastRacing = racing;
+      if (racingLogs++ < 12) Log("pad: race input %s (vblank %llu)", racing ? "active" : "inactive", static_cast<unsigned long long>(g_vblanks));
+    }
+  }
   bool rawPadValid = false;  // the raw controller state, for the settings menu (below)
   unsigned rawButtons = 0;
   int rawLx = 0, rawLy = 0;
@@ -1904,6 +1916,7 @@ void PadPoll() {
       const ctl::PadState ps{st.buttons, st.lt, st.rt, st.lx, st.ly, st.rx, st.ry};
       for (int a = 0; a < ctl::kActionCount; ++a)
         for (int k = 0; k < ctl::kBindings; ++k) {
+          if (ctl::DropWhileRacing(c.padLayout, a, pad[a][k], racing)) continue;
           const int amount = pad[a][k] == ctl::kNone ? 0 : ctl::Amount(ps, pad[a][k]);
           if (amount > 40) press(a, amount);  // a trigger counts from a light pull; its travel is the button's pressure
         }
@@ -1970,7 +1983,7 @@ void PadPoll() {
     std::uint64_t scriptTime = 0;
     if (!spec.empty() && ScriptTime(scriptTime)) {
       struct NamedBit { const char* name; unsigned bit; };
-      static const NamedBit names[] = {{"select", 1}, {"start", 8}, {"up", 0x10}, {"right", 0x20}, {"down", 0x40}, {"left", 0x80}, {"l2", 0x100}, {"r2", 0x200},
+      static const NamedBit names[] = {{"select", 1}, {"l3", 2}, {"r3", 4}, {"start", 8}, {"up", 0x10}, {"right", 0x20}, {"down", 0x40}, {"left", 0x80}, {"l2", 0x100}, {"r2", 0x200},
                                                                     {"l1", 0x400}, {"r1", 0x800}, {"triangle", 0x1000}, {"circle", 0x2000}, {"cross", 0x4000}, {"square", 0x8000}};
       const double now = static_cast<double>(scriptTime) / 59.94;
       for (std::size_t i = 0; i < spec.size();) {
