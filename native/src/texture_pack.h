@@ -28,12 +28,20 @@ bool Active();
 std::uint64_t Hash(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h);
 // Hash() timed and counted for the statistics (GS thread).
 std::uint64_t HashCounted(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h);
-// Dump mode: writes the texture once per hash (on a worker thread; the buffer is kept alive until written).
-void Dump(std::uint64_t hash, std::shared_ptr<const std::uint32_t[]> rgba, std::uint32_t w, std::uint32_t h);
+// Dump mode is on (HP2_TEX_DUMP).
+bool Dumping();
+// Dump mode: called at each use of a texture (`refresh` counts refreshes). Writes it once per hash (on a worker thread;
+// the buffer is kept alive until written) when it has been in use for kDumpAfter refreshes: a video's frames (each shown
+// for a few refreshes) are not written; a texture the game uploads again and again (the races stream textures through
+// the same GS memory every frame) is. True when nothing more is needed for this hash (written, or not dumping).
+constexpr std::uint64_t kDumpAfter = 6;
+bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba, std::uint32_t w, std::uint32_t h, std::uint64_t refresh);
 enum class Found { None, Pending, Ready };
 // A replacement for the texture: Ready moves it into `out` (the caller uploads and keeps it); Pending: being loaded (ask
 // again later); None: no usable replacement. HP2_TEX_SYNC=1 loads on the calling thread (tests: no frames without it).
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out);
+// A replacement file exists for the hash (it may still be loading or have failed to load).
+bool Has(std::uint64_t hash);
 // Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
 void SetSuspended(bool suspended);
 bool Suspended();

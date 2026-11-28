@@ -39,6 +39,7 @@ std::wstring g_dumpDir;
 std::mutex g_mutex;  // g_entries, g_dumped, the queue
 std::unordered_map<u64, Entry> g_entries;  // replacements found in the folder
 std::unordered_set<u64> g_dumped;
+std::unordered_map<u64, u64> g_firstUse;  // dump mode: hash -> the refresh it was first used in (not written yet)
 std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
 std::thread g_worker;
@@ -223,14 +224,29 @@ void FrameEnd() {
   ++g_count.frames;
 }
 
-void Dump(std::uint64_t hash, std::shared_ptr<const std::uint32_t[]> rgba, std::uint32_t w, std::uint32_t h) {
-  if (!g_dump || g_suspended) return;
+bool Dumping() {
+  std::call_once(g_initOnce, Init);
+  return g_dump;
+}
+
+bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba, std::uint32_t w, std::uint32_t h, std::uint64_t refresh) {
+  if (!g_dump) return true;
+  if (g_suspended) return false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_dumped.size() >= kMaxDumps || !g_dumped.insert(hash).second) return;
+    if (g_dumped.count(hash) || g_dumped.size() >= kMaxDumps) return true;
+    auto [first, fresh] = g_firstUse.try_emplace(hash, refresh);
+    if (fresh && g_firstUse.size() > 4 * kMaxDumps) {  // (video frames pile up here: forget the old ones)
+      for (auto it = g_firstUse.begin(); it != g_firstUse.end();) it = refresh - it->second > 600 ? g_firstUse.erase(it) : std::next(it);
+      first = g_firstUse.try_emplace(hash, refresh).first;
+    }
+    if (refresh - first->second > 10 * kDumpAfter) first->second = refresh;  // (back after a pause: count again)
+    if (refresh - first->second < kDumpAfter) return false;
+    g_firstUse.erase(first);
+    g_dumped.insert(hash);
   }
   const std::wstring path = g_dumpDir + L"\\" + DumpName(hash, w, h);
-  Queue([path, rgba = std::move(rgba), w, h] {
+  Queue([path, rgba, w, h] {
     std::vector<u32> bgra(static_cast<std::size_t>(w) * h);
     for (std::size_t i = 0; i < bgra.size(); ++i) {  // RGBA (GS alpha) -> BGRA (file alpha)
       const u32 v = rgba[i];
@@ -241,10 +257,15 @@ void Dump(std::uint64_t hash, std::shared_ptr<const std::uint32_t[]> rgba, std::
       ++g_count.dumped;
     }
   });
+  return true;
+}
+
+bool Has(std::uint64_t hash) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_entries.count(hash) != 0;
 }
 
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out) {
-  if (g_suspended) return Found::None;
   std::wstring path;
   {
     std::lock_guard<std::mutex> lock(g_mutex);

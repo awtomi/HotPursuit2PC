@@ -246,6 +246,7 @@ struct GpuTexture {
   ID3D11ShaderResourceView* hdSrv = nullptr;
   float hd[4] = {};
   bool pending = false;
+  bool dumpWait = false;  // dump mode: not written yet (texpack::Dump is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
   ID3D11Texture2D* tex = nullptr;
@@ -337,6 +338,21 @@ std::unordered_map<const u32*, GpuTexture> g_textures;
 std::unordered_map<u64, HdTexture> g_hdTextures;
 u64 g_hdBytes = 0;
 u64 g_clock = 0;
+// Texture pack uploads by outcome (reported with the stats), and HP2_TEX_TRACE=1: game texture slots whose texels went
+// from a texture with a replacement to a near copy without one (or back) - textures that would switch between the HD and
+// the original look while the game draws the same thing.
+struct PackCounts {
+  u64 hd = 0, loading = 0, none = 0;
+} g_pack, g_packReported;
+struct SlotTrace {
+  u64 hash = 0;
+  bool hd = false;
+  std::shared_ptr<const u32[]> pix;
+  u32 w = 0, h = 0;
+};
+std::unordered_map<u64, SlotTrace> g_slotTrace;
+u64 g_nearFlips = 0;
+std::string g_traceNotes;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
 ID3D11ShaderResourceView* g_copySrv = nullptr;
 int g_copyW = 0, g_copyH = 0;
@@ -578,12 +594,37 @@ void Replace(GpuTexture& e) {
   std::memcpy(e.hd, have->second.hd, sizeof e.hd);
 }
 
+// HP2_TEX_TRACE: the slot's previous texels had a replacement and these have none, or the other way round. Counted (and
+// the first few noted) when at least half of the texels are the same: the game drew nearly the same image, but one look
+// is HD and the other is not (a palette or unused rows that differ; the hash covers every texel of the declared size).
+void TraceSlot(const Texture& t, const GpuTexture& e) {
+  SlotTrace& s = g_slotTrace[t.slot];
+  const bool hd = texpack::Has(e.hash);
+  if (s.pix && s.hd != hd && s.w == t.w && s.h == t.h && s.hash != e.hash) {
+    const std::size_t n = static_cast<std::size_t>(t.w) * t.h;
+    std::size_t same = 0;
+    for (std::size_t i = 0; i < n; ++i) same += s.pix[i] == t.pix[i] ? 1 : 0;
+    if (same * 2 >= n) {
+      ++g_nearFlips;
+      if (g_nearFlips <= 12) {
+        char line[160];
+        std::snprintf(line, sizeof line, "; near copies %016llX (%s) / %016llX (%s) %ux%u, %.0f%% texels equal", static_cast<unsigned long long>(s.hash),
+                      s.hd ? "HD" : "original", static_cast<unsigned long long>(e.hash), hd ? "HD" : "original", t.w, t.h,
+                      100.0 * static_cast<double>(same) / static_cast<double>(n));
+        g_traceNotes += line;
+      }
+    }
+  }
+  s = {e.hash, hd, t.pix, t.w, t.h};
+}
+
 // The texture's GPU copy (or its texture pack replacement, with `hd` set for the shader).
 ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   auto& e = g_textures[t.pix.get()];
   e.used = g_clock;
   if (e.srv) {
     if (e.pending) Replace(e);
+    if (e.dumpWait) e.dumpWait = !texpack::Dump(e.hash, e.keep, e.w, e.h, g_clock);
     std::memcpy(hd, e.hd, sizeof e.hd);
     return e.hdSrv ? e.hdSrv : e.srv;
   }
@@ -600,13 +641,18 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   g_dev->CreateTexture2D(&d, &data, &e.tex);
   if (e.tex) g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
   ++g_count.textureUploads;
-  // texture pack (ADR 0018): textures the game uploaded and keeps (not drawn by the GPU, not videos), outside movies
-  if (!t.noPack && !texpack::Suspended() && texpack::Active()) {
+  // texture pack (ADR 0018): every texture the game uploaded (not those drawn by the GPU), outside movies. The decision
+  // is the hash's alone - a texture with a replacement is drawn with it at every upload (races upload the same textures
+  // again every frame), from the moment it is loaded until the end of the run.
+  if (!t.noPack && texpack::Active()) {  // (movies only stop dumping: a replacement never switches off)
     e.hash = texpack::HashCounted(t.pix.get(), t.w, t.h);
     e.w = t.w;
     e.h = t.h;
-    texpack::Dump(e.hash, t.pix, t.w, t.h);
+    e.dumpWait = !texpack::Dump(e.hash, t.pix, t.w, t.h, g_clock);
     Replace(e);
+    ++(e.hdSrv ? g_pack.hd : e.pending ? g_pack.loading : g_pack.none);
+    static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;
+    if (trace) TraceSlot(t, e);
   }
   if (g_textures.size() > 3000) {  // forget textures not used for a while (their decoded buffers go with them)
     for (auto it = g_textures.begin(); it != g_textures.end();)
@@ -1225,6 +1271,15 @@ std::string StatsText() {
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB)";
+  if (g_pack.hd + g_pack.loading + g_pack.none > g_packReported.hd + g_packReported.loading + g_packReported.none) {
+    out += "; pack uploads: " + std::to_string(g_pack.hd - g_packReported.hd) + " HD, " + std::to_string(g_pack.loading - g_packReported.loading) +
+           " loading, " + std::to_string(g_pack.none - g_packReported.none) + " without";
+    g_packReported = g_pack;
+  }
+  if (!g_slotTrace.empty()) {
+    out += "; HP2_TEX_TRACE: " + std::to_string(g_nearFlips) + " near-copy switches" + g_traceNotes;
+    g_traceNotes.clear();
+  }
   if (!g_ringReported) {  // once, at the first report: which buffer path was chosen (HP2_GPU_RING=0 forces the old one)
     g_ringReported = true;
     out += std::string("; buffers: vertex ") + (g_ringVb ? "ring" : "per-batch discard") + ", constants " +
