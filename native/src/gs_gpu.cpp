@@ -545,8 +545,9 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     t->tex = nullptr;
     const HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, &t->tex);
-    if (SUCCEEDED(hr) && t->tex && SUCCEEDED(g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv)) &&
-        SUCCEEDED(g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv)))
+    if (gpuscale::Allocated(hr, t->tex != nullptr) &&
+        gpuscale::Allocated(g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv), t->rtv != nullptr) &&
+        gpuscale::Allocated(g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv), t->srv != nullptr))
       break;
     Release(t->srv);
     Release(t->rtv);
@@ -578,19 +579,23 @@ Depth* GetDepth(u32 page, int w, int h) {
   d.SampleDesc.Count = 1;
   d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
   if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &z->tex))) z->tex = nullptr;  // (no depth test for now; the next frame's SetScale steps down)
-  if (!z->tex && g_scale > 1) {
-    g_cap = gpuscale::Lower(g_scale);
-    g_scaleNotes += std::string(g_scaleNotes.empty() ? "" : "; ") + "gpu: " + std::to_string(g_scale) + "x depth allocation failed, using " + std::to_string(g_cap) + "x";
-  }
   D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
   dv.Format = DXGI_FORMAT_D32_FLOAT;
   dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-  if (z->tex) g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv);
   D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
   sv.Format = DXGI_FORMAT_R32_FLOAT;
   sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
   sv.Texture2D.MipLevels = 1;
-  if (z->tex) g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv);
+  if (z->tex && (!gpuscale::Allocated(g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv), z->dsv != nullptr) ||
+                 !gpuscale::Allocated(g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv), z->srv != nullptr))) {  // (a failed view: as a failed texture)
+    Release(z->srv);
+    Release(z->dsv);
+    Release(z->tex);
+  }
+  if (!z->tex && g_scale > 1) {
+    g_cap = gpuscale::Lower(g_scale);
+    g_scaleNotes += std::string(g_scaleNotes.empty() ? "" : "; ") + "gpu: " + std::to_string(g_scale) + "x depth allocation failed, using " + std::to_string(g_cap) + "x";
+  }
   if (z->dsv) g_ctx->ClearDepthStencilView(z->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
   g_depthBuffers.push_back(z);
   return z;

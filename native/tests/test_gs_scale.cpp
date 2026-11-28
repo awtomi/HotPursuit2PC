@@ -44,4 +44,11 @@ TEST(lower_steps_down_the_list) {
   CHECK_EQ(gpuscale::Lower(1), 1);
 }
 
+TEST(only_a_success_with_an_object_is_an_allocation) {
+  CHECK(gpuscale::Allocated(0, true));
+  CHECK(!gpuscale::Allocated(0, false));
+  CHECK(!gpuscale::Allocated(static_cast<long>(0x8007000E), false));  // E_OUTOFMEMORY
+  CHECK(!gpuscale::Allocated(static_cast<long>(0x887A0005), true));   // DXGI_ERROR_DEVICE_REMOVED
+}
+
 MINITEST_MAIN()

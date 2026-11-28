@@ -32,4 +32,8 @@ inline int Lower(int scale) {
   return best;
 }
 
+// An allocation counts as done only with a success HRESULT (>= 0) and an object: E_OUTOFMEMORY, device removal and every other
+// failure take the step-down path.
+inline bool Allocated(long hr, bool haveObject) { return hr >= 0 && haveObject; }
+
 }  // namespace gpuscale
