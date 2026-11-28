@@ -2049,6 +2049,72 @@ inline void PutPixelStream(u32 value) {  // one pixel (already extracted) of the
   }
 }
 
+// Run-based upload: per row segment the page row base and the offset-table row are worked out once; Kind and the source
+// reader are compile-time. Same memory results as PutPixelStream (HP2_UPLOAD_SLOW=1 keeps the per-pixel path).
+template <Kind K, class Get>
+void PutRun(const Get& get, std::size_t count) {
+  const Surf& s = g_xferSurf;
+  const u32 mask = g_xfer.mask, shift = g_xfer.shift;
+  std::size_t done = 0;
+  while (done < count && g_xfer.active) {
+    const u32 x = g_xfer.x, y = g_xfer.y;
+    const u32 rowLeft = g_xfer.x0 + g_xfer.w - x;
+    const u32 seg = static_cast<u32>(std::min<std::size_t>(rowLeft, count - done));
+    const u32 rowBase = s.base + (y >> s.phShift) * s.perRow * 8192u;
+    const u32* rowTab = s.table + ((y & (s.ph - 1)) << s.pwShift);
+    const u32 pwShift = s.pwShift, pwMask = s.pw - 1;
+    bool written = false;
+    for (u32 j = 0; j < seg; ++j) {
+      const u32 xx = x + j;
+      const u32 page = (rowBase + (xx >> pwShift) * 8192u) & (kRamSize - 1);
+      const u32 off = rowTab[xx & pwMask];
+      const u32 value = get(done + j);
+      if constexpr (K == Kind::C32 || K == Kind::Z32) {
+        u8* p = &g_mem[(page + off) & (kRamSize - 4)];
+        u32 old;
+        memcpy(&old, p, 4);
+        const u32 now = (old & ~mask) | ((value << shift) & mask);
+        if (now != old) { memcpy(p, &now, 4); written = true; }
+      } else if constexpr (K == Kind::C16 || K == Kind::C16S || K == Kind::Z16 || K == Kind::Z16S) {
+        u8* p = &g_mem[(page + off) & (kRamSize - 2)];
+        u16 old;
+        memcpy(&old, p, 2);
+        const u16 v = static_cast<u16>(value);
+        if (v != old) { memcpy(p, &v, 2); written = true; }
+      } else if constexpr (K == Kind::I8) {
+        u8& b = g_mem[(page + off) & (kRamSize - 1)];
+        if (b != static_cast<u8>(value)) { b = static_cast<u8>(value); written = true; }
+      } else {
+        const u32 a = (page * 2 + off) & (kRamSize * 2 - 1);
+        u8& b = g_mem[a >> 1];
+        const u8 now = (a & 1) ? static_cast<u8>((b & 0x0F) | ((value & 15) << 4)) : static_cast<u8>((b & 0xF0) | (value & 15));
+        if (now != b) { b = now; written = true; }
+      }
+    }
+    if (written) g_xfer.written = true;
+    done += seg;
+    g_xfer.x = x + seg;
+    if (g_xfer.x == g_xfer.x0 + g_xfer.w) {
+      g_xfer.x = g_xfer.x0;
+      if (++g_xfer.y == g_xfer.y0 + g_xfer.h) g_xfer.active = false;
+    }
+  }
+}
+
+template <class Get>
+void PutRunKind(const Get& get, std::size_t count) {
+  switch (g_xferSurf.kind) {
+    case Kind::C32: PutRun<Kind::C32>(get, count); break;
+    case Kind::Z32: PutRun<Kind::Z32>(get, count); break;
+    case Kind::C16: PutRun<Kind::C16>(get, count); break;
+    case Kind::C16S: PutRun<Kind::C16S>(get, count); break;
+    case Kind::Z16: PutRun<Kind::Z16>(get, count); break;
+    case Kind::Z16S: PutRun<Kind::Z16S>(get, count); break;
+    case Kind::I8: PutRun<Kind::I8>(get, count); break;
+    default: PutRun<Kind::I4>(get, count); break;
+  }
+}
+
 }  // namespace
 
 void DoReset() {
@@ -2069,6 +2135,14 @@ void DoImageData(const std::uint8_t* data, std::size_t bytes) {
   if (g_mem.empty()) DoReset();
   const u32 bits = BitsOf(g_xfer.psm == T8H ? T8 : g_xfer.psm == T4HL || g_xfer.psm == T4HH ? T4 : g_xfer.psm);
   g_stats.transferBytes += bytes;
+  static const bool slow = [] { const char* e = getenv("HP2_UPLOAD_SLOW"); return e && *e == '1'; }();
+  if (!slow) {
+    if (bits == 32) PutRunKind([data](std::size_t i) { u32 v; memcpy(&v, data + i * 4, 4); return v; }, bytes / 4);
+    else if (bits == 24) PutRunKind([data](std::size_t i) { const std::uint8_t* d = data + i * 3; return d[0] | (static_cast<u32>(d[1]) << 8) | (static_cast<u32>(d[2]) << 16); }, bytes / 3);
+    else if (bits == 16) PutRunKind([data](std::size_t i) { u16 v; memcpy(&v, data + i * 2, 2); return static_cast<u32>(v); }, bytes / 2);
+    else if (bits == 8) PutRunKind([data](std::size_t i) { return static_cast<u32>(data[i]); }, bytes);
+    else PutRunKind([data](std::size_t i) { return static_cast<u32>((data[i >> 1] >> ((i & 1) * 4)) & 15); }, bytes * 2);
+  } else
   if (bits == 32) {
     for (std::size_t i = 0; i + 4 <= bytes && g_xfer.active; i += 4) { u32 v; memcpy(&v, data + i, 4); PutPixelStream(v); }
   } else if (bits == 24) {
