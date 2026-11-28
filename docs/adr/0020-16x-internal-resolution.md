@@ -12,9 +12,19 @@
   every target (they sample each other), so when a target does not fit (fbw 64 is 4096 wide: 4x fits exactly, 8x and 16x
   do not) every target is recreated at the largest listed scale that fits. A failed allocation (target, or depth
   buffer through the next frame's `SetScale`) steps down the list the same way; at 1x a target that cannot be made draws
-  nothing instead of using a null texture. The fallback holds until the requested scale changes and is logged once, in
-  the next perf line of `native.log` (for example `gpu: 16x does not fit (fbw 64: 65536 px wide), using 4x`); every perf
-  line also shows `scale Nx`.
+  nothing instead of using a null texture. A failed texture, render-target view, shader view or depth view all count as
+  a failed allocation (any failed HRESULT, E_OUTOFMEMORY included; `gpuscale::Allocated`).
+- **The cap is session-wide on purpose.** One target that is too wide (or one allocation that fails) lowers the scale
+  for every target for the rest of the session, until the player changes the Internal resolution setting (which tries
+  the new choice in full again). The scale must be the same for all targets (they sample each other), and raising it
+  again mid-session would mean recreating everything just as a heavy scene returns.
+- **The fallback is always logged.** `gpu::TakeScaleNotes()` hands over the notes (cleared on read) and `main.cpp`
+  writes each once to `native.log` as `gpu: 16x does not fit (fbw 64: 65536 px wide), using 4x`, every refresh and
+  whether or not the perf lines are on. The perf line keeps only `scale Nx`.
+- **Launcher gate:** the launcher asks DXGI for the dedicated video memory of the adapter the game uses (the default,
+  first adapter, the same one `D3D11CreateDevice(nullptr, ...)` picks). Under 6 GiB, "Extreme (16x)" is shown greyed
+  and cannot be chosen, with the reason "needs 6 GB video memory". An ini that already holds 16x is kept and shown as
+  is; the game's allocation fallback above handles the shortfall.
 - **Upload into targets** (`Uploaded`) scales the CPU copy in bands of about 64 MB (and repeats each scaled row with
   `memcpy`) instead of one NxN array (a 640x448 upload at 16x would be about 290 MB).
 - **Present downsample:** up to 8 times the window the box filter is the same code as before (up to 4 x 4 bilinear taps;
