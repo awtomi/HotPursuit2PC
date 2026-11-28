@@ -51,8 +51,8 @@ cbuffer C : register(b0) {
   float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, unused, unused
 };
 Texture2D<float4> T : register(t0);
-struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; };
-struct VOut { float4 pos : SV_Position; noperspective float4 c : COLOR; noperspective float3 stq : TEXCOORD0; noperspective float2 uv : TEXCOORD1; };
+struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
+struct VOut { float4 pos : SV_Position; noperspective float4 c : COLOR; noperspective float3 stq : TEXCOORD0; noperspective float2 uv : TEXCOORD1; nointerpolation float4 lim : TEXCOORD2; };
 VOut VS(VIn i) {
   VOut o;
   float2 p = (i.xy * target.z + 0.5) / target.xy;
@@ -60,6 +60,7 @@ VOut VS(VIn i) {
   o.c = i.c;
   o.stq = i.stq;
   o.uv = i.uv;
+  o.lim = i.lim;
   return o;
 }
 int WrapC(int v, int size, uint mode, int mn, int mx) {
@@ -126,6 +127,7 @@ POut PS(VOut i) {
   if (texi.x != 0) {
     float2 st = texi.y != 0 ? i.uv : (i.stq.z != 0 ? i.stq.xy / i.stq.z * texs.xy : float2(0, 0));
     const float2 dx = ddx(st), dy = ddy(st);  // (before any branch on the pixel)
+    st = clamp(st, i.lim.xy, i.lim.zw);  // (flat 2D quads: no sample beyond where the 1x GS's edge pixels sample)
     float4 t;
     if (misc.w != 0) {
       float2 U = (st - 0.5) * texs.z + 0.5;
@@ -217,6 +219,7 @@ struct Consts {
 };
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
+  float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits
 };
 
 struct Target {
@@ -407,8 +410,9 @@ bool Init() {
       {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0},
   };
-  ok = ok && SUCCEEDED(g_dev->CreateInputLayout(layout, 5, vs->GetBufferPointer(), vs->GetBufferSize(), &g_layout));
+  ok = ok && SUCCEEDED(g_dev->CreateInputLayout(layout, 6, vs->GetBufferPointer(), vs->GetBufferSize(), &g_layout));
   Release(vs);
   Release(ps);
   D3D11_BUFFER_DESC b = {};
@@ -888,7 +892,58 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
 }
 
 GpuVertex Gv(const Vertex& v) {
-  return {v.x, v.y, static_cast<float>(static_cast<double>(v.z) / 4294967296.0), v.r, v.g, v.b, v.a, v.s, v.t, v.q, v.u, v.v};
+  return {v.x, v.y, static_cast<float>(static_cast<double>(v.z) / 4294967296.0), v.r, v.g, v.b, v.a, v.s, v.t, v.q, v.u, v.v,
+          {-1e9f, -1e9f, 1e9f, 1e9f}};
+}
+
+// Bilinear sampling of a flat 2D quad (HUD letters, a mirror's render target blitted to the screen) at N x the resolution:
+// the GS's edge pixels (one pixel across at 1x) sample half a pixel inside the quad's texel range, so only the texels
+// around its edge enter their blend. At N x the edge pixels reach the range's very end and blend in (or, past a texture's
+// last texel, repeat) the neighbouring glyph's or the buffer border's texels: a sliver. The samples stay inside the range
+// shrunk by half a 1x pixel (texel units; no change at 1x; a whole pixel for render targets). `t` is one axis-aligned right triangle of the quad (a sprite's
+// corners, or half of a quad drawn as two triangles); the result goes to all the `n` vertices.
+void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuVertex t[3]) {
+  if (g_scale <= 1 || !((st.prim >> 4) & 1) || !((st.tex1 >> 5) & 1)) return;
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), th = static_cast<float>(1u << ((st.tex0 >> 30) & 15));
+  float U[3], V[3];
+  for (int i = 0; i < 3; ++i) {
+    if (fst) {
+      U[i] = t[i].u;
+      V[i] = t[i].v;
+    } else {
+      if (t[i].q == 0 || std::fabs(t[i].q - t[0].q) > 1e-5f * std::fabs(t[0].q)) return;  // (perspective: a 3D surface)
+      U[i] = t[i].s / t[i].q * tw;
+      V[i] = t[i].t / t[i].q * th;
+    }
+  }
+  int sameX = 0, sameY = 0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = i + 1; j < 3; ++j) {
+      if (std::fabs(t[i].x - t[j].x) < 1e-3f) {
+        ++sameX;
+        if (std::fabs(U[i] - U[j]) > 1e-3f) return;  // (u must follow x alone, v y alone)
+      }
+      if (std::fabs(t[i].y - t[j].y) < 1e-3f) {
+        ++sameY;
+        if (std::fabs(V[i] - V[j]) > 1e-3f) return;
+      }
+    }
+  if (sameX != 1 || sameY != 1) return;  // not the right-angled half of an axis-aligned rectangle
+  const float x0 = std::min({t[0].x, t[1].x, t[2].x}), x1 = std::max({t[0].x, t[1].x, t[2].x});
+  const float y0 = std::min({t[0].y, t[1].y, t[2].y}), y1 = std::max({t[0].y, t[1].y, t[2].y});
+  const float u0 = std::min({U[0], U[1], U[2]}), u1 = std::max({U[0], U[1], U[2]});
+  const float v0 = std::min({V[0], V[1], V[2]}), v1 = std::max({V[0], V[1], V[2]});
+  // Textures: half a 1x pixel, as the GS's edge pixels. A render target's own border texels hold leftovers of the edge
+  // coverage of the passes that drew it (at N x a dark line along the rear-view mirror's edge): a whole pixel.
+  const float M = tex.target ? 1.0f : 0.5f;
+  const float hu = std::min(M * (u1 - u0) / (x1 - x0), 0.5f * (u1 - u0)), hv = std::min(M * (v1 - v0) / (y1 - y0), 0.5f * (v1 - v0));
+  for (int i = 0; i < n; ++i) {
+    g[i].lim[0] = u0 + hu;
+    g[i].lim[1] = v0 + hv;
+    g[i].lim[2] = u1 - hu;
+    g[i].lim[3] = v1 - hv;
+  }
 }
 
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
@@ -987,7 +1042,8 @@ void SetScale(int n) {
 }
 
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
-  const GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
+  GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
+  Limits(st, tex, g, 3, g);
   Add(st, tex, g, 3);
 }
 
@@ -1000,7 +1056,8 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   c1.x = p.x; c1.s = p.s; c1.u = p.u;
   c2.y = p.y; c2.t = p.t; c2.v = p.v;
   c1.q = c2.q = q.q;  // (STQ sprites: Q is the same at the corners in practice)
-  const GpuVertex g[6] = {q, c1, c2, c1, p, c2};
+  GpuVertex g[6] = {q, c1, c2, c1, p, c2};
+  Limits(st, tex, g, 6, g);
   Add(st, tex, g, 6);
 }
 
