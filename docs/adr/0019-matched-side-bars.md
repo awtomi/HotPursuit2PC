@@ -1,6 +1,6 @@
 # ADR 0019 — Side bars of 4:3 content matched to the picture's edges
 
-- **Status:** Accepted (2026-11-28)
+- **Status:** Accepted (2026-11-28); revised the same day after the owner's playtest (centring, stable bars)
 - **Depends on:** ADR 0015 (widescreen patches), ADR 0013 (presenter)
 
 ## Context
@@ -36,3 +36,40 @@ Nothing is read back to the CPU and no game state is involved.
   sides) is treated as having bars: its edge colours are dark too, so the fill stays dark.
 - Cost: four small compute dispatches (one thread per GS pixel, mostly early-outs) and one full-window pixel pass that
   discards outside the bars.
+
+## Revision (2026-11-28, after the owner's playtest)
+
+The owner reported two things: with matched bars the EA logo was not centred, and in the menus the bars were badly placed
+and jumped or changed abruptly while moving between menu items. Measured (shots of 960 × 540, bars Black vs Matched):
+
+- **EA logo off-centre.** The logo plays as a full-screen movie. Its picture's white area spans window columns 120–828
+  (GS columns 80–552 of 640), and the logo's ring is centred on 468.5 instead of 480. The game draws the front end's picture
+  8 GS columns to the left and the 4:3 area cuts off its first columns. With black bars this goes unnoticed; with the white
+  filled out to the window's edges the logo is plainly left of the middle.
+- **Menu bars.** The main menu's 4:3 area is GS columns 80–560, but the "Main Menu" title strip and the tip bar stick out
+  to column 572, and the tip bar slides out to the window's edge while it animates. The bounds (brightest pixel per column)
+  followed those elements: the right bar started at 572, its strip was black except on a few rows, and it switched off for a
+  moment whenever the tip bar reached the edge (it looked like a race picture).
+
+Changes:
+
+1. **The CPU decides the content's columns** (`side_bars.h`, unit-tested in `test_side_bars`), from CSFindBounds' result
+   read back one to three frames later (a staging ring, never waited for):
+   - The front end's content is clamped to its 4:3 area (GS columns 1/8–7/8). Elements drawn past it are covered by the
+     bars, which carry on their colours. A movie's content is not clamped (a wider movie is never covered).
+   - Hysteresis: bars appear after 2 frames; they move outwards after 2 frames (content reaching into them); they move
+     inwards only after 45 frames in a row (a highlight that left the edge, a narrower screen). Black or small content (a
+     fade, a cut) keeps the bars as they are, and so does content that reaches a side on only some rows (a sliding menu
+     element). Only a picture that fills both sides (GS columns at 1–3 % and 97–99 % not black on 30 % of the rows or more:
+     a race) turns them off, and such pictures never turn them on.
+   - **Centring:** content that fills its area up to one side and stops 2–16 GS columns short of the other was drawn
+     shifted. The picture is moved back by the gap (whole window pixels), so the EA logo is centred: ring centre 481 of 960
+     (it was 468.5). Menus fill their area and do not move.
+2. **Colours are smoothed over frames on the GPU:** each side's mean, how uniform its strip is (now a 0–1 weight between
+   the solid colour and the blurred rows, not a switch) and every row's colour move an eighth of the way per frame. When
+   the bars first appear they start from that frame's colours. Highlights and screen changes cross-fade in about a quarter
+   of a second instead of jumping.
+
+Verified with `tools/native-test.ps1` (other display, 8×): the EA logo is centred with white bars (runs under `.cache\native\test\`: `2026-11-28 143440`; before: `142404`, Black: `142409`). In the main menu, moving the highlight down, down, up, opening a
+menu and going back keeps both bars on, with the right bar starting at the 4:3 edge (`143444`; before: `142641`, `143221`
+shot 7 with the bars dropping out). Races stay untouched (`143504`).

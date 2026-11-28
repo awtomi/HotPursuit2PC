@@ -4,6 +4,7 @@
 #include "present.h"
 
 #include "gfx_device.h"
+#include "side_bars.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -60,7 +61,11 @@ ID3D11PixelShader* g_psBars = nullptr;
 ID3D11Buffer *g_edgeAcc = nullptr, *g_edgeRes = nullptr, *g_barsCb = nullptr;
 ID3D11UnorderedAccessView *g_edgeAccUav = nullptr, *g_edgeResUav = nullptr;
 ID3D11ShaderResourceView *g_edgeAccSrv = nullptr, *g_edgeResSrv = nullptr;
-constexpr UINT kEdgeAccCount = 32 + 2 * 1024 * 4 + 1024, kEdgeResCount = 16;
+ID3D11Buffer* g_barsStaging[3] = {};  // CSFindBounds' result on its way to the CPU (read a frame or two later)
+bool g_barsQueued[3] = {};
+int g_barsNext = 0;
+sidebars::State g_bars;  // which columns are the content (side_bars.h)
+constexpr UINT kEdgeAccCount = 32 + 2 * 1024 * 4 + 2 * 1024, kEdgeResCount = 16 + 2 * 1024 * 3;
 bool g_tearing = false;
 
 struct Tex {
@@ -191,28 +196,31 @@ RWBuffer<uint> bounds : register(u0);
   InterlockedMin(bounds[2], ~p.x);
   InterlockedMin(bounds[3], ~p.y);
 }
-// Side bars of 4:3 content in a 16:9 window ("Side bars: Matched edges"), measured on the GS-pixel grid of the picture and
-// painted on the GPU (nothing goes back to the CPU):
+// Side bars of 4:3 content in a 16:9 window ("Side bars: Matched edges", ADR 0019), measured on the GS-pixel grid of the
+// picture and painted on the GPU; which columns are the content is decided on the CPU (side_bars.h) from CSFindBounds'
+// result, read back a frame or two later, and comes back in `band.zw`:
 //   CSColumns     the brightest pixel of each column (rows of `band` only);
-//   CSFindBounds  the content's columns: the first and last that are not black. They count as content with bars only when
-//                 both bars are at least 3 % of the width and the content at least 40 % (a race picture fills the width);
-//                 edgeRes[0] counts the frames in a row that had bars;
+//   CSFindBounds  the first and last column that is not black, and how many rows are not black in the columns at 1..3 % and
+//                 97..99 % of the width (a race picture fills them; a menu element that slides out to the side does not):
+//                 edgeRes[9..13], read back by the CPU;
 //   CSEdges       a strip of GS columns 1..4 inside each content edge: colour range and sum per side, sum per row;
-//   CSEdgesFinish each side's mean colour and whether its strip is uniform;
+//   CSEdgesFinish each side's mean colour, how uniform its strip is and each row's colour, smoothed over a few frames (a
+//                 highlight that moves, a fade: the bars follow without jumps); `grid.w` 1 starts them from this frame's;
 //   PSBars        the bars: the mean colour where the edge is uniform (the EA logo's white), else the edge strip's rows
 //                 blurred more the further out and faded towards the side's mean.
 // edgeAcc (cleared every frame): side s at 1 + 10 s: (255 - min) rgb, max rgb, sum rgb, count; rows at 32 + (s * 1024 + row) * 4;
-// column maximums at 8224 + column. edgeRes (kept between frames): [0] frames with bars in a row, side s at 1 + 4 s: mean rgb
-// (0..255), uniform; [9] first content column, [10] last content column + 1.
+// column maximums at 8224 + column, rows that are not black at 9248 + column. edgeRes (kept between frames, colours x 256): side s at 1 + 4 s: mean rgb, uniform
+// (0..256); [9] first content column, [10] last + 1, [11] [12] the rows not black at the left and right side, [13] rows
+// measured (this frame's measurement); rows at 16 + (s * 1024 + row) * 3: rgb.
 cbuffer Bars : register(b1) {
   float4 view;    // the picture's viewport in the window: x, y, w, h (window pixels)
   float4 barPrm;  // window width, picture width, picture height, unused
-  uint4 grid;     // picture pixels per GS pixel, columns, rows, unused
-  uint4 band;     // rows that count (picture pixels): y0, y1 (exclusive; a movie's rectangle), unused, unused
+  uint4 grid;     // picture pixels per GS pixel, columns, rows, 1: colours start over
+  uint4 band;     // rows that count (picture pixels): y0, y1 (exclusive; a movie's rectangle); content columns x0, x1
 };
 RWBuffer<uint> edgeAcc : register(u1);
 RWBuffer<uint> edgeRes : register(u2);
-static const uint kColumns = 8224;
+static const uint kColumns = 8224, kCovered = 9248;
 uint3 GridTexel(uint2 id, out bool inside) {
   uint w, h;
   src.GetDimensions(w, h);
@@ -223,7 +231,10 @@ uint3 GridTexel(uint2 id, out bool inside) {
 [numthreads(16, 16, 1)] void CSColumns(uint3 id : SV_DispatchThreadID) {
   bool inside;
   const uint3 v = GridTexel(id.xy, inside);
-  if (inside) InterlockedMax(edgeAcc[kColumns + id.x], max(v.r, max(v.g, v.b)));
+  if (!inside) return;
+  const uint m = max(v.r, max(v.g, v.b));
+  InterlockedMax(edgeAcc[kColumns + id.x], m);
+  if (m > 12) InterlockedAdd(edgeAcc[kCovered + id.x], 1);
 }
 [numthreads(1, 1, 1)] void CSFindBounds(uint3 id : SV_DispatchThreadID) {
   const uint cols = min(grid.y, 1024u);
@@ -233,17 +244,22 @@ uint3 GridTexel(uint2 id, out bool inside) {
       x0 = min(x0, x);
       x1 = x + 1;
     }
-  const bool bars = x1 > x0 && x0 * 100 >= cols * 3 && x1 * 100 <= cols * 97 && (x1 - x0) * 10 >= cols * 4;
-  edgeRes[0] = bars ? min(edgeRes[0] + 1, 1000u) : 0;
   edgeRes[9] = x0;
   edgeRes[10] = x1;
+  uint l = 0, r = 0;
+  for (uint c = cols / 100; c <= cols * 3 / 100; ++c) {
+    l = max(l, edgeAcc[kCovered + c]);
+    r = max(r, edgeAcc[kCovered + cols - 1 - c]);
+  }
+  edgeRes[11] = l;
+  edgeRes[12] = r;
+  edgeRes[13] = (min(band.y, grid.z * grid.x) - band.x + grid.x - 1) / grid.x;
 }
 [numthreads(16, 16, 1)] void CSEdges(uint3 id : SV_DispatchThreadID) {
-  if (edgeRes[0] == 0) return;
   bool inside;
   const uint3 v = GridTexel(id.xy, inside);
   if (!inside) return;
-  const uint x0 = edgeRes[9], x1 = edgeRes[10];
+  const uint x0 = band.z, x1 = band.w;
   uint side = 2;
   if (id.x >= x0 + 1 && id.x < x0 + 5) side = 0;
   else if (id.x + 5 >= x1 && id.x + 1 < x1) side = 1;
@@ -261,30 +277,38 @@ uint3 GridTexel(uint2 id, out bool inside) {
   InterlockedAdd(edgeAcc[r + 2], v.b);
   InterlockedAdd(edgeAcc[r + 3], 1);
 }
-[numthreads(1, 1, 1)] void CSEdgesFinish(uint3 id : SV_DispatchThreadID) {
+uint Smooth(uint old, uint now) { return grid.w != 0 ? now : (old * 7 + now + 4) / 8; }  // (an eighth of the way per frame)
+[numthreads(64, 1, 1)] void CSEdgesFinish(uint3 id : SV_DispatchThreadID) {
+  const uint i = id.x;  // a side's row: s * 1024 + row
+  if (i < 2048) {
+    const uint a = 32 + i * 4, n = edgeAcc[a + 3];
+    if (n > 0)
+      [unroll] for (uint k = 0; k < 3; ++k) edgeRes[16 + i * 3 + k] = Smooth(edgeRes[16 + i * 3 + k], (edgeAcc[a + k] * 256 + n / 2) / n);
+  }
+  if (i != 0) return;
   [unroll] for (uint s = 0; s < 2; ++s) {
     const uint b = 1 + s * 10, n = edgeAcc[b + 9];
-    bool same = n > 0;
+    if (n == 0) continue;
+    bool same = true;
     [unroll] for (uint k = 0; k < 3; ++k) {
-      edgeRes[1 + s * 4 + k] = n > 0 ? (edgeAcc[b + 6 + k] + n / 2) / n : 0;
+      edgeRes[1 + s * 4 + k] = Smooth(edgeRes[1 + s * 4 + k], (edgeAcc[b + 6 + k] * 256 + n / 2) / n);
       same = same && edgeAcc[b + 3 + k] + edgeAcc[b + k] <= 255 + 12;  // max - min <= 12
     }
-    edgeRes[4 + s * 4] = same ? 1 : 0;
+    edgeRes[4 + s * 4] = Smooth(edgeRes[4 + s * 4], same ? 256 : 0);
   }
 }
-Buffer<uint> barRows : register(t1);  // (edgeAcc)
 Buffer<uint> barRes : register(t2);   // (edgeRes)
+float3 BarRow(uint s, uint r) { return float3(barRes[16 + (s * 1024 + r) * 3], barRes[17 + (s * 1024 + r) * 3], barRes[18 + (s * 1024 + r) * 3]); }
 float4 PSBars(V i) : SV_Target {
-  if (barRes[0] < 2) discard;  // bars in two frames in a row
   const float2 uv = (i.pos.xy - view.xy) / view.zw;  // in the picture
   // the content's edges, one GS pixel inside (its outermost column is often half blended with the black)
   const float gx = grid.x / barPrm.y;
-  const float c0 = (barRes[9] + 1) * gx, c1 = (barRes[10] - 1) * gx;
+  const float c0 = (band.z + 1) * gx, c1 = (band.w - 1) * gx;
   if (uv.x >= c0 && uv.x <= c1) discard;
   if (uv.y * barPrm.z < (float)band.x || uv.y * barPrm.z > (float)band.y) discard;
   const uint s = uv.x < c0 ? 0 : 1;
-  const float3 mean = float3(barRes[1 + s * 4], barRes[2 + s * 4], barRes[3 + s * 4]) / 255;
-  if (barRes[4 + s * 4] != 0) return float4(mean, 1);
+  const float3 mean = float3(barRes[1 + s * 4], barRes[2 + s * 4], barRes[3 + s * 4]) / (255 * 256);
+  const float uniform01 = barRes[4 + s * 4] / 256.0;
   // 0 at the content's edge, 1 at the window's
   const float edge = view.x + (s == 0 ? c0 : c1) * view.z;
   const float t = s == 0 ? saturate((edge - i.pos.x) / max(edge, 1)) : saturate((i.pos.x - edge) / max(barPrm.x - edge, 1));
@@ -296,14 +320,12 @@ float4 PSBars(V i) : SV_Target {
   float wsum = 0;
   [unroll] for (int k = -8; k <= 8; ++k) {
     const uint r = (uint)clamp(round(row + k * spread), max(r0, 0), max(r1, 0));
-    const uint a = 32 + (s * 1024 + min(r, 1023u)) * 4;
-    const float n = (float)barRows[a + 3];
-    const float wk = (9 - abs(k)) * (n > 0 ? 1 : 0);
-    sum += wk * float3(barRows[a], barRows[a + 1], barRows[a + 2]) / max(n, 1);
+    const float wk = 9 - abs(k);
+    sum += wk * BarRow(s, min(r, 1023u));
     wsum += wk;
   }
-  const float3 c = wsum > 0 ? sum / (wsum * 255) : mean;
-  return float4(lerp(c, mean, 0.5 * smoothstep(0, 1, t)), 1);
+  const float3 c = sum / (wsum * 255 * 256);
+  return float4(lerp(lerp(c, mean, 0.5 * smoothstep(0, 1, t)), mean, uniform01), 1);
 }
 )";
 
@@ -492,6 +514,9 @@ void SaveBackBuffer(const char* path) {
 
 void ReleaseBars() {
   Release(g_barsCb);
+  for (ID3D11Buffer*& b : g_barsStaging) Release(b);
+  for (bool& q : g_barsQueued) q = false;
+  g_bars = {};
   Release(g_edgeResSrv);
   Release(g_edgeResUav);
   Release(g_edgeRes);
@@ -502,12 +527,37 @@ void ReleaseBars() {
   for (ID3D11ComputeShader*& cs : g_barsCs) Release(cs);
 }
 
-// Side bars of 4:3 content: `bandY0`..`bandY1` are the rows that count (0..1 of the picture's height: a movie's rectangle),
-// `vp` the picture's viewport in the window. Measures the picture on the GPU, then paints the bars (PSBars decides per
-// frame whether the picture has bars at all).
+// Side bars of 4:3 content: the GS-pixel grid a picture of pw x ph is measured on (picture pixels per GS pixel, columns).
+UINT BarsStep(int pw) { return static_cast<UINT>(std::max(1, (pw + 320) / 640)); }
+UINT BarsColumns(int pw) { return (static_cast<UINT>(pw) + BarsStep(pw) - 1) / BarsStep(pw); }
+// The measurements that reached the CPU, oldest first, into g_bars. `area0`..`area1`: the columns the content is meant to fill
+// (`clamp`: content past them is covered).
+void ReadBars(int cols, int area0, int area1, bool clamp) {
+  bool fresh = g_bars.fresh;
+  for (int n = 0; n < 3; ++n) {
+    const int k = (g_barsNext + n) % 3;
+    if (!g_barsQueued[k]) continue;
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (g_ctx->Map(g_barsStaging[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;  // (in order)
+    const UINT* r = static_cast<const UINT*>(m.pData);
+    const bool full = r[13] > 0 && r[11] * 10 >= r[13] * 3 && r[12] * 10 >= r[13] * 3;  // both sides on 30 % of the rows or more
+    sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
+    fresh = fresh || g_bars.fresh;
+    g_ctx->Unmap(g_barsStaging[k], 0);
+    g_barsQueued[k] = false;
+  }
+  g_bars.fresh = fresh;
+}
+void ForgetBars() {
+  for (bool& q : g_barsQueued) q = false;
+  g_bars = {};
+}
+// `bandY0`..`bandY1` are the rows that count (0..1 of the picture's height: a movie's rectangle), `vp` the picture's
+// viewport in the window. Measures the picture on the GPU (the CPU reads the content's columns later), then paints the bars
+// where g_bars says there are some.
 void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, float bandY1, const D3D11_VIEWPORT& vp, int cw, int ch) {
-  const UINT step = static_cast<UINT>(std::max(1, (pw + 320) / 640));  // picture pixels per GS pixel (the grid measured)
-  const UINT cols = (static_cast<UINT>(pw) + step - 1) / step, rows = (static_cast<UINT>(ph) + step - 1) / step;
+  const UINT step = BarsStep(pw);
+  const UINT cols = BarsColumns(pw), rows = (static_cast<UINT>(ph) + step - 1) / step;
   const auto at = [ph](float f) { return static_cast<UINT>(std::clamp(f, 0.0f, 1.0f) * static_cast<float>(ph) + 0.5f); };
   D3D11_MAPPED_SUBRESOURCE m = {};
   if (FAILED(g_ctx->Map(g_barsCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
@@ -516,11 +566,12 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
     UINT grid[4], band[4];
   } c = {{vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height},
          {static_cast<float>(cw), static_cast<float>(pw), static_cast<float>(ph), 0},
-         {step, cols, rows, 0},
-         {at(bandY0), at(bandY1), 0, 0}};
+         {step, cols, rows, g_bars.fresh ? 1u : 0u},
+         {at(bandY0), at(bandY1), static_cast<UINT>(g_bars.x0), static_cast<UINT>(g_bars.x1)}};
   static_assert(sizeof c == 64, "Bars constant buffer");
   std::memcpy(m.pData, &c, sizeof c);
   g_ctx->Unmap(g_barsCb, 0);
+  g_bars.fresh = false;
   const UINT zero[4] = {};
   g_ctx->ClearUnorderedAccessViewUint(g_edgeAccUav, zero);
   ID3D11UnorderedAccessView* uavs[2] = {g_edgeAccUav, g_edgeResUav};
@@ -530,13 +581,20 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
   g_ctx->CSSetConstantBuffers(1, 1, &g_barsCb);
   g_ctx->CSSetUnorderedAccessViews(1, 2, uavs, nullptr);
   const UINT gx = (std::min<UINT>(cols, 1024) + 15) / 16, gy = (rows + 15) / 16;
-  const UINT groups[4][2] = {{gx, gy}, {1, 1}, {gx, gy}, {1, 1}};
-  for (int k = 0; k < 4; ++k) {  // (D3D11 orders the passes' buffer writes)
+  const UINT groups[4][2] = {{gx, gy}, {1, 1}, {gx, gy}, {2048 / 64, 1}};
+  for (int k = 0; k < (g_bars.on ? 4 : 2); ++k) {  // (D3D11 orders the passes' buffer writes)
     g_ctx->CSSetShader(g_barsCs[k], nullptr, 0);
     g_ctx->Dispatch(groups[k][0], groups[k][1], 1);
   }
   g_ctx->CSSetShaderResources(0, 1, noSrv);
   g_ctx->CSSetUnorderedAccessViews(1, 2, noUav, nullptr);
+  if (!g_barsQueued[g_barsNext]) {  // this frame's measurement, for the CPU
+    const D3D11_BOX box = {0, 0, 0, 64, 1, 1};
+    g_ctx->CopySubresourceRegion(g_barsStaging[g_barsNext], 0, 0, 0, 0, g_edgeRes, 0, &box);
+    g_barsQueued[g_barsNext] = true;
+    g_barsNext = (g_barsNext + 1) % 3;
+  }
+  if (!g_bars.on) return;
   const D3D11_VIEWPORT whole = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
   g_ctx->RSSetViewports(1, &whole);
   g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -689,6 +747,11 @@ bool Init(HWND__* window) {
       cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
       cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
       made = SUCCEEDED(g_dev->CreateBuffer(&cb, nullptr, &g_barsCb));
+      D3D11_BUFFER_DESC sb = {};
+      sb.ByteWidth = 64;
+      sb.Usage = D3D11_USAGE_STAGING;
+      sb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      for (ID3D11Buffer*& b : g_barsStaging) made = made && SUCCEEDED(g_dev->CreateBuffer(&sb, nullptr, &b));
     }
     if (!made) ReleaseBars();
   }
@@ -881,6 +944,18 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       vp = {std::floor(static_cast<float>(cw) / 2 - (fit[0] + fit[2]) / 2 * vw), std::floor(static_cast<float>(ch) / 2 - (fit[1] + fit[3]) / 2 * vh),
             vw, vh, 0, 1};
     }
+    // Side bars (Matched edges): the 4:3 content of a 16:9 picture (the front end, which the game squeezes into the middle
+    // of the frame, ADR 0015: its columns 1/8..7/8) or of a full-screen movie; filled only while the picture has black bars
+    // at its sides. Content the game drew a few columns off-centre is moved to the middle (side_bars.h).
+    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0);
+    if (bars) {
+      const int cols = static_cast<int>(BarsColumns(pw));
+      ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
+      if (g_bars.on && g_bars.shift)
+        vp.TopLeftX += std::round(static_cast<float>(g_bars.shift) * static_cast<float>(BarsStep(pw)) * vp.Width / static_cast<float>(pw));
+    } else if (g_bars.on || g_bars.cols) {
+      ForgetBars();
+    }
     g_ctx->RSSetViewports(1, &vp);
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -910,9 +985,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->PSSetShaderResources(0, 1, &shown);
     g_ctx->Draw(3, 0);
     g_ctx->PSSetShaderResources(0, 1, &none);  // (g_aa is a render target again next frame)
-    // Side bars (Matched edges): the 4:3 content of a 16:9 picture (the front end, which the game squeezes into the middle
-    // of the frame, ADR 0015) or of a full-screen movie; filled only while the picture has black bars at its sides.
-    if (s.sideBars == 1 && g_psBars && (fit || s.aspect == 0)) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch);
+    if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch);
   }
   if (overlay && g_overlay.srv && g_overlay.w == cw && g_overlay.h == ch) {
     D3D11_VIEWPORT vp = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
