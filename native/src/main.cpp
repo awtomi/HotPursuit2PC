@@ -2353,8 +2353,15 @@ void Step(NativeState& s) {
        r5900::disassemble(pc, raw).c_str());
 }
 
+// The game expects the console's floating-point mode: round toward zero, denormals flushed (MXCSR 0x6000|0x8000|0x0040).
+// MXCSR is per fiber and a new fiber starts in the Windows default (0x1F80), so every fiber sets it itself.
+void SetGuestFpMode() { _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x6000u | 0x8040u); }
+
 void CALLBACK ThreadFiber(void* param) {
   Thread* t = static_cast<Thread*>(param);
+  const unsigned before = _mm_getcsr();
+  SetGuestFpMode();
+  Log("fp mode: fiber %p mxcsr %08X -> %08X", static_cast<void*>(t), before, _mm_getcsr());
   for (;;) {
     while (t->s.pc != kReturn && !g_stop) Step(t->s);
     t->status = kDormant;  // returned from its entry function
@@ -2468,8 +2475,8 @@ int wmain(int argc, wchar_t** argv) {
         g_table->cpu);
 
     // ---- run ----
-    // The game expects the console's floating-point mode: round toward zero, denormals flushed.
-    _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x6000u | 0x8040u);
+    SetGuestFpMode();
+    Log("fp mode: host thread mxcsr %08X", _mm_getcsr());
     QueryPerformanceFrequency(&g_qpf);
     QueryPerformanceCounter(&g_nextVblank);
     LARGE_INTEGER start = g_nextVblank;
