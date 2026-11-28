@@ -61,6 +61,7 @@ bool CoversPages(const std::vector<std::uint16_t>& pages);
 // An upload rewrote these GS pages in GS memory: targets covering them stand for older contents and are dropped (GS memory
 // is the truth there again).
 void MemoryWritten(const std::vector<std::uint16_t>& pages);
+std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for native.log
 std::string StatsText();  // draws, batches, targets, textures, unsupported cases since the last call
 
 }  // namespace gpu

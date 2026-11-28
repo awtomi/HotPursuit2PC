@@ -284,7 +284,7 @@ bool g_active = false;  // the renderer draws (SetActive: the Renderer setting o
 constexpr int kTargetHeight = 1024;
 // Internal resolution limits (ADR 0020): a target is (fbw * 64) x 1024 GS pixels times the scale, at most 16384 pixels per side. A
 // scale that does not fit, or whose allocation fails, lowers the scale of every target (they sample each other) to the next one
-// that does, once per requested scale; the notes go to native.log with the next StatsText.
+// that does, once per requested scale; the notes go to native.log via TakeScaleNotes (main.cpp, every refresh).
 int g_cap = 1 << 20;     // highest scale allowed after a fallback (until the requested scale changes)
 int g_wanted = 0;        // the scale SetScale was last asked for
 std::string g_scaleNotes;
@@ -1362,6 +1362,12 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   return true;
 }
 
+std::string TakeScaleNotes() {
+  std::string out;
+  out.swap(g_scaleNotes);
+  return out;
+}
+
 std::string StatsText() {
   if (g_tried && !g_ok) return "unavailable: " + g_error;
   if (!g_tried) return "not started (no primitive drawn yet)";
@@ -1381,10 +1387,6 @@ std::string StatsText() {
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   out += "; scale " + std::to_string(g_scale) + "x";
-  if (!g_scaleNotes.empty()) {  // (a fallback from the requested scale, once)
-    out += "; " + g_scaleNotes;
-    g_scaleNotes.clear();
-  }
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB)";
   if (g_pack.hd + g_pack.loading + g_pack.none > g_packReported.hd + g_packReported.loading + g_packReported.none) {
