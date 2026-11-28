@@ -16,4 +16,23 @@ std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::
 // A visible marker for tests: an opaque magenta frame `thickness` texels wide around the image.
 void Mark(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t thickness);
 
+// For upscalers that see colour only (ML models): an opaque copy whose fully transparent texels take the colour of the
+// nearest visible ones (grown outward one texel at a time), so the model sees no black holes around cut-outs.
+std::vector<std::uint32_t> OpaqueFilled(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
+// The colour of `rgb` (opaque, w x h) with the alpha of `alpha` (same size).
+std::vector<std::uint32_t> WithAlpha(const std::vector<std::uint32_t>& rgb, const std::vector<std::uint32_t>& alpha);
+// Half the size, 2 x 2 averages (a 4x result made 2x).
+std::vector<std::uint32_t> Half(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
+
+// What kind of picture a texture is, for choosing its upscaler: Flat (menu art, fonts, line drawings, cut-out sprites:
+// 60 % or more of neighbouring texels exactly equal; and soft sheets such as smoke and glows, a quarter or more of their
+// texels partly transparent, whose faint alpha a model would sharpen) or Photo (roads, foliage, rock, paint, signs).
+enum class Kind { Flat, Photo };
+struct KindStats {
+  double equalNeighbours = 0;  // share of visible horizontal and vertical neighbour pairs with exactly equal texels
+  double transparent = 0;      // share of fully transparent texels
+  double partial = 0;          // share of clearly see-through texels (file alpha 1..191)
+};
+Kind Classify(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, KindStats* stats = nullptr);
+
 }  // namespace texup

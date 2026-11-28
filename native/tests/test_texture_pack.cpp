@@ -93,6 +93,37 @@ TEST(upscale_keeps_flat_images_and_alpha) {
     if ((v >> 24) >= 8) CHECK_EQ(v & 0xFFFFFFu, 0xFFFFFFu);
 }
 
+TEST(opaque_fill_grows_visible_colours_into_holes) {
+  // 4 x 1: red, transparent, transparent, blue -> the holes take their nearest visible neighbour's colour
+  const std::vector<std::uint32_t> img = {0xFFFF0000u, 0x00000000u, 0x00000000u, 0xFF0000FFu};
+  const auto filled = texup::OpaqueFilled(img, 4, 1);
+  CHECK_EQ(filled[0], 0xFFFF0000u);
+  CHECK_EQ(filled[1], 0xFFFF0000u);
+  CHECK_EQ(filled[2], 0xFF0000FFu);
+  CHECK_EQ(filled[3], 0xFF0000FFu);
+  const auto back = texup::WithAlpha(filled, img);
+  CHECK_EQ(back[1] >> 24, 0u);
+  CHECK_EQ(back[0], img[0]);
+}
+
+TEST(half_averages) {
+  const std::vector<std::uint32_t> img = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};
+  const auto h = texup::Half(img, 2, 2);
+  REQUIRE(h.size() == 1);
+  CHECK_EQ(h[0], 0x06060606u);
+}
+
+TEST(classify_flat_and_photo) {
+  std::vector<std::uint32_t> flat(64 * 64, 0xFF203040u);
+  for (std::uint32_t i = 0; i < 64; ++i) flat[i * 64 + i] = 0xFFFFFFFFu;  // a line drawing
+  CHECK(texup::Classify(flat, 64, 64) == texup::Kind::Flat);
+  std::vector<std::uint32_t> noisy(64 * 64);
+  for (std::uint32_t i = 0; i < noisy.size(); ++i) noisy[i] = 0xFF000000u | ((i * 2654435761u) & 0xFFFFFFu);
+  CHECK(texup::Classify(noisy, 64, 64) == texup::Kind::Photo);
+  for (auto& v : noisy) v = (v & 0xFFFFFFu) | 0x30000000u;  // the same, faint (a smoke sheet): classic filter
+  CHECK(texup::Classify(noisy, 64, 64) == texup::Kind::Flat);
+}
+
 TEST(png_round_trip) {
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);

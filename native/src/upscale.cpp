@@ -86,6 +86,95 @@ std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::
   return out;
 }
 
+std::vector<std::uint32_t> OpaqueFilled(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  std::vector<std::uint32_t> out(bgra.size());
+  std::vector<std::uint8_t> known(bgra.size());
+  std::size_t missing = 0;
+  for (std::size_t i = 0; i < bgra.size(); ++i) {
+    known[i] = (bgra[i] >> 24) != 0;
+    out[i] = bgra[i] | 0xFF000000u;
+    missing += known[i] ? 0 : 1;
+  }
+  if (missing == bgra.size()) return out;  // (nothing visible: keep the plain colours)
+  std::vector<std::uint8_t> next;
+  while (missing) {  // one ring of texels per round: the average colour of their known 4-neighbours
+    next = known;
+    for (std::uint32_t y = 0; y < h; ++y)
+      for (std::uint32_t x = 0; x < w; ++x) {
+        const std::size_t i = static_cast<std::size_t>(y) * w + x;
+        if (known[i]) continue;
+        std::uint32_t sum[3] = {}, n = 0;
+        const auto take = [&](std::size_t j) {
+          if (!known[j]) return;
+          for (int c = 0; c < 3; ++c) sum[c] += (out[j] >> (c * 8)) & 0xFF;
+          ++n;
+        };
+        if (x > 0) take(i - 1);
+        if (x + 1 < w) take(i + 1);
+        if (y > 0) take(i - w);
+        if (y + 1 < h) take(i + w);
+        if (!n) continue;
+        std::uint32_t v = 0xFF000000u;
+        for (int c = 0; c < 3; ++c) v |= ((sum[c] + n / 2) / n) << (c * 8);
+        out[i] = v;
+        next[i] = 1;
+        --missing;
+      }
+    known.swap(next);
+  }
+  return out;
+}
+
+std::vector<std::uint32_t> WithAlpha(const std::vector<std::uint32_t>& rgb, const std::vector<std::uint32_t>& alpha) {
+  std::vector<std::uint32_t> out(rgb.size());
+  for (std::size_t i = 0; i < rgb.size(); ++i) out[i] = (rgb[i] & 0xFFFFFFu) | (alpha[i] & 0xFF000000u);
+  return out;
+}
+
+std::vector<std::uint32_t> Half(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  const std::uint32_t hw = std::max(1u, w / 2), hh = std::max(1u, h / 2);
+  std::vector<std::uint32_t> out(static_cast<std::size_t>(hw) * hh);
+  for (std::uint32_t y = 0; y < hh; ++y)
+    for (std::uint32_t x = 0; x < hw; ++x) {
+      const std::uint32_t x1 = std::min(2 * x + 1, w - 1), y1 = std::min(2 * y + 1, h - 1);
+      const std::uint32_t t[4] = {bgra[static_cast<std::size_t>(2 * y) * w + 2 * x], bgra[static_cast<std::size_t>(2 * y) * w + x1],
+                                  bgra[static_cast<std::size_t>(y1) * w + 2 * x], bgra[static_cast<std::size_t>(y1) * w + x1]};
+      std::uint32_t v = 0;
+      for (int c = 0; c < 4; ++c) {
+        const std::uint32_t s = ((t[0] >> (c * 8)) & 0xFF) + ((t[1] >> (c * 8)) & 0xFF) + ((t[2] >> (c * 8)) & 0xFF) + ((t[3] >> (c * 8)) & 0xFF);
+        v |= ((s + 2) / 4) << (c * 8);
+      }
+      out[static_cast<std::size_t>(y) * hw + x] = v;
+    }
+  return out;
+}
+
+Kind Classify(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, KindStats* stats) {
+  std::size_t pairs = 0, equal = 0, clear = 0, partial = 0;
+  for (std::uint32_t y = 0; y < h; ++y)
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const std::uint32_t v = bgra[static_cast<std::size_t>(y) * w + x];
+      if ((v >> 24) == 0) {
+        ++clear;
+        continue;
+      }
+      if ((v >> 24) < 192) ++partial;  // (clearly see-through: some textures carry a uniform alpha just under opaque)
+      const auto pair = [&](std::uint32_t o) {
+        if ((o >> 24) == 0) return;
+        ++pairs;
+        equal += o == v ? 1 : 0;
+      };
+      if (x + 1 < w) pair(bgra[static_cast<std::size_t>(y) * w + x + 1]);
+      if (y + 1 < h) pair(bgra[static_cast<std::size_t>(y + 1) * w + x]);
+    }
+  KindStats s;
+  s.equalNeighbours = pairs ? static_cast<double>(equal) / static_cast<double>(pairs) : 1.0;
+  s.transparent = bgra.empty() ? 0 : static_cast<double>(clear) / static_cast<double>(bgra.size());
+  s.partial = bgra.empty() ? 0 : static_cast<double>(partial) / static_cast<double>(bgra.size());
+  if (stats) *stats = s;
+  return s.equalNeighbours >= 0.6 || s.partial >= 0.25 ? Kind::Flat : Kind::Photo;
+}
+
 void Mark(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t thickness) {
   for (std::uint32_t y = 0; y < h; ++y)
     for (std::uint32_t x = 0; x < w; ++x)

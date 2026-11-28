@@ -91,14 +91,21 @@ player's PC (download: the owner's decision, C1 untouched as the tool only reads
 1. **Classify** dumped textures by content: UI and fonts (few colours, hard edges, alpha cut-outs) vs photographic
    (roads, foliage, rock, paint). Fonts and UI: an edge-preserving classic scaler written here (xBRZ/ScaleFX-style
    rules implemented from their published descriptions — no GPL code copied). Photographic: ML.
-2. **ML upscaler, proposed:** Real-ESRGAN in its portable NCNN/Vulkan build (`realesrgan-ncnn-vulkan`, by Xintao Wang
-   et al.), from the project's GitHub releases page (github.com/xinntao/Real-ESRGAN), Windows zip of roughly 40–50 MB
-   with the `realesrgan-x4plus` models; BSD-3-Clause licence. Runs on the player's GPU through Vulkan, no Python. Exact
-   file name, size and licence are to be confirmed on the release page before asking. **Waiting for the owner's OK.**
-   Integration once allowed: `hp2-texup --filter esrgan --tool <path>` runs it on the colour (transparent texels first
-   filled from their neighbours, so the model sees no black holes), upscales alpha with Lanczos (the model would
-   sharpen the faint smoke haze into visible edges), recombines, and keeps the GS alpha semantics (file alpha 255 =
-   0x80 opaque). Then downscales 4× results to 2× where the original is small (memory).
+2. **ML upscaler:** Real-ESRGAN in its portable NCNN/Vulkan build, release v0.2.5.0 (2022-04-24) of
+   github.com/xinntao/Real-ESRGAN, asset `realesrgan-ncnn-vulkan-20220424-windows.zip`, 45,474,481 bytes (GitHub API;
+   no checksum published). Real-ESRGAN is BSD-3-Clause; the ncnn-vulkan program's repository shows an MIT badge (GitHub
+   does not recognise its licence file). Runs on the player's GPU through Vulkan, no Python. Its own folder under
+   `.cache`, called by path, never committed. **Download pending the owner's OK in the working session.**
+   **Built (2026-11-28), waiting for the tool:** `hp2-texup --filter esrgan|auto --tool <realesrgan-ncnn-vulkan.exe>
+   [--model realesrgan-x4plus]` fills transparent texels from their neighbours (`OpaqueFilled`, so the model sees no
+   black holes), runs the tool once on a folder of colour-only images (one model load), upscales alpha with Lanczos (the
+   model would sharpen the faint smoke haze into visible edges), recombines (`WithAlpha`), halves 4× results for
+   `--scale 2`, and keeps the GS alpha semantics (file alpha 255 = 0x80 opaque). `--filter auto` sends photographic
+   textures to the model and the rest to Lanczos; `--classify` lists the decision. `Classify`: flat when 60 % or more of
+   neighbouring visible texels are exactly equal (menu art, line drawings, sprites) or a quarter or more of the texels
+   are clearly see-through (file alpha below 192: smoke, glows, overlay sheets); otherwise photographic. On the 416
+   textures dumped so far: 244 flat, 172 photographic (grass, rock, road, signs, logos); anti-aliased font atlases can
+   land on either side (`--only` with `--filter` forces one).
 3. **Memory:** a full race pack at 4× is roughly 16× the original texture memory plus a third for mips. A size cap per
    texture (`--max 2048`) and BC7 DDS files are the next steps if a full pack does not fit comfortably in 4 GB of VRAM;
    replacements are currently kept on the GPU for the whole run.
