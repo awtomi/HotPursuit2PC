@@ -12,6 +12,7 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -269,6 +270,19 @@ ID3D11PixelShader* g_ps = nullptr;
 ID3D11InputLayout* g_layout = nullptr;
 ID3D11Buffer* g_vb = nullptr;
 ID3D11Buffer* g_cb = nullptr;
+// Ring buffers (HP2_GPU_RING=0 keeps the per-batch/per-draw DISCARD maps): vertices append into a big buffer, per-draw
+// constants go to 256-byte slots of a second buffer selected with VSSetConstantBuffers1 (offsetting needs D3D11.1).
+constexpr std::size_t kVbRingVertices = 8 * kMaxVertices;
+constexpr UINT kCbSlotBytes = 256, kCbRingBytes = 4u << 20, kCbSlots = kCbRingBytes / kCbSlotBytes;
+static_assert(sizeof(Consts) <= kCbSlotBytes, "Consts must fit one constant-buffer slot");
+ID3D11Buffer* g_cbRing = nullptr;
+ID3D11DeviceContext1* g_ctx1 = nullptr;
+std::size_t g_vbPos = 0;      // next free vertex in g_vb
+UINT g_cbSlot = 0;            // next free slot in g_cbRing
+bool g_cbHaveLast = false;    // g_cbLast holds the Consts of slot g_cbSlot - 1 (current ring generation)
+Consts g_cbLast;
+bool g_ringVb = false;        // vertex ring in use
+bool g_ringReported = false;
 ID3D11RasterizerState* g_raster = nullptr;
 std::map<u64, ID3D11BlendState*> g_blends;
 std::map<u64, ID3D11DepthStencilState*> g_depths;
@@ -351,7 +365,9 @@ bool Init() {
   Release(vs);
   Release(ps);
   D3D11_BUFFER_DESC b = {};
-  b.ByteWidth = static_cast<UINT>(kMaxVertices * sizeof(GpuVertex));
+  static const bool ringWanted = [] { const char* e = std::getenv("HP2_GPU_RING"); return !(e && std::atoi(e) == 0); }();
+  g_ringVb = ringWanted;
+  b.ByteWidth = static_cast<UINT>((ringWanted ? kVbRingVertices : kMaxVertices) * sizeof(GpuVertex));
   b.Usage = D3D11_USAGE_DYNAMIC;
   b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
   b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -359,6 +375,18 @@ bool Init() {
   b.ByteWidth = sizeof(Consts);
   b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   ok = ok && SUCCEEDED(g_dev->CreateBuffer(&b, nullptr, &g_cb));
+  g_vbPos = 0;
+  if (ringWanted && ok && SUCCEEDED(g_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&g_ctx1)))) {
+    D3D11_FEATURE_DATA_D3D11_OPTIONS opt = {};
+    if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opt, sizeof opt)) && opt.ConstantBufferOffsetting &&
+        opt.MapNoOverwriteOnDynamicConstantBuffer) {
+      b.ByteWidth = kCbRingBytes;
+      if (FAILED(g_dev->CreateBuffer(&b, nullptr, &g_cbRing))) g_cbRing = nullptr;
+    }
+    if (!g_cbRing) Release(g_ctx1);
+  }
+  g_cbSlot = 0;
+  g_cbHaveLast = false;
   D3D11_RASTERIZER_DESC r = {};
   r.FillMode = D3D11_FILL_SOLID;
   r.CullMode = D3D11_CULL_NONE;
@@ -511,12 +539,22 @@ void Flush() {
     ++g_count.feedbackCopies;
   }
   D3D11_MAPPED_SUBRESOURCE m = {};
-  if (FAILED(g_ctx->Map(g_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+  const std::size_t nVerts = g_verts.size();
+  const std::size_t vbCapacity = g_ringVb ? kVbRingVertices : kMaxVertices;
+  std::size_t vbStart = 0;
+  D3D11_MAP vbMap = D3D11_MAP_WRITE_DISCARD;
+  if (g_ringVb) {
+    if (g_vbPos + nVerts > vbCapacity) g_vbPos = 0;
+    else if (g_vbPos != 0) vbMap = D3D11_MAP_WRITE_NO_OVERWRITE;
+    vbStart = g_vbPos;
+  }
+  if (FAILED(g_ctx->Map(g_vb, 0, vbMap, 0, &m))) {
     g_verts.clear();
     return;
   }
-  std::memcpy(m.pData, g_verts.data(), g_verts.size() * sizeof(GpuVertex));
+  std::memcpy(static_cast<GpuVertex*>(m.pData) + vbStart, g_verts.data(), nVerts * sizeof(GpuVertex));
   g_ctx->Unmap(g_vb, 0);
+  if (g_ringVb) g_vbPos += nVerts;
   ID3D11ShaderResourceView* none = nullptr;
   g_ctx->PSSetShaderResources(0, 1, &none);  // (a target is unbound as texture before being bound for drawing)
   g_ctx->OMSetRenderTargets(1, &k.rt->rtv, k.ds ? k.ds->dsv : nullptr);
@@ -530,18 +568,53 @@ void Flush() {
   g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   g_ctx->VSSetShader(g_vs, nullptr, 0);
   g_ctx->PSSetShader(g_ps, nullptr, 0);
-  g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
-  g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
+  const bool cbRing = g_cbRing && g_ctx1;
+  UINT boundSlot = ~0u;  // slot of g_cbRing bound now (always bound anew at the start of a Flush: the presenter binds b0 too)
+  if (!cbRing) {
+    g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
+    g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
+  }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
-    D3D11_MAPPED_SUBRESOURCE cm = {};
-    if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-      std::memcpy(cm.pData, &c, sizeof c);
-      g_ctx->Unmap(g_cb, 0);
+    if (cbRing) {
+      UINT slot;
+      if (g_cbHaveLast && g_cbSlot > 0 && std::memcmp(&g_cbLast, &c, sizeof c) == 0) {
+        slot = g_cbSlot - 1;  // the same constants as the last write: reuse that slot
+      } else {
+        D3D11_MAP cmap = D3D11_MAP_WRITE_NO_OVERWRITE;
+        if (g_cbSlot >= kCbSlots) {
+          g_cbSlot = 0;
+          cmap = D3D11_MAP_WRITE_DISCARD;
+        } else if (g_cbSlot == 0) {
+          cmap = D3D11_MAP_WRITE_DISCARD;
+        }
+        D3D11_MAPPED_SUBRESOURCE cm = {};
+        if (SUCCEEDED(g_ctx->Map(g_cbRing, 0, cmap, 0, &cm))) {
+          std::memcpy(static_cast<char*>(cm.pData) + static_cast<std::size_t>(g_cbSlot) * kCbSlotBytes, &c, sizeof c);
+          g_ctx->Unmap(g_cbRing, 0);
+          g_cbLast = c;
+          g_cbHaveLast = true;
+          slot = g_cbSlot++;
+        } else {
+          slot = g_cbSlot > 0 ? g_cbSlot - 1 : 0;
+        }
+      }
+      if (slot != boundSlot) {
+        const UINT first = slot * (kCbSlotBytes / 16), num = kCbSlotBytes / 16;
+        g_ctx1->VSSetConstantBuffers1(0, 1, &g_cbRing, &first, &num);
+        g_ctx1->PSSetConstantBuffers1(0, 1, &g_cbRing, &first, &num);
+        boundSlot = slot;
+      }
+    } else {
+      D3D11_MAPPED_SUBRESOURCE cm = {};
+      if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+        std::memcpy(cm.pData, &c, sizeof c);
+        g_ctx->Unmap(g_cb, 0);
+      }
     }
     g_ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
     g_ctx->OMSetDepthStencilState(dss, 0);
-    g_ctx->Draw(static_cast<UINT>(g_verts.size()), 0);
+    g_ctx->Draw(static_cast<UINT>(nVerts), static_cast<UINT>(vbStart));
   };
   const bool blendOn = k.c.blend[0] != 0;
   Consts c = k.c;
@@ -1043,6 +1116,11 @@ std::string StatsText() {
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
+  if (!g_ringReported) {  // once, at the first report: which buffer path was chosen (HP2_GPU_RING=0 forces the old one)
+    g_ringReported = true;
+    out += std::string("; buffers: vertex ") + (g_ringVb ? "ring" : "per-batch discard") + ", constants " +
+           (g_cbRing && g_ctx1 ? "ring (D3D11.1 offsetting)" : "per-draw discard");
+  }
   out += "; targets:";  // page (width, bits, rows used)
   for (const Target* t : g_targets) {
     char one[64];

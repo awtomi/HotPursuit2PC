@@ -71,6 +71,7 @@ The native game reads a few environment variables that help while debugging (non
 | `HP2_DEPTH_READ_WAIT=1` | Depth read-backs (the sun test) wait for this frame's result again instead of using a finished earlier one |
 | `HP2_SMOKE_HAZE=1\|2`, `HP2_BLEND_FLOOR=0\|2` | Keep the faint haze around smoke and dust puffs (`1`), or remove it only on the right half (`2`); blend rounding to nearest (`0`) instead of the GS's round-down, or round-down only on the right half (`2`) |
 | `HP2_DRAW_LOG=1..4` | GPU draw states in `.cache\native\draw_log.txt`: `1` each distinct blended textured state, `2` draws into small buffers, `3` blended 8-bit draws (and their textures as BMPs) and `4` smoke quads per refresh, both during `HP2_PRIMLOG_AT=<s>` for `HP2_PRIMLOG_FRAMES=<n>` refreshes |
+| `HP2_GPU_RING=0` | GPU renderer: back to a DISCARD map of the vertex buffer per batch and of the constant buffer per draw (the default uses ring buffers); for A/B comparisons |
 | `HP2_GDI=1` | Present with GDI instead of Direct3D 11 |
 | `HP2_TRACE_ENTRIES=1` | Log every entry into translated code |
 | `HP2_PRESS="start@12-13"` | Press pad buttons at given times (scripted runs) |
