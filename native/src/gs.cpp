@@ -4,6 +4,7 @@
 #include "overlay.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "texture_pack.h"
 
 #include <windows.h>
 
@@ -908,6 +909,8 @@ struct TexCache {
   std::shared_ptr<const u32[]> pix;  // packed RGBA, row after row; never changed once made (queued primitives use it)
   std::size_t count = 0;
   u64 rawHash = 0;  // the stored bytes (and palette) it was decoded from
+  u64 changedAt = 0;  // refresh (g_frameSeq) of the last decode with other texels, and such decodes in a row less than 30
+  u32 changes = 0;    // refreshes apart: 2 or more is a texture the game rewrites all the time (a video), no texture pack's
 };
 // Keyed by TEX0 (without CLD) and TEXA. A race uses far more than the 48 textures the first cache held: with a
 // round-robin use LRU missed every time (hundreds of decodes per frame). Now a hash table with a memory budget.
@@ -1005,6 +1008,8 @@ const TexCache& GetTexture(const Ctx& c) {
       return found->second;
     }
     g_texBytes -= found->second.count * 4;  // decoded again (into a new buffer)
+    found->second.changes = g_frameSeq - found->second.changedAt <= 30 ? found->second.changes + 1 : 0;
+    found->second.changedAt = g_frameSeq;
   }
   SyncPageList(list);  // texels still being drawn (render to texture): wait for the band workers
   g_texBytes += bytes;
@@ -1685,7 +1690,9 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     snprintf(what, sizeof what, "texture %u/%02X %ux%u from GPU-drawn memory", static_cast<u32>(c.tex0 & 0x3FFF),
              static_cast<u32>((c.tex0 >> 20) & 0x3F), tc.w, tc.h);
     gpu::Note(what);
+    t.noPack = true;
   }
+  if (tc.changes >= 2) t.noPack = true;
   t.pix = tc.pix;
   t.w = tc.w;
   t.h = tc.h;
@@ -2459,6 +2466,7 @@ void SetWidePicture(bool wide) {
 
 void SetFullScreenMovie(int movie) {
   if (g_movie.exchange(movie) != movie) SetEvent(g_frameEvent);
+  texpack::SetSuspended(movie != 0);  // (a movie's frames are textures that change every frame: ADR 0018)
 }
 
 bool FrameRate60() {

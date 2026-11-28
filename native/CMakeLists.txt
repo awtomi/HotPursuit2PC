@@ -4,11 +4,20 @@
 # for this runtime's own state layout by `hp2recomp package`.
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
-add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp)
+add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
+                          src/texture_pack.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 target_link_libraries(hp2-native PRIVATE hp2recomp hp2vdisc user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # hp2vdisc: our own ISO 9660 view of the ROM folder
 # Symbols in every configuration (a separate .pdb; the code is unchanged): the HP2_SAMPLE profiler names functions with them.
 if(MSVC)
   target_compile_options(hp2-native PRIVATE /Zi)
   target_link_options(hp2-native PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+endif()
+
+# Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
+add_executable(hp2-texup src/texup_main.cpp src/texture_pack.cpp src/upscale.cpp)
+target_link_libraries(hp2-texup PRIVATE hp2_build_flags ole32 windowscodecs)
+if(BUILD_TESTING)
+  hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp src/texture_pack.cpp src/upscale.cpp LIBS ole32 windowscodecs)
+  target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

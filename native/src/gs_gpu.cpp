@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 
 #include "gfx_device.h"
+#include "texture_pack.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -47,6 +48,7 @@ cbuffer C : register(b0) {
   int4 blend;     // blending on, coefficient of C in the source part, constant of the source part, C (0 As, 1 Ad, 2 FIX)
   float4 blendf;  // FIX / 128, TA0, TA1, AEM
   uint4 misc;     // FBA, 16-bit target, source part is C (reverse subtract), source is a GPU target (alpha stored as a / 128)
+  float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, unused, unused
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; };
@@ -91,11 +93,39 @@ float4 TargetTexel(int2 p) {
   t.a = floor(raw.a * 128.0 + 0.5);  // (targets keep alpha / 128)
   return Converted(t);
 }
+// A texture pack's replacement (ADR 0018): T holds the texture at hd.x times its size, with mip levels down to its own size.
+// Wrapping works on the GS texel a fine texel belongs to (clamps directly on the fine grid); filtering is bilinear on the
+// fine grid, trilinear between levels by the pixel's footprint.
+int HdWrap(int p, int k, int size, uint mode, int mn, int mx) {
+  if (mode == 1) return clamp(p, 0, size * k - 1);
+  if (mode == 2) return clamp(p, mn * k, mx * k + k - 1);
+  const int g = p >= 0 ? int(uint(p) / uint(k)) : -int(uint(k - 1 - p) / uint(k));  // (floor division)
+  return (WrapC(g, size, mode, mn, mx) & (size - 1)) * k + (p - g * k);
+}
+float4 HdTexel(int2 p, int k, int level) {
+  return T.Load(int3(HdWrap(p.x, k, int(texs.x), wrap.x, int(region.x), int(region.y)),
+                     HdWrap(p.y, k, int(texs.y), wrap.y, int(region.z), int(region.w)), level));
+}
+float4 HdBilinear(float2 st, int level) {
+  const int k = int(hd.x) >> level;
+  const float2 f = st * k - 0.5, fl = floor(f), w = f - fl;
+  const int2 p = int2(fl);
+  return lerp(lerp(HdTexel(p, k, level), HdTexel(p + int2(1, 0), k, level), w.x),
+              lerp(HdTexel(p + int2(0, 1), k, level), HdTexel(p + int2(1, 1), k, level), w.x), w.y);
+}
+float4 HdSample(float2 st, float2 dx, float2 dy) {
+  const float lod = clamp(log2(max(max(length(dx), length(dy)) * hd.x, 1e-6)), 0, hd.y);  // fine texels per pixel
+  const int l0 = int(lod);
+  float4 t = HdBilinear(st, l0);
+  if (l0 < int(hd.y) && lod > l0) t = lerp(t, HdBilinear(st, l0 + 1), lod - l0);
+  return floor(t * 255.0 + 0.5);
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
   if (texi.x != 0) {
     float2 st = texi.y != 0 ? i.uv : (i.stq.z != 0 ? i.stq.xy / i.stq.z * texs.xy : float2(0, 0));
+    const float2 dx = ddx(st), dy = ddy(st);  // (before any branch on the pixel)
     float4 t;
     if (misc.w != 0) {
       float2 U = (st - 0.5) * texs.z + 0.5;
@@ -108,6 +138,8 @@ POut PS(VOut i) {
       } else {
         t = TargetTexel(int2(floor(U)));
       }
+    } else if (hd.x > 0) {
+      t = HdSample(st, dx, dy);
     } else if (wrap.z != 0) {
       float2 f = st - 0.5;
       float2 fl = floor(f);
@@ -181,6 +213,7 @@ struct Consts {
   std::int32_t blend[4];
   float blendf[4];
   u32 misc[4];
+  float hd[4];
 };
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
@@ -207,6 +240,18 @@ struct GpuTexture {
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   u64 used = 0;
+  // texture pack (ADR 0018): the replacement drawn instead (owned by g_hdTextures), its Consts::hd; a load in progress
+  u64 hash = 0;
+  u32 w = 0, h = 0;
+  ID3D11ShaderResourceView* hdSrv = nullptr;
+  float hd[4] = {};
+  bool pending = false;
+};
+struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  float hd[4] = {};
+  u64 bytes = 0;
 };
 
 // Everything a batch shares; primitives with an equal key are drawn together.
@@ -289,6 +334,8 @@ std::map<u64, ID3D11DepthStencilState*> g_depths;
 std::vector<Target*> g_targets;
 std::vector<Depth*> g_depthBuffers;
 std::unordered_map<const u32*, GpuTexture> g_textures;
+std::unordered_map<u64, HdTexture> g_hdTextures;
+u64 g_hdBytes = 0;
 u64 g_clock = 0;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
 ID3D11ShaderResourceView* g_copySrv = nullptr;
@@ -486,10 +533,60 @@ Depth* GetDepth(u32 page, int w, int h) {
   g_depthBuffers.push_back(z);
   return z;
 }
-ID3D11ShaderResourceView* GetTexture(const Texture& t) {
+// A texture pack replacement for a cached texture: already on the GPU, ready to upload, or still loading (asked again at
+// the texture's next use).
+void Replace(GpuTexture& e) {
+  e.pending = false;
+  const auto have = g_hdTextures.find(e.hash);
+  if (have == g_hdTextures.end()) {
+    std::unique_ptr<texpack::Image> img;
+    const auto found = texpack::Find(e.hash, e.w, e.h, img);
+    if (found == texpack::Found::Pending) e.pending = true;
+    if (found != texpack::Found::Ready) return;
+    HdTexture hd;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = img->w;
+    d.Height = img->h;
+    d.MipLevels = img->levels;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_IMMUTABLE;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data[16] = {};
+    std::size_t at = 0;
+    for (u32 l = 0; l < img->levels && l < 16; ++l) {
+      const u32 lw = std::max(1u, img->w >> l), lh = std::max(1u, img->h >> l);
+      data[l] = {img->texels.data() + at, lw * 4, 0};
+      at += static_cast<std::size_t>(lw) * lh;
+    }
+    if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
+    hd.hd[0] = static_cast<float>(img->scale);
+    hd.hd[1] = static_cast<float>(img->levels - 1);
+    hd.bytes = static_cast<u64>(at) * 4;
+    g_hdBytes += hd.bytes;
+    if (!hd.srv) {
+      Release(hd.tex);
+      return;
+    }
+    g_hdTextures.emplace(e.hash, hd);
+    e.hdSrv = hd.srv;
+    std::memcpy(e.hd, hd.hd, sizeof e.hd);
+    return;
+  }
+  e.hdSrv = have->second.srv;
+  std::memcpy(e.hd, have->second.hd, sizeof e.hd);
+}
+
+// The texture's GPU copy (or its texture pack replacement, with `hd` set for the shader).
+ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   auto& e = g_textures[t.pix.get()];
   e.used = g_clock;
-  if (e.srv) return e.srv;
+  if (e.srv) {
+    if (e.pending) Replace(e);
+    std::memcpy(hd, e.hd, sizeof e.hd);
+    return e.hdSrv ? e.hdSrv : e.srv;
+  }
   e.keep = t.pix;
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = t.w;
@@ -503,17 +600,26 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t) {
   g_dev->CreateTexture2D(&d, &data, &e.tex);
   if (e.tex) g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
   ++g_count.textureUploads;
+  // texture pack (ADR 0018): textures the game uploaded and keeps (not drawn by the GPU, not videos), outside movies
+  if (!t.noPack && !texpack::Suspended() && texpack::Active()) {
+    e.hash = texpack::HashCounted(t.pix.get(), t.w, t.h);
+    e.w = t.w;
+    e.h = t.h;
+    texpack::Dump(e.hash, t.pix, t.w, t.h);
+    Replace(e);
+  }
   if (g_textures.size() > 3000) {  // forget textures not used for a while (their decoded buffers go with them)
     for (auto it = g_textures.begin(); it != g_textures.end();)
       if (g_clock - it->second.used > 120 && it->second.srv != e.srv) {
-        Release(it->second.srv);
+        Release(it->second.srv);  // (a replacement stays in g_hdTextures)
         Release(it->second.tex);
         it = g_textures.erase(it);
       } else {
         ++it;
       }
   }
-  return e.srv;
+  std::memcpy(hd, e.hd, sizeof e.hd);
+  return e.hdSrv ? e.hdSrv : e.srv;
 }
 
 void Flush() {
@@ -700,7 +806,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       c.misc[3] = 1;
     } else {
       if (!tex.pix) return false;
-      k.srv = GetTexture(tex);
+      k.srv = GetTexture(tex, c.hd);
     }
   }
   // alpha test and what failing pixels still update (AFAIL)
@@ -939,6 +1045,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   Flush();
   ++g_clock;
   ++g_count.presents;
+  texpack::FrameEnd();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   Picture& p = g_pictures[g_next];
   if (!p.tex || p.w != w * g_scale || p.h != h * g_scale) {
@@ -1116,6 +1223,8 @@ std::string StatsText() {
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
+  if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
+    out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB)";
   if (!g_ringReported) {  // once, at the first report: which buffer path was chosen (HP2_GPU_RING=0 forces the old one)
     g_ringReported = true;
     out += std::string("; buffers: vertex ") + (g_ringVb ? "ring" : "per-batch discard") + ", constants " +

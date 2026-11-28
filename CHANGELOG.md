@@ -8,6 +8,16 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Added
+
+- **Side bars match the picture.** Menus, loading screens and the EA logo are 4:3 pictures in a 16:9 screen: the bars
+  beside them now continue the picture's edges (white beside the EA logo) instead of staying black. Races are not
+  touched. Settings › *Side bars*: Black or Matched edges (default).
+- **Texture packs (first steps).** The GPU renderer can draw higher-resolution versions of the game's textures: with
+  `HP2_TEX_DUMP=1` it writes every texture it uses to `textures\dump`, and images in `textures\replace` (2×, 4× … the
+  size) are drawn in their place, with smooth filtering. `hp2-texup` makes such images from the dump on your PC.
+  Nothing is downloaded and no game files are shared: packs are made from your own disc.
+
 ### Fixed
 
 - **Smoke and dust no longer show square outlines.** The game's smoke sheets surround each puff with a faint haze

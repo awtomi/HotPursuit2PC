@@ -1,0 +1,118 @@
+# ADR 0018 — Higher-resolution textures: texel-hash texture packs, dumped and made on the player's PC
+
+- **Status:** Accepted (2026-11-28) — dump, hash and load working in the GPU renderer; classic upscaler (`hp2-texup`)
+  working; an ML upscaler is proposed and waits for the owner's OK to download anything.
+- **Depends on:** ADR 0014 (GPU renderer of the GS), ADR 0013 (presenter), ADR 0004 (asset pipeline: no game data in
+  the repository, C1)
+- **Owner requirements in play:** a PC game first (sharp on 4K screens), races at 60 fps, the player's own disc is the
+  only content source, nothing of the game in the repository or downloaded
+
+## Context
+
+At 4x to 8x internal resolution the geometry is sharp on a 4K screen, but the textures are still the PS2's (mostly
+128–512 texels, many of them 4- or 8-bit with a palette), so they look soft or blocky up close. Emulators solve this with
+texture replacement (PCSX2: dump the textures the game uses, identify each one by a hash, load higher-resolution images
+in their place). The native runtime has the same structure to hook into:
+
+- `gs.cpp` decodes every texture the game samples (palette applied, TEXA alpha rules applied) into an RGBA buffer, cached
+  by TEX0/TEXA and re-validated when its GS pages change (`GetTexture`, `TexCache`).
+- `gs_gpu.cpp` uploads each decoded buffer once (`GetTexture`, keyed by the buffer) and samples it in the pixel shader with
+  integer texel addressing (the GS's wrap modes, bilinear weights in 1/256 steps).
+
+What needs care: alpha is the GS's 0..128 (0x80 = opaque, smoke sheets carry a haze of 4/128); palette textures; textures
+the game renders into (render targets: never replaced); textures rewritten every frame (videos: the main menu's panel,
+movie frames) that must not flood the dump folder or cost hashing time; and the GS thread's budget in races (7.5–10 ms of
+a 16.7 ms refresh).
+
+## Options
+
+**Identity.** (a) TEX0 address and format: unstable (the game reuses addresses). (b) Hash of the raw GS bytes plus the
+CLUT (PCSX2's way: one replacement can cover every palette of a texture, but needs the CLUT format rules). (c) **Hash of
+the decoded RGBA texels and the size**: one file per look, palette and TEXA already applied, independent of how the GS
+stored it. Chosen: (c); a palette swap is a separate file, which is also what a pack author expects to edit.
+
+**Where to hash.** Per draw (too often) / per decode in `gs.cpp` (also for the software renderer, which cannot use the
+images) / **once per GPU upload** in `gs_gpu.cpp`: a decoded buffer is uploaded once and kept while it is used. Chosen.
+
+**File format.** PNG through the Windows Imaging Component (a system DLL; no library added). DDS with BC7 would load
+faster and could carry mips, but needs an encoder; it can be added later beside PNG.
+
+**Upscaling.** Classic filters we write ourselves (Lanczos, edge-directed, xBRZ/ScaleFX-style for UI art) — fast, no
+downloads, modest gains on photographic textures; or ML super-resolution (Real-ESRGAN class) — much better on
+photographic textures (most of HP2: roads, foliage, rock, car paint), needs a third-party tool and model files on the
+player's PC (download: the owner's decision, C1 untouched as the tool only reads the player's own dumps).
+
+## Decision
+
+1. **Texture packs in the GPU renderer** (`native/src/texture_pack.{h,cpp}`, hooks in `gs_gpu.cpp`):
+   - Each texture is identified by `texpack::Hash(texels, w, h)`: four 64-bit multiply–rotate lanes over the decoded
+     texels, the size in the seed, a splitmix64 finish. **Frozen** — pack files are named by it; `test_texture_pack`
+     holds known values.
+   - Files: `<16 hex digits>-<w>x<h>.png`; a replacement only needs the 16 digits at the start of its name (any
+     sub-folder of `replace`). Folders `textures\dump` and `textures\replace` next to the executable, or under
+     `HP2_TEX_DIR`. Dump mode: `HP2_TEX_DUMP=1` (development and pack makers; not a menu setting yet).
+   - Alpha in files: GS alpha × 2 (0..128 → 0..255, above 128 saturates), halved on loading — editors and upscalers see
+     ordinary transparency; every GS value 0..128 survives the round trip.
+   - Never dumped or replaced: textures whose GS pages a GPU target covers (drawn by the GPU, stale in GS memory),
+     textures whose TEX0 slot gets new texels again within 30 refreshes twice in a row (videos), and anything while a
+     full-screen movie plays. Render targets sampled as textures never reach this path.
+   - Loading: PNG decoding on a worker thread; the texture shows its original until the replacement is ready (a few
+     frames; `HP2_TEX_SYNC=1` loads at once for tests). Replacements must be the texture's size × 1, 2, 4, 8 or 16, the
+     same both ways; others are rejected with a log line.
+   - Drawing: the replacement is uploaded with mip levels down to the original size (2×2 averages) and kept on the GPU for
+     the run, by hash (re-decoded copies share it). The pixel shader maps each fine texel to its GS texel for the wrap
+     modes (REPEAT and REGION_REPEAT wrap whole GS texels; CLAMP and REGION_CLAMP clamp on the fine grid), filters
+     bilinearly on the fine grid and trilinearly between levels by the pixel's footprint. The rest of the pixel pipeline
+     (texture function, alpha test, the smoke-haze cut, blending) is unchanged.
+2. **Upscaling on the player's PC** with `hp2-texup <dump> <replace> [--scale 2|4|8] [--filter lanczos|nearest]
+   [--only <hash prefix>] [--force] [--mark]`: Lanczos-3, colour interpolated premultiplied by alpha (no dark fringes
+   around cut-outs; fully transparent texels keep their plain colour for textures drawn without alpha), edges clamped,
+   existing files kept unless `--force` (hand-made replacements are never overwritten).
+3. **ML upscaling is the next step and needs the owner's OK first** (see *Plan* below). Nothing is downloaded until then.
+4. Packs and dumps are made from the player's own disc on their PC and live under `.cache\` (development) or the game
+   folder; they are never committed or shipped (C1).
+
+## Measured (2026-11-28, release build, GPU renderer)
+
+- Boot to the main menu, dump on: the first version (without the video rule) wrote 2,527 files, 2,460 of them frames of
+  the main menu's panel video; with it, 52 files, video slots limited to their first frames. Static textures keep their
+  names between runs: of 23 non-video textures dumped in a second run, 18 had the same name as in the first; the 5 others
+  are frames of the EA logo's fade, whose timing differs between runs.
+- Hashing cost (the pack's own timer, GS thread): main menu 0.002 ms per refresh on average; race at 8x internal
+  resolution 0.002–0.008 ms per refresh, at most 0.5–0.66 ms in one refresh while the race loads (about 5,000 textures
+  hashed during the loading screen, 500 MB, 20 ms in total over 600 refreshes). Races stayed at 59.9 refreshes per
+  second with dump on and with a 416-texture pack (232 textures replaced during the race).
+- Proof: the main menu's grid texture (`A146C6DBC1DAF5ED`, 512×512) replaced by a 4× Lanczos image with a magenta frame
+  (`--mark`) shows its frame around the menu's grid panel; the font atlases (4×) draw smoother letters.
+- `hp2-texup`: 416 textures at 2× in 11 s on one core.
+
+## Plan for the upscaling step
+
+1. **Classify** dumped textures by content: UI and fonts (few colours, hard edges, alpha cut-outs) vs photographic
+   (roads, foliage, rock, paint). Fonts and UI: an edge-preserving classic scaler written here (xBRZ/ScaleFX-style
+   rules implemented from their published descriptions — no GPL code copied). Photographic: ML.
+2. **ML upscaler, proposed:** Real-ESRGAN in its portable NCNN/Vulkan build (`realesrgan-ncnn-vulkan`, by Xintao Wang
+   et al.), from the project's GitHub releases page (github.com/xinntao/Real-ESRGAN), Windows zip of roughly 40–50 MB
+   with the `realesrgan-x4plus` models; BSD-3-Clause licence. Runs on the player's GPU through Vulkan, no Python. Exact
+   file name, size and licence are to be confirmed on the release page before asking. **Waiting for the owner's OK.**
+   Integration once allowed: `hp2-texup --filter esrgan --tool <path>` runs it on the colour (transparent texels first
+   filled from their neighbours, so the model sees no black holes), upscales alpha with Lanczos (the model would
+   sharpen the faint smoke haze into visible edges), recombines, and keeps the GS alpha semantics (file alpha 255 =
+   0x80 opaque). Then downscales 4× results to 2× where the original is small (memory).
+3. **Memory:** a full race pack at 4× is roughly 16× the original texture memory plus a third for mips. A size cap per
+   texture (`--max 2048`) and BC7 DDS files are the next steps if a full pack does not fit comfortably in 4 GB of VRAM;
+   replacements are currently kept on the GPU for the whole run.
+4. **Region hashing:** some textures declare a larger rectangle than the game draws from (unrelated bytes in their unused
+   rows); if those rows change, the texture gets a new hash. Measure how often this happens in races; if it matters,
+   hash only the texel rectangle the draws use (PCSX2 does a similar thing), as a second name tried after the first.
+
+## Consequences
+
+- Players (or pack makers) can replace any texture the GPU renderer draws with a higher-resolution image, without
+  touching the game files; the software renderer ignores packs.
+- The hash function and the file naming are a compatibility promise from now on.
+- Dump mode writes PNG files from a worker thread; textures that change every frame are recognised after a few frames,
+  so a long session with videos still writes a handful of their frames per slot.
+- Filtering of replaced textures is always (tri)linear on the fine grid, also where the game asked for nearest sampling
+  (it did so at its own size; at 4× the nearest look would be blocky again).
+- Replacements stay in video memory for the run (no eviction yet).

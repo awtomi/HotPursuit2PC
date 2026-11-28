@@ -1,0 +1,114 @@
+// Texture packs (ADR 0018): the texel hash (frozen: pack files are named by it), names, scales, alpha, mips, upscaling and
+// the PNG round trip. No game data: synthetic images only.
+#include "minitest.h"
+#include "texture_pack.h"
+#include "upscale.h"
+
+#include <windows.h>
+
+#include <filesystem>
+
+namespace {
+std::vector<std::uint32_t> Pattern(std::uint32_t w, std::uint32_t h) {
+  std::vector<std::uint32_t> v(static_cast<std::size_t>(w) * h);
+  for (std::uint32_t i = 0; i < v.size(); ++i) v[i] = i * 2654435761u ^ (i << 7);
+  return v;
+}
+}  // namespace
+
+TEST(hash_is_frozen) {
+  // These values name every pack file made so far: a change here breaks the players' packs.
+  const auto a = Pattern(64, 32);
+  CHECK_EQ(texpack::Hash(a.data(), 64, 32), 0xDC6FB9039362B038ull);
+  const std::uint32_t one = 0x80FFFFFFu;
+  CHECK_EQ(texpack::Hash(&one, 1, 1), 0x4E4BEE88F2EC5F2Eull);
+}
+
+TEST(hash_depends_on_size_and_every_texel) {
+  auto a = Pattern(64, 32);
+  const std::uint64_t h = texpack::Hash(a.data(), 64, 32);
+  CHECK(texpack::Hash(a.data(), 32, 64) != h);  // same texels, other shape
+  for (std::size_t i : {std::size_t{0}, std::size_t{7}, std::size_t{1000}, a.size() - 1}) {
+    a[i] ^= 1u << 24;
+    CHECK(texpack::Hash(a.data(), 64, 32) != h);
+    a[i] ^= 1u << 24;
+  }
+  CHECK_EQ(texpack::Hash(a.data(), 64, 32), h);
+}
+
+TEST(names) {
+  std::uint64_t hash = 0;
+  CHECK(texpack::ParseName(L"0123456789ABCDEF-64x32.png", hash));
+  CHECK_EQ(hash, 0x0123456789ABCDEFull);
+  CHECK(texpack::ParseName(L"0123456789abcdef_my_edit.png", hash));
+  CHECK_EQ(hash, 0x0123456789ABCDEFull);
+  CHECK(!texpack::ParseName(L"0123456789ABCDE.png", hash));     // too short
+  CHECK(!texpack::ParseName(L"0123456789ABCDEF0.png", hash));   // a longer number
+  CHECK(!texpack::ParseName(L"x123456789ABCDEF-64x32.png", hash));
+  CHECK(texpack::DumpName(0xABCull, 64, 32) == L"0000000000000ABC-64x32.png");
+}
+
+TEST(replacement_scale) {
+  CHECK_EQ(texpack::ReplacementScale(256, 128, 64, 32), 4u);
+  CHECK_EQ(texpack::ReplacementScale(64, 32, 64, 32), 1u);
+  CHECK_EQ(texpack::ReplacementScale(192, 96, 64, 32), 0u);   // 3x
+  CHECK_EQ(texpack::ReplacementScale(256, 64, 64, 32), 0u);   // not the same both ways
+  CHECK_EQ(texpack::ReplacementScale(130, 64, 64, 32), 0u);
+  CHECK_EQ(texpack::ReplacementScale(2048, 1024, 64, 32), 0u);  // 32x
+}
+
+TEST(alpha_round_trip) {
+  for (std::uint32_t a = 0; a <= 128; ++a) CHECK_EQ(texpack::AlphaFromFile(texpack::AlphaToFile(a)), a);
+  CHECK_EQ(texpack::AlphaToFile(128), std::uint8_t{255});
+  CHECK_EQ(texpack::AlphaToFile(200), std::uint8_t{255});  // (above opaque: saturates)
+  CHECK_EQ(texpack::AlphaToFile(4), std::uint8_t{8});       // a smoke sheet's faint haze stays faint
+}
+
+TEST(mips_down_to_the_texture_size) {
+  texpack::Image img;
+  img.w = 8;
+  img.h = 4;
+  img.scale = 4;
+  img.texels.assign(32, 0x80402010u);
+  img.texels[0] = 0x80402014u;  // (one texel off: rounding of the average)
+  texpack::BuildMips(img);
+  CHECK_EQ(img.levels, 3u);
+  CHECK_EQ(img.texels.size(), std::size_t{32 + 8 + 2});
+  CHECK_EQ(img.texels[32], 0x80402011u);  // (0x14 + 3 * 0x10 + 2) / 4
+  CHECK_EQ(img.texels[41], 0x80402010u);
+}
+
+TEST(upscale_keeps_flat_images_and_alpha) {
+  const std::vector<std::uint32_t> flat(16, 0x40A0B0C0u);
+  for (auto f : {texup::Filter::Nearest, texup::Filter::Lanczos}) {
+    const auto big = texup::Upscale(flat, 4, 4, 4, f);
+    REQUIRE(big.size() == 256);
+    for (std::uint32_t v : big) CHECK_EQ(v, 0x40A0B0C0u);
+  }
+  // a cut-out: an opaque white texel among transparent black ones gets no dark fringe
+  std::vector<std::uint32_t> cut(16, 0x00000000u);
+  cut[5] = 0xFFFFFFFFu;
+  const auto big = texup::Upscale(cut, 4, 4, 4, texup::Filter::Lanczos);
+  for (std::uint32_t v : big)
+    if ((v >> 24) >= 8) CHECK_EQ(v & 0xFFFFFFu, 0xFFFFFFu);
+}
+
+TEST(png_round_trip) {
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring path = std::wstring(tmp) + L"hp2_texpack_test.png";
+  std::vector<std::uint32_t> img = Pattern(16, 8);
+  REQUIRE(texpack::WritePng(path, 16, 8, img));
+  std::uint32_t w = 0, h = 0;
+  std::vector<std::uint32_t> back;
+  REQUIRE(texpack::ReadPng(path, w, h, back));
+  CHECK_EQ(w, 16u);
+  CHECK_EQ(h, 8u);
+  // (fully transparent texels may come back with another colour from some codecs: compare only alpha there)
+  for (std::size_t i = 0; i < img.size(); ++i)
+    if (img[i] >> 24) CHECK_EQ(back[i], img[i]);
+    else CHECK_EQ(back[i] >> 24, 0u);
+  std::filesystem::remove(path);  // (this test's own temporary file)
+}
+
+MINITEST_MAIN()

@@ -1,0 +1,61 @@
+// Texture packs (ADR 0018): the GPU renderer's textures identified by a hash of their decoded texels, written to a folder
+// (dump mode) and replaced at run time by higher-resolution images from another folder. Folders, next to the executable
+// (or under HP2_TEX_DIR):
+//   textures\dump\     HP2_TEX_DUMP=1: every texture the game uses, once, as <hash>-<w>x<h>.png
+//   textures\replace\  replacements (any sub-folders): <hash>[anything].png, the texture's size times 1, 2, 4, 8 or 16
+// Files hold the GS's texels as they are decoded (RGBA, palette applied) except alpha: the GS's 0..128 (128 = opaque) is
+// stored doubled (0..255) so that image editors and upscalers see ordinary transparency, and halved again on loading.
+// Nothing of the game leaves the player's PC: dumps and packs are made there from their own disc.
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace texpack {
+
+// An image as the GPU receives it: RGBA texels (GS alpha scale) of every mip level, level 0 first.
+struct Image {
+  std::uint32_t w = 0, h = 0;  // level 0
+  std::uint32_t scale = 1;     // level 0 is the texture's size times this (a power of two)
+  std::uint32_t levels = 1;    // level n is (w >> n) x (h >> n); the last one has the texture's own size
+  std::vector<std::uint32_t> texels;
+};
+
+// Hashing is needed (dump mode, or a replacement folder with images). Reads the settings on the first call.
+bool Active();
+// The texture's identity: its size and decoded texels. Frozen (packs are named by it): a test holds known values.
+std::uint64_t Hash(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h);
+// Hash() timed and counted for the statistics (GS thread).
+std::uint64_t HashCounted(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h);
+// Dump mode: writes the texture once per hash (on a worker thread; the buffer is kept alive until written).
+void Dump(std::uint64_t hash, std::shared_ptr<const std::uint32_t[]> rgba, std::uint32_t w, std::uint32_t h);
+enum class Found { None, Pending, Ready };
+// A replacement for the texture: Ready moves it into `out` (the caller uploads and keeps it); Pending: being loaded (ask
+// again later); None: no usable replacement. HP2_TEX_SYNC=1 loads on the calling thread (tests: no frames without it).
+Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out);
+// Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
+void SetSuspended(bool suspended);
+bool Suspended();
+// A refresh ended (the per-refresh maximum of the hashing time).
+void FrameEnd();
+// "texture pack: ..." since the last call; empty when inactive.
+std::string StatsText();
+
+// ---- pure helpers (shared with hp2-texup and the tests) ----
+inline std::uint8_t AlphaToFile(std::uint32_t a) { return static_cast<std::uint8_t>(a >= 128 ? 255 : a * 2); }
+inline std::uint32_t AlphaFromFile(std::uint32_t a) { return (a + 1) >> 1; }
+// The hash at the start of a file name (16 hexadecimal digits); false when the name does not start with one.
+bool ParseName(const std::wstring& fileName, std::uint64_t& hash);
+std::wstring DumpName(std::uint64_t hash, std::uint32_t w, std::uint32_t h);
+// A replacement of iw x ih for a texture of w x h: its scale (1, 2, 4, 8 or 16, the same both ways), or 0 if unusable.
+std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t w, std::uint32_t h);
+// Level 0 in `img.texels` (img.w x img.h, img.scale set): appends the mip levels down to the texture's own size (2 x 2
+// box average, rounded).
+void BuildMips(Image& img);
+// PNG files through the Windows Imaging Component, as BGRA with straight alpha (file alpha 0..255). Thread-safe (each
+// call initialises COM for its thread).
+bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);
+bool WritePng(const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& bgra);
+
+}  // namespace texpack

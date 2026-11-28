@@ -25,6 +25,7 @@ struct Texture {
   std::shared_ptr<const std::uint32_t[]> pix;
   std::uint32_t w = 0, h = 0;
   bool target = false;
+  bool noPack = false;  // never dumped or replaced (ADR 0018): drawn by the GPU (stale in GS memory) or rewritten all the time
 };
 
 bool Enabled();  // active (SetActive) and a Direct3D 11 device

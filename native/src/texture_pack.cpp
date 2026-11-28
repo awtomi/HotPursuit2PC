@@ -1,0 +1,415 @@
+// Texture packs (ADR 0018). See texture_pack.h.
+#include "texture_pack.h"
+
+#include <windows.h>
+#include <wincodec.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace texpack {
+namespace {
+
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+
+// ---- settings and state ------------------------------------------------------------------------------------------------
+struct Entry {
+  std::wstring path;
+  enum State { Known, Queued, Loaded, Taken, Failed } state = Known;
+  u32 w = 0, h = 0;  // the texture it is meant for (set when first asked for)
+  std::unique_ptr<Image> image;
+};
+
+std::once_flag g_initOnce;
+bool g_dump = false, g_sync = false, g_active = false;
+std::wstring g_dumpDir;
+std::mutex g_mutex;  // g_entries, g_dumped, the queue
+std::unordered_map<u64, Entry> g_entries;  // replacements found in the folder
+std::unordered_set<u64> g_dumped;
+std::deque<std::function<void()>> g_queue;
+std::condition_variable g_wake;
+std::thread g_worker;
+std::atomic<bool> g_suspended{false};
+constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change every frame would fill the disk)
+
+struct Counters {
+  u64 hashed = 0, hashBytes = 0, hashNs = 0, frameNs = 0, maxFrameNs = 0, frames = 0;
+  u64 dumped = 0, replaced = 0, rejected = 0, loadNs = 0;
+} g_count;
+std::mutex g_countMutex;  // (the worker counts loads and dumps)
+std::string g_notes;      // set-up and rejected files, for the next StatsText (g_countMutex)
+
+void Note(const std::wstring& text) {
+  const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+  std::string utf8(static_cast<std::size_t>(std::max(n, 0)), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), n, nullptr, nullptr);
+  std::lock_guard<std::mutex> lock(g_countMutex);
+  if (g_notes.size() < 4000) g_notes += "texture pack: " + utf8 + "\n";
+}
+
+std::wstring ExeFolder() {
+  wchar_t path[MAX_PATH] = {};
+  const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+  std::wstring p(path, n);
+  const auto slash = p.find_last_of(L"\\/");
+  return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1);
+}
+
+void Worker() {
+  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  for (;;) {
+    std::function<void()> job;
+    {
+      std::unique_lock<std::mutex> lock(g_mutex);
+      g_wake.wait(lock, [] { return !g_queue.empty(); });
+      job = std::move(g_queue.front());
+      g_queue.pop_front();
+    }
+    if (!job) break;
+    job();
+  }
+  if (SUCCEEDED(co)) CoUninitialize();
+}
+
+void Init() {
+  const char* dir = std::getenv("HP2_TEX_DIR");
+  std::filesystem::path root = dir ? std::filesystem::path(dir) : std::filesystem::path(ExeFolder()) / L"textures";
+  const char* dump = std::getenv("HP2_TEX_DUMP");
+  g_dump = dump && *dump && *dump != '0';
+  g_sync = std::getenv("HP2_TEX_SYNC") != nullptr;
+  const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons)
+  std::error_code ec;
+  if (!(off && *off == '0')) {
+    const std::filesystem::path rep = root / L"replace";
+    if (std::filesystem::is_directory(rep, ec))
+      for (auto it = std::filesystem::recursive_directory_iterator(rep, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        std::wstring ext = it->path().extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+        u64 hash = 0;
+        if (ext == L".png" && ParseName(it->path().filename().wstring(), hash)) g_entries[hash].path = it->path().wstring();
+      }
+  }
+  if (g_dump) {
+    g_dumpDir = (root / L"dump").wstring();
+    std::filesystem::create_directories(g_dumpDir, ec);
+    for (const auto& f : std::filesystem::directory_iterator(g_dumpDir, ec)) {  // (written by an earlier run)
+      u64 hash = 0;
+      if (ParseName(f.path().filename().wstring(), hash)) g_dumped.insert(hash);
+    }
+  }
+  g_active = g_dump || !g_entries.empty();
+  if (g_active) {
+    g_worker = std::thread(Worker);
+    g_worker.detach();  // (it lives as long as the process; pending dumps of the last moments may be lost)
+  }
+  Note(std::to_wstring(g_entries.size()) + L" replacement(s) in " + (root / L"replace").wstring() + L", dump " +
+       (g_dump ? L"on (" + g_dumpDir + L")" : std::wstring(L"off")));
+}
+
+void Queue(std::function<void()> job) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_queue.push_back(std::move(job));
+  }
+  g_wake.notify_one();
+}
+
+// Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
+std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h) {
+  u32 iw = 0, ih = 0;
+  std::vector<u32> bgra;
+  if (!ReadPng(path, iw, ih, bgra)) {
+    Note(path + L" could not be read as an image");
+    return nullptr;
+  }
+  const u32 scale = ReplacementScale(iw, ih, w, h);
+  if (!scale) {
+    Note(path + L" is " + std::to_wstring(iw) + L"x" + std::to_wstring(ih) + L", not the texture's " + std::to_wstring(w) + L"x" +
+         std::to_wstring(h) + L" times 1, 2, 4, 8 or 16");
+    return nullptr;
+  }
+  auto img = std::make_unique<Image>();
+  img->w = iw;
+  img->h = ih;
+  img->scale = scale;
+  img->texels.resize(bgra.size());
+  for (std::size_t i = 0; i < bgra.size(); ++i) {  // BGRA (file alpha) -> RGBA (GS alpha)
+    const u32 v = bgra[i];
+    img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
+  }
+  BuildMips(*img);
+  return img;
+}
+
+std::wstring Hex(u64 v) {
+  wchar_t s[17];
+  swprintf(s, 17, L"%016llX", static_cast<unsigned long long>(v));
+  return s;
+}
+
+struct WicSession {  // COM for the calling thread (WIC is free-threaded) and the factory
+  HRESULT co;
+  IWICImagingFactory* factory = nullptr;
+  WicSession() : co(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+  }
+  ~WicSession() {
+    if (factory) factory->Release();
+    if (SUCCEEDED(co)) CoUninitialize();
+  }
+};
+
+}  // namespace
+
+// ---- hashing -----------------------------------------------------------------------------------------------------------
+// Four independent 64-bit lanes over the texels taken two at a time (multiply, rotate), the size in the seed, then a
+// splitmix64 finish. About 1 byte per cycle per lane on one core. Never change it: pack files are named by it.
+std::uint64_t Hash(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h) {
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  u64 lane[4] = {0x9E3779B97F4A7C15ull ^ w, 0xC2B2AE3D27D4EB4Full ^ h, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull ^ n};
+  constexpr u64 kMul = 0x9FB21C651E98DF25ull;
+  std::size_t i = 0;
+  for (; i + 8 <= n; i += 8)
+    for (int l = 0; l < 4; ++l) {
+      u64 v;
+      std::memcpy(&v, rgba + i + l * 2, 8);
+      lane[l] = _rotl64((lane[l] ^ v) * kMul, 29);
+    }
+  for (int l = 0; i < n; ++i, l = (l + 1) & 3) lane[l] = _rotl64((lane[l] ^ rgba[i]) * kMul, 29);
+  u64 x = lane[0] ^ _rotl64(lane[1], 17) ^ _rotl64(lane[2], 34) ^ _rotl64(lane[3], 51);
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ull;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBull;
+  return x ^ (x >> 31);
+}
+
+bool Active() {
+  std::call_once(g_initOnce, Init);
+  return g_active;
+}
+
+std::uint64_t HashCounted(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const u64 hash = Hash(rgba, w, h);
+  const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+  std::lock_guard<std::mutex> lock(g_countMutex);
+  ++g_count.hashed;
+  g_count.hashBytes += static_cast<u64>(w) * h * 4;
+  g_count.hashNs += ns;
+  g_count.frameNs += ns;
+  return hash;
+}
+
+void FrameEnd() {
+  if (!g_active) return;
+  std::lock_guard<std::mutex> lock(g_countMutex);
+  g_count.maxFrameNs = std::max(g_count.maxFrameNs, g_count.frameNs);
+  g_count.frameNs = 0;
+  ++g_count.frames;
+}
+
+void Dump(std::uint64_t hash, std::shared_ptr<const std::uint32_t[]> rgba, std::uint32_t w, std::uint32_t h) {
+  if (!g_dump || g_suspended) return;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_dumped.size() >= kMaxDumps || !g_dumped.insert(hash).second) return;
+  }
+  const std::wstring path = g_dumpDir + L"\\" + DumpName(hash, w, h);
+  Queue([path, rgba = std::move(rgba), w, h] {
+    std::vector<u32> bgra(static_cast<std::size_t>(w) * h);
+    for (std::size_t i = 0; i < bgra.size(); ++i) {  // RGBA (GS alpha) -> BGRA (file alpha)
+      const u32 v = rgba[i];
+      bgra[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (static_cast<u32>(AlphaToFile(v >> 24)) << 24);
+    }
+    if (WritePng(path, w, h, bgra)) {
+      std::lock_guard<std::mutex> lock(g_countMutex);
+      ++g_count.dumped;
+    }
+  });
+}
+
+Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out) {
+  if (g_suspended) return Found::None;
+  std::wstring path;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_entries.find(hash);
+    if (it == g_entries.end()) return Found::None;
+    Entry& e = it->second;
+    switch (e.state) {
+      case Entry::Loaded:
+        out = std::move(e.image);
+        e.state = Entry::Taken;
+        {
+          std::lock_guard<std::mutex> countLock(g_countMutex);
+          ++g_count.replaced;
+        }
+        return Found::Ready;
+      case Entry::Queued: return Found::Pending;
+      case Entry::Taken:  // (the caller keeps what it took; asked again only after dropping it)
+      case Entry::Known:
+        e.state = Entry::Queued;
+        e.w = w;
+        e.h = h;
+        path = e.path;
+        break;
+      default: return Found::None;
+    }
+  }
+  const auto load = [hash, path, w, h] {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_ptr<Image> img = Load(path, w, h);
+    const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Entry& e = g_entries[hash];
+    e.state = img ? Entry::Loaded : Entry::Failed;
+    e.image = std::move(img);
+    std::lock_guard<std::mutex> countLock(g_countMutex);
+    g_count.loadNs += ns;
+    if (e.state == Entry::Failed) ++g_count.rejected;
+  };
+  if (!g_sync) {
+    Queue(load);
+    return Found::Pending;
+  }
+  load();
+  return Find(hash, w, h, out);
+}
+
+void SetSuspended(bool suspended) { g_suspended = suspended; }
+bool Suspended() { return g_suspended; }
+
+std::string StatsText() {
+  if (!g_active) return {};
+  Counters c;
+  std::string notes;
+  {
+    std::lock_guard<std::mutex> lock(g_countMutex);
+    c = g_count;
+    g_count = Counters{};
+    notes.swap(g_notes);
+  }
+  char line[320];
+  std::snprintf(line, sizeof line,
+                "texture pack: %llu hashed (%.1f MB, %.2f ms; %.3f ms per refresh, at most %.2f ms in one), %llu dumped, %llu replaced, "
+                "%llu rejected, loading %.1f ms",
+                static_cast<unsigned long long>(c.hashed), static_cast<double>(c.hashBytes) / 1048576.0, static_cast<double>(c.hashNs) / 1e6,
+                c.frames ? static_cast<double>(c.hashNs) / 1e6 / static_cast<double>(c.frames) : 0.0, static_cast<double>(c.maxFrameNs) / 1e6,
+                static_cast<unsigned long long>(c.dumped), static_cast<unsigned long long>(c.replaced), static_cast<unsigned long long>(c.rejected),
+                static_cast<double>(c.loadNs) / 1e6);
+  return notes + line;
+}
+
+// ---- pure helpers ------------------------------------------------------------------------------------------------------
+bool ParseName(const std::wstring& fileName, std::uint64_t& hash) {
+  if (fileName.size() < 16) return false;
+  u64 v = 0;
+  for (int i = 0; i < 16; ++i) {
+    const wchar_t c = fileName[static_cast<std::size_t>(i)];
+    const int d = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : c >= L'A' && c <= L'F' ? c - L'A' + 10 : -1;
+    if (d < 0) return false;
+    v = (v << 4) | static_cast<u64>(d);
+  }
+  if (fileName.size() > 16 && iswxdigit(fileName[16])) return false;  // (longer hexadecimal runs are something else)
+  hash = v;
+  return true;
+}
+
+std::wstring DumpName(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
+  return Hex(hash) + L"-" + std::to_wstring(w) + L"x" + std::to_wstring(h) + L".png";
+}
+
+std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t w, std::uint32_t h) {
+  if (!w || !h || iw % w || ih % h) return 0;
+  const u32 k = iw / w;
+  if (k != ih / h) return 0;
+  return k == 1 || k == 2 || k == 4 || k == 8 || k == 16 ? k : 0;
+}
+
+void BuildMips(Image& img) {
+  img.levels = 1;
+  std::size_t at = 0;  // the level being reduced
+  u32 lw = img.w, lh = img.h;
+  img.texels.resize(static_cast<std::size_t>(lw) * lh);
+  for (u32 k = img.scale; k > 1; k >>= 1) {
+    const u32 nw = std::max(1u, lw / 2), nh = std::max(1u, lh / 2);
+    const std::size_t next = img.texels.size();
+    img.texels.resize(next + static_cast<std::size_t>(nw) * nh);
+    for (u32 y = 0; y < nh; ++y)
+      for (u32 x = 0; x < nw; ++x) {
+        const u32 x0 = std::min(2 * x, lw - 1), x1 = std::min(2 * x + 1, lw - 1), y0 = std::min(2 * y, lh - 1), y1 = std::min(2 * y + 1, lh - 1);
+        const u32 t[4] = {img.texels[at + static_cast<std::size_t>(y0) * lw + x0], img.texels[at + static_cast<std::size_t>(y0) * lw + x1],
+                          img.texels[at + static_cast<std::size_t>(y1) * lw + x0], img.texels[at + static_cast<std::size_t>(y1) * lw + x1]};
+        u32 v = 0;
+        for (int c = 0; c < 4; ++c) {
+          const u32 s = ((t[0] >> (c * 8)) & 0xFF) + ((t[1] >> (c * 8)) & 0xFF) + ((t[2] >> (c * 8)) & 0xFF) + ((t[3] >> (c * 8)) & 0xFF);
+          v |= ((s + 2) / 4) << (c * 8);
+        }
+        img.texels[next + static_cast<std::size_t>(y) * nw + x] = v;
+      }
+    at = next;
+    lw = nw;
+    lh = nh;
+    ++img.levels;
+  }
+}
+
+bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra) {
+  WicSession wic;
+  if (!wic.factory) return false;
+  IWICBitmapDecoder* decoder = nullptr;
+  IWICBitmapFrameDecode* frame = nullptr;
+  IWICFormatConverter* conv = nullptr;
+  bool ok = SUCCEEDED(wic.factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(wic.factory->CreateFormatConverter(&conv)) &&
+            SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+            SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384;
+  if (ok) {
+    bgra.resize(static_cast<std::size_t>(w) * h);
+    ok = SUCCEEDED(conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(bgra.size() * 4), reinterpret_cast<BYTE*>(bgra.data())));
+  }
+  if (conv) conv->Release();
+  if (frame) frame->Release();
+  if (decoder) decoder->Release();
+  return ok;
+}
+
+bool WritePng(const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& bgra) {
+  WicSession wic;
+  if (!wic.factory || bgra.size() < static_cast<std::size_t>(w) * h) return false;
+  IWICStream* stream = nullptr;
+  IWICBitmapEncoder* encoder = nullptr;
+  IWICBitmapFrameEncode* frame = nullptr;
+  WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+  const std::wstring partial = path + L".part";
+  bool ok = SUCCEEDED(wic.factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(partial.c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(wic.factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+            SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
+            SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(w, h)) && SUCCEEDED(frame->SetPixelFormat(&format)) &&
+            format == GUID_WICPixelFormat32bppBGRA &&
+            SUCCEEDED(frame->WritePixels(h, w * 4, w * h * 4, reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(bgra.data())))) &&
+            SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+  if (frame) frame->Release();
+  if (encoder) encoder->Release();
+  if (stream) stream->Release();
+  if (ok) ok = MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  if (!ok) DeleteFileW(partial.c_str());  // our own temporary file
+  return ok;
+}
+
+}  // namespace texpack
