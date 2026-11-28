@@ -7,6 +7,7 @@
 //   --selftest            draw every screen off-screen, check each has its controls, exit 0/1 (ctest)
 //   --screenshot <dir>    draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
+//   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -1817,6 +1818,42 @@ void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the proce
   }
 }
 
+// --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]: the Make HD Textures
+// job (the same StartTexturePack the button runs, its ticker and Cancel) without a window; prints the outcome, exit 0 done,
+// 1 failed, 3 cancelled. Manual test hook.
+int TexpackTest(int argc, wchar_t** argv) {
+  const Paths paths = FindPaths();
+  fs::path esrgan;
+  long long afterMs = -1, atProgress = -1;
+  for (int i = 4; i < argc; ++i) {
+    const std::wstring a = argv[i];
+    if (a == L"--esrgan" && i + 1 < argc) {
+      Config c;
+      c.esrganFolder = argv[++i];
+      esrgan = FindRealesrgan(Paths{}, c);
+      if (esrgan.empty()) { std::wprintf(L"Real-ESRGAN not found in that folder\n"); return 2; }
+    } else if (a == L"--cancel-after-ms" && i + 1 < argc) afterMs = _wtoi64(argv[++i]);
+    else if (a == L"--cancel-at-progress" && i + 1 < argc) atProgress = _wtoi64(argv[++i]);
+  }
+  Progress pr;
+  if (!StartTexturePack(pr, paths, esrgan, nullptr, 0, argv[2], argv[3])) return 2;
+  const double t0 = Clock();
+  bool cancelled = false;
+  while (pr.running) {
+    if (!cancelled && ((afterMs >= 0 && (Clock() - t0) * 1000 >= afterMs) || (atProgress >= 0 && static_cast<long long>(pr.bytes.load()) >= atProgress))) {
+      std::wprintf(L"cancel at progress %llu of %llu, %.1f s\n", pr.bytes.load(), pr.total.load(), Clock() - t0);
+      pr.cancel = true;
+      cancelled = true;
+    }
+    Sleep(20);
+  }
+  JoinWorker();
+  const std::wstring err = pr.Error();
+  std::wprintf(L"state: %ls | status: %ls | error: %ls | progress %llu of %llu\n", pr.cancel ? L"cancelled" : err.empty() ? L"done" : L"failed",
+               pr.Status().c_str(), err.c_str(), pr.bytes.load(), pr.total.load());
+  return pr.cancel ? 3 : err.empty() ? 0 : 1;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -1824,6 +1861,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
+  if (argc >= 4 && std::wstring(argv[1]) == L"--texpack-test") return TexpackTest(argc, argv);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front
     single = CreateMutexW(nullptr, TRUE, L"HotPursuit2PC.Launcher");

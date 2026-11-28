@@ -495,9 +495,32 @@ int CountTextures(const fs::path& folder) {
   return n;
 }
 
-bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done) {
+void CleanTexturePackTemp(const fs::path& replace) {
+  // hp2-texup's own temporary files only. The killed upscaler may still hold a file for a moment: try again a few times.
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    std::error_code ec;
+    std::vector<fs::path> mine;
+    for (fs::directory_iterator it(replace, ec), end; !ec && it != end; it.increment(ec)) {
+      const std::wstring n = it->path().filename().wstring();
+      if (it->is_directory(ec) && n.rfind(L".texup-work", 0) == 0) mine.push_back(it->path());
+      else if (n.size() > 9 && n.compare(n.size() - 9, 9, L".png.part") == 0) mine.push_back(it->path());
+    }
+    bool left = false;
+    for (const fs::path& f : mine) {
+      fs::remove_all(f, ec);
+      if (ec || fs::exists(f, ec)) left = true;
+    }
+    if (!left) return;
+    Sleep(100);
+  }
+}
+
+bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder,
+                      const fs::path& replaceFolder) {
   if (!Begin(pr, Job::Textures)) return false;
-  g_worker = std::thread([&pr, p, esrgan, window, done] {
+  g_worker = std::thread([&pr, p, esrgan, window, done, dumpFolder, replaceFolder] {
+    const fs::path dump = dumpFolder.empty() ? p.textures / L"dump" : dumpFolder;
+    const fs::path replace = replaceFolder.empty() ? p.textures / L"replace" : replaceFolder;
     if (p.texup.empty())
       return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
     pr.SetStatus(L"Starting");
@@ -511,8 +534,8 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
     si.hStdOutput = si.hStdError = writeEnd;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"\"" + p.texup.wstring() + L"\" \"" + (p.textures / L"dump").wstring() + L"\" \"" +
-                       (p.textures / L"replace").wstring() + L"\" --progress --scale 4 ";
+    std::wstring cmd = L"\"" + p.texup.wstring() + L"\" \"" + dump.wstring() + L"\" \"" +
+                       replace.wstring() + L"\" --progress --scale 4 ";
     cmd += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
     // A job object around hp2-texup (and so the upscaler it starts): ending it (Cancel, closing the launcher) ends them all.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
@@ -575,7 +598,10 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
     CloseHandle(readEnd);
     if (job) CloseHandle(job);
     if (log) fclose(log);
-    if (pr.cancel) return Finish(pr, L"Cancelled.", window, done);
+    if (pr.cancel) {
+      CleanTexturePackTemp(replace);  // (killed mid-write: half-written .part files and the work folder)
+      return Finish(pr, L"Cancelled.", window, done);
+    }
     if (summary.empty()) return Finish(pr, i18n::F(L"Making the textures failed: {0} (details in texup.log)", {Widen(last)}), window, done);
     const std::wstring text = i18n::F(L"{0} made, {1} kept, {2} failed", {std::to_wstring(made), std::to_wstring(kept), std::to_wstring(failed)});
     pr.SetStatus(text);

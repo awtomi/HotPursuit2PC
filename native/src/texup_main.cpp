@@ -142,7 +142,17 @@ int wmain(int argc, wchar_t** argv) {
     std::wprintf(L"hp2-texup: %d cut-out texture(s), largest coverage difference %.3f\n", cut, worst);
     return 0;
   }
-  if (!classify) fs::create_directories(out, ec);
+  if (!classify) {
+    fs::create_directories(out, ec);
+    // leftovers of an interrupted run (our own temporary files): half-written "*.png.part" and the work folders
+    std::vector<fs::path> stale;
+    for (const auto& f : fs::directory_iterator(out, ec)) {
+      const std::wstring n = f.path().filename().wstring();
+      if ((f.is_directory(ec) && n.rfind(L".texup-work", 0) == 0) || (n.size() > 9 && n.compare(n.size() - 9, 9, L".png.part") == 0))
+        stale.push_back(f.path());
+    }
+    for (const fs::path& s : stale) fs::remove_all(s, ec);
+  }
 
   const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh) {
     if (mark) texup::Mark(big, bw, bh, scale * 2);
@@ -206,8 +216,7 @@ int wmain(int argc, wchar_t** argv) {
 
   if (!forTool.empty()) {
     // a work folder of our own next to the results: colour-only inputs, the tool's outputs (removed afterwards)
-    fs::path work = out / L".texup-work";
-    for (int k = 2; fs::exists(work, ec); ++k) work = out / (L".texup-work-" + std::to_wstring(k));
+    const fs::path work = out / L".texup-work";
     fs::create_directories(work / L"in", ec);
     fs::create_directories(work / L"out", ec);
     for (const Job& j : forTool)

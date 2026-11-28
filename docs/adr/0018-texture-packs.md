@@ -192,6 +192,8 @@ The launcher has an **HD Textures** page (not part of setup; nothing happens unl
   launcher, ends it and the upscaler; the bar follows its `progress <done> <total>` lines (the upscaler's batch is
   followed by counting the result files). Result files are written under a temporary name and renamed, so a cancelled run
   leaves no half image and a rerun continues where it stopped (existing results are kept).
+  After Cancel the launcher removes hp2-texup's own leftovers in `replace` (`*.png.part`, `.texup-work*`), and hp2-texup does the same at start.
+  `HotPursuit2Launcher.exe --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]` runs the same job without a window (manual test).
 - Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn and the models are **not bundled and not downloaded** by the project; the
   player installs them. `THIRD_PARTY_NOTICES.md` (also in the package) holds their notices, and About mentions them.
   `hp2-texup.exe` is part of the package.

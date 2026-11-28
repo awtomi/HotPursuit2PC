@@ -86,7 +86,11 @@ void SetCollectTextures(const Paths& p, bool on);
 int CountTextures(const fs::path& folder);  // .png files in a folder
 // Runs hp2-texup (Real-ESRGAN with `esrgan`, else the built-in Lanczos filter) in a Job object, so Cancel (and closing the
 // launcher) ends it and the upscaler. On success the status holds the summary; incremental (finished textures are kept).
-bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done);
+// dumpFolder/replaceFolder default to textures\dump and textureseplace (the test hook --texpack-test passes its own).
+// After Cancel, hp2-texup's own leftovers in the replace folder (*.png.part, .texup-work*) are removed.
+bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder = {},
+                      const fs::path& replaceFolder = {});
+void CleanTexturePackTemp(const fs::path& replace);
 void JoinWorker();  // at exit
 
 // ---- the game ----
