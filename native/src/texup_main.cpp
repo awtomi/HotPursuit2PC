@@ -61,7 +61,7 @@ int wmain(int argc, wchar_t** argv) {
                           L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify]\n");
     return 2;
   }
-  const fs::path in = argv[1], out = argv[2];
+  const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
   fs::path tool;
@@ -186,11 +186,25 @@ int wmain(int argc, wchar_t** argv) {
     for (const Job& j : forTool)
       if (!texpack::WritePng((work / L"in" / j.name).wstring(), j.w, j.h, texup::OpaqueFilled(j.bgra, j.w, j.h))) ++failed;
     std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls)...\n", forTool.size(), tool.filename().c_str(), model.c_str());
-    const bool ran = RunTool(tool, model, work / L"in", work / L"out");
+    // (the tool stops at an image it cannot handle: what it wrote is kept, the rest goes through it one image at a time)
+    const auto result = [&](const Job& j, std::uint32_t& rw, std::uint32_t& rh, std::vector<std::uint32_t>& rgb) {
+      return texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) && rw == j.w * 4 && rh == j.h * 4;
+    };
+    if (!RunTool(tool, model, work / L"in", work / L"out")) {
+      int again = 0;
+      for (const Job& j : forTool) {
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint32_t> rgb;
+        if (result(j, rw, rh, rgb)) continue;
+        ++again;
+        RunTool(tool, model, work / L"in" / j.name, work / L"out" / j.name);
+      }
+      std::wprintf(L"hp2-texup: %d texture(s) again one at a time\n", again);
+    }
     for (const Job& j : forTool) {
       std::uint32_t rw = 0, rh = 0;
       std::vector<std::uint32_t> rgb;
-      if (!ran || !texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) || rw != j.w * 4 || rh != j.h * 4) {
+      if (!result(j, rw, rh, rgb)) {
         std::fwprintf(stderr, L"no 4x result for %ls\n", j.name.c_str());
         ++failed;
         continue;

@@ -167,5 +167,14 @@ in the original and in each mip level of its replacement). On the 147 cut-out te
 fences, signs), every level is within about 0.015 of the original, and level 2 (the original's size) is within 0.005. The
 largest difference is 0.062, on one 8 × 8 texture. Foliage neither thins out nor thickens at a distance.
 
-Not done yet: the owner's own track (Autumn Crest, Viper), which needs scripted menu navigation that the Quick Race script
-does not have (it picks a random track).
+**A bigger pack** with the new dump rule: three Quick Races with throttle (random tracks) dumped 1,509 textures (the
+first pack had 416). `hp2-texup --filter auto --scale 4` made them in 25 s for the 402 photographic ones through
+Real-ESRGAN, plus Lanczos for the other 1,107: 1,793 MB of PNG (`.cache\native\pack4`, not in git). hp2-texup now makes its
+folders absolute, because the upscaler runs in its work folder and relative paths failed every image. If the upscaler stops
+on one image, it keeps what it wrote and runs the rest one at a time. A race at 8× with it (a Viper on the autumn forest
+track with the log cabins): 59.8–59.9 refreshes per second, 290 MB of replacements on the GPU, about 6,000 HD uploads per
+10 s, 3 near-copy switches, all before the start.
+
+Not done yet: the owner's own track picked by name (Autumn Crest), which needs scripted menu navigation that the Quick
+Race script does not have (it picks a random track). About half of a race's uploads have no replacement. Some of those
+textures are not in any dump yet, and which ones they are has not been examined.
