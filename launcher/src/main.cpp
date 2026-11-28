@@ -48,7 +48,7 @@ constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
 
-enum class Page { Home, Settings, Controls, Saves, Screenshots, Setup, About, Count };
+enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, About, Count };
 enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready };
 enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 
@@ -62,6 +62,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
+  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizDrive = 300,  // + drive
 };
@@ -124,6 +125,11 @@ struct App {
   std::wstring viewerPath;
   DiscCheck disc;
   std::wstring ini;  // hp2native.ini (the game's settings, next to the launcher)
+  fs::path esrgan;   // realesrgan-ncnn-vulkan.exe when found (the HD texture step; empty: built-in filter)
+  bool collect = false;       // the game collects textures while playing
+  int texDumped = 0, texMade = 0;
+  std::wstring texResult;     // how the last HD texture run ended
+  bool texBad = false;
   ctl::Config ctl;   // the controls (controls.h)
   struct Capture {   // "press a key / button" for one binding
     int action = -1, slot = 0;
@@ -214,6 +220,13 @@ void RefreshLists() {
 
 void RefreshDisc() { g.disc = QuickCheck(g.cfg.disc); }
 
+void RefreshTextures() {
+  g.esrgan = FindRealesrgan(g.paths, g.cfg);
+  g.collect = CollectTextures(g.paths);
+  g.texDumped = CountTextures(g.paths.textures / L"dump");
+  g.texMade = CountTextures(g.paths.textures / L"replace");
+}
+
 void CheckPackage() {
   g.pkg = Pkg::Checking;
   StartCheckPackage(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
@@ -256,6 +269,7 @@ void GoPage(Page p, bool toRail) {
     g.shotScroll = 0;
     if (p == Page::Saves || p == Page::Screenshots || p == Page::Home) RefreshLists();
     if (p == Page::Setup) RefreshDisc();
+    if (p == Page::Textures) RefreshTextures();
   }
   g.focusRail = toRail;
   g.focus = toRail ? kRail + static_cast<int>(p) : -1;
@@ -290,20 +304,20 @@ void UseDiscFolder(const fs::path& folder) {
   g.step = Step::Check;
 }
 
-void ChooseFolder() {
+std::wstring PickFolder(const wchar_t* title) {  // the system's folder chooser; empty when cancelled
+  std::wstring result;
   IFileOpenDialog* dlg = nullptr;
-  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
   DWORD opts = 0;
   dlg->GetOptions(&opts);
   dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-  dlg->SetTitle(L"Folder with the contents of your Hot Pursuit 2 disc (SYSTEM.CNF, SLUS_203.62, NFSHP2)");
+  dlg->SetTitle(title);
   if (SUCCEEDED(dlg->Show(g.wnd))) {
     IShellItem* item = nullptr;
     if (SUCCEEDED(dlg->GetResult(&item))) {
       PWSTR path = nullptr;
       if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-        if (!g.wizard) StartWizard(Step::Disc);
-        UseDiscFolder(path);
+        result = path;
         CoTaskMemFree(path);
       }
       item->Release();
@@ -311,6 +325,24 @@ void ChooseFolder() {
   }
   dlg->Release();
   g.dirty = true;
+  return result;
+}
+
+void ChooseFolder() {
+  const std::wstring path = PickFolder(L"Folder with the contents of your Hot Pursuit 2 disc (SYSTEM.CNF, SLUS_203.62, NFSHP2)");
+  if (path.empty()) return;
+  if (!g.wizard) StartWizard(Step::Disc);
+  UseDiscFolder(path);
+}
+
+void ChooseEsrganFolder() {
+  const std::wstring path = PickFolder(L"Folder with realesrgan-ncnn-vulkan.exe and its models folder");
+  if (path.empty()) return;
+  g.cfg.esrganFolder = path;
+  SaveConfig(g.paths, g.cfg);
+  RefreshTextures();
+  Toast(g.esrgan.empty() ? L"realesrgan-ncnn-vulkan.exe (with its models folder) was not found there: the built-in filter is used"
+                         : L"Real-ESRGAN found: it will be used");
 }
 
 bool MakeShortcut() {  // Desktop shortcut to the launcher (the user presses the button for it)
@@ -395,7 +427,7 @@ void PaintBackground(Graphics& gr) {
 }
 
 // --------------------------------------------------------------------------------------------------- chrome ----
-const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"Disc & Setup", L"About"};
+const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"About"};
 
 void PaintTitleBar(Graphics& gr) {
   SolidBrush dark(Color(0xE6030507));
@@ -423,7 +455,7 @@ void PaintTitleBar(Graphics& gr) {
 void PaintPageTitle(Graphics& gr, const std::wstring& title) { st::Title(gr, title, 300, kStripY - 22, 62); }
 
 void PaintRail(Graphics& gr) {
-  const wchar_t* names[] = {L"Play", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"Disc & Setup", L"About"};
+  const wchar_t* names[] = {L"Play", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"About"};
   for (int i = 0; i < static_cast<int>(Page::Count); ++i) {
     const RectF r(18, kPanelY + 6 + i * 50.0f, 240, 44);
     const bool sel = static_cast<int>(g.page) == i;
@@ -829,6 +861,64 @@ void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar 
   st::Item(gr, pct, RectF(x + w - 120, y + 26, 120, 28), 22, false, Align::Right);
 }
 
+// The optional HD texture step (ADR 0018): the game collects the textures it uses while you play; hp2-texup makes a 4x
+// pack from them here, with Real-ESRGAN when the user has installed it, else the built-in Lanczos filter.
+std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
+
+void PaintTextures(Graphics& gr) {
+  const float x = kIn0, w = 600, rh = 32;
+  const bool busy = JobIs(Job::Textures);
+  const bool otherJob = g.job.running && g.job.job != Job::CheckPackage && !busy;
+  auto row = [&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
+    const RectF rc(x, y, w, rh - 3);
+    const bool f = Add(id, rc, r, 0, option);
+    st::Row(gr, rc, f);
+    st::Item(gr, label, RectF(x + 14, y, 250, rh - 3), 21, f);
+    if (f && option) value = L"‹  " + std::wstring(T(value.c_str())) + L"  ›";
+    st::Item(gr, value, RectF(x + 270, y, w - 286, rh - 3), 21, f, Align::Right);
+  };
+  Section(gr, L"Collect", x, 154, 300);
+  row(kTexCollect, 0, 180, L"Collect Textures", g.collect ? L"On" : L"Off", true);
+  const float hx = x + w + 30, hw = kIn1 - hx;
+  Body(gr, L"While this is on, the game saves each texture it uses into the textures\\dump folder as you play. Play a few "
+           L"races, then make the HD textures here. Only your own game's pictures are saved, on this PC.", RectF(hx, 154, hw, 200), hc::dim, 15);
+  Section(gr, L"Upscaler", x, 226, 300);
+  row(kTexFolder, 1, 252, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
+  Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
+                              L"Real-ESRGAN yourself and choose its folder above."
+                            : L"Upscaler: Real-ESRGAN (sharper; uses your graphics card).",
+       RectF(x, 290, w, 48), hc::text, 15);
+  Section(gr, L"HD Textures", x, 346, 300);
+  st::Plain(gr, F(L"{0} collected  ·  {1} HD textures made", {std::to_wstring(g.texDumped), std::to_wstring(g.texMade)}),
+            RectF(x, 372, w, 26), 16, hc::text);
+  const bool canMake = !busy && !otherJob && !g.game && !g.paths.texup.empty() && g.texDumped > 0;
+  if (busy) {
+    PaintJob(gr, x, 408, 640);
+    Button(gr, kJobCancel, RectF(x + 680, 400, 180, 40), L"Cancel", 2, 0, 21);
+  } else {
+    Button(gr, kTexMake, RectF(x, 408, 290, 42), L"Make HD Textures", 2, 0, 21, canMake);
+    Button(gr, kTexOpen, RectF(x + 306, 408, 290, 42), L"Open Textures Folder", 2, 1, 21);
+  }
+  std::wstring note;
+  ARGB colour = hc::text;
+  if (!g.texResult.empty()) {
+    note = g.texResult;
+    if (g.texBad) colour = hc::bad;
+  } else if (g.paths.texup.empty()) {
+    note = L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).";
+  } else if (g.texDumped == 0) {
+    note = L"Nothing collected yet. Turn on Collect Textures, play a few races, then come back here.";
+    colour = hc::dim;
+  } else {
+    note = L"This takes seconds with the built-in filter and a few minutes with Real-ESRGAN. Run it again after playing more: "
+           L"finished textures are kept.";
+    colour = hc::dim;
+  }
+  if (!busy) Body(gr, note, RectF(x, 468, 900, 56), colour, 15);
+  Body(gr, L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is downloaded "
+           L"or sent anywhere.", RectF(x, 548, 900, 60), hc::faint, 14);
+}
+
 void PaintSetup(Graphics& gr) {
   float y = 154;
   auto row = [&](const std::wstring& label, const std::wstring& value, int ok) {  // ok: 1 tick, 0 cross, -1 none
@@ -885,8 +975,10 @@ void PaintAbout(Graphics& gr) {
   block(L"Credits",
         L"Widescreen and 60 fps values from the PCSX2 community patches by nemesis2000, Aero_ and asasega - thank you! Code "
         L"generation by LLVM (Apache 2.0 with LLVM exceptions). The Play! emulator (BSD 2-Clause) was a reference during "
-        L"development; none of it is in the native game.",
-        64);
+        L"development; none of it is in the native game.\n"
+        L"Optional, not included: HD Textures can use Real-ESRGAN (BSD 3-Clause, Xintao Wang), realesrgan-ncnn-vulkan (MIT) and "
+        L"ncnn (BSD 3-Clause, Tencent) if you install them yourself. Licences: THIRD_PARTY_NOTICES.md.",
+        88);
   block(L"Legal",
         L"Not affiliated with, sponsored by or endorsed by Electronic Arts or Sony. Need for Speed and Hot Pursuit 2 are "
         L"trademarks of Electronic Arts Inc.; PlayStation is a trademark of Sony Interactive Entertainment.",
@@ -1026,6 +1118,7 @@ void PaintAll(Graphics& gr) {
       case Page::Controls: PaintControls(gr); break;
       case Page::Saves: PaintSaves(gr); break;
       case Page::Screenshots: PaintScreenshots(gr); break;
+      case Page::Textures: PaintTextures(gr); break;
       case Page::Setup: PaintSetup(gr); break;
       case Page::About: PaintAbout(gr); break;
       case Page::Count: break;
@@ -1077,6 +1170,11 @@ const Widget* Find(int id) {
 }
 
 void ChangeOption(int id, int delta) {
+  if (id == kTexCollect) {
+    g.collect = !g.collect;
+    SetCollectTextures(g.paths, g.collect);
+    return;
+  }
   if (id == kCtlPad || id == kCtlKeys) {
     int& v = id == kCtlPad ? g.ctl.padLayout : g.ctl.keyLayout;
     const int n = id == kCtlPad ? 3 : 2;
@@ -1169,6 +1267,17 @@ void Activate(int id) {
     case kSetupDisc: return ChooseFolder();
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
+    case kTexCollect: return ChangeOption(id, 1);
+    case kTexFolder: return ChooseEsrganFolder();
+    case kTexOpen: {
+      std::error_code ec;
+      fs::create_directories(g.paths.textures, ec);
+      return OpenFolder(g.paths.textures);
+    }
+    case kTexMake:
+      g.texResult.clear();
+      StartTexturePack(g.job, g.paths, g.esrgan, g.wnd, kJobDone);
+      return;
     case kAboutProject: return OpenUrl(kRepoUrl);
     case kAboutGuide: return OpenUrl(kGuideUrl);
     case kWizStart:
@@ -1415,6 +1524,13 @@ void JobDone(Job job) {
         Toast(L"All files match the original disc");
       }
       return;
+    case Job::Textures:
+      RefreshTextures();
+      g.texBad = false;
+      if (error.empty()) g.texResult = F(L"Done: {0}", {g.job.Status()});
+      else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; run it again to continue.";
+      else g.texResult = error, g.texBad = true;
+      return Toast(g.texResult);
     case Job::Prepare:
       if (!error.empty()) {
         g.pkg = Pkg::Stale;
@@ -1458,6 +1574,7 @@ void GameEnded() {
   g.problem = reason.empty() ? L"" : F(L"The game stopped: {0}", {reason});
   g.set = ui::Load();  // changed in the game with F1
   RefreshLists();
+  RefreshTextures();
   if (g.problem.empty() && g.cfg.afterGame == 1) {
     DestroyWindow(g.wnd);
     return;
@@ -1630,11 +1747,13 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
-  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; };
+  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; };  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"setup", false, Step::Welcome, Page::Setup},        {L"about", false, Step::Welcome, Page::About},
+      {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
+      {L"textures-running", false, Step::Welcome, Page::Textures, 2},
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -1657,6 +1776,16 @@ int DrawScreens(const fs::path* outDir) {
     g.job.started = Clock() - 20;
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
     if (s.page == Page::Settings) g.focus = kSetRow;
+    g.texDumped = s.tex ? 412 : 0;  // the HD texture page's states: nothing collected / ready / running (no files are read)
+    g.texMade = s.tex == 1 ? 120 : 0;
+    g.esrgan = s.tex == 2 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
+    g.texResult = s.tex == 1 ? L"Done: 292 made, 120 kept, 0 failed" : L"";
+    if (s.tex == 2) {
+      g.job.running = true;
+      g.job.job = Job::Textures;
+      g.job.fraction = 0.4;
+      g.job.SetStatus(L"Making HD textures: 165 of 412");
+    }
     for (int pass = 0; pass < 2; ++pass) {  // the second pass draws the focus chosen by the first
       Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
       Graphics gr(&b);
