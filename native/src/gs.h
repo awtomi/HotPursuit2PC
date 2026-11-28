@@ -18,6 +18,8 @@ void RegWrite(std::uint32_t reg, std::uint64_t value);
 void StQ(std::uint32_t s, std::uint32_t t, std::uint32_t q);
 // Image data of a host-to-local transfer (GIF IMAGE tag or HWREG): whole quadwords.
 void ImageData(const std::uint8_t* data, std::size_t bytes);
+// Complete GIF path-1 packets (VU1 XGKICK, no IMAGE tags, no transfer/event registers): queued raw and decoded on the GS thread.
+void GifPacket(const std::uint8_t* qwords, std::size_t count);
 // Privileged registers (PMODE, SMODE2, DISPFB1/2, DISPLAY1/2, BGCOLOR...), address 0x12000000 + offset.
 // Privileged registers: `size` is the access width in bytes (4 or 8); a 32-bit write changes only its half of the register.
 void PrivWrite(std::uint32_t address, std::uint64_t value, std::uint32_t size);

@@ -2538,11 +2538,66 @@ bool EventPrivWrite(std::uint32_t address, u64 value, std::uint32_t size) {  // 
   }
 }
 
+// Decodes complete GIF path-1 packets (VU1 XGKICK) exactly as main.cpp's GifFeed does, but straight into the GS
+// (runs on the GS thread; the game's thread only queues the raw quadwords).
+void DoGifPacket(const u8* d, std::size_t bytes) {
+  u32 nloop = 0, nreg = 0, flg = 0, index = 0;
+  u64 regs = 0, imageLeft = 0;
+  for (std::size_t pos = 0; pos + 16 <= bytes; pos += 16) {
+    u64 lo, hi;
+    std::memcpy(&lo, d + pos, 8);
+    std::memcpy(&hi, d + pos + 8, 8);
+    if (imageLeft) { --imageLeft; DoImageData(d + pos, 16); continue; }
+    if (nloop == 0) {
+      nloop = static_cast<u32>(lo & 0x7FFF);
+      flg = static_cast<u32>((lo >> 58) & 3);
+      nreg = static_cast<u32>((lo >> 60) & 15);
+      if (nreg == 0) nreg = 16;
+      regs = hi;
+      index = 0;
+      if (((lo >> 46) & 1) && flg == 0) DoRegWrite(0x00, (lo >> 47) & 0x7FF);  // PRE: the tag's PRIM
+      if (nloop != 0 && flg >= 2) { imageLeft = nloop; nloop = 0; }
+      continue;
+    }
+    const u32 reg = static_cast<u32>((regs >> (index * 4)) & 15);
+    if (flg == 0) {  // PACKED
+      u32 w[4];
+      std::memcpy(w, d + pos, 16);
+      const u64 xy = (w[0] & 0xFFFFull) | ((w[1] & 0xFFFFull) << 16);
+      switch (reg) {
+        case 0: DoRegWrite(0x00, lo & 0x7FF); break;
+        case 1: DoRegWrite(0x01, (w[0] & 0xFFull) | ((w[1] & 0xFFull) << 8) | ((w[2] & 0xFFull) << 16) | ((w[3] & 0xFFull) << 24)); break;
+        case 2: DoRegWrite(0x02, lo); DoStQ(w[0], w[1], w[2]); break;
+        case 3: DoRegWrite(0x03, (w[0] & 0x3FFFull) | ((w[1] & 0x3FFFull) << 16)); break;
+        case 4: DoRegWrite((w[3] & 0x8000) ? 0x0C : 0x04, xy | (((w[2] >> 4) & 0xFFFFFFull) << 32) | (((w[3] >> 4) & 0xFFull) << 56)); break;
+        case 5: DoRegWrite((w[3] & 0x8000) ? 0x0D : 0x05, xy | (static_cast<u64>(w[2]) << 32)); break;
+        case 6: DoRegWrite(0x06, lo); break;
+        case 7: DoRegWrite(0x07, lo); break;
+        case 8: DoRegWrite(0x08, lo); break;
+        case 9: DoRegWrite(0x09, lo); break;
+        case 10: DoRegWrite(0x0A, (static_cast<u64>(w[3] >> 4) & 0xFF) << 56); break;
+        case 12: DoRegWrite(0x0C, xy | (((w[2] >> 4) & 0xFFFFFFull) << 32) | (((w[3] >> 4) & 0xFFull) << 56)); break;
+        case 13: DoRegWrite(0x0D, xy | (static_cast<u64>(w[2]) << 32)); break;
+        case 14: DoRegWrite(static_cast<u32>(hi & 0x7F), lo); break;  // A+D
+        default: break;
+      }
+      if (++index == nreg) { index = 0; --nloop; }
+    } else {  // REGLIST: two 64-bit values per quadword
+      DoRegWrite(reg, lo);
+      if (++index == nreg) { index = 0; --nloop; }
+      if (nloop) {
+        DoRegWrite(static_cast<u32>((regs >> (index * 4)) & 15), hi);
+        if (++index == nreg) { index = 0; --nloop; }
+      }
+    }
+  }
+}
+
 #pragma warning(push)
 #pragma warning(disable : 4324)  // padded on purpose: each side's counters on cache lines of their own
 class GsThread {
  public:
-  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset };
+  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset, kGif };
   GsThread() {
     const char* e = std::getenv("HP2_GS_ASYNC");
     m_on = !(e && e[0] == '0');
@@ -2581,10 +2636,10 @@ class GsThread {
       m_signal.notify_one();
     }
   }
-  void PushImage(const u8* data, std::size_t n) {
+  void PushImage(const u8* data, std::size_t n, u32 type = kImage) {
     if (n > kBytes / 4) {  // (not expected: a whole transfer in one piece) done here, in order
       Flush();
-      DoImageData(data, n);
+      if (type == kGif) DoGifPacket(data, n); else DoImageData(data, n);
       return;
     }
     u64 pos = m_byteHead;
@@ -2592,7 +2647,7 @@ class GsThread {
     while (pos + n - m_byteTail.load(std::memory_order_acquire) > kBytes) Pause();
     memcpy(&m_bytes[pos % kBytes], data, n);
     m_byteHead = pos + n;
-    Push(kImage, 0, pos, n);
+    Push(type, 0, pos, n);
   }
   void PushPresent() {  // at most one refresh queued ahead of the GS: the shown picture stays current
     if (m_presents.load(std::memory_order_acquire) >= 1) {
@@ -2653,6 +2708,10 @@ class GsThread {
           case kStQ: DoStQ(c.a, static_cast<u32>(c.v), static_cast<u32>(c.v >> 32)); break;
           case kImage:
             DoImageData(&m_bytes[c.v % kBytes], static_cast<std::size_t>(c.w));
+            m_byteTail.store(c.v + c.w, std::memory_order_release);
+            break;
+          case kGif:
+            DoGifPacket(&m_bytes[c.v % kBytes], static_cast<std::size_t>(c.w));
             m_byteTail.store(c.v + c.w, std::memory_order_release);
             break;
           case kPriv: DoPrivWrite(c.a, c.v, static_cast<u32>(c.w)); break;
@@ -2740,6 +2799,10 @@ void StQ(std::uint32_t s, std::uint32_t t, std::uint32_t q) {
 void ImageData(const std::uint8_t* data, std::size_t bytes) {
   if (Gs().On()) Gs().PushImage(data, bytes);
   else DoImageData(data, bytes);
+}
+void GifPacket(const std::uint8_t* qwords, std::size_t count) {
+  if (Gs().On()) Gs().PushImage(qwords, count * 16, GsThread::kGif);
+  else DoGifPacket(qwords, count * 16);
 }
 void RegWrite(std::uint32_t reg, std::uint64_t v) {
   if (reg >= 0x60 && reg <= 0x62) EventRegWrite(reg, v);

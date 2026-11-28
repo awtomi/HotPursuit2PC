@@ -511,10 +511,77 @@ std::uint64_t g_vuRuns = 0, g_vuCalls = 0, g_vuMissing = 0, g_xgkicks = 0;
 std::uint32_t VuPortRead(std::uint8_t*, std::uint32_t address) {
   return address == native_code_layout().addr_top ? g_vifTop : address == native_code_layout().addr_itop ? g_vifItop : 0;
 }
+// A whole path-1 packet is walked here and handed to the GS thread raw when it holds no IMAGE data and nothing aimed at
+// the transfer (0x50-0x53) or event (0x60-0x62) registers, which the game's thread must see itself. false: use GifFeed.
+bool VuGifDirect(std::uint32_t a) {
+  static std::uint8_t buf[0x4000 + 16];
+  std::uint32_t qw = 0, nloop = 0, nreg = 0, index = 0;
+  std::uint64_t regs = 0;
+  bool eop = false, packed = true;
+  std::uint64_t verts = 0, kicks = 0, prims = 0, tags = 0;
+  const auto special = [](std::uint32_t r) { return (r >= 0x50 && r <= 0x53) || (r >= 0x60 && r <= 0x62); };
+  for (;;) {
+    if (qw >= 1024) return false;  // runaway packet
+    std::uint64_t lo, hi;
+    std::memcpy(&lo, g_vu1Data + a, 8);
+    std::memcpy(&hi, g_vu1Data + a + 8, 8);
+    a = (a + 16) & 0x3FFF;
+    ++qw;
+    if (nloop == 0) {
+      nloop = static_cast<std::uint32_t>(lo & 0x7FFF);
+      eop = ((lo >> 15) & 1) != 0;
+      const std::uint32_t flg = static_cast<std::uint32_t>((lo >> 58) & 3);
+      if (flg >= 2 && nloop != 0) return false;
+      packed = flg == 0;
+      nreg = static_cast<std::uint32_t>((lo >> 60) & 15);
+      if (nreg == 0) nreg = 16;
+      regs = hi;
+      index = 0;
+      ++tags;
+      if (((lo >> 46) & 1) && packed) ++prims;
+      if (nloop == 0 && eop) break;
+      continue;
+    }
+    const std::uint32_t reg = static_cast<std::uint32_t>((regs >> (index * 4)) & 15);
+    if (packed) {
+      if (reg == 14 && special(static_cast<std::uint32_t>(hi & 0x7F))) return false;
+      if (reg == 0) ++prims;
+      if (reg == 4 || reg == 5) { ++verts; ++kicks; }
+      if (reg == 12 || reg == 13) ++verts;
+      if (++index == nreg) { index = 0; --nloop; }
+    } else {
+      if (special(reg)) return false;
+      if (++index == nreg) { index = 0; --nloop; }
+      if (nloop) {
+        if (special(static_cast<std::uint32_t>((regs >> (index * 4)) & 15))) return false;
+        if (++index == nreg) { index = 0; --nloop; }
+      }
+    }
+    if (nloop == 0 && eop) break;
+  }
+  const std::uint32_t start = (a - qw * 16) & 0x3FFF;
+  const std::uint8_t* src = g_vu1Data + start;
+  if (start + qw * 16 > 0x4000) {  // wraps at 16 KB: gather
+    std::memcpy(buf, g_vu1Data + start, 0x4000 - start);
+    std::memcpy(buf + (0x4000 - start), g_vu1Data, qw * 16 - (0x4000 - start));
+    src = buf;
+  }
+  gs::GifPacket(src, qw);
+  g_gifTags += tags;
+  g_gsVertices += verts;
+  g_gsKicks += kicks;
+  g_gsPrims += prims;
+  g_gif[0].nloop = 0;
+  g_gif[0].eop = true;
+  g_gif[0].imageLeft = 0;
+  return true;
+}
 void VuPortWrite(std::uint8_t*, std::uint32_t address, std::uint32_t value) {
   if (address != native_code_layout().addr_xgkick) return;
   ++g_xgkicks;
   std::uint32_t a = (value & 0x3FF) * 16;  // (the register holds a quadword index) a packet in VU1 data memory, ends at its tag's EOP (wraps at 16 KB)
+  static const bool direct = [] { const char* e = std::getenv("HP2_GIF_DIRECT"); return !(e && e[0] == '0'); }();
+  if (direct && VuGifDirect(a)) return;
   for (int guard = 0; guard < 4096; ++guard) {
     GifFeed(0, g_vu1Data + a, 16);
     a = (a + 16) & 0x3FFF;
