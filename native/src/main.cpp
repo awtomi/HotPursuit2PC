@@ -1119,6 +1119,7 @@ void DeliverInterrupts() {
     if (g_untilVblank && ScriptTime(scriptTime) && scriptTime >= g_untilVblank) Stop("game time limit of the run (%.0f s of game time) reached", static_cast<double>(g_untilVblank) * 1001.0 / 60000.0);
     gs::VBlankStart();
     gs::Present();
+    if (const char* line = gs::TakeDisplayLine()) Log("%s", line);
     StutterTick();
     PadPoll();
     if (gs::WindowClosed()) Stop("the window was closed");
@@ -1857,7 +1858,10 @@ void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsi
 // Keyboard and the first XInput controller, read at every vertical blank.
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
 void PadPoll() {
+  // HP2_NO_INPUT=1 (test runs): the real keyboard and controller are ignored; HP2_PRESS / HP2_MENU_KEYS still work.
+  static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
   static XInputGetStateFn xinput = [] {
+    if (noInput) return static_cast<XInputGetStateFn>(nullptr);
     HMODULE m = LoadLibraryW(L"xinput1_4.dll");
     return m ? reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
   }();
@@ -1877,7 +1881,7 @@ void PadPoll() {
       if (bit == (1u << b)) pressure[b] = static_cast<std::uint8_t>(std::max<int>(pressure[b], amount));
   };
   auto key = [&](int vk) { return vk && (GetAsyncKeyState(vk) & 0x8000) != 0; };
-  if (gs::WindowFocused()) {
+  if (!noInput && gs::WindowFocused()) {
     const auto keys = controls.Keys();
     for (int a = 0; a < ctl::kActionCount; ++a)
       if (key(keys[a][0]) || key(keys[a][1])) press(a, 255);

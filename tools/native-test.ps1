@@ -15,6 +15,10 @@
                       ~150 s); then -Until, -Press, -DumpAt and -ShotAt count from the main menu's arrival
 .PARAMETER Grep       extra log patterns for the summary (regex)
 .PARAMETER Env        extra environment variables for the run, e.g. @{ HP2_GS_THREADS = '0' }
+.PARAMETER Display   monitor for the game window: index (EnumDisplayMonitors order) or 'auto' (default; $env:HP2_TEST_DISPLAY if set):
+                      the non-primary monitor with the most pixels, else the primary
+.PARAMETER Res       internal resolution 0..5 = 1x..8x (default 5); -Env @{ HP2_RES = '2' } wins
+.PARAMETER Interactive  for a person testing: the window takes focus, real keyboard/controller work, sound plays, no display choice
 .EXAMPLE
   pwsh tools/native-test.ps1 -Until 60 -FastBoot -DumpAt "40,55"
 #>
@@ -32,7 +36,10 @@ param(
   [string]$Grep = '',
   [hashtable]$Env = @{},
   [string]$Code = '',  # another code package (e.g. one built with HP2_TRACE_ENTRIES=1 for function-entry traces)
-  [string]$Preset = 'release'  # dev = optimised with debug symbols (HP2_SAMPLE=1 profiles name functions with them)
+  [string]$Preset = 'release',  # dev = optimised with debug symbols (HP2_SAMPLE=1 profiles name functions with them)
+  [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' }),
+  [int]$Res = 5,
+  [switch]$Interactive
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -57,7 +64,12 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 $vars = @{ HP2_PRESS = $Press; HP2_DUMP_AT = $DumpAt; HP2_SHOT_AT = $ShotAt; HP2_FAST_BOOT = $(if ($FastBoot) { '1' } else { '' }) }
 if ($FastBoot -and -not $TurboUntil) { $TurboUntil = 'menu' }
 if ($Turbo -ne '1') { $vars.HP2_TURBO = $Turbo; if ($TurboUntil -and $TurboUntil -ne 'none') { $vars.HP2_TURBO_UNTIL = $TurboUntil } }
-if (-not $env:HP2_AUDIO_SILENT) { $vars.HP2_AUDIO_SILENT = '1' }  # sound runs once turbo ends, at volume 0
+$vars.HP2_RES = [string]$Res  # 8x internal resolution by default (-Env HP2_RES wins)
+if (-not $Interactive) {
+  # a test run must not disturb the person at the PC: another display, no focus, no real input, no sound
+  $vars.HP2_DISPLAY = $Display; $vars.HP2_NO_ACTIVATE = '1'; $vars.HP2_NO_INPUT = '1'; $vars.HP2_MUTE = '1'
+  if (-not $env:HP2_AUDIO_SILENT) { $vars.HP2_AUDIO_SILENT = '1' }  # (and if sound is on anyway: volume 0)
+}
 foreach ($k in $Env.Keys) { $vars[$k] = [string]$Env[$k] }
 $saved = @{}
 # (an empty value removes the variable: the runtime treats a set but empty variable as set, e.g. HP2_FAST_BOOT)

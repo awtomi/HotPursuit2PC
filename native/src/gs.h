@@ -43,6 +43,7 @@ void SetPrimLog(bool on);
 bool DumpPage(std::uint32_t page, std::uint32_t fbw, std::uint32_t w, std::uint32_t h, std::uint32_t psm, const char* path);
 std::string PrimLogText();  // before leaving main: closes the window, joins its thread
 bool WindowFocused();
+const char* TakeDisplayLine();  // test runs (HP2_DISPLAY): the "display: monitor ..." log line, once; else nullptr
 // Settings overlay (ADR 0013): while it is open the game gets no pad input. `pressed` = buttons held this vblank in libpad's bit
 // order (0x0001 select, 0x0008 start, 0x0010 up, 0x0020 right, 0x0040 down, 0x0080 left, 0x2000 circle, 0x4000 cross).
 bool OverlayVisible();

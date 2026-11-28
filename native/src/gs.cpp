@@ -509,6 +509,8 @@ bool g_overlayDirty = true, g_redraw = true;
 std::vector<u32> g_overlayPixels;
 int g_overlayW = 0, g_overlayH = 0;
 RECT g_windowedRect = {};
+const bool g_noActivate = std::getenv("HP2_NO_ACTIVATE") != nullptr;  // test runs: the window never takes the focus
+const UINT g_swpActivate = g_noActivate ? SWP_NOACTIVATE : 0;
 
 void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monitor, or back to the remembered window
   const LONG style = GetWindowLongW(h, GWL_STYLE);
@@ -519,11 +521,11 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
     GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
     SetWindowLongW(h, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
     SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
-                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER | g_swpActivate);
   } else if (!g_settings.fullscreen && !(style & WS_OVERLAPPEDWINDOW)) {
     SetWindowLongW(h, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
     SetWindowPos(h, nullptr, g_windowedRect.left, g_windowedRect.top, g_windowedRect.right - g_windowedRect.left,
-                 g_windowedRect.bottom - g_windowedRect.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+                 g_windowedRect.bottom - g_windowedRect.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | g_swpActivate);
   }
 }
 // The renderer settings, handed from the window thread to the GS thread (applied there between frames: DoPresent).
@@ -655,6 +657,47 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   return DefWindowProcW(h, m, w, l);
 }
 
+char g_displayLine[160] = {};
+std::atomic<bool> g_displayReady{false};
+// HP2_DISPLAY=<n|auto> (test runs): the monitor the window opens on. n = EnumDisplayMonitors order; auto = the non-primary monitor with
+// the largest pixel area, else the primary. nullptr when the variable is not set (the player's behaviour is unchanged).
+HMONITOR PickTestMonitor() {
+  const char* env = std::getenv("HP2_DISPLAY");
+  if (!env || !*env) return nullptr;
+  // physical coordinates: placement on a monitor with another scale than the primary needs the per-monitor awareness
+  using SetCtxFn = BOOL(WINAPI*)(HANDLE);
+  if (auto fn = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
+    fn(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+  struct Mon { HMONITOR h; RECT rc; bool primary; };
+  std::vector<Mon> mons;
+  EnumDisplayMonitors(nullptr, nullptr,
+      [](HMONITOR h, HDC, LPRECT, LPARAM p) -> BOOL {
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(h, &mi);
+        reinterpret_cast<std::vector<Mon>*>(p)->push_back({h, mi.rcMonitor, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0});
+        return TRUE;
+      }, reinterpret_cast<LPARAM>(&mons));
+  if (mons.empty()) return nullptr;
+  std::size_t pick = 0;
+  if (std::strcmp(env, "auto") == 0) {
+    long long best = -1;
+    for (std::size_t i = 0; i < mons.size(); ++i) {
+      const long long area = static_cast<long long>(mons[i].rc.right - mons[i].rc.left) * (mons[i].rc.bottom - mons[i].rc.top);
+      if (!mons[i].primary && area > best) { best = area; pick = i; }
+    }
+    if (best < 0)
+      for (std::size_t i = 0; i < mons.size(); ++i) if (mons[i].primary) pick = i;
+  } else {
+    pick = std::min<std::size_t>(std::strtoull(env, nullptr, 10), mons.size() - 1);
+  }
+  const Mon& m = mons[pick];
+  snprintf(g_displayLine, sizeof g_displayLine, "display: monitor %zu %ld,%ld,%ld,%ld (%s)", pick, m.rc.left, m.rc.top, m.rc.right, m.rc.bottom,
+           m.primary ? "primary" : "secondary");
+  g_displayReady = true;
+  return m.h;
+}
+
 void WindowThread() {
   WNDCLASSW wc = {};
   wc.lpfnWndProc = WndProc;
@@ -664,6 +707,7 @@ void WindowThread() {
   RegisterClassW(&wc);
   g_settings = ui::Load();
   PublishRendererSettings(g_settings);
+  const HMONITOR testMonitor = PickTestMonitor();
   const bool wide = g_settings.aspect == 0;  // the window starts in the picture's shape: 16:9 or 4:3
   RECT r = {0, 0, (wide ? 854 : 640) * g_scalePercent / 100, 480 * g_scalePercent / 100};
   if (g_scalePercent == 100) {  // default: 80% of the primary monitor's work area height (and at most 90% of its width)
@@ -677,10 +721,29 @@ void WindowThread() {
       }
     }
   }
-  AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-  g_hwnd = CreateWindowW(L"HP2NativeWindow", L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",
-                         WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr,
-                         wc.hInstance, nullptr);
+  int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT;
+  if (testMonitor) {  // test runs (HP2_DISPLAY): the window is centred on the chosen monitor, 80% of its work area high
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(testMonitor, &mi);
+    const int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
+    r.bottom = wh * 8 / 10;
+    r.right = r.bottom * (wide ? 16 : 4) / (wide ? 9 : 3);
+    if (r.right > ww * 9 / 10) {
+      r.right = ww * 9 / 10;
+      r.bottom = r.right * (wide ? 9 : 3) / (wide ? 16 : 4);
+    }
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    winX = mi.rcWork.left + (ww - (r.right - r.left)) / 2;
+    winY = mi.rcWork.top + (wh - (r.bottom - r.top)) / 2;
+  } else {
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+  }
+  g_hwnd = CreateWindowExW(g_noActivate ? WS_EX_NOACTIVATE : 0, L"HP2NativeWindow",
+                           L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",
+                           WS_OVERLAPPEDWINDOW | (g_noActivate ? 0 : WS_VISIBLE), winX, winY, r.right - r.left, r.bottom - r.top, nullptr,
+                           nullptr, wc.hInstance, nullptr);
+  if (g_noActivate) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
   ApplyDisplayMode(g_hwnd);
   if (g_d3dActive && std::getenv("HP2_MENU")) ui::Toggle();  // development: start with the settings menu open
@@ -2453,6 +2516,7 @@ void Shutdown() {  // closes the window and waits for its thread (a running std:
   if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
   g_windowThread.join();
 }
+const char* TakeDisplayLine() { return g_displayReady.exchange(false) ? g_displayLine : nullptr; }
 bool WindowFocused() { return g_hwnd && GetForegroundWindow() == g_hwnd; }
 bool OverlayVisible() { return ui::Visible(); }
 void RequestWindowShot(const char* path) {

@@ -78,6 +78,11 @@ The native game reads a few environment variables that help while debugging (non
 | `HP2_MENU=1` + `HP2_MENU_KEYS="down@3,right@4,back@6"` | Open the F1 menu at start and feed it inputs (up, down, left, right, accept, back, apply) at those seconds of the run |
 | `HP2_DUMP_EVERY=10`, `HP2_DUMP_AT`, `HP2_SHOT_AT` | Save game frames or window pictures |
 | `HP2_NOGS=1` | Skip the graphics side |
+| `HP2_DISPLAY=<n\|auto>` | Open the window on monitor `n` (EnumDisplayMonitors order) or, with `auto`, on the non-primary monitor with the most pixels (else the primary); windowed it is centred there, full screen covers it. Logs `display: monitor <i> <rect> (primary\|secondary)` |
+| `HP2_NO_ACTIVATE=1` | The window never takes the keyboard focus (shown with SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, SWP_NOACTIVATE) |
+| `HP2_NO_INPUT=1` | Ignore the real keyboard and controller; `HP2_PRESS` and `HP2_MENU_KEYS` still work |
+| `HP2_MUTE=1` | Never open the audio output (everything else runs the same) |
+| `tools\native-test.ps1 -Display <n\|auto> -Res <0..5> -Interactive` | Test runs set `HP2_DISPLAY` (default `auto`, or `$env:HP2_TEST_DISPLAY`), `HP2_NO_ACTIVATE`, `HP2_NO_INPUT`, `HP2_MUTE` and `HP2_RES` (default 5 = 8x; `-Env @{ HP2_RES = '2' }` wins) so they do not disturb the person at the PC; `-Interactive` leaves focus, input and sound on |
 | `HP2_READBACK_LOG=1`, `HP2_MOVIE_BOX_LOG=1` | Log GS-to-memory reads and the movie picture's bounds |
 | `HP2_STREAMER_LOG=1\|2`, `HP2_SIF_LOG=1`, `HP2_AUDIO_DUMP=1` | Log the sound streamer and SIF calls; record the mixed audio |
 
