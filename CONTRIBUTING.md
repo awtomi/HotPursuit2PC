@@ -75,6 +75,7 @@ The native game reads a few environment variables that help while debugging (non
 | `HP2_GDI=1` | Present with GDI instead of Direct3D 11 |
 | `HP2_TRACE_ENTRIES=1` | Log every entry into translated code |
 | `HP2_PRESS="start@12-13"` | Press pad buttons at given times (scripted runs) |
+| `HP2_MENU=1` + `HP2_MENU_KEYS="down@3,right@4,back@6"` | Open the F1 menu at start and feed it inputs (up, down, left, right, accept, back, apply) at those seconds of the run |
 | `HP2_DUMP_EVERY=10`, `HP2_DUMP_AT`, `HP2_SHOT_AT` | Save game frames or window pictures |
 | `HP2_NOGS=1` | Skip the graphics side |
 | `HP2_READBACK_LOG=1`, `HP2_MOVIE_BOX_LOG=1` | Log GS-to-memory reads and the movie picture's bounds |

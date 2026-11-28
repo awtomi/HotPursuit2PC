@@ -16,8 +16,12 @@ namespace {
 
 std::atomic<bool> g_visible{false};
 int g_selected = 0;
-bool g_quitArmed = false;           // the Quit row asked for its confirmation press
-std::atomic<bool> g_quit{false};    // quit confirmed (TakeQuit)
+enum class Mode { List, ConfirmApply, ConfirmQuit };
+Mode g_mode = Mode::List;
+int g_choice = 0;                   // the selected button of a confirmation panel
+bool g_fromGame = false;            // opened from the game's Options > Display entry
+bool g_sync = true;                 // copy the current settings into g_pend at the next use
+std::atomic<bool> g_quit{false};    // quit to Windows confirmed (TakeQuit)
 std::atomic<bool> g_wideActive{false};  // the game runs with its widescreen patches (chosen at start)
 
 using Item = SettingInfo;
@@ -36,7 +40,9 @@ const Item kItems[] = {
     {L"language", L"Language", &Settings::language, 6, {L"English", L"Español", L"Português (Brasil)", L"Français", L"Deutsch", L"Italiano"}},
 };
 constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
-constexpr int kRows = kItemCount + 1;  // the settings, then Quit game
+// the rows: the settings, then Apply changes, Back, and (in a panel of its own) Quit to Windows
+constexpr int kRowApply = kItemCount, kRowBack = kItemCount + 1, kRowQuit = kItemCount + 2, kRows = kItemCount + 3;
+Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 std::wstring IniPath() {
   wchar_t path[MAX_PATH] = {};
@@ -80,43 +86,128 @@ void Save(const Settings& s) {
 bool Visible() { return g_visible; }
 void Toggle() {
   g_visible = !g_visible;
-  g_quitArmed = false;
+  g_mode = Mode::List;
+  g_selected = 0;
+  g_fromGame = false;
+  g_sync = true;  // the pending values start equal to the current ones (Sync)
 }
+void SetOpenedFromGame(bool fromGame) { g_fromGame = fromGame; }
 
 bool TakeQuit() { return g_quit.exchange(false); }
 void SetWidescreenActive(bool wide) { g_wideActive = wide; }
 
+namespace {
+bool Differs(const Settings& a, const Settings& b, int i) { return a.*kItems[i].field != b.*kItems[i].field; }
+bool AnyPending(const Settings& cur) {
+  for (int i = 0; i < kItemCount; ++i)
+    if (Differs(g_pend, cur, i)) return true;
+  return false;
+}
+void Sync(const Settings& cur) {
+  if (!g_sync) return;
+  g_sync = false;
+  g_pend = cur;
+}
+void Close() {
+  g_visible = false;
+  g_mode = Mode::List;
+}
+// "Back to game": asks first when changes are pending.
+void RequestBack(const Settings& cur) {
+  if (AnyPending(cur)) {
+    g_mode = Mode::ConfirmApply;
+    g_choice = 0;
+  } else {
+    Close();
+  }
+}
+}  // namespace
+
 bool Navigate(Input in, Settings& s) {
   if (!g_visible) return false;
-  if (in != Input::Accept) g_quitArmed = false;
-  if (g_selected == kItemCount && in != Input::Up && in != Input::Down && in != Input::Back) {  // Quit game: Enter twice
-    if (in == Input::Accept) {
-      if (g_quitArmed) g_quit = true;
-      g_quitArmed = !g_quitArmed;
+  Sync(s);
+  if (g_mode != Mode::List) {  // a confirmation panel: only Left/Right, Accept and Back count
+    const int n = g_mode == Mode::ConfirmApply ? 3 : 2;
+    if (in == Input::Left) g_choice = std::max(0, g_choice - 1);
+    else if (in == Input::Right) g_choice = std::min(n - 1, g_choice + 1);
+    else if (in == Input::Apply && g_mode == Mode::ConfirmApply) g_choice = 0, in = Input::Accept;
+    if (in == Input::Back) {  // Cancel / Keep playing
+      g_mode = Mode::List;
+      return false;
     }
+    if (in != Input::Accept) return false;
+    if (g_mode == Mode::ConfirmQuit) {
+      if (g_choice == 1) g_quit = true;
+      g_mode = Mode::List;
+      return false;
+    }
+    if (g_choice == 2) {  // Cancel
+      g_mode = Mode::List;
+      return false;
+    }
+    const bool apply = g_choice == 0 && AnyPending(s);
+    if (apply) s = g_pend;
+    Close();
+    return apply;
+  }
+  if (in == Input::Apply || (in == Input::Accept && g_selected == kRowApply)) {
+    if (!AnyPending(s)) return false;
+    s = g_pend;
+    return true;
+  }
+  if (in == Input::Back || (in == Input::Accept && g_selected == kRowBack)) {
+    RequestBack(s);
     return false;
   }
-  if (in == Input::Back) {
-    g_visible = false;
+  if (in == Input::Accept && g_selected == kRowQuit) {
+    g_mode = Mode::ConfirmQuit;
+    g_choice = 0;  // Keep playing
     return false;
   }
   if (in == Input::Up || in == Input::Down) {
     g_selected = (g_selected + (in == Input::Up ? kRows - 1 : 1)) % kRows;
     return false;
   }
-  int& v = s.*kItems[g_selected].field;
+  if (g_selected >= kItemCount) return false;  // the action rows take no Left/Right
+  int& v = g_pend.*kItems[g_selected].field;
   const int n = kItems[g_selected].count;
-  switch (in) {
-    case Input::Up: case Input::Down: case Input::Back: return false;
-    case Input::Left: v = (v + n - 1) % n; return true;
-    case Input::Right:
-    case Input::Accept: v = (v + 1) % n; return true;
-  }
+  if (in == Input::Left) v = (v + n - 1) % n;
+  else if (in == Input::Right || in == Input::Accept) v = (v + 1) % n;
   return false;
 }
 
+namespace {
+// A confirmation panel in the front end's style: dark angled slab, accent bar, title, text and a row of buttons.
+void Dialog(Gdiplus::Graphics& g, const wchar_t* title, const wchar_t* text, const wchar_t* const* choices, int count, int sel,
+            Gdiplus::ARGB accent, int dangerChoice, float cx, float cy) {
+  using namespace Gdiplus;
+  namespace st = hp2style;
+  const float w = 540, h = 200, x = cx - w / 2, y = cy - h / 2, cut = 16;
+  const PointF pts[] = {{x + cut, y}, {x + w, y}, {x + w, y + h - cut}, {x + w - cut, y + h}, {x, y + h}, {x, y + cut}};
+  GraphicsPath slab;
+  slab.AddPolygon(pts, 6);
+  LinearGradientBrush fill(PointF(x, y), PointF(x, y + h), Color(244, 40, 46, 52), Color(244, 14, 18, 22));
+  g.FillPath(&fill, &slab);
+  Pen edge(Color(0xC0, 0x8A, 0x96, 0xA2), 1.5f);
+  g.DrawPath(&edge, &slab);
+  SolidBrush bar{Color(accent)};
+  g.FillRectangle(&bar, x + cut, y, w - cut, 5.0f);
+  st::Outlined(g, title, RectF(x + 28, y + 16, w - 56, 36), st::ItemFamily(), FontStyleBold, 28, accent, st::Align::Left, 0.0f);
+  st::Plain(g, text, RectF(x + 28, y + 60, w - 56, 56), 18, hp2style::col::text, st::Align::Left, true);
+  const float gap = 12, bw = (w - 56 - gap * (count - 1)) / count, by = y + h - 56;
+  for (int i = 0; i < count; ++i) {
+    const RectF b(x + 28 + i * (bw + gap), by, bw, 36);
+    const bool on = i == sel;
+    st::Row(g, b, on);
+    const ARGB c = on ? (i == dangerChoice ? 0xFFFF6A5A : hp2style::col::orange) : (i == dangerChoice ? hp2style::col::bad : hp2style::col::text);
+    st::Outlined(g, choices[i], b, st::ItemFamily(), FontStyleBold, 21, c, st::Align::Center, 0.0f);
+  }
+}
+}  // namespace
+
 bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>& out) {
   if (!g_visible || width < 64 || height < 64) return false;
+  Sync(s);
   using namespace Gdiplus;
   namespace st = hp2style;
   st::Startup();
@@ -134,38 +225,78 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
     g.TranslateTransform((width - 1280 * k) / 2, (height - 720 * k) / 2);
     g.ScaleTransform(k, k);
 
-    const float x0 = 290, x1 = 990, y0 = 104, rowH = 34, gap = 10;
-    const float listY = 206, y1 = listY + rowH * kRows + gap + 52;
+    const float x0 = 290, x1 = 990, y0 = 40, rowH = 30, gap = 10;
+    const float listY = y0 + 102, applyY = listY + rowH * kItemCount + gap, quitY = applyY + 2 * rowH + 14;
+    const float footY = quitY + 34 + 14, y1 = footY + 30 + 8;
+    const bool dim = g_mode != Mode::List;
     {
       const GraphicsState clip = g.Save();
       g.SetClip(RectF(x0, y0, x1 - x0, y1 - y0));
       st::Grid(g, RectF(x0, y0, x1 - x0, y1 - y0), 34, 0.94f);
       g.Restore(clip);
     }
-    st::SteelStrip(g, RectF(x0, 136, x1 - x0, 42));
-    st::Title(g, L"Settings", x0 + 28, 116, 56);
-    st::Rules(g, x0, x1, 184, x0 + 16);
+    st::SteelStrip(g, RectF(x0, y0 + 32, x1 - x0, 42));
+    st::Title(g, L"Settings", x0 + 28, y0 + 12, 56);
+    st::Rules(g, x0, x1, y0 + 80, x0 + 16);
 
     for (int i = 0; i < kRows; ++i) {
-      const float y = listY + i * rowH + (i == kItemCount ? gap : 0);
-      const RectF row(x0 + 16, y, x1 - x0 - 32, rowH - 4);
-      const bool sel = i == g_selected;
-      st::Row(g, row, sel);
+      const bool sel = i == g_selected && !dim;
+      const float y = i < kRowApply ? listY + i * rowH : i == kRowQuit ? quitY : applyY + (i - kRowApply) * rowH;
+      const RectF row(x0 + 16, y, x1 - x0 - 32, i == kRowQuit ? 34.0f : rowH - 4);
       const RectF label(row.X + 16, y, 300, row.Height), value(row.X + 300, y, row.Width - 316, row.Height);
-      if (i == kItemCount) {  // Quit game
-        st::Item(g, L"Quit Game", label, 23, sel);  // (the st:: functions translate)
-        st::Item(g, g_quitArmed && sel ? L"Press again to quit" : L"Exit to Windows", value, 21, g_quitArmed && sel, st::Align::Right);
+      if (i == kRowQuit) {  // a panel of its own at the bottom, in a warning colour
+        st::Panel(g, RectF(row.X, row.Y - 4, row.Width, row.Height + 8), 1.0f);
+        SolidBrush warn{Color(hp2style::col::red)};
+        g.FillRectangle(&warn, row.X, row.Y - 4, 5.0f, row.Height + 8);
+        st::Row(g, row, sel);
+        st::Outlined(g, L"Quit to Windows", RectF(row.X + 16, row.Y, row.Width - 32, row.Height), st::ItemFamily(), FontStyleBold, 21,
+                     sel ? 0xFFFF6A5A : hp2style::col::bad, st::Align::Left, 0.0f);
         continue;
       }
-      st::Item(g, kItems[i].label, label, 23, sel);
-      std::wstring name = i18n::T(kItems[i].names[s.*kItems[i].field]);
-      if (kItems[i].field == &Settings::aspect && (s.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
-      st::Item(g, sel ? L"\u2039  " + name + L"  \u203A" : name, value, 21, sel, st::Align::Right);
+      st::Row(g, row, sel);
+      if (i == kRowApply) {
+        const bool pending = AnyPending(s);
+        const ARGB c = !pending ? hp2style::col::faint : sel ? hp2style::col::orange : hp2style::col::text;
+        st::Outlined(g, L"Apply changes", RectF(row.X + 16, y, row.Width - 32, row.Height), st::ItemFamily(), FontStyleBold, 21, c, st::Align::Left, 0.0f);
+        continue;
+      }
+      if (i == kRowBack) {
+        st::Item(g, g_fromGame ? L"Back to Display menu" : L"Back to game", RectF(row.X + 16, y, row.Width - 32, row.Height), 21, sel);
+        continue;
+      }
+      const bool changed = Differs(g_pend, s, i);
+      if (changed) {  // an amber marker at the row's left edge: this value is pending
+        const PointF mk[] = {{row.X + 4, y + 6}, {row.X + 12, y + 6}, {row.X + 9, y + row.Height - 6}, {row.X + 1, y + row.Height - 6}};
+        SolidBrush amber{Color(hp2style::col::orangeHi)};
+        g.FillPolygon(&amber, mk, 4);
+      }
+      st::Item(g, kItems[i].label, label, 21, sel);
+      std::wstring name = i18n::T(kItems[i].names[g_pend.*kItems[i].field]);
+      if (kItems[i].field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
+      st::Item(g, sel ? L"‹  " + name + L"  ›" : name, value, 19, sel || changed, st::Align::Right);
     }
-    st::SteelStrip(g, RectF(x0, y1 - 38, x1 - x0, 30));
-    st::Outlined(g, L"\u2191\u2193 Select    \u2190\u2192 / Enter / \u2715 Change    F1 / Esc / Select+Start Close",
-                 RectF(x0 + 20, y1 - 38, x1 - x0 - 40, 30), st::ItemFamily(), FontStyleBold, 17, st::col::silver, st::Align::Center,
-                 0.2f, 2.2f);
+    {  // a faint rule between the settings and the action rows
+      Pen rule(Color(90, 200, 200, 200), 1.0f);
+      g.DrawLine(&rule, x0 + 16, applyY - gap / 2, x1 - 16, applyY - gap / 2);
+    }
+    st::SteelStrip(g, RectF(x0, footY, x1 - x0, 30));
+    st::Outlined(g, L"↑↓ Select   ←→ Change   A / Enter Accept   B / Esc Back   Start Apply",
+                 RectF(x0 + 12, footY, x1 - x0 - 24, 30), st::ItemFamily(), FontStyleBold, 16, st::col::silver, st::Align::Center, 0.2f, 2.0f);
+    if (dim) {
+      SolidBrush veil{Color(150, 0, 0, 0)};
+      g.FillRectangle(&veil, x0, y0, x1 - x0, y1 - y0);
+      const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      if (g_mode == Mode::ConfirmApply) {
+        const wchar_t* c[] = {L"Apply", L"Discard", L"Cancel"};
+        for (const wchar_t*& t : c) t = i18n::T(t);
+        Dialog(g, i18n::T(L"Apply the changes?"), L"", c, 3, g_choice, hp2style::col::orange, -1, cx, cy);
+      } else {
+        const wchar_t* c[] = {L"Keep playing", L"Quit"};
+        for (const wchar_t*& t : c) t = i18n::T(t);
+        Dialog(g, i18n::T(L"Quit to Windows?"), i18n::T(L"The game closes. Progress since your last save is lost."), c, 2, g_choice,
+               hp2style::col::red, 1, cx, cy);
+      }
+    }
   }
   return true;
 }

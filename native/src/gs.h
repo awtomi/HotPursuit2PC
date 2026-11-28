@@ -49,6 +49,8 @@ bool OverlayVisible();
 void OverlayPad(std::uint16_t pressed);
 // Opens the graphics settings (from the game's Options > Display menu); no effect if already open.
 void OpenSettings();
+// A settings-menu input (ui::Input value) read from the raw controller; independent of the controller layout.
+void MenuPad(int input);
 // A local-to-host transfer (TRXDIR 1) read by the game's DMA (VIF1, direction "to memory"): the next `bytes` of the
 // rectangle, after the GS has drawn everything queued before it; the rest (if any) zeros. Returns the bytes taken.
 std::size_t LocalToHost(std::uint8_t* out, std::size_t bytes);

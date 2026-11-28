@@ -36,11 +36,14 @@ Settings Load();
 void Save(const Settings& s);
 
 bool Visible();
+// Opens or closes the menu. Opening starts on the first setting with the pending values equal to the current ones.
 void Toggle();
-// Menu navigation. Returns true when a setting changed (the caller applies and saves it).
-enum class Input { Up, Down, Left, Right, Accept, Back };
+// The menu was opened from the game's Options > Display entry: "Back to game" reads "Back to Display menu".
+void SetOpenedFromGame(bool fromGame);
+// Menu navigation. Changes are pending until Apply; returns true when they were applied to `s` (the caller applies and saves them).
+enum class Input { Up, Down, Left, Right, Accept, Back, Apply };
 bool Navigate(Input in, Settings& s);
-// True once after Quit game was confirmed in the menu (the caller closes the window: the game ends as on Alt+F4).
+// True once after "Quit to Windows" was confirmed in the menu (the caller closes the window: the game ends as on Alt+F4).
 bool TakeQuit();
 // The game runs with its widescreen patches (decided at start): a change between 16:9 and 4:3 shows "(restart)".
 void SetWidescreenActive(bool wide);

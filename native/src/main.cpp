@@ -1883,9 +1883,16 @@ void PadPoll() {
     if (pressed & 0x0020) axes[2] = 0xFF;  // keyboard steering: full lock on the left stick too
     if (pressed & 0x0080) axes[2] = 0x00;
   }
+  bool rawPadValid = false;  // the raw controller state, for the settings menu (below)
+  unsigned rawButtons = 0;
+  int rawLx = 0, rawLy = 0;
   if (xinput) {
     struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
     if (xinput(0, &st) == 0) {
+      rawPadValid = true;
+      rawButtons = st.buttons;
+      rawLx = st.lx;
+      rawLy = st.ly;
       ctl::Config c = controls;
       if (ctl::ActivePadLayout() >= 0) c.padLayout = ctl::ActivePadLayout();
       const auto pad = c.Pad();
@@ -1900,6 +1907,56 @@ void PadPoll() {
       if (std::abs(st.ly) > 7000) axes[3] = axis(st.ly, true);
       if (std::abs(st.rx) > 7000) axes[0] = axis(st.rx, false);
       if (std::abs(st.ry) > 7000) axes[1] = axis(st.ry, true);
+    }
+  }
+  {  // The settings menu reads the raw controller, so it works with any controller layout (the game's own mapping may use B for
+     // the handbrake): D-pad / left stick move and change (repeating when held), A accepts, B goes back, Start applies.
+     // ui::Input values: 0 up, 1 down, 2 left, 3 right, 4 accept, 5 back, 6 apply.
+    static unsigned rawPrev = 0;
+    static std::uint64_t nextFire[4] = {};
+    static const unsigned padBit[7] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010};  // XInput buttons (D-pad, A, B, Start)
+    unsigned held = 0;
+    if (rawPadValid) {
+      held = rawButtons & 0x303Fu;
+      const int lx = rawLx, ly = rawLy, dead = 16000;
+      if (std::abs(lx) > dead || std::abs(ly) > dead) {  // the stick: its larger axis picks the direction
+        if (std::abs(ly) >= std::abs(lx)) held |= ly > 0 ? 0x0001u : 0x0002u;
+        else held |= lx < 0 ? 0x0004u : 0x0008u;
+      }
+    }
+    const std::uint64_t tick = GetTickCount64();
+    const bool menuOpen = gs::OverlayVisible();
+    for (int i = 0; i < 7; ++i) {
+      const bool down = (held & padBit[i]) != 0, was = (rawPrev & padBit[i]) != 0;
+      if (i == 6 && (held & 0x0020u)) continue;  // Back+Start is the menu's open/close chord, not Apply
+      if (down && !was) {
+        if (i < 4) nextFire[i] = tick + 400;
+        if (menuOpen) gs::MenuPad(i);
+      } else if (down && i < 4 && tick >= nextFire[i]) {
+        nextFire[i] = tick + 120;
+        if (menuOpen) gs::MenuPad(i);
+      }
+    }
+    rawPrev = held;
+    // development: HP2_MENU_KEYS="down@12,right@13,back@14" feeds menu inputs directly at those seconds of the run (with HP2_MENU=1)
+    static const std::string keys = [] { const char* e = getenv("HP2_MENU_KEYS"); return std::string(e ? e : ""); }();
+    static std::vector<std::string> done;
+    std::uint64_t scriptTime = 0;
+    if (!keys.empty() && menuOpen && ScriptTime(scriptTime)) {
+      static const char* const names[7] = {"up", "down", "left", "right", "accept", "back", "apply"};
+      const double now = static_cast<double>(scriptTime) / 59.94;
+      for (std::size_t i = 0; i < keys.size();) {
+        const std::size_t end = keys.find(',', i), stop = end == std::string::npos ? keys.size() : end;
+        const std::string item = keys.substr(i, stop - i);
+        const std::size_t at = item.find('@');
+        if (at != std::string::npos && now >= atof(item.c_str() + at + 1) && std::find(done.begin(), done.end(), item) == done.end()) {
+          done.push_back(item);
+          for (int n = 0; n < 7; ++n)
+            if (item.compare(0, at, names[n]) == 0) gs::MenuPad(n);
+          break;  // one input per vblank
+        }
+        i = stop + 1;
+      }
     }
   }
   {  // development: HP2_PRESS="start@10-11,cross@14-15" presses buttons at given seconds of the run (no keyboard needed);

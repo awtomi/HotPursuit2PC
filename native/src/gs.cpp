@@ -500,6 +500,7 @@ std::uint64_t g_frameSeq = 0;                                       // bumped by
 std::string g_windowShot;                                           // development: next window picture to a file (under g_frameMutex)
 HANDLE g_frameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // wakes the window thread for a new frame
 std::atomic<bool> g_d3dActive{false};                               // the D3D11 presenter draws (else GDI WM_PAINT)
+constexpr UINT kMenuMessage = WM_APP + 2;                           // wParam: a ui::Input from the raw controller (MenuPad)
 constexpr UINT kPadMessage = WM_APP + 1;                            // wParam: newly pressed pad buttons, bit 16 = menu toggle
 // window thread only
 ui::Settings g_settings;
@@ -601,17 +602,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case kPadMessage:
       if (w & 0x10000) { ToggleMenu(); return 0; }
       if (w & 0x20000) {  // open from the game's menu
-        if (!ui::Visible()) ToggleMenu();
+        if (!ui::Visible()) {
+          ToggleMenu();
+          ui::SetOpenedFromGame(true);
+        }
         return 0;
       }
-      if (ui::Visible()) {
-        if (w & 0x0010) MenuInput(h, ui::Input::Up);
-        if (w & 0x0040) MenuInput(h, ui::Input::Down);
-        if (w & 0x0080) MenuInput(h, ui::Input::Left);
-        if (w & 0x0020) MenuInput(h, ui::Input::Right);
-        if (w & 0x4000) MenuInput(h, ui::Input::Accept);
-        if (w & 0x2000) MenuInput(h, ui::Input::Back);
-      }
+      return 0;  // (the menu's navigation comes from the raw controller: kMenuMessage)
+    case kMenuMessage:
+      if (ui::Visible()) MenuInput(h, static_cast<ui::Input>(w));
       return 0;
     case WM_PAINT: {
       if (g_d3dActive) {
@@ -2472,6 +2471,9 @@ bool Widescreen() {
   return g_wantWide == 1;
 }
 
+void MenuPad(int input) {  // emulation thread: a menu input from the raw controller, whatever its layout maps
+  if (g_hwnd) PostMessageW(g_hwnd, kMenuMessage, static_cast<WPARAM>(input), 0);
+}
 void OpenSettings() {
   if (g_hwnd) PostMessageW(g_hwnd, kPadMessage, 0x20000, 0);
 }
@@ -2481,7 +2483,7 @@ void OverlayPad(std::uint16_t pressed) {  // emulation thread: newly pressed but
   previous = pressed;
   if (!edges || !g_hwnd) return;
   const bool toggle = (pressed & 0x0009) == 0x0009 && (edges & 0x0009);  // Select + Start
-  PostMessageW(g_hwnd, kPadMessage, toggle ? 0x10000 : edges, 0);
+  if (toggle) PostMessageW(g_hwnd, kPadMessage, 0x10000, 0);
 }
 const Stats& GetStats() {  // the per-pixel and texel counters are atomics (several threads draw)
   static Stats s;
