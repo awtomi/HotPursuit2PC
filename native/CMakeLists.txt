@@ -4,7 +4,7 @@
 # for this runtime's own state layout by `hp2recomp package`.
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
-add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
+add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
                           src/texture_pack.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)

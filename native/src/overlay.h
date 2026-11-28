@@ -48,6 +48,8 @@ bool Navigate(Input in, Settings& s);
 bool TakeQuit();
 // The game runs with its widescreen patches (decided at start): a change between 16:9 and 4:3 shows "(restart)".
 void SetWidescreenActive(bool wide);
+// Tests / screenshots: show the controls legend of the pad (1) or the keyboard (0) whatever is connected; -1 detects it (default).
+void SetLegendDevice(int device);
 // Draws the menu (when visible) into a premultiplied BGRA image of the given size. Returns false when there is nothing to draw.
 bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>& out);
 
