@@ -1,7 +1,8 @@
 # ADR 0018 — Higher-resolution textures: texel-hash texture packs, dumped and made on the player's PC
 
 - **Status:** Accepted (2026-11-28) — dump, hash and load working in the GPU renderer; classic upscaler (`hp2-texup`)
-  working; an ML upscaler is proposed and waits for the owner's OK to download anything.
+  working; the ML upscaler (Real-ESRGAN) was downloaded with the owner's OK for development and is used only as an
+  optional, user-installed tool (never bundled); the launcher's HD Textures step runs `hp2-texup` (see the end).
 - **Depends on:** ADR 0014 (GPU renderer of the GS), ADR 0013 (presenter), ADR 0004 (asset pipeline: no game data in
   the repository, C1)
 - **Owner requirements in play:** a PC game first (sharp on 4K screens), races at 60 fps, the player's own disc is the
@@ -178,3 +179,19 @@ track with the log cabins): 59.8–59.9 refreshes per second, 290 MB of replacem
 Not done yet: the owner's own track picked by name (Autumn Crest), which needs scripted menu navigation that the Quick
 Race script does not have (it picks a random track). About half of a race's uploads have no replacement. Some of those
 textures are not in any dump yet, and which ones they are has not been examined.
+
+## The launcher's HD Textures step (optional)
+
+The launcher has an **HD Textures** page (not part of setup; nothing happens unless the player uses it).
+- **Collect Textures** sets `[textures] collect=1` in `hp2native.ini`; the game then dumps as with `HP2_TEX_DUMP=1`
+  (the environment variable still wins, `HP2_TEX_DUMP=0` turns it off). The dump goes to `textures\dump` next to the game.
+- **Make HD Textures** runs `hp2-texup <textures\dump> <textures\replace> --progress --scale 4` with `--filter esrgan
+  --tool <realesrgan-ncnn-vulkan.exe>` when that program (with its `models` folder) is in `<launcher folder>\tools\realesrgan`
+  or in the folder the player chose (`launcher.ini`, `[textures] esrgan_folder`), else `--filter lanczos`. It is disabled
+  while `textures\dump` is empty. `hp2-texup` runs in a Windows job object (kill on close), so Cancel, or closing the
+  launcher, ends it and the upscaler; the bar follows its `progress <done> <total>` lines (the upscaler's batch is
+  followed by counting the result files). Result files are written under a temporary name and renamed, so a cancelled run
+  leaves no half image and a rerun continues where it stopped (existing results are kept).
+- Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn and the models are **not bundled and not downloaded** by the project; the
+  player installs them. `THIRD_PARTY_NOTICES.md` (also in the package) holds their notices, and About mentions them.
+  `hp2-texup.exe` is part of the package.

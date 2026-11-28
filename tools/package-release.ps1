@@ -1,11 +1,13 @@
 <#
 .SYNOPSIS
-  Makes the ready-to-run download: a zip with the launcher, the native game and the recompiler, plus the license,
-  the third-party notices, the changelog and a short read-me. No game files go in it.
+  Makes the ready-to-run download: a zip with the launcher, the native game, the recompiler and the texture-pack maker
+  (hp2-texup), plus the license, the third-party notices, the changelog and a short read-me. No game files go in it,
+  and no Real-ESRGAN program or model (the launcher's optional HD Textures step uses a copy the player installs).
 .DESCRIPTION
   1. builds the release preset (unless -NoBuild; the recompiler needs LLVM, see tools/install-native.ps1);
-  2. copies HotPursuit2Launcher.exe, HotPursuit2Native.exe and hp2recomp.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
-  3. adds README.txt, LICENSE.txt, CHANGELOG.md and THIRD-PARTY-NOTICES.txt (LLVM and LLD, which hp2recomp.exe contains);
+  2. copies HotPursuit2Launcher.exe, HotPursuit2Native.exe, hp2recomp.exe and hp2-texup.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
+  3. adds README.txt, LICENSE.txt, CHANGELOG.md, THIRD-PARTY-NOTICES.txt (LLVM and LLD, which hp2recomp.exe contains, and
+     the notices of the optional tools that are not included) and THIRD_PARTY_NOTICES.md;
   4. refuses to continue if anything that looks like game data is in the folder;
   5. zips it next to the folder and prints the zip's SHA-256.
   The player unzips it anywhere and starts HotPursuit2Launcher.exe, which asks for their own disc and makes
@@ -29,7 +31,8 @@ $bin = Join-Path $repo '.cache\build\release'
 $files = @(
   (Join-Path $bin 'launcher\HotPursuit2Launcher.exe'),
   (Join-Path $bin 'native\HotPursuit2Native.exe'),
-  (Join-Path $bin 'recomp\hp2recomp.exe')
+  (Join-Path $bin 'recomp\hp2recomp.exe'),
+  (Join-Path $bin 'native\hp2-texup.exe')
 )
 foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Not built: $f" } }
 
@@ -47,6 +50,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 foreach ($f in $files) { Copy-Item -LiteralPath $f -Destination $out }
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $out 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $out
+Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $out
 
 # third-party notices: hp2recomp.exe links LLVM and LLD (Apache License 2.0 with LLVM Exceptions)
 $llvmSrc = Get-ChildItem (Join-Path $repo '.cache\third_party') -Directory -Filter 'llvm-*' |
@@ -74,7 +78,15 @@ LLD (lld/LICENSE.TXT)
 ================================================================================
 
 "@ + (Get-Content -Raw -LiteralPath (Join-Path $llvmSrc.FullName 'lld\LICENSE.TXT'))
-Set-Content -LiteralPath (Join-Path $out 'THIRD-PARTY-NOTICES.txt') -Value $notices -Encoding utf8
+# the optional HD texture tools (Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn): not in this package; their notices travel with it
+$optional = @"
+
+================================================================================
+Optional tools that are NOT included (THIRD_PARTY_NOTICES.md)
+================================================================================
+
+"@ + (Get-Content -Raw -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md'))
+Set-Content -LiteralPath (Join-Path $out 'THIRD-PARTY-NOTICES.txt') -Value ($notices + $optional) -Encoding utf8
 
 $readme = @"
 HotPursuit2PC $Version - Need for Speed: Hot Pursuit 2 (PS2) running natively on Windows
@@ -83,7 +95,7 @@ https://github.com/awtomi/HotPursuit2PC
 No game files are included. You need your own disc of the North American PlayStation 2 release (SLUS-20362), in a DVD
 drive or as an .iso image you made of it (double-click the .iso to mount it).
 
-1. Unzip this folder anywhere you like (for example C:\Games\HotPursuit2PC). Keep the three programs together.
+1. Unzip this folder anywhere you like (for example C:\Games\HotPursuit2PC). Keep the programs together.
 2. Start HotPursuit2Launcher.exe. Windows may warn that the program is unrecognised (it isn't signed):
    click "More info", then "Run anyway".
 3. The launcher finds your disc, copies and checks it (about 3 GB), and prepares the game from it (about a minute).
@@ -96,9 +108,14 @@ What's in here:
   HotPursuit2Launcher.exe   the launcher (start this one)
   HotPursuit2Native.exe     the game's runtime
   hp2recomp.exe             translates the game's program from your disc into hp2code.dll, on your PC
+  hp2-texup.exe             makes the optional HD texture pack from textures your game collected (launcher: HD Textures)
   CHANGELOG.md              what changed in each version
   LICENSE.txt               MIT license of this project
-  THIRD-PARTY-NOTICES.txt   licenses of LLVM and LLD (inside hp2recomp.exe)
+  THIRD-PARTY-NOTICES.txt   licenses of LLVM and LLD (inside hp2recomp.exe); notices of optional tools that are not included
+  THIRD_PARTY_NOTICES.md    the same notices of the optional tools (Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn)
+
+HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results, but it is not included
+and nothing is downloaded: install it yourself if you want it (see the notices), or use the built-in filter.
 "@
 Set-Content -LiteralPath (Join-Path $out 'README.txt') -Value $readme -Encoding utf8
 
