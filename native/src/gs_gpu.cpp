@@ -961,7 +961,10 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
-      c.hd[2] = static_cast<float>(g_aniso.load());
+      // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
+      // (8x: 2 taps, 4x: 4, 1x: 16); HP2_ANISO_FULL=1 keeps the setting as it is.
+      static const bool anisoFull = std::getenv("HP2_ANISO_FULL") != nullptr;
+      c.hd[2] = static_cast<float>(anisoFull ? g_aniso.load() : std::max(1, g_aniso.load() / std::max(1, g_scale)));
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       c.hd[3] = (st.scissor & kHudSharpBit) ? soft : 0.0f;
     }
