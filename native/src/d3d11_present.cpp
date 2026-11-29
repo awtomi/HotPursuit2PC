@@ -23,6 +23,8 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
+#include <utility>
 #include <string>
 #include <thread>
 #include <vector>
@@ -984,6 +986,18 @@ void Resize() {
   CreateTargets();
 }
 
+std::mutex g_notesMutex;  // the window thread appends, the main thread drains
+std::string g_notes;
+void AddNote(const char* text) {
+  std::lock_guard<std::mutex> lk(g_notesMutex);
+  if (!g_notes.empty()) g_notes += "; ";
+  g_notes += text;
+}
+std::string TakeNotes() {
+  std::lock_guard<std::mutex> lk(g_notesMutex);
+  return std::exchange(g_notes, std::string());
+}
+
 void WaitForFrameSlot(unsigned ms) {
   if (g_waitable) WaitForSingleObjectEx(g_waitable, ms, TRUE);
 }
@@ -996,9 +1010,10 @@ struct PassTimer {
 };
 PassTimer g_passTimers[4];
 int g_passTimerCur = 0;
+bool g_timerBroken = false;  // a query could not be created: the timer stays off
 bool PassTimerBegin() {  // (gfx lock held)
   static const bool off = std::getenv("HP2_NO_GPU_TIMER") != nullptr;
-  if (off || !g_dev) return false;
+  if (off || !g_dev || g_timerBroken) return false;
   if (!g_passTimers[0].disjoint) {
     D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
     D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
@@ -1006,7 +1021,16 @@ bool PassTimerBegin() {  // (gfx lock held)
       g_dev->CreateQuery(&qd, &t.disjoint);
       g_dev->CreateQuery(&ts, &t.begin);
       g_dev->CreateQuery(&ts, &t.end);
-      if (!t.disjoint || !t.begin || !t.end) return false;
+      if (!t.disjoint || !t.begin || !t.end) {
+        for (PassTimer& r : g_passTimers) {  // release everything made so far (no half-built set)
+          if (r.disjoint) r.disjoint->Release();
+          if (r.begin) r.begin->Release();
+          if (r.end) r.end->Release();
+          r = PassTimer();
+        }
+        g_timerBroken = true;
+        return false;
+      }
     }
   }
   PassTimer& cur = g_passTimers[g_passTimerCur];
@@ -1310,8 +1334,21 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     gfxLock.unlock();
   }
   const std::uint64_t swapT0 = __rdtsc();
-  if (s.vsync) g_swap->Present(1, 0);
-  else g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  const HRESULT presentHr = s.vsync ? g_swap->Present(1, 0) : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  if (FAILED(presentHr)) {
+    static bool failedLogged = false, removedLogged = false;
+    char note[160];
+    if (!failedLogged) {
+      failedLogged = true;
+      std::snprintf(note, sizeof note, "IDXGISwapChain::Present failed, HRESULT 0x%08X", static_cast<unsigned>(presentHr));
+      AddNote(note);
+    }
+    if ((presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) && !removedLogged && g_dev) {
+      removedLogged = true;
+      std::snprintf(note, sizeof note, "device removed/reset, GetDeviceRemovedReason 0x%08X", static_cast<unsigned>(g_dev->GetDeviceRemovedReason()));
+      AddNote(note);
+    }
+  }
   perf::Add(perf::g.swapPresent, __rdtsc() - swapT0);
 }
 

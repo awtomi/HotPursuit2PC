@@ -3,6 +3,7 @@
 // scanlines); the settings overlay is blended on top. No D3D types leave d3d11_present.cpp.
 #pragma once
 #include <cstdint>
+#include <string>
 
 #include "overlay.h"
 
@@ -17,6 +18,8 @@ void Resize();              // after the window's client size changed
 // while the flip queue is full blocks, and the GS thread's renderer would wait for the lock all that time (P5). No effect
 // without a waitable swap chain (HP2_NO_WAITABLE=1 or an old system).
 void WaitForFrameSlot(unsigned ms);
+// Diagnostic notes (a failed Present, a removed device) since the last call, cleared on read; main.cpp writes them to native.log.
+std::string TakeNotes();
 // frame: BGRA (alpha ignored), overlay: premultiplied BGRA of the client size (nullptr when hidden).
 // Development: the next Draw also writes the back buffer (before it is presented) as a BMP file.
 void RequestShot(const char* path);

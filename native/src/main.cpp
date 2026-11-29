@@ -39,6 +39,7 @@
 #include "gs_gpu.h"
 #include "memcard.h"
 #include "perf.h"
+#include "present.h"
 #include "texture_pack.h"
 #include <set>
 #include <string>
@@ -437,7 +438,7 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "HotPursuit2Native 0.3.0 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+    fprintf(g_stutter, "HotPursuit2Native 0.4.0 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
@@ -2177,6 +2178,7 @@ void PadPoll() {
     }
   }
   if (const std::string notes = gpu::TakeScaleNotes(); !notes.empty()) Log("gpu: %s", notes.c_str());  // (a scale fallback, always logged)
+  if (const std::string notes = present::TakeNotes(); !notes.empty()) Log("present: %s", notes.c_str());  // (a failed Present, always logged)
   if (g_vblanks % 600 == 0) {  // speed: refreshes per real second over the last 600 (60 = full speed)
     static LARGE_INTEGER last = {};
     LARGE_INTEGER now;
@@ -2629,7 +2631,7 @@ int wmain(int argc, wchar_t** argv) {
       g_log = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
       g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
-    Log("HotPursuit2Native 0.3.0 - native runtime, no emulator code.");
+    Log("HotPursuit2Native 0.4.0 - native runtime, no emulator code.");
 
     // ---- the game's executable, from the user's ROM folder ----
     const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
