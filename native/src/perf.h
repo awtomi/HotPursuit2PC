@@ -23,6 +23,8 @@ struct Counters {
   std::atomic<std::uint64_t> discBlocked{0};   // cycles the game's thread waited for disc reads
   std::atomic<std::uint64_t> gpuMicros{0};     // GPU time of finished frames (timestamp queries), microseconds
   std::atomic<std::uint64_t> gpuFrames{0};
+  std::atomic<std::uint64_t> presentGpuMicros{0};  // GPU time of the presenter's pass (timestamp queries), microseconds
+  std::atomic<std::uint64_t> presentGpuFrames{0};
   std::atomic<std::uint64_t> texCacheHits{0};  // decoded-texture cache (P3)
   std::atomic<std::uint64_t> texCacheMisses{0};
   std::atomic<std::uint64_t> verifyChecks{0};      // HP2_VERIFY_CACHES=1: cache answers checked against a fresh decode / palette read

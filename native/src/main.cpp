@@ -383,7 +383,7 @@ void StutterTick() {
   if (!g_stutter) return;
   struct Snap {
     std::uint64_t qpc, tsc, code, vu1, wait, draw, tex, xfer, decodes, flips;
-    std::uint64_t busy, lockWait, presLock, swapP, uploads, packUp, clutCalls, clutSkips, xferBytes, fbCycles, fbCount, depthBlk, starve, disc, gpuUs, gpuN;
+    std::uint64_t busy, lockWait, presLock, swapP, uploads, packUp, clutCalls, clutSkips, xferBytes, fbCycles, fbCount, depthBlk, starve, disc, gpuUs, gpuN, passUs, passN;
   };
   static Snap ring[16] = {};
   static std::uint64_t lastFlipVblank = 0, secondStart = 0, drops = 0, maxGap = 0;
@@ -396,7 +396,8 @@ void StutterTick() {
                     perf::Get(perf::g.gsBusy), perf::Get(perf::g.lockWait), perf::Get(perf::g.presenterLock), perf::Get(perf::g.swapPresent),
                     perf::Get(perf::g.gpuUploads), perf::Get(perf::g.packUploads), perf::Get(perf::g.clutCalls), perf::Get(perf::g.clutSkips),
                     st.transferBytes, perf::Get(perf::g.flushFallback), perf::Get(perf::g.flushFallbacks), perf::Get(perf::g.depthBlock),
-                    perf::Get(perf::g.audioStarve), perf::Get(perf::g.discBlocked), perf::Get(perf::g.gpuMicros), perf::Get(perf::g.gpuFrames)};
+                    perf::Get(perf::g.audioStarve), perf::Get(perf::g.discBlocked), perf::Get(perf::g.gpuMicros), perf::Get(perf::g.gpuFrames),
+                    perf::Get(perf::g.presentGpuMicros), perf::Get(perf::g.presentGpuFrames)};
   ring[g_vblanks % 16] = now;
   static LARGE_INTEGER qpf = {};
   if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
@@ -404,20 +405,21 @@ void StutterTick() {
     const double secs = static_cast<double>(b.qpc - a.qpc) / static_cast<double>(qpf.QuadPart);
     const double msPerCycle = b.tsc > a.tsc ? secs * 1000.0 / static_cast<double>(b.tsc - a.tsc) : 0.0;
     const double msPerTick = 1000.0 / static_cast<double>(qpf.QuadPart);
-    char text[640];
+    char text[768];
     // (snprintf honours the C locale unless the program sets one: decimals stay '.')
     const auto cyc = [&](std::uint64_t d) { return static_cast<double>(d) * msPerCycle / per; };  // ms per refresh
     const auto cnt = [&](std::uint64_t d) { return static_cast<double>(d) / per; };
     const double wall = static_cast<double>(b.tsc - a.tsc);
     snprintf(text, sizeof text,
              "game code %.1f, VU1 %.1f, waiting for GS %.1f | GS set-up %.1f, textures %.1f (%llu decodes), transfers %.1f ms"
-             " | GS busy %.0f%%, lock wait %.2f, presenter lock %.2f (swap %.2f), GPU %.2f ms; uploads %.1f (pack %.1f), palettes %.1f (%.1f skipped),"
+             " | GS busy %.0f%%, lock wait %.2f, presenter lock %.2f (swap %.2f), GPU frame %.2f ms, present pass %.2f ms; uploads %.1f (pack %.1f), palettes %.1f (%.1f skipped),"
              " transfer %.0f KB; flush fallback %.2f ms (%.2f), depth block %.2f ms, audio starved %llu, disc %.2f ms",
              cyc(b.code - a.code), cyc(b.vu1 - a.vu1), cyc(b.wait - a.wait), static_cast<double>(b.draw - a.draw) * msPerTick / per,
              static_cast<double>(b.tex - a.tex) * msPerTick / per, static_cast<unsigned long long>(b.decodes - a.decodes),
              static_cast<double>(b.xfer - a.xfer) * msPerTick / per, wall > 0 ? 100.0 * static_cast<double>(b.busy - a.busy) / wall : 0.0,
              cyc(b.lockWait - a.lockWait), cyc(b.presLock - a.presLock), cyc(b.swapP - a.swapP),
              b.gpuN > a.gpuN ? static_cast<double>(b.gpuUs - a.gpuUs) / 1000.0 / static_cast<double>(b.gpuN - a.gpuN) : 0.0,
+             b.passN > a.passN ? static_cast<double>(b.passUs - a.passUs) / 1000.0 / static_cast<double>(b.passN - a.passN) : 0.0,
              cnt(b.uploads - a.uploads), cnt(b.packUp - a.packUp), cnt(b.clutCalls - a.clutCalls), cnt(b.clutSkips - a.clutSkips),
              cnt(b.xferBytes - a.xferBytes) / 1024.0, cyc(b.fbCycles - a.fbCycles), cnt(b.fbCount - a.fbCount), cyc(b.depthBlk - a.depthBlk),
              static_cast<unsigned long long>(b.starve - a.starve), cyc(b.disc - a.disc));

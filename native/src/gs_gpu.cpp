@@ -31,6 +31,8 @@
 #include <unordered_map>
 
 namespace gpu {
+void GpuTimerOpen();  // (defined with the GPU timer below)
+extern bool g_gpuTimerWantOpen;
 namespace {
 
 using u32 = std::uint32_t;
@@ -776,6 +778,7 @@ void Flush() {
   const std::uint64_t lockT0 = __rdtsc();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   perf::Add(perf::g.lockWait, __rdtsc() - lockT0);
+  if (g_gpuTimerWantOpen) GpuTimerOpen();
   const Key& k = g_key;
   ++g_count.batches;
   ID3D11ShaderResourceView* srv = k.srv;
@@ -1828,8 +1831,10 @@ struct GpuTimer {
 };
 GpuTimer g_gpuTimers[4];
 int g_gpuTimerCur = 0;
-void GpuTimerFrameEnd() {
-  if (!g_dev || !g_ctx) return;
+bool g_gpuTimerWantOpen = false;  // set by Present: the next Flush opens the interval (so it starts with the frame's first work, not at
+                                  // the previous frame's end: HP2_GPU_TIMER_OLD=1 keeps that older behaviour)
+bool GpuTimerCreate() {
+  if (!g_dev || !g_ctx) return false;
   if (!g_gpuTimers[0].disjoint) {
     D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
     D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
@@ -1837,9 +1842,23 @@ void GpuTimerFrameEnd() {
       g_dev->CreateQuery(&qd, &t.disjoint);
       g_dev->CreateQuery(&ts, &t.begin);
       g_dev->CreateQuery(&ts, &t.end);
-      if (!t.disjoint || !t.begin || !t.end) return;
+      if (!t.disjoint || !t.begin || !t.end) return false;
     }
   }
+  return true;
+}
+void GpuTimerOpen() {  // (gfx lock held)
+  g_gpuTimerWantOpen = false;
+  if (!GpuTimerCreate()) return;
+  GpuTimer& cur = g_gpuTimers[g_gpuTimerCur];
+  if (cur.closed || cur.open) return;  // (a slot still waiting for its result is skipped: the ring is full)
+  g_ctx->Begin(cur.disjoint);
+  g_ctx->End(cur.begin);
+  cur.open = true;
+}
+void GpuTimerFrameEnd() {
+  if (!GpuTimerCreate()) return;
+  static const bool oldTimer = std::getenv("HP2_GPU_TIMER_OLD") != nullptr;
   GpuTimer& cur = g_gpuTimers[g_gpuTimerCur];
   if (cur.open) {  // close this frame's interval
     g_ctx->End(cur.end);
@@ -1848,11 +1867,15 @@ void GpuTimerFrameEnd() {
     cur.closed = true;
   }
   g_gpuTimerCur = (g_gpuTimerCur + 1) % 4;
-  GpuTimer& next = g_gpuTimers[g_gpuTimerCur];
-  if (!next.closed) {  // (a slot still waiting for its result is skipped: the ring is full)
-    g_ctx->Begin(next.disjoint);
-    g_ctx->End(next.begin);
-    next.open = true;
+  if (oldTimer) {
+    GpuTimer& next = g_gpuTimers[g_gpuTimerCur];
+    if (!next.closed) {
+      g_ctx->Begin(next.disjoint);
+      g_ctx->End(next.begin);
+      next.open = true;
+    }
+  } else {
+    g_gpuTimerWantOpen = true;
   }
   for (GpuTimer& t : g_gpuTimers) {  // results of closed intervals that are ready
     if (!t.closed) continue;

@@ -988,6 +988,55 @@ void WaitForFrameSlot(unsigned ms) {
   if (g_waitable) WaitForSingleObjectEx(g_waitable, ms, TRUE);
 }
 
+// GPU time of the presenter's own pass (development, stutter.log): a disjoint + two timestamps around the draws of Draw, read back a few
+// calls later without waiting. The device is the GS renderer's, so this is the part of the GPU frame that belongs to the presenter.
+struct PassTimer {
+  ID3D11Query *disjoint = nullptr, *begin = nullptr, *end = nullptr;
+  bool closed = false;
+};
+PassTimer g_passTimers[4];
+int g_passTimerCur = 0;
+bool PassTimerBegin() {  // (gfx lock held)
+  static const bool off = std::getenv("HP2_NO_GPU_TIMER") != nullptr;
+  if (off || !g_dev) return false;
+  if (!g_passTimers[0].disjoint) {
+    D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
+    for (PassTimer& t : g_passTimers) {
+      g_dev->CreateQuery(&qd, &t.disjoint);
+      g_dev->CreateQuery(&ts, &t.begin);
+      g_dev->CreateQuery(&ts, &t.end);
+      if (!t.disjoint || !t.begin || !t.end) return false;
+    }
+  }
+  PassTimer& cur = g_passTimers[g_passTimerCur];
+  if (cur.closed) return false;  // the slot still waits for its result
+  g_ctx->Begin(cur.disjoint);
+  g_ctx->End(cur.begin);
+  return true;
+}
+void PassTimerEnd() {  // (gfx lock held; only after a PassTimerBegin that returned true)
+  PassTimer& cur = g_passTimers[g_passTimerCur];
+  g_ctx->End(cur.end);
+  g_ctx->End(cur.disjoint);
+  cur.closed = true;
+  g_passTimerCur = (g_passTimerCur + 1) % 4;
+  for (PassTimer& t : g_passTimers) {
+    if (!t.closed) continue;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    if (g_ctx->GetData(t.disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+    UINT64 a = 0, b = 0;
+    if (g_ctx->GetData(t.begin, &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+        g_ctx->GetData(t.end, &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+      continue;
+    t.closed = false;
+    if (!dj.Disjoint && dj.Frequency && b >= a) {
+      perf::Add(perf::g.presentGpuMicros, static_cast<std::uint64_t>(static_cast<double>(b - a) * 1.0e6 / static_cast<double>(dj.Frequency)));
+      perf::Add(perf::g.presentGpuFrames, 1);
+    }
+  }
+}
+
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
           bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
   if (!g_swap || !g_rtv) return;
@@ -1004,6 +1053,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   if (frame && frameW > 0 && frameH > 0 && (frameChanged || !g_frame.tex)) Upload(g_frame, frame, frameW, frameH);
   if (overlay && overlayChanged) Upload(g_overlay, overlay, overlayW, overlayH);
 
+  const bool passTimed = PassTimerBegin();
   const float black[4] = {0, 0, 0, 1};
   g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
   g_ctx->ClearRenderTargetView(g_rtv, black);
@@ -1244,6 +1294,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     SaveScreenshot(g_screenshotFolder);
     g_screenshotFolder.clear();
   }
+  if (passTimed) PassTimerEnd();
   const std::uint64_t swapT0 = __rdtsc();
   if (s.vsync) g_swap->Present(1, 0);
   else g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
