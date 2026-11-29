@@ -20,3 +20,11 @@ the step left a hard contour at the particle's edge that shows at high resolutio
 
 ## Not done
 Mip chains for game textures (needs MIPTBP decoding; the game's own K bias would also make roads softer, not sharper).
+
+## Update 2026-11-29: the haze ramp is removed
+The ramp ran on the filtered texel before the vertex-alpha modulation. On the GS a texel alpha of 4 under a vertex alpha of 128
+still blends floor((Cs-Cd)*4/128), which is not zero against a bright sky or road, so the cut shrank the puffs and left a hard
+contour at 12. On HD pack replacements it also acted on the upscaled alpha, whose ringing in 4..12 showed as blotchy rings.
+Now the cut (when enabled) acts on the final alpha after modulation, only when it is <= 3/128, and never on HD-sampled textures
+(`hd.x == 0`). Default is off (exact GS blend plus the floor bias). `HP2_SMOKE_HAZE=3` cuts everywhere, `=2` only on the right
+half (A/B), `=1` or unset is off.

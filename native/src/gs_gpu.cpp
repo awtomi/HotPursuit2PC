@@ -172,11 +172,6 @@ POut PS(VOut i) {
     } else {
       t = Texel(int2(floor(st)));
     }
-    // Smoke and dust sheets put each puff in a haze of texture alpha 4/128 that ends in a hard square at the quad's edge.
-    // One layer is invisible; dozens of overlapping particles stack it into visible boxes (on the PS2's soft 480i picture
-    // it did not show). Texture alpha up to 4 counts as transparent when blending (4..12 ramps in) (texs.w: 1 yes, 0 no, 2 right half).
-    // The haze ends in a ramp (4..12 of 128) instead of a step, so the particle's edge has no hard contour at high resolution.
-    if (blend.x != 0 && texi.w != 0 && t.a <= 12 && (texs.w == 1 || (texs.w == 2 && i.pos.x > target.x * 0.5))) t.a = floor(t.a * saturate((t.a - 4) / 8.0));
     float4 r;
     if (texi.z == 0) {
       r.rgb = min(floor(t.rgb * c.rgb / 128), 255);
@@ -188,6 +183,10 @@ POut PS(VOut i) {
       r.rgb = min(floor(t.rgb * c.rgb / 128) + c.a, 255);
       r.a = texi.w != 0 ? min(t.a + c.a, 255) : c.a;
     }
+    // Optional (default off, ADR 0023): the final alpha (texture * vertex) of a smoke puff's haze counts as transparent when it is
+    // at most 3/128, where the GS blend contributes (almost) nothing anyway. It acts after the modulation (a texel of 4 under a
+    // vertex alpha of 128 still blends on the GS) and never on HD-sampled textures (texs.w: 1 yes, 0 no, 2 right half).
+    if (blend.x != 0 && texi.w != 0 && hd.x == 0 && r.a <= 3 && (texs.w == 1 || (texs.w == 2 && i.pos.x > target.x * 0.5))) r.a = 0;
     c = r;
   } else {
     c = clamp(c, 0, 255);
@@ -911,12 +910,12 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   // blending rounds down like the GS (PS's blend.x): HP2_BLEND_FLOOR=0 rounds to nearest (the old way), 2 only the right half
   static const float floorMode = [] { const char* e = std::getenv("HP2_BLEND_FLOOR"); return e ? static_cast<float>(std::atoi(e)) : 1.0f; }();
   c.target[3] = floorMode;
-  // texture alpha up to 4 is transparent when blending (no stacked haze boxes around smoke); development: HP2_SMOKE_HAZE=1
-  // keeps the haze, =2 cuts it on the right half only (to compare)
+  // final alpha <= 3/128 counts as transparent when blending (ADR 0023); development: default/1 = off (exact GS blend),
+  // 2 = cut on the right half only (to compare), 3 = cut everywhere
   static const float hazeMode = [] {
     const char* e = std::getenv("HP2_SMOKE_HAZE");
     const int v = e ? std::atoi(e) : 0;
-    return v == 1 ? 0.0f : v == 2 ? 2.0f : 1.0f;
+    return v == 2 ? 2.0f : v == 3 ? 1.0f : 0.0f;
   }();
   c.texs[3] = hazeMode;
   const bool tme = ((st.prim >> 4) & 1) != 0;
