@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +71,14 @@ void SetFullScreenMovie(int movie, std::uint32_t sector = 0);  // the movie's nu
 bool DumpFrame(const char* path);
 // Development: the next picture the window shows (post-processing and settings menu included) as a BMP file.
 void RequestWindowShot(const char* path);
+
+// Tests (run with HP2_GS_ASYNC=0: register writes act at once on the calling thread).
+// The 4 MiB of GS local memory.
+const std::uint8_t* TestLocalMemory(std::size_t* size);
+// Image uploads: 1 per-pixel path (as HP2_UPLOAD_SLOW=1), 0 the block path, -1 as the environment says.
+void TestSetUploadSlow(int mode);
+// The decoded texels of a texture as the game would set it up (TEX0 with CLD, TEXA); the buffer is shared with the cache.
+std::shared_ptr<const std::uint32_t[]> TestDecodeTexture(std::uint64_t tex0, std::uint64_t texa);
 
 struct Stats {
   std::uint64_t triangles = 0, sprites = 0, lines = 0, points = 0, pixels = 0, textured = 0, transfers = 0, transferBytes = 0, frames = 0;

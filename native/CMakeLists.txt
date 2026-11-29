@@ -31,3 +31,11 @@ if(BUILD_TESTING)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
   target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
+
+# GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)
+if(BUILD_TESTING)
+  set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
+                          src/texture_pack.cpp src/upscale.cpp)
+  hp2_add_test(test_gs_texcache SOURCES tests/test_gs_texcache.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
+  target_include_directories(test_gs_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+endif()

@@ -5,6 +5,7 @@
 #include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "tex_content_cache.h"
 #include "texture_pack.h"
 
 #include <windows.h>
@@ -1098,6 +1099,7 @@ struct TexKeyHash {
 std::unordered_map<TexKey, TexCache, TexKeyHash> g_texCache;
 u64 g_texClock = 0, g_texBytes = 0;
 constexpr u64 kTexBudget = 512ull << 20;  // decoded texels kept (bytes)
+TexContentCache g_contentCache(256ull << 20);  // decoded textures by content (tex_content_cache.h); shares buffers with g_texCache
 
 // The pages a texture's rectangle covers (exactly: a range of whole buffer rows also took in render targets next to the
 // texture, which change every frame, so the texture looked changed every frame).
@@ -1169,18 +1171,20 @@ const TexCache& GetTexture(const Ctx& c) {
     return found->second;
   }
   const u64 bytes = static_cast<u64>(tw) * th * 4;
-  if (found == g_texCache.end()) {
+  const bool fresh = found == g_texCache.end();
+  if (fresh) {
     while (g_texBytes + bytes > kTexBudget && !g_texCache.empty()) {  // over budget: drop the least recently used
       auto lru = std::min_element(g_texCache.begin(), g_texCache.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
       g_texBytes -= lru->second.count * 4;
       g_texCache.erase(lru);
     }
     found = g_texCache.emplace(cacheKey, TexCache{}).first;
-  } else {
+  }
+  SyncPageList(list);  // texels still being drawn (render to texture): wait for the band workers
+  const u64 raw = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
+  if (!fresh) {
     // Stale (its pages or palette changed): games upload the same texels again every frame. If the stored bytes and the
     // palette are what the cached copy was decoded from, it only takes the new version.
-    SyncPageList(list);
-    const u64 raw = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
     ++g_stats.textureStale;
     if (raw == found->second.rawHash && !noCache) {
       ++g_stats.textureSame;
@@ -1190,19 +1194,29 @@ const TexCache& GetTexture(const Ctx& c) {
     }
     g_texBytes -= found->second.count * 4;  // decoded again (into a new buffer)
   }
-  SyncPageList(list);  // texels still being drawn (render to texture): wait for the band workers
   g_texBytes += bytes;
   TexCache* slot = &found->second;
   slot->tex0 = key; slot->texa = g_texa; slot->version = ver; slot->used = ++g_texClock;
   slot->w = tw; slot->h = th; slot->pageList = list; slot->clutPage = clutPage;
+  slot->rawHash = raw;
+  const std::size_t count = static_cast<std::size_t>(tw) * th;
+  slot->count = count;
+  // The same texels decoded before (by content, whatever address they were at): share that buffer.
+  const TexContentKey contentKey{TexContentShape(c.tex0), g_texa, raw};
+  if (!noCache) {
+    if (auto hit = g_contentCache.Find(contentKey)) {
+      slot->pix = std::move(hit);
+      perf::Add(perf::g.texCacheHits, 1);
+      return *slot;
+    }
+  }
+  perf::Add(perf::g.texCacheMisses, 1);
   Ticks timer(g_stats.textureTicks);
   ++g_stats.textureDecodes;
-  const std::size_t count = static_cast<std::size_t>(tw) * th;
   std::shared_ptr<u32[]> pix(new u32[count]);  // (not zero-filled: every texel is written below)
   u32* out = pix.get();
   slot->pix = pix;
-  slot->count = count;
-  slot->rawHash = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);
+  if (!noCache) g_contentCache.Insert(contentKey, pix, bytes);
   // Indexed textures: the palette packed once, then one table look-up per texel (per texel it was a CLUT unpack and repack).
   u32 pal[256];
   const u32 entries = psm == T8 || psm == T8H ? 256 : 16;
@@ -2144,6 +2158,7 @@ void Kick(bool hasF, u64 xyz, bool draw) {
 
 // ---- image transfer ------------------------------------------------------------------------------
 Surf g_xferSurf = {};
+int g_uploadSlowOverride = -1;  // tests: 1 per-pixel upload, 0 block upload, -1 HP2_UPLOAD_SLOW decides
 
 void BumpTransferPages() {  // page versions of the transfer rectangle (texture cache), once per chunk of image data
   if (!g_xfer.written) return;
@@ -2321,7 +2336,8 @@ void DoImageData(const std::uint8_t* data, std::size_t bytes) {
   if (g_mem.empty()) DoReset();
   const u32 bits = BitsOf(g_xfer.psm == T8H ? T8 : g_xfer.psm == T4HL || g_xfer.psm == T4HH ? T4 : g_xfer.psm);
   g_stats.transferBytes += bytes;
-  static const bool slow = [] { const char* e = getenv("HP2_UPLOAD_SLOW"); return e && *e == '1'; }();
+  static const bool envSlow = [] { const char* e = getenv("HP2_UPLOAD_SLOW"); return e && *e == '1'; }();
+  const bool slow = g_uploadSlowOverride >= 0 ? g_uploadSlowOverride != 0 : envSlow;
   if (!slow) {
     if (bits == 32) PutRunKind([data](std::size_t i) { u32 v; memcpy(&v, data + i * 4, 4); return v; }, bytes / 4);
     else if (bits == 24) PutRunKind([data](std::size_t i) { const std::uint8_t* d = data + i * 3; return d[0] | (static_cast<u32>(d[1]) << 8) | (static_cast<u32>(d[2]) << 16); }, bytes / 3);
@@ -2987,6 +3003,19 @@ std::size_t LocalToHost(std::uint8_t* out, std::size_t bytes) {
   return n;
 }
 void StopGs() { Gs().Stop(); }
+
+const std::uint8_t* TestLocalMemory(std::size_t* size) {
+  if (g_mem.empty()) DoReset();
+  if (size) *size = g_mem.size();
+  return g_mem.data();
+}
+void TestSetUploadSlow(int mode) { g_uploadSlowOverride = mode; }
+std::shared_ptr<const std::uint32_t[]> TestDecodeTexture(std::uint64_t tex0, std::uint64_t texa) {
+  RegWrite(0x3B, texa);
+  RegWrite(0x06, tex0);
+  FlushGs();
+  return GetTexture(g_ctx[0]).pix;
+}
 
 void Reset() {
   if (Gs().On()) Gs().Push(GsThread::kReset, 0, 0);

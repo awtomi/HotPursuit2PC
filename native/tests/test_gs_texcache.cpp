@@ -1,0 +1,130 @@
+// The GS's decoded-texture cache by content (P3 of the performance plan) and the palette snapshots (P2): a texture whose
+// stored bytes and palette were decoded before comes back as the same buffer (so the GPU renderer keeps its texture and
+// texture pack replacement), whatever address it is at; a changed palette decodes again.
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+#include "gs.h"
+#include "minitest.h"
+#include "perf.h"
+#include "tex_content_cache.h"
+
+namespace {
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+
+struct Env {
+  Env() {
+    _putenv("HP2_GS_ASYNC=0");  // register writes act at once, on this thread
+    _putenv("HP2_GS_THREADS=0");
+    _putenv("HP2_GPU=0");
+  }
+} g_env;
+
+void Upload(u32 bp, u32 bw, u32 psm, u32 w, u32 h, const std::vector<std::uint8_t>& data) {
+  gs::RegWrite(0x50, (static_cast<u64>(bp) << 32) | (static_cast<u64>(bw) << 48) | (static_cast<u64>(psm) << 56));  // BITBLTBUF (destination)
+  gs::RegWrite(0x51, 0);                                                                                           // TRXPOS
+  gs::RegWrite(0x52, w | (static_cast<u64>(h) << 32));                                                            // TRXREG
+  gs::RegWrite(0x53, 0);                                                                                           // TRXDIR: host to local
+  gs::ImageData(data.data(), data.size());
+}
+// 16x16 palette of 256 CT32 entries at `cbp`: entry i = base + i
+void UploadPalette(u32 cbp, u32 base) {
+  std::vector<std::uint8_t> d(256 * 4);
+  for (u32 i = 0; i < 256; ++i) {
+    // the palette is stored as the GS's 8-bit CLUT layout expects it: the uploaded 16x16 pixels are read back by CSM1 order
+    const u32 e = base + i * 0x01010101u;
+    std::memcpy(&d[i * 4], &e, 4);
+  }
+  Upload(cbp, 1, 0x00, 16, 16, d);
+}
+void UploadTexture8(u32 tbp) {  // 16x16 T8, index = x + 16 * y
+  std::vector<std::uint8_t> d(256);
+  for (u32 i = 0; i < 256; ++i) d[i] = static_cast<std::uint8_t>(i);
+  Upload(tbp, 1, 0x13, 16, 16, d);
+}
+u64 Tex0T8(u32 tbp, u32 cbp) {
+  return static_cast<u64>(tbp) | (1ull << 14) | (0x13ull << 20) | (4ull << 26) | (4ull << 30) | (1ull << 34) | (static_cast<u64>(cbp) << 37) |
+         (1ull << 61);  // 16x16, CBP, CSM1, CLD 1
+}
+u64 Hits() { return perf::Get(perf::g.texCacheHits); }
+u64 Misses() { return perf::Get(perf::g.texCacheMisses); }
+}  // namespace
+
+TEST(the_content_cache_finds_what_it_was_given_and_forgets_the_oldest) {
+  gs::TexContentCache cache(100);
+  const auto make = [] { return std::shared_ptr<const u32[]>(new u32[4]); };
+  const gs::TexContentKey a{1, 0, 11}, b{1, 0, 12}, c{1, 0, 13};
+  const auto pa = make(), pb = make(), pc = make();
+  cache.Insert(a, pa, 40);
+  cache.Insert(b, pb, 40);
+  CHECK(cache.Find(a) == pa);  // (a is now the newest)
+  cache.Insert(c, pc, 40);     // 120 bytes: b, the least recently used, goes
+  CHECK(cache.Find(b) == nullptr);
+  CHECK(cache.Find(a) == pa);
+  CHECK(cache.Find(c) == pc);
+  CHECK(cache.Find(gs::TexContentKey{2, 0, 11}) == nullptr);  // another shape
+  CHECK(cache.Find(gs::TexContentKey{1, 5, 11}) == nullptr);  // another TEXA
+  CHECK(cache.Bytes() <= 100);
+}
+
+TEST(the_shape_ignores_the_palette_fields_and_keeps_the_page_offset) {
+  const u64 t = Tex0T8(0, 0x100);
+  CHECK_EQ(gs::TexContentShape(t), gs::TexContentShape(Tex0T8(0, 0x200)));        // CBP is the palette's business
+  CHECK_EQ(gs::TexContentShape(t), gs::TexContentShape(Tex0T8(32, 0x100)));       // 32 blocks = one page further
+  CHECK(gs::TexContentShape(t) != gs::TexContentShape(Tex0T8(1, 0x100)));         // 256 bytes into the page
+}
+
+TEST(a_texture_decodes_once_then_comes_from_the_cache) {
+  UploadPalette(0x100, 0x10203040u);
+  UploadTexture8(0);
+  const auto first = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  REQUIRE(first);
+  const u64 decodes = gs::GetStats().textureDecodes;
+  const auto again = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  CHECK(again == first);
+  CHECK_EQ(gs::GetStats().textureDecodes, decodes);
+}
+
+TEST(a_changed_palette_misses_and_the_old_palette_hits_again) {
+  UploadPalette(0x100, 0x10203040u);
+  UploadTexture8(0);
+  const auto a = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  REQUIRE(a);
+  const u64 hits = Hits(), misses = Misses();
+  UploadPalette(0x100, 0x55667788u);  // another palette at the same place
+  const auto b = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  REQUIRE(b);
+  CHECK(b != a);
+  CHECK(b[5] != a[5]);
+  CHECK_EQ(Misses(), misses + 1);
+  UploadPalette(0x100, 0x10203040u);  // back to the first
+  const auto c = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  CHECK(c == a);                      // the same buffer: no decode, the GPU keeps its texture
+  CHECK_EQ(Hits(), hits + 1);
+  CHECK_EQ(Misses(), misses + 1);
+}
+
+TEST(the_same_texels_at_another_address_share_the_buffer) {
+  UploadPalette(0x100, 0x01020304u);
+  UploadTexture8(0);
+  const auto a = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  UploadTexture8(64);  // two pages further, same offset inside its page
+  const auto b = gs::TestDecodeTexture(Tex0T8(64, 0x100), 0);
+  REQUIRE(a);
+  CHECK(a == b);
+}
+
+TEST(texa_is_part_of_the_content) {
+  UploadPalette(0x100, 0x01020304u);
+  UploadTexture8(0);
+  const auto a = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0);
+  const auto b = gs::TestDecodeTexture(Tex0T8(0, 0x100), 0x80);
+  CHECK(a != nullptr && b != nullptr);
+  CHECK(b != nullptr);
+  // (CT32 palette entries ignore TEXA: the texels are equal, the buffers need not be shared, but a hit must not give wrong texels)
+  for (u32 i = 0; i < 256; ++i) CHECK_EQ(a[i], b[i]);
+}
+
+MINITEST_MAIN()
