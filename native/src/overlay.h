@@ -15,6 +15,7 @@ struct Settings {
   int filter = 0;      // 0 sharp bilinear, 1 bilinear, 2 nearest
   int aspect = 0;      // 0 16:9 (the game's widescreen patches, ADR 0015), 1 4:3, 2 4:3 integer scale, 3 stretch to the window
   int sideBars = 1;    // 4:3 content (front end, movies) in a 16:9 picture: 0 black bars, 1 bars matched to the picture's edges
+  int hudEdges = 1;    // 16:9 races: 1 the HUD sits at the screen's edges (4:3's physical margins, ADR 0021), 0 where the game's patch squeezes it
   int sharpen = 0;     // 0 off, 1 low, 2 medium, 3 high
   int scanlines = 0;   // 0 off, 1 light, 2 strong
   int antialias = 1;   // 0 off, 1 FXAA (edge smoothing on the game's picture before it is scaled to the window)

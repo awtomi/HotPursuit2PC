@@ -530,6 +530,7 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
 }
 // The renderer settings, handed from the window thread to the GS thread (applied there between frames: DoPresent).
 std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1};
+std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
 void PublishRendererSettings(const ui::Settings& s) {
@@ -538,6 +539,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantWide = s.aspect == 0 ? 1 : 0;
   g_want60 = s.frameRate == 1 ? 1 : 0;
   g_wantRenderer = s.renderer;
+  g_wantHudEdges = s.hudEdges != 0;
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
 }
 
@@ -2440,6 +2442,7 @@ void DoPresent() {
     gpu::SetActive(gpuWanted);
     static const char* scale = std::getenv("HP2_GPU_SCALE");  // (tests: without touching hp2native.ini)
     gpu::SetScale(scale ? std::atoi(scale) : g_wantScale.load());
+    gpu::SetHudEdges(g_wantHudEdges && g_widePicture);  // (16:9 pictures only)
   }
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)
     const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h));

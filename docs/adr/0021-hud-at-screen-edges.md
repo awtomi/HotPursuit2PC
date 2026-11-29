@@ -1,0 +1,26 @@
+# ADR 0021 - Race HUD at the screen's edges (16:9)
+
+## Context
+The 16:9 patch (ADR 0015) squeezes the race HUD's positions and sizes by 0.75 around the centre of the 512-column frame, so
+at 16:9 the HUD floats 64 columns (12.5 %) away from each side of the screen. At 4:3 the physical distance to the edge is
+smaller.
+
+## Decision
+The GPU renderer moves the HUD's quads out horizontally by the squeeze's margin D = frame width / 8 = 64 columns
+(`gpuscale::HudEdgeShift`, gs_scale.h; `HudEdges` in gs_gpu.cpp). Setting "HUD at screen edges" (default On, `hud_edges` in
+hp2native.ini, `HP2_HUD_EDGES=0/1`), 16:9 pictures only; 4:3 modes are untouched.
+
+- **Which prims:** frame FBW 8, depth mask set (ZBUF.ZMSK = 1: the HUD does not write depth, the 3D world does; the HUD is
+  still depth-tested, so "no Z test" does not tell), not a render target, a sprite or the right-angled half of an
+  axis-aligned rectangle (the HUD arrives as two triangles).
+- **Which side:** the quad's centre. Left of column 180: -D. Right of column 330: +D. In between (the rear-view mirror, its
+  frame and rev bar; 187..325) and quads spanning the zone or lying outside the squeezed band [64, 448]: no move, so the mirror
+  and strings are never split. Only vertex X changes (UVs and glyph growth, ADR notes of 763b303, are unaffected); the
+  scissor of a moved quad is widened by D (the game clips the HUD to the squeezed band).
+- **Race signal (no guest variable needed):** within the last 250-500 ms the frame had 20+ depth-writing, depth-tested (GEQUAL),
+  textured prims with a scissor starting at column < 8 reaching outside the band (the 3D world; the front end's backdrop is
+  scissored from column 64), a mirror blit, and no quad covering the whole band (the pause menu's dimming, which keeps the 3D
+  picture and shows the logo at the top left).
+
+## Consequences
+Heuristic: a new HUD element placed inside 180..330 does not move. Elements centred in the dead zone stay squeezed.

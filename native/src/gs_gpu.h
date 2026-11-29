@@ -34,6 +34,8 @@ bool Enabled();  // active (SetActive) and a Direct3D 11 device
 // Either change drops the GPU targets; the game redraws them in the next frames.
 void SetActive(bool on);
 void SetScale(int n);
+// 16:9 race HUD at the screen's edges (gpuscale::HudEdgeShift); `on` only for a 16:9 picture with the setting on.
+void SetHudEdges(bool on);
 void DropAll();
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]);
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b);

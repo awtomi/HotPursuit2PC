@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -279,7 +280,8 @@ bool SameKey(const Key& a, const Key& b) {
          a.scissor.right == b.scissor.right && a.scissor.bottom == b.scissor.bottom;
 }
 
-int g_scale = 1;        // internal resolution (Graphics Settings; SetScale applies it between frames)
+std::atomic<bool> g_hudEdges{false};  // SetHudEdges
+int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
 // Internal resolution limits (ADR 0020): a target is (fbw * 64) x 1024 GS pixels times the scale, at most 16384 pixels per side. A
@@ -1217,10 +1219,70 @@ void SetScale(int n) {
   g_scale = n;
 }
 
+void SetHudEdges(bool on) { g_hudEdges = on; }
+
+namespace {
+// The race HUD at the screen's edges (ADR 0021): the flat, depth-mask quads of the squeezed HUD band (the HUD does not write
+// depth, the 3D world does) move out by gpuscale::HudEdgeShift, only in a race. A race is told by the 3D world: depth-writing
+// primitives of the 512-column frame that reach beyond the squeezed band (the front end is squeezed into it) in the last
+// half second.
+bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
+  using Clock = std::chrono::steady_clock;
+  static Clock::time_point start = Clock::now();
+  static int cur = 0, prev = 0, mirror = 0, prevMirror = 0, dim = 0, prevDim = 0;
+  const auto now = Clock::now();
+  if (now - start > std::chrono::milliseconds(250)) {
+    prev = cur;
+    prevMirror = mirror;
+    prevDim = dim;
+    cur = mirror = dim = 0;
+    start = now;
+  }
+  // The pause menu dims the band with a quad over all of it (no race HUD element is that wide) and keeps the 3D picture.
+  if (((st.zbuf >> 32) & 1) && !tex.target && xa <= 70.f && xb >= 442.f) ++dim;
+  // The rear-view mirror (a render target blitted in the middle of the squeezed band) is only on screen with the race HUD:
+  // the pause menu, which keeps the 3D picture, hides it.
+  if (tex.target && ((st.zbuf >> 32) & 1) && xa > 150.f && xb < 360.f) ++mirror;
+  // (the front end's 3D backdrop is clipped to the squeezed band: its scissor starts at column 64, a race's at 0)
+  if (!((st.zbuf >> 32) & 1) && ((st.test >> 16) & 1) && ((st.test >> 17) & 3) == 2 && ((st.prim >> 4) & 1) && (st.scissor & 0x7FF) < 8 &&
+      (xa < 62.f || xb > 450.f))
+    ++cur;
+  return (cur >= 20 || prev >= 20) && (mirror > 0 || prevMirror > 0) && dim == 0 && prevDim == 0;
+}
+
+void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
+  if (!g_hudEdges || ((st.frame >> 16) & 63) != 8) return;
+  float xa = g[0].x, xb = g[0].x;
+  for (int i = 1; i < n; ++i) {
+    xa = std::min(xa, g[i].x);
+    xb = std::max(xb, g[i].x);
+  }
+  const bool race = RaceFrame(st, tex, xa, xb);
+  if (!race || !((st.zbuf >> 32) & 1) || tex.target) return;
+  if (n == 3) {  // the right-angled half of an axis-aligned rectangle: two vertices share x, two share y
+    int sameX = 0, sameY = 0;
+    for (int i = 0; i < 3; ++i)
+      for (int j = i + 1; j < 3; ++j) {
+        if (std::fabs(g[i].x - g[j].x) < 1e-3f) ++sameX;
+        if (std::fabs(g[i].y - g[j].y) < 1e-3f) ++sameY;
+      }
+    if (sameX != 1 || sameY != 1) return;
+  }
+  const float d = gpuscale::HudEdgeShift(xa, xb, 512.f);
+  if (d == 0.f) return;
+  for (int i = 0; i < n; ++i) g[i].x += d;
+  const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
+  const std::uint64_t nx0 = sx0 > 64 ? sx0 - 64 : 0, nx1 = std::min<std::uint64_t>(sx1 + 64, 2047);
+  st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
+}
+}  // namespace
+
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
-  Limits(st, tex, g, 3, g);
-  Add(st, tex, g, 3);
+  State s2 = st;
+  HudEdges(s2, tex, g, 3);
+  Limits(s2, tex, g, 3, g);
+  Add(s2, tex, g, 3);
 }
 
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b) {
@@ -1233,8 +1295,10 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   c2.y = p.y; c2.t = p.t; c2.v = p.v;
   c1.q = c2.q = q.q;  // (STQ sprites: Q is the same at the corners in practice)
   GpuVertex g[6] = {q, c1, c2, c1, p, c2};
-  Limits(st, tex, g, 6, g);
-  Add(st, tex, g, 6);
+  State s2 = st;
+  HudEdges(s2, tex, g, 6);
+  Limits(s2, tex, g, 6, g);
+  Add(s2, tex, g, 6);
 }
 
 bool IsTarget(std::uint64_t tex0) {

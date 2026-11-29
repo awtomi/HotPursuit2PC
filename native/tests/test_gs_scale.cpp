@@ -112,4 +112,16 @@ TEST(extend_axis_grows_by_texels_at_the_texture_scale) {
   CHECK(std::fabs(a0 - (10.f - 2.f / 0.8f)) < 1e-4f && std::fabs(a1 - (20.f + 1.f / 0.8f)) < 1e-4f);
 }
 
+TEST(hud_edge_shift_moves_left_and_right_quads_and_keeps_the_middle) {
+  CHECK(gpuscale::HudEdgeShift(64.f, 170.f, 512.f) == -64.f);   // standings block
+  CHECK(gpuscale::HudEdgeShift(340.f, 437.f, 512.f) == 64.f);   // lap panel
+  CHECK(gpuscale::HudEdgeShift(187.f, 325.f, 512.f) == 0.f);    // mirror
+  CHECK(gpuscale::HudEdgeShift(203.f, 304.f, 512.f) == 0.f);    // rev bar
+  CHECK(gpuscale::HudEdgeShift(100.f, 400.f, 512.f) == 0.f);    // spans the dead zone
+  CHECK(gpuscale::HudEdgeShift(0.f, 512.f, 512.f) == 0.f);      // full screen: not HUD
+  CHECK(gpuscale::HudEdgeShift(300.f, 470.f, 512.f) == 0.f);    // beyond the squeezed band
+  CHECK(gpuscale::HudEdgeShift(437.f, 340.f, 512.f) == 64.f);   // either vertex order
+  CHECK(gpuscale::HudEdgeShift(32.f, 85.f, 256.f) == -32.f);    // scales with the frame width
+}
+
 MINITEST_MAIN()

@@ -90,4 +90,21 @@ inline void ExtendAxis(float& a0, float& a1, float& ua, float& ub, int eMin, int
   }
 }
 
+// HUD at the screen's edges (ADR 0021). The 16:9 patch squeezes the race HUD into the middle three quarters of the frame
+// (`frameW` GS columns): [frameW/8, 7*frameW/8]. A flat quad inside that band moves out by the squeeze's margin (frameW/8) on
+// its own side of the middle; the elements around the middle (rear-view mirror and its rev bar, whose pieces straddle the
+// centre) form a dead zone that does not move, so a mirror or a string is never split. The decision is the quad's centre's
+// (all glyphs of a string lie on one side). Returns the x offset in GS columns (0: stays).
+inline float HudEdgeShift(float x0, float x1, float frameW) {
+  const float margin = frameW * 0.125f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (x0 < margin - 2.f || x1 > frameW - margin + 2.f) return 0.f;  // outside the squeezed band: not HUD (the 3D picture)
+  const float lo = frameW * (180.f / 512.f), hi = frameW * (330.f / 512.f);  // the mirror's 187..325 plus its frame
+  const float c = 0.5f * (x0 + x1);
+  if (x0 < lo && x1 > hi) return 0.f;  // spans the whole zone
+  if (c <= lo) return -margin;
+  if (c >= hi) return margin;
+  return 0.f;
+}
+
 }  // namespace gpuscale
