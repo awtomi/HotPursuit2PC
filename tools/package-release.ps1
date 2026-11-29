@@ -13,7 +13,7 @@
   The player unzips it anywhere and starts HotPursuit2Launcher.exe, which asks for their own disc and makes
   hp2code.dll from it on their PC.
 .EXAMPLE
-  pwsh tools/package-release.ps1 -Version 0.3.0
+  pwsh tools/package-release.ps1 -Version 0.4.0
 #>
 [CmdletBinding()]
 param(

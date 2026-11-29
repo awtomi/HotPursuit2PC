@@ -69,7 +69,7 @@ manette — et aucun émulateur entre les deux.
 
 **Téléchargez et jouez**, sans outils de compilation :
 
-1. Récupérez **`HotPursuit2PC-v0.3.0-win64.zip`** dans la **[dernière version](https://github.com/awtomi/HotPursuit2PC/releases/latest)** et décompressez-le où vous voulez.
+1. Récupérez **`HotPursuit2PC-v0.4.0-win64.zip`** dans la **[dernière version](https://github.com/awtomi/HotPursuit2PC/releases/latest)** et décompressez-le où vous voulez.
 2. Lancez **`HotPursuit2Launcher.exe`**. Les programmes ne sont pas signés, Windows peut donc demander d'abord :
    *Informations complémentaires* → *Exécuter quand même*.
 3. Mettez **votre propre disque** dans le lecteur (ou montez votre `.iso`). Le lanceur le copie, le vérifie et traduit

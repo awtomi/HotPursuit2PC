@@ -6,6 +6,72 @@ there are no promises about compatibility between them yet.
 Downloads are on the [Releases page](https://github.com/awtomi/HotPursuit2PC/releases). No game files are ever included:
 you need your own disc of the North American PS2 release (SLUS-20362).
 
+## [0.4.0] — 2026-11-29 — Designed for widescreen
+
+### Added
+
+- **Full 4:3 to 16:9 adaptation.** The game was drawn for a 4:3 screen; in a 16:9 window it now looks made for it:
+  - **Race HUD at the screen edges.** The minimap, tachometer, position, laps and standings sit at the edges of the
+    widescreen picture and move with their boxes; centred messages (countdown, +points lines) are kept whole.
+    Setting: *HUD at screen edges*.
+  - **Front end fills the frame.** The blueprint grid is extended to both screen edges (mirrored), and header bars,
+    panels and strips reach the edges. The corner logo, now-playing banner and button prompts are pinned to the real
+    corners and slide in from the real edge.
+  - **Pause menu, quit confirmation and Starting Grid** are anchored to the 16:9 frame; their centred content is
+    unchanged.
+  - **Letterbox edge to edge.** The game's own letterbox (pre-race camera, countdown, Starting Grid) can be removed
+    (*Remove letterbox (16:9)*) or extended to both screen edges (*Letterbox to screen edges*).
+  - **Movies.** The EA logo has matching white side bars and is centred from its first frame; the intro movie is fitted
+    to the window and centred from the first frame to the last; the movie player's junk strip is never shown.
+  - **Side bars that blend.** Menus, loading screens and movies continue the picture's edges (matched, or one solid
+    colour where the picture is flat) and keep them across a full-screen movie, with no black sides at the end of the
+    EA logo. Settings › *Side bars*: Black or Matched edges (default Matched).
+  - **Screen detection from game memory**, so the pause menu and screen changes are recognised reliably.
+- **Anisotropic filtering** for texture-pack textures (Off to 16x, default 16x), in the F1 menu and the launcher. Roads
+  stay sharp into the distance.
+- **Mouse in the F1 menu**: hover to select, click to change, wheel, right-click to go back. The pointer hides itself
+  while you play with the keyboard or pad.
+- **Launcher settings page** redesigned in two readable columns, and a **screenshot slideshow** background with
+  parallax, using about 13-20% of one CPU core (it was about 70%).
+
+### Performance
+
+- **60 fps at 8x in races and the countdown.** In the second playtest the countdown ran at 44 fps and races dipped with
+  stalls of 100-200 ms; both now hold 60 fps with no long stalls.
+- **Texture content cache**: textures the game uploads again share one decoded copy, so the GPU texture and its HD
+  replacement are kept. A texture's identity covers only the blocks it reads.
+- **Block uploads**: image transfers are assembled and compared a GS block at a time.
+- **Palette reuse**: loading a palette that has not changed is answered from a snapshot.
+- **Present outside the graphics lock** and a **waitable swap chain**: the presenter waits for a free slot first, so
+  the renderer is no longer held up behind the display.
+- **Anisotropic taps scale with internal resolution** (at 8x fewer taps are enough), removing the GPU back-pressure
+  that caused the long stalls.
+- Fewer per-primitive lookups, reused DMA/VIF buffers, and a cheaper vblank check.
+
+### Changed
+
+- **Smoke and dust edges** are more accurate: the faint haze around each puff is off by default and fades out in a
+  ramp instead of a step.
+- **Sharper race HUD text** at high internal resolutions: magnified glyphs keep their outlines, and text animating out no
+  longer splits.
+- **F1 menu**: a moving glint across the lettering.
+
+### Fixed
+
+- **Pause menu text** in the corners no longer flickers or disappears between pages; it is kept for 30 frames.
+- **Race HUD** messages (such as the +points line) keep their place when their width changes (kept for 30 frames).
+- **Front-end edges**: the blueprint grid no longer mirrors onto the right edge of preview and HELP screens; slide-ins
+  no longer pop at the band edge; no gap on HELP and pause lines.
+- **Main menu preview** no longer pops in and out on large pictures.
+- **F1 menu**: the glint band no longer freezes, and moving the selection with the wheel no longer counts as a changed
+  setting.
+- **Texture packs** with the same image but a different palette no longer pick the wrong replacement.
+- **Movies**: the shape is chosen when the movie starts, so a later movie no longer gets the wrong bars; the black box
+  around a picture is measured with a small tolerance and the picture is centred exactly.
+- **Launcher slideshow** no longer drops or repeats pictures when the screenshot list changes.
+- **Diagnostics**: a failed swap-chain Present (and a removed or reset GPU device) is logged to `native.log`; the
+  development GPU timer switches itself off if its queries cannot be created.
+
 ## [0.3.0] — 2026-11-28 — HD textures and 16x
 
 ### Added

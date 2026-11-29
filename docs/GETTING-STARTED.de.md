@@ -22,7 +22,7 @@ während dein PC baut, also hol dir ruhig einen Snack. Danach startest du das Sp
 Seit Version 0.2.0 gibt es einen fertigen Download, du kannst also die Installation der Werkzeuge und das Bauen
 überspringen (Schritte 1, 3 und 4):
 
-1. Lade **`HotPursuit2PC-v0.3.0-win64.zip`** aus dem [neuesten Release](https://github.com/awtomi/HotPursuit2PC/releases/latest) herunter.
+1. Lade **`HotPursuit2PC-v0.4.0-win64.zip`** aus dem [neuesten Release](https://github.com/awtomi/HotPursuit2PC/releases/latest) herunter.
 2. Rechtsklick darauf → **Alle extrahieren…** und such dir einen Ordner aus (zum Beispiel `C:\Spiele\HotPursuit2PC`).
 3. Öffne den Ordner und doppelklicke auf **`HotPursuit2Launcher.exe`**. Windows meldet vielleicht, dass es deinen PC
    geschützt hat (die Programme sind nicht signiert): Klick auf **Weitere Informationen** und dann auf **Trotzdem
