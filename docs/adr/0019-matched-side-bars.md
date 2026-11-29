@@ -73,3 +73,13 @@ Changes:
 Verified with `tools/native-test.ps1` (other display, 8×): the EA logo is centred with white bars (runs under `.cache\native\test\`: `2026-11-28 143440`; before: `142404`, Black: `142409`). In the main menu, moving the highlight down, down, up, opening a
 menu and going back keeps both bars on, with the right bar starting at the 4:3 edge (`143444`; before: `142641`, `143221`
 shot 7 with the bars dropping out). Races stay untouched (`143504`).
+
+## Revision (2026-11-29, after the owner's playtest: the stretched edges were too noticeable)
+
+The edge-row stretch (steps 3 and 4 above) is replaced: the content (columns inside its edges, its rows) is averaged into a
+48 x 27 float picture, blurred with a 25-tap Gaussian both ways (`PSBarDown`, `PSBarBlurH/V`), eased into the previous frames'
+picture (about 10 % per frame; a change above about half the range, such as the EA logo's cut to white, arrives at once;
+`PSBarMix`), and `PSBars` shows it mirrored about each content edge, so the colour continues across the seam, desaturated to
+75 %, at 75 % brightness at the seam falling to 40 % over a third of the bar, with a trace of noise against banding. No
+shapes or streaks remain. `CSEdges` / `CSEdgesFinish` are gone; the setting, its name, modes and the CPU decision logic
+(`side_bars.h`) are unchanged. Cost: four 48 x 27 passes (the first takes 64 taps per texel) plus the bar pass.

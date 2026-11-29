@@ -58,8 +58,9 @@ float g_content[4] = {1, 1, 0, 0};  // x0, y0, x1, y1 of the picture (0..1); emp
 int g_contentSteady = 0;            // results in a row that left the box as it was (the picture is zoomed to the box from kContentSteady on)
 constexpr int kContentSteady = 45;
 // Side bars of 4:3 content (CSEdges, CSEdgesFinish, PSBars): optional, without them the bars stay black.
-ID3D11ComputeShader* g_barsCs[4] = {};  // CSColumns, CSFindBounds, CSEdges, CSEdgesFinish
+ID3D11ComputeShader* g_barsCs[2] = {};  // CSColumns, CSFindBounds
 ID3D11PixelShader* g_psBars = nullptr;
+ID3D11PixelShader* g_psBarPass[4] = {};  // PSBarDown, PSBarBlurH, PSBarBlurV, PSBarMix
 ID3D11Buffer *g_edgeAcc = nullptr, *g_edgeRes = nullptr, *g_barsCb = nullptr;
 ID3D11UnorderedAccessView *g_edgeAccUav = nullptr, *g_edgeResUav = nullptr;
 ID3D11ShaderResourceView *g_edgeAccSrv = nullptr, *g_edgeResSrv = nullptr;
@@ -81,6 +82,11 @@ struct Target {  // the anti-aliased picture (PSFxaa's output, the size of the g
   ID3D11RenderTargetView* rtv = nullptr;
   int w = 0, h = 0;
 } g_aa;
+// The side bars' tiny pictures (kBarW x kBarH, 16-bit float): 0 the content averaged down, 1 after the horizontal blur, 2 and 3
+// the blurred picture eased over the frames (the one that was written last is g_barHist).
+constexpr int kBarW = 48, kBarH = 27;
+Target g_barTex[4];
+int g_barHist = 0;
 
 const char kHlsl[] = R"(
 Texture2D src : register(t0);
@@ -226,15 +232,15 @@ groupshared uint groupBounds[4];
 //   CSFindBounds  the first and last column that is not black, and how many rows are not black in the columns at 1..3 % and
 //                 97..99 % of the width (a race picture fills them; a menu element that slides out to the side does not):
 //                 edgeRes[9..13], read back by the CPU;
-//   CSEdges       a strip of GS columns 1..4 inside each content edge: colour range and sum per side, sum per row;
-//   CSEdgesFinish each side's mean colour, how uniform its strip is and each row's colour, smoothed over a few frames (a
-//                 highlight that moves, a fade: the bars follow without jumps); `grid.w` 1 starts them from this frame's;
-//   PSBars        the bars: the mean colour where the edge is uniform (the EA logo's white), else the edge strip's rows
-//                 blurred more the further out and faded towards the side's mean.
-// edgeAcc (cleared every frame): side s at 1 + 10 s: (255 - min) rgb, max rgb, sum rgb, count; rows at 32 + (s * 1024 + row) * 4;
-// column maximums at 8224 + column, rows that are not black at 9248 + column. edgeRes (kept between frames, colours x 256): side s at 1 + 4 s: mean rgb, uniform
-// (0..256); [9] first content column, [10] last + 1, [11] [12] the rows not black at the left and right side, [13] rows
-// measured (this frame's measurement); rows at 16 + (s * 1024 + row) * 3: rgb.
+//   PSBarDown     the content (its columns inside the edges, its rows) averaged into a tiny 48 x 27 picture;
+//   PSBarBlurH/V  that picture blurred with a wide Gaussian (no shapes remain);
+//   PSBarMix      the blurred picture eased into the one of the previous frames (a few frames per change, a hard cut at
+//                 once: `grid.w` 1 starts over from this frame's), so the bars never flicker;
+//   PSBars        the bars: the tiny picture mirrored about each content edge (so the colour continues across the seam),
+//                 dimmed, a little desaturated, brighter right at the seam, with a trace of noise against banding.
+// edgeAcc (cleared every frame): column maximums at 8224 + column, rows that are not black at 9248 + column. edgeRes: [9] first
+// content column, [10] last + 1, [11] [12] the rows not black at the left and right side, [13] rows measured (this frame's
+// measurement); read back by the CPU.
 cbuffer Bars : register(b1) {
   float4 view;    // the picture's viewport in the window: x, y, w, h (window pixels)
   float4 barPrm;  // window width, picture width, picture height, unused
@@ -278,77 +284,64 @@ uint3 GridTexel(uint2 id, out bool inside) {
   edgeRes[12] = r;
   edgeRes[13] = (min(band.y, grid.z * grid.x) - band.x + grid.x - 1) / grid.x;
 }
-[numthreads(16, 16, 1)] void CSEdges(uint3 id : SV_DispatchThreadID) {
-  bool inside;
-  const uint3 v = GridTexel(id.xy, inside);
-  if (!inside) return;
-  const uint x0 = band.z, x1 = band.w;
-  uint side = 2;
-  if (id.x >= x0 + 1 && id.x < x0 + 5) side = 0;
-  else if (id.x + 5 >= x1 && id.x + 1 < x1) side = 1;
-  if (side > 1) return;
-  const uint b = 1 + side * 10;
-  [unroll] for (uint k = 0; k < 3; ++k) {
-    InterlockedMax(edgeAcc[b + k], 255 - v[k]);
-    InterlockedMax(edgeAcc[b + 3 + k], v[k]);
-    InterlockedAdd(edgeAcc[b + 6 + k], v[k]);
-  }
-  InterlockedAdd(edgeAcc[b + 9], 1);
-  const uint r = 32 + (side * 1024 + min(id.y, 1023u)) * 4;
-  InterlockedAdd(edgeAcc[r], v.r);
-  InterlockedAdd(edgeAcc[r + 1], v.g);
-  InterlockedAdd(edgeAcc[r + 2], v.b);
-  InterlockedAdd(edgeAcc[r + 3], 1);
-}
-uint Smooth(uint old, uint now) { return grid.w != 0 ? now : (old * 7 + now + 4) / 8; }  // (an eighth of the way per frame)
-[numthreads(64, 1, 1)] void CSEdgesFinish(uint3 id : SV_DispatchThreadID) {
-  const uint i = id.x;  // a side's row: s * 1024 + row
-  if (i < 2048) {
-    const uint a = 32 + i * 4, n = edgeAcc[a + 3];
-    if (n > 0)
-      [unroll] for (uint k = 0; k < 3; ++k) edgeRes[16 + i * 3 + k] = Smooth(edgeRes[16 + i * 3 + k], (edgeAcc[a + k] * 256 + n / 2) / n);
-  }
-  if (i != 0) return;
-  [unroll] for (uint s = 0; s < 2; ++s) {
-    const uint b = 1 + s * 10, n = edgeAcc[b + 9];
-    if (n == 0) continue;
-    bool same = true;
-    [unroll] for (uint k = 0; k < 3; ++k) {
-      edgeRes[1 + s * 4 + k] = Smooth(edgeRes[1 + s * 4 + k], (edgeAcc[b + 6 + k] * 256 + n / 2) / n);
-      same = same && edgeAcc[b + 3 + k] + edgeAcc[b + k] <= 255 + 12;  // max - min <= 12
-    }
-    edgeRes[4 + s * 4] = Smooth(edgeRes[4 + s * 4], same ? 256 : 0);
-  }
-}
-Buffer<uint> barRes : register(t2);   // (edgeRes)
-float3 BarRow(uint s, uint r) { return float3(barRes[16 + (s * 1024 + r) * 3], barRes[17 + (s * 1024 + r) * 3], barRes[18 + (s * 1024 + r) * 3]); }
-float4 PSBars(V i) : SV_Target {
-  const float2 uv = (i.pos.xy - view.xy) / view.zw;  // in the picture
-  // the content's edges, one GS pixel inside (its outermost column is often half blended with the black)
+static const float2 kSmall = float2(48, 27);  // the tiny picture's size
+Texture2D hist : register(t3);                  // the tiny picture of the previous frames (PSBarMix)
+// the content's rectangle in the picture (0..1): its edges one GS pixel inside (the outermost column is often half
+// blended with the black), its rows
+float4 ContentRect() {
   const float gx = grid.x / barPrm.y;
-  const float c0 = (band.z + 1) * gx, c1 = (band.w - 1) * gx;
-  if (uv.x >= c0 && uv.x <= c1) discard;
-  if (uv.y * barPrm.z < (float)band.x || uv.y * barPrm.z > (float)band.y) discard;
-  const uint s = uv.x < c0 ? 0 : 1;
-  const float3 mean = float3(barRes[1 + s * 4], barRes[2 + s * 4], barRes[3 + s * 4]) / (255 * 256);
-  const float uniform01 = barRes[4 + s * 4] / 256.0;
-  // 0 at the content's edge, 1 at the window's
-  const float edge = view.x + (s == 0 ? c0 : c1) * view.z;
-  const float t = s == 0 ? saturate((edge - i.pos.x) / max(edge, 1)) : saturate((i.pos.x - edge) / max(barPrm.x - edge, 1));
-  // the edge strip's rows, blurred more the further out (a tent of 17 rows, spread over 2 to 48 GS rows)
-  const float row = uv.y * barPrm.z / grid.x - 0.5;
-  const float spread = (1 + 23 * t) / 8;
-  const float r0 = (float)band.x / grid.x, r1 = min((float)band.y / grid.x, (float)grid.z) - 1;
+  return float4((band.z + 1) * gx, (float)band.x / barPrm.z, (band.w - 1) * gx, (float)band.y / barPrm.z);
+}
+float4 PSBarDown(V i) : SV_Target {
+  const float4 r = ContentRect();
+  const float2 cell = (r.zw - r.xy) / kSmall;
+  const float2 uv0 = r.xy + (floor(i.pos.xy)) * cell;
+  float3 sum = 0;
+  [unroll] for (int y = 0; y < 8; ++y)
+    [unroll] for (int x = 0; x < 8; ++x)
+      sum += src.SampleLevel(linearS, uv0 + (float2(x, y) + 0.5) / 8 * cell, 0).rgb;
+  return float4(sum / 64, 1);
+}
+float4 Gauss(float2 pos, float2 dir) {  // 25 taps, sigma 3.5 tiny texels
   float3 sum = 0;
   float wsum = 0;
-  [unroll] for (int k = -8; k <= 8; ++k) {
-    const uint r = (uint)clamp(round(row + k * spread), max(r0, 0), max(r1, 0));
-    const float wk = 9 - abs(k);
-    sum += wk * BarRow(s, min(r, 1023u));
-    wsum += wk;
+  [unroll] for (int k = -12; k <= 12; ++k) {
+    const float w = exp(-0.5 * k * k / (3.5 * 3.5));
+    sum += w * src.SampleLevel(linearS, saturate((pos + 0.5 + dir * k) / kSmall), 0).rgb;
+    wsum += w;
   }
-  const float3 c = sum / (wsum * 255 * 256);
-  return float4(lerp(lerp(c, mean, 0.5 * smoothstep(0, 1, t)), mean, uniform01), 1);
+  return float4(sum / wsum, 1);
+}
+float4 PSBarBlurH(V i) : SV_Target { return Gauss(floor(i.pos.xy), float2(1, 0)); }
+float4 PSBarBlurV(V i) : SV_Target { return Gauss(floor(i.pos.xy), float2(0, 1)); }
+float4 PSBarMix(V i) : SV_Target {
+  const int3 p = int3(i.pos.xy, 0);
+  const float3 now = src.Load(p).rgb, old = hist.Load(p).rgb;
+  const float d = max(abs(now.r - old.r), max(abs(now.g - old.g), abs(now.b - old.b)));
+  // a change of a few percent a frame glides in over a few frames; a hard cut (the EA logo's white) arrives at once
+  const float a = grid.w != 0 ? 1.0 : lerp(0.10, 1.0, smoothstep(0.30, 0.55, d));
+  return float4(lerp(old, now, a), 1);
+}
+float4 PSBars(V i) : SV_Target {
+  const float2 uv = (i.pos.xy - view.xy) / view.zw;  // in the picture
+  const float4 r = ContentRect();
+  if (uv.x >= r.x && uv.x <= r.z) discard;
+  if (uv.y * barPrm.z < (float)band.x || uv.y * barPrm.z > (float)band.y) discard;
+  const bool left = uv.x < r.x;
+  const float width = r.z - r.x;
+  const float d = (left ? r.x - uv.x : uv.x - r.z) / width;  // the distance from the seam, in content widths
+  float x = frac(d * 0.5) * 2;                                 // mirrored about the edge (folded again past the far edge)
+  x = x > 1 ? 2 - x : x;
+  const float2 st = float2(left ? x : 1 - x, saturate((uv.y - r.y) / (r.w - r.y)));
+  float3 c = src.SampleLevel(linearS, st, 0).rgb;
+  // the bar's own width in content widths: 0 at the seam, 1 at the window's edge
+  const float edgeX = view.x + (left ? r.x : r.z) * view.z;
+  const float t = left ? saturate((edgeX - i.pos.x) / max(edgeX, 1)) : saturate((i.pos.x - edgeX) / max(barPrm.x - edgeX, 1));
+  const float luma = dot(c, float3(0.299, 0.587, 0.114));
+  c = lerp(luma.xxx, c, 0.75);
+  c *= lerp(0.75, 0.40, smoothstep(0.0, 0.35, t));
+  c += (frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255;
+  return float4(saturate(c), 1);
 }
 )";
 
@@ -547,6 +540,12 @@ void ReleaseBars() {
   Release(g_edgeAccUav);
   Release(g_edgeAcc);
   Release(g_psBars);
+  for (ID3D11PixelShader*& ps : g_psBarPass) Release(ps);
+  for (Target& t : g_barTex) {
+    Release(t.rtv);
+    Release(t.srv);
+    Release(t.tex);
+  }
   for (ID3D11ComputeShader*& cs : g_barsCs) Release(cs);
 }
 
@@ -604,8 +603,8 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
   g_ctx->CSSetConstantBuffers(1, 1, &g_barsCb);
   g_ctx->CSSetUnorderedAccessViews(1, 2, uavs, nullptr);
   const UINT gx = (std::min<UINT>(cols, 1024) + 15) / 16, gy = (rows + 15) / 16;
-  const UINT groups[4][2] = {{gx, gy}, {1, 1}, {gx, gy}, {2048 / 64, 1}};
-  for (int k = 0; k < (g_bars.on ? 4 : 2); ++k) {  // (D3D11 orders the passes' buffer writes)
+  const UINT groups[2][2] = {{gx, gy}, {1, 1}};
+  for (int k = 0; k < 2; ++k) {  // (D3D11 orders the passes' buffer writes)
     g_ctx->CSSetShader(g_barsCs[k], nullptr, 0);
     g_ctx->Dispatch(groups[k][0], groups[k][1], 1);
   }
@@ -618,15 +617,36 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
     g_barsNext = (g_barsNext + 1) % 3;
   }
   if (!g_bars.on) return;
+  // the tiny pictures: content averaged down, blurred both ways, eased into the previous frames'
+  g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  g_ctx->PSSetConstantBuffers(1, 1, &g_barsCb);
+  const D3D11_VIEWPORT tiny = {0, 0, static_cast<float>(kBarW), static_cast<float>(kBarH), 0, 1};
+  g_ctx->RSSetViewports(1, &tiny);
+  const int cur = 2 + (g_barHist ^ 1), old = 2 + g_barHist;  // (hist ping-pong)
+  const auto pass = [&](int ps, ID3D11ShaderResourceView* in, Target& out) {
+    ID3D11ShaderResourceView* none = nullptr;
+    g_ctx->PSSetShaderResources(0, 1, &none);
+    g_ctx->OMSetRenderTargets(1, &out.rtv, nullptr);
+    g_ctx->PSSetShader(g_psBarPass[ps], nullptr, 0);
+    g_ctx->PSSetShaderResources(0, 1, &in);
+    g_ctx->Draw(3, 0);
+  };
+  pass(0, picture, g_barTex[0]);
+  pass(1, g_barTex[0].srv, g_barTex[1]);
+  pass(2, g_barTex[1].srv, g_barTex[0]);
+  g_ctx->PSSetShaderResources(3, 1, &g_barTex[old].srv);
+  pass(3, g_barTex[0].srv, g_barTex[cur]);
+  g_barHist ^= 1;
+  g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+  ID3D11ShaderResourceView* none = nullptr;
+  g_ctx->PSSetShaderResources(3, 1, &none);
+  // the bars
   const D3D11_VIEWPORT whole = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
   g_ctx->RSSetViewports(1, &whole);
-  g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
   g_ctx->PSSetShader(g_psBars, nullptr, 0);
-  g_ctx->PSSetConstantBuffers(1, 1, &g_barsCb);
-  ID3D11ShaderResourceView* srvs[2] = {g_edgeAccSrv, g_edgeResSrv};
-  g_ctx->PSSetShaderResources(1, 2, srvs);
+  g_ctx->PSSetShaderResources(0, 1, &g_barTex[cur].srv);
   g_ctx->Draw(3, 0);
-  g_ctx->PSSetShaderResources(1, 2, noSrv);
+  g_ctx->PSSetShaderResources(0, 1, &none);
 }
 
 }  // namespace
@@ -733,9 +753,28 @@ bool Init(HWND__* window) {
     Release(cs);
   }
   {  // side bars of 4:3 content (optional)
-    static const char* const kEntries[4] = {"CSColumns", "CSFindBounds", "CSEdges", "CSEdgesFinish"};
+    static const char* const kEntries[2] = {"CSColumns", "CSFindBounds"};
+    static const char* const kPasses[4] = {"PSBarDown", "PSBarBlurH", "PSBarBlurV", "PSBarMix"};
     bool made = true;
-    for (int k = 0; k < 4 && made; ++k) {
+    for (int k = 0; k < 4 && made; ++k) {  // the tiny pictures and the passes that make them
+      ID3DBlob* ps = nullptr;
+      made = Compile(compile, kPasses[k], "ps_5_0", &ps) &&
+             SUCCEEDED(g_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_psBarPass[k]));
+      Release(ps);
+      D3D11_TEXTURE2D_DESC d = {};
+      d.Width = kBarW;
+      d.Height = kBarH;
+      d.MipLevels = 1;
+      d.ArraySize = 1;
+      d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      d.SampleDesc.Count = 1;
+      d.Usage = D3D11_USAGE_DEFAULT;
+      d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      Target& t = g_barTex[k];
+      made = made && SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &t.tex)) && SUCCEEDED(g_dev->CreateShaderResourceView(t.tex, nullptr, &t.srv)) &&
+             SUCCEEDED(g_dev->CreateRenderTargetView(t.tex, nullptr, &t.rtv));
+    }
+    for (int k = 0; k < 2 && made; ++k) {
       ID3DBlob* cs = nullptr;
       made = Compile(compile, kEntries[k], "cs_5_0", &cs) &&
              SUCCEEDED(g_dev->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &g_barsCs[k]));
