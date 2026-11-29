@@ -1099,6 +1099,13 @@ u64 RawHash(const PageList& list) {  // the stored bytes of the pages (64-bit wo
 }
 
 
+u64 PaletteHash(const Ctx& c, u32 psm) {  // the entries this texture can index (16 or 256), as they are now
+  const u32 entries = psm == T8 || psm == T8H ? 256 : 16;
+  u64 h = 1469598103934665603ull;
+  for (u32 i = 0; i < entries; ++i) h = (h ^ Pack32(ClutLookup(c, i))) * 1099511628211ull;
+  return h;
+}
+
 const TexCache& GetTexture(const Ctx& c) {
   FlushTransferPages();
   const u32 tbp = static_cast<u32>(c.tex0 & 0x3FFF), tbw = static_cast<u32>((c.tex0 >> 14) & 63), psm = static_cast<u32>((c.tex0 >> 20) & 0x3F);
@@ -1130,7 +1137,7 @@ const TexCache& GetTexture(const Ctx& c) {
     // Stale (its pages or palette changed): games upload the same texels again every frame. If the stored bytes and the
     // palette are what the cached copy was decoded from, it only takes the new version.
     SyncPageList(list);
-    const u64 raw = RawHash(list) ^ (indexed ? g_clutVersion : 0);
+    const u64 raw = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
     ++g_stats.textureStale;
     if (raw == found->second.rawHash && !noCache) {
       ++g_stats.textureSame;
@@ -1152,7 +1159,7 @@ const TexCache& GetTexture(const Ctx& c) {
   u32* out = pix.get();
   slot->pix = pix;
   slot->count = count;
-  slot->rawHash = RawHash(list) ^ (indexed ? g_clutVersion : 0);
+  slot->rawHash = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);
   // Indexed textures: the palette packed once, then one table look-up per texel (per texel it was a CLUT unpack and repack).
   u32 pal[256];
   const u32 entries = psm == T8 || psm == T8H ? 256 : 16;

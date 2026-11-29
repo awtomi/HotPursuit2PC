@@ -615,7 +615,7 @@ void ReadBars(int cols, int area0, int area1, bool clamp) {
     if (g_ctx->Map(g_barsStaging[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;  // (in order)
     const UINT* r = static_cast<const UINT*>(m.pData);
     const bool full = r[13] > 0 && r[11] * 10 >= r[13] * 3 && r[12] * 10 >= r[13] * 3;  // both sides on 30 % of the rows or more
-    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, false, cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
+    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, gpu::FrontEndGridFull(), cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
     else sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
     fresh = fresh || g_bars.fresh;
     g_ctx->Unmap(g_barsStaging[k], 0);

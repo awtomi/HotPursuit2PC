@@ -126,6 +126,27 @@ inline bool RunsJoin(const HudBox& a, const HudBox& b) {
   return hi - lo >= m;
 }
 
+// Joins the boxes of `n` (those with ok[i]) that RunsJoin into one set each (union-find over `parent`). Swept by x (boxes sorted by
+// left edge, the inner loop stops at the first one past the gap), not all pairs: the menus draw up to hundreds of glyphs.
+template <class Ok>
+inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {
+  int ord[768];
+  int m = 0;
+  for (int i = 0; i < n; ++i) if (ok(i)) ord[m++] = i;
+  for (int a = 1; a < m; ++a) {  // (insertion sort: the boxes come nearly in x order)
+    const int v = ord[a];
+    int b = a - 1;
+    while (b >= 0 && boxes[ord[b]].x0 > boxes[v].x0) { ord[b + 1] = ord[b]; --b; }
+    ord[b + 1] = v;
+  }
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  for (int a = 0; a < m; ++a)
+    for (int b = a + 1; b < m; ++b) {
+      if (boxes[ord[b]].x0 - boxes[ord[a]].x0 > 150.f + kRunGap) break;  // (members are at most 150 columns wide: nothing later can join a)
+      if (RunsJoin(boxes[ord[a]], boxes[ord[b]])) parent[find(ord[b])] = find(ord[a]);
+    }
+}
+
 // The runs of `n` boxes (glyph-sized ones only) with at least `minMembers` members whose box as a whole does not move
 // (HudEdgeShift 0) although one of its members alone would. Written to `out` (at most `maxOut`); returns the count.
 inline int KeepRuns(const HudBox* boxes, int n, HudBox* out, int maxOut, float frameW, int minMembers = 3) {
@@ -134,11 +155,7 @@ inline int KeepRuns(const HudBox* boxes, int n, HudBox* out, int maxOut, float f
   int parent[kMax];
   for (int i = 0; i < n; ++i) parent[i] = i;
   auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
-  for (int i = 0; i < n; ++i) {
-    if (!GlyphSized(boxes[i])) continue;
-    for (int j = i + 1; j < n; ++j)
-      if (GlyphSized(boxes[j]) && RunsJoin(boxes[i], boxes[j])) parent[find(j)] = find(i);
-  }
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return GlyphSized(boxes[i]); });
   int count = 0;
   for (int r = 0; r < n && count < maxOut; ++r) {
     if (!GlyphSized(boxes[r]) || find(r) != r) continue;
@@ -183,6 +200,7 @@ inline bool IsBandPanel(float x0, float x1, float y0, float y1, float frameW) {
 // panels, strips, header bars, rules; a picture as tall as the screen is left to the side bars); a small element in a corner
 // of the band (logo, button prompts) moves out by the margin to the same corner of the frame; everything else (centred
 // titles, lists, text inside panels) stays.
+constexpr float kFrameH = 448.f;  // the GS frame's rows the menu/HUD placement rules are written for (movie_fit.h measures the movie picture: 444)
 enum class UiMode { None, Stretch, ExtendLeft, ExtendRight, ShiftLeft, ShiftRight };
 inline UiMode UiAnchorMode(float x0, float x1, float y0, float y1, float frameW, float frameH) {
   const float s = frameW / 512.f, margin = frameW * 0.125f;
@@ -229,11 +247,7 @@ inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int
     in[i] = boxes[i].x1 - boxes[i].x0 <= 150.f && boxes[i].y1 - boxes[i].y0 <= 100.f;
   }
   auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
-  for (int i = 0; i < n; ++i) {
-    if (!in[i]) continue;
-    for (int j = i + 1; j < n; ++j)
-      if (in[j] && RunsJoin(boxes[i], boxes[j])) parent[find(j)] = find(i);
-  }
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return in[i]; });
   int count = 0;
   for (int r = 0; r < n && count < maxOut; ++r) {
     if (!in[r] || find(r) != r) continue;

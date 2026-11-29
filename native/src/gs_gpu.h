@@ -38,10 +38,15 @@ void SetScale(int n);
 void SetHudEdges(bool on);
 // 16:9 pictures: the game's own black letterbox bars (pre-race camera, countdown) are drawn out to both screen edges (ADR 0021).
 void SetLetterboxWide(bool on);
+// The game's current front-end/pause screen name from EE RAM ("" when none; main.cpp, once per refresh; any thread). The pause
+// screen makes the renderer treat the picture as a menu; a change of screen clears the menu placement memory.
+void SetScreenName(const char* name);
 void SetAnisotropy(int taps);  // 1 (off) .. 16: taps along the long axis of a pixel's footprint on texture-pack textures (ADR 0023)
 // The last presented frame was a front-end menu screen whose elements are anchored to the 16:9 frame (the side bars then know
 // their content is the 4:3 band and leave what is drawn outside it alone).
 bool FrontEndAnchored();
+// The front end's blueprint grid was drawn out to both edges of the 16:9 frame (the side bars have nothing to cover then).
+bool FrontEndGridFull();
 void DropAll();
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]);
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b);

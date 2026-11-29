@@ -2187,6 +2187,24 @@ void PadPoll() {
       Log("fast boot: main menu reached at game second %.1f; scripted times count from here", static_cast<double>(g_vblanks) * 1001.0 / 60000.0);
     }
   }
+  {  // the game's current screen name (front-end screen list; verified chain: u32 @0x003305A4 -> cur = [list+0x19C] -> desc = [cur+0x10]
+     // -> name char* = [desc+0x08]); HP2_SCREEN_LOG=1 logs the changes
+    const auto ptr = [](std::uint32_t a) -> std::uint32_t { return a && InRam(a) ? Rd<std::uint32_t>(a) : 0; };
+    const std::uint32_t list = ptr(0x003305A4), cur = list ? ptr(list + 0x19C) : 0, desc = cur ? ptr(cur + 0x10) : 0, namep = desc ? ptr(desc + 8) : 0;
+    char name[48] = {};
+    for (std::uint32_t i = 0; namep && i + 1 < sizeof name && InRam(namep + i, 1); ++i) {
+      const char c = static_cast<char>(g_ram[Phys(namep + i)]);
+      if (c == 0) break;
+      name[i] = c >= 32 && c < 127 ? c : '?';
+    }
+    gpu::SetScreenName(name);
+    static const bool screenLog = getenv("HP2_SCREEN_LOG") != nullptr;
+    static std::string lastName = "?";
+    if (screenLog && lastName != name)
+      Log("screen: vblank %llu (game second %.1f) \"%s\" (list %08X cur %08X)", static_cast<unsigned long long>(g_vblanks),
+          static_cast<double>(g_vblanks) * 1001.0 / 60000.0, name, list, cur);
+    lastName = name;
+  }
   gs::OverlayPad(static_cast<std::uint16_t>(pressed));  // settings overlay (Select+Start opens it); the game gets no input while it is open
   {
     static bool wasVisible = false, swallow = false, pendingConfirm = false;
