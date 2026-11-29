@@ -1436,10 +1436,12 @@ void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, 
   s.n = n;
   const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15));
   const bool fst = ((st.prim >> 8) & 1) != 0;
+  // (the strip starts at the band's edge 448 at most: the base quad is clipped there by FrontEndClip, no gap 448..xb)
+  const float xr = std::min(xb, 448.f);
   for (int i = 0; i < n; ++i) {
     s.v[i] = g[i];
     const float t = (g[i].x - xa) / (xb - xa);
-    s.v[i].x = right ? xb + t * (512.f - xb) : t * xa;
+    s.v[i].x = right ? xr + t * (512.f - xr) : t * xa;
     if (col >= 0) {
       if (fst) s.v[i].u = static_cast<float>(col) + 0.5f;
       else s.v[i].s = (static_cast<float>(col) + 0.5f) / tw * s.v[i].q;
