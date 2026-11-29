@@ -230,6 +230,49 @@ inline float PlaneAt(const float x[3], const float y[3], const float c[3], float
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+// How a full-height front-end layer continues past the band (FeGrid): Mirror (a detailed picture: the blueprint grid's lines
+// continue across the edge) or Hold (a smooth one - a vignette, a tint ramp: its edge column held flat to the frame's edge; a
+// mirrored ramp would double its darkest part at the seam into a dark stripe). `cols` are the layer's samples (luma x alpha, 0..255)
+// at 0, 1, 2 ... n-1 GS columns in from its edge, averaged over the rows; a step of more than `detail` between neighbours is detail.
+enum class FeExtend { Mirror, Hold };
+inline FeExtend FeLayerExtend(const float* cols, int n, float detail = 6.f) {
+  for (int i = 1; i < n; ++i)
+    if (std::fabs(cols[i] - cols[i - 1]) > detail) return FeExtend::Mirror;
+  return FeExtend::Hold;
+}
+
+// A layer of evenly spaced vertical lines (the blueprint grid): `p` its profile at texel columns 0, 1, ... n-1 in from the edge.
+// Mirrored about the band's edge, the line nearest it would come back as a close pair (a seam); mirrored about that line's
+// centre, every line keeps the grid's spacing. Returns the centre (in columns, 0 = the edge column's centre) of the first line
+// that does not touch the edge, or -1 when the profile is not such a grid (contrast under `minContrast`, fewer than 3 lines, or
+// spacings more than 15 % apart).
+inline float FePeriodicAxis(const float* p, int n, float minContrast = 40.f) {
+  if (n < 3) return -1.f;
+  float lo = p[0], hi = p[0];
+  for (int i = 1; i < n; ++i) { lo = std::fmin(lo, p[i]); hi = std::fmax(hi, p[i]); }
+  if (hi - lo < minContrast) return -1.f;
+  const float thr = lo + 0.5f * (hi - lo);
+  float centre[32];
+  int k = 0, first = -1;
+  for (int i = 0; i < n && k < 32;) {
+    if (p[i] <= thr) { ++i; continue; }
+    int j = i;
+    while (j + 1 < n && p[j + 1] > thr) ++j;
+    float w = 0, s = 0;
+    for (int m = (i > 0 ? i - 1 : i); m <= (j + 1 < n ? j + 1 : j); ++m) { w += p[m] - lo; s += (p[m] - lo) * static_cast<float>(m); }
+    if (i > 0 && j + 1 < n) {  // (a line cut by the edge or by the profile's far end is not counted: its centre is off)
+      if (first < 0) first = k;
+      centre[k++] = s / w;
+    }
+    i = j + 1;
+  }
+  if (k < 3 || first < 0) return -1.f;
+  const float mean = (centre[k - 1] - centre[0]) / static_cast<float>(k - 1);
+  for (int i = 1; i < k; ++i)
+    if (std::fabs(centre[i] - centre[i - 1] - mean) > 0.15f * mean) return -1.f;
+  return centre[first];
+}
+
 // Kept runs remembered across frames: a string whose width changes from frame to frame ("+150" growing to "+1500") or that is
 // missing from one frame keeps its decision (stay put) for `hold` frames, instead of flipping between kept and shifted. A fresh run
 // that joins a remembered one (RunsJoin) widens it to the union and refreshes it; unseen ones expire.

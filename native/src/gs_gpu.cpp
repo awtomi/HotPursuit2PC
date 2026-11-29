@@ -1598,12 +1598,92 @@ bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n,
   return true;
 }
 
-// The front end's blueprint grid (main menu, options, ...): ONE clamped 512x512 picture drawn as two textured layers (and a flat
-// dark tint) over the squeezed band x64..448, full height, at the far end of the depth range with the depth write masked. It is no
-// repeating tile, so the 64 columns each side of the band are the picture mirrored about the band's edge (drawn as copies of the
-// layer clipped to the side, seamless: the mirror continues the lines across the edge); the flat tint widens to the whole frame.
-// Returns true when the primitive was changed here and is complete (the tint); the layers are drawn as they are, copies queued.
-// HP2_UI_NOGRID=1 turns it off (the side bars cover the sides, as before).
+// How a mirrored-candidate layer continues on one side (gpuscale::FeLayerExtend): its texture sampled at the 64 GS columns in from
+// that edge (texel nearest each column's centre, averaged over the rows the layer shows), colour (luma) and alpha separately.
+gpuscale::FeExtend LayerExtend(const State& st, const Texture& tex, const GpuVertex* g, int n, bool right, float* axisX) {
+  if (axisX) *axisX = -1.f;
+  if (!tex.pix || tex.w == 0 || tex.h == 0 || n > 6) return gpuscale::FeExtend::Mirror;
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), th = static_cast<float>(1u << ((st.tex0 >> 30) & 15));
+  float U[6], V[6];
+  int lo = 0, hi = 0;
+  for (int i = 0; i < n; ++i) {
+    if (fst) { U[i] = g[i].u; V[i] = g[i].v; }
+    else {
+      if (g[i].q == 0) return gpuscale::FeExtend::Mirror;
+      U[i] = g[i].s / g[i].q * tw;
+      V[i] = g[i].t / g[i].q * th;
+    }
+    if (g[i].x < g[lo].x) lo = i;
+    if (g[i].x > g[hi].x) hi = i;
+  }
+  const float dx = g[hi].x - g[lo].x;
+  if (dx < 64.f) return gpuscale::FeExtend::Mirror;
+  const float du = (U[hi] - U[lo]) / dx, uEdge = right ? U[hi] : U[lo], step = right ? -du : du;
+  float vmin = V[0], vmax = V[0];
+  for (int i = 1; i < n; ++i) { vmin = std::min(vmin, V[i]); vmax = std::max(vmax, V[i]); }
+  const int r0 = std::clamp(static_cast<int>(std::floor(vmin)), 0, static_cast<int>(tex.h) - 1);
+  const int r1 = std::clamp(static_cast<int>(std::ceil(vmax)) - 1, r0, static_cast<int>(tex.h) - 1);
+  const int rs = std::max(1, (r1 - r0 + 1) / 64);
+  float luma[64], alpha[64];
+  for (int k = 0; k < 64; ++k) {
+    const int c = std::clamp(static_cast<int>(std::floor(uEdge + step * (static_cast<float>(k) + 0.5f))), 0, static_cast<int>(tex.w) - 1);
+    float l = 0, a = 0;
+    int m = 0;
+    for (int y = r0; y <= r1; y += rs, ++m) {
+      const std::uint32_t p = tex.pix[static_cast<std::size_t>(y) * tex.w + static_cast<std::size_t>(c)];
+      l += 0.299f * static_cast<float>(p & 255) + 0.587f * static_cast<float>((p >> 8) & 255) + 0.114f * static_cast<float>((p >> 16) & 255);
+      a += static_cast<float>(p >> 24);
+    }
+    luma[k] = l / static_cast<float>(m);
+    alpha[k] = a / static_cast<float>(m);
+  }
+  const gpuscale::FeExtend e = gpuscale::FeLayerExtend(luma, 64) == gpuscale::FeExtend::Hold && gpuscale::FeLayerExtend(alpha, 64) == gpuscale::FeExtend::Hold
+                                   ? gpuscale::FeExtend::Hold : gpuscale::FeExtend::Mirror;
+  // A mirrored layer of evenly spaced lines is mirrored about its line nearest the edge (gpuscale::FePeriodicAxis), at texel
+  // resolution: the alpha of each texel column in from the edge, over the same rows.
+  if (axisX) *axisX = right ? g[hi].x : g[lo].x;
+  if (e == gpuscale::FeExtend::Mirror && axisX && std::fabs(du) > 0.01f) {
+    const float xe = right ? g[hi].x - 0.01f : g[lo].x + 0.01f;
+    const int c0 = static_cast<int>(std::floor(U[lo] + du * (xe - g[lo].x)));
+    const int sc = (right ? -du : du) > 0 ? 1 : -1;
+    const int nt = std::min(128, static_cast<int>(std::ceil(64.f * std::fabs(du))));
+    float prof[128];
+    for (int i = 0; i < nt; ++i) {
+      const int c = std::clamp(c0 + i * sc, 0, static_cast<int>(tex.w) - 1);
+      float a = 0;
+      int m = 0;
+      for (int y = r0; y <= r1; y += rs, ++m) a += static_cast<float>(tex.pix[static_cast<std::size_t>(y) * tex.w + static_cast<std::size_t>(c)] >> 24);
+      prof[i] = a / static_cast<float>(m);
+    }
+    const float k = gpuscale::FePeriodicAxis(prof, nt);
+    if (k >= 0.f) *axisX = g[lo].x + (static_cast<float>(c0) + 0.5f + static_cast<float>(sc) * k - U[lo]) / du;
+  }
+  if (std::FILE* f = HudLogFile()) {
+    static std::vector<std::uint64_t> logged;  // (each layer's profile once)
+    const std::uint64_t key = (st.tex0 & 0x3FFFFFFFFull) * 2 + (right ? 1 : 0);
+    if (std::find(logged.begin(), logged.end(), key) == logged.end() && logged.size() < 64) {
+      logged.push_back(key);
+      std::fprintf(f, "layer: tex0 %llx %ux%u side %d du %.3f uEdge %.1f v %.0f..%.0f %s axis %.2f\n  luma", static_cast<unsigned long long>(st.tex0), tex.w, tex.h, right ? 1 : 0, du, uEdge, vmin,
+                   vmax, e == gpuscale::FeExtend::Hold ? "hold" : "mirror", axisX ? *axisX : -1.f);
+      for (int k = 0; k < 64; ++k) std::fprintf(f, " %.0f", luma[k]);
+      std::fprintf(f, "\n  alpha");
+      for (int k = 0; k < 64; ++k) std::fprintf(f, " %.0f", alpha[k]);
+      std::fprintf(f, "\n");
+      std::fflush(f);
+    }
+  }
+  return e;
+}
+
+// The front end's blueprint grid (main menu, options, ...): full-height layers of 512x512 clamped pictures (a background, the
+// grid's lines, a vignette darkening the left side) over the squeezed band x64..448, at the far end of the depth range with the
+// depth write masked. The 64 columns each side of the band continue each layer (LayerExtend): a smooth one (the vignette) holds
+// its edge column out to the frame's edge (a QueueStrip), a detailed one is mirrored - the grid's lines about their line nearest
+// the edge, so the spacing holds across the seam, anything else about the band's edge (copies clipped to the side). A flat tint
+// widens to the whole frame. Returns true when the primitive was changed here and is complete (the tint); the layers are drawn as
+// they are, copies queued. HP2_UI_NOGRID=1 turns it off (the side bars cover the sides, as before); HP2_UI_GRID_MIRROR=1 mirrors
+// every layer about the band's edge (v0.4.0).
 bool FeGrid(State& st, const Texture& tex, GpuVertex* g, int n) {
   static const bool off = std::getenv("HP2_UI_NOGRID") != nullptr;
   if (off || !g_hudEdges || tex.target || !tex.pix || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8 || !((st.zbuf >> 32) & 1) || n > 6) {
@@ -1634,14 +1714,24 @@ bool FeGrid(State& st, const Texture& tex, GpuVertex* g, int n) {
     return false;
   }
   g_gridSeen = g_frames + 1;  // (set only when the sides are really covered: the side bars stay otherwise)
+  static const bool mirrorAll = std::getenv("HP2_UI_GRID_MIRROR") != nullptr;  // (the old way: every layer mirrored)
   for (int side = 0; side < 2; ++side) {
+    float axis = -1.f;
+    if (!mirrorAll && LayerExtend(st, tex, g, n, side == 1, &axis) == gpuscale::FeExtend::Hold) {  // a smooth layer: its edge column held
+      float col = -1.f;
+      EdgeUniform(st, tex, g, n, side == 1, &col);
+      QueueStrip(st, g, n, xa, xb, side == 1, col);
+      continue;
+    }
     Strip c;
     c.st = st;
     c.n = n;
     const float edge = side == 0 ? xa : xb;
+    // (about the band's edge, or - a layer of evenly spaced lines - about its line nearest the edge, so the spacing holds across)
+    const float m = axis >= 0.f && std::fabs(axis - edge) < 32.f ? axis : edge;
     for (int i = 0; i < n; ++i) {
       c.v[i] = g[i];
-      c.v[i].x = 2.f * edge - g[i].x;  // the picture mirrored about the band's edge (the texture coordinates stay)
+      c.v[i].x = 2.f * m - g[i].x;  // the picture mirrored (the texture coordinates stay)
     }
     const std::uint64_t cut = static_cast<std::uint64_t>(std::max(0.f, std::floor(edge + 0.5f)));
     c.st.scissor = (c.st.scissor & ~0x07FF07FFull) | (side == 0 ? (cut ? cut - 1 : 0) << 16 : (cut | (511ull << 16)));

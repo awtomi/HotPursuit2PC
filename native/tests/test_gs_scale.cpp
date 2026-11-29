@@ -248,6 +248,32 @@ TEST(edge_strip_takes_the_colour_at_the_quad_edge) {
   CHECK(gpuscale::PlaneAt(xd, y, c, 448.f, 61.f) == 177.f);
 }
 
+TEST(fe_layer_hold_for_smooth_ramps_mirror_for_detail) {
+  float ramp[64], grid[64];
+  for (int i = 0; i < 64; ++i) {
+    ramp[i] = 126.f - static_cast<float>(i);                  // the main menu's vignette alpha (126 at the edge, ~1 per column)
+    grid[i] = (i % 11 == 3 || i % 11 == 4) ? 120.f : 20.f;    // the blueprint grid's lines
+  }
+  CHECK(gpuscale::FeLayerExtend(ramp, 64) == gpuscale::FeExtend::Hold);
+  CHECK(gpuscale::FeLayerExtend(grid, 64) == gpuscale::FeExtend::Mirror);
+}
+
+TEST(fe_periodic_axis_is_the_first_whole_line) {
+  float p[85];
+  for (int i = 0; i < 85; ++i) p[i] = 20.f;
+  for (int c = 5; c < 85; c += 14) { p[c] = 127.f; if (c + 1 < 85) p[c + 1] = 127.f; }  // lines every 14 texels, two wide
+  CHECK(std::fabs(gpuscale::FePeriodicAxis(p, 85) - 5.5f) < 0.01f);
+  p[0] = 127.f;                                     // a line cut by the edge is not the axis
+  CHECK(std::fabs(gpuscale::FePeriodicAxis(p, 85) - 5.5f) < 0.01f);
+  float flat[85];
+  for (float& v : flat) v = 20.f;
+  CHECK(gpuscale::FePeriodicAxis(flat, 85) < 0.f);  // no lines
+  float odd[85];
+  for (float& v : odd) v = 20.f;
+  odd[10] = odd[20] = odd[60] = 127.f;              // uneven spacing: not a grid
+  CHECK(gpuscale::FePeriodicAxis(odd, 85) < 0.f);
+}
+
 TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(gpuscale::IsRightSlideIn(200.f, 452.f, 100.f, 130.f));   // a row bar just past 448: no clip pop
   CHECK(gpuscale::IsRightSlideIn(300.f, 520.f, 100.f, 130.f));   // mid slide
