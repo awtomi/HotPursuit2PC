@@ -1349,7 +1349,7 @@ void HudFrameEnd() {
       g_uiGroupSeen.clear();
       g_menuPanelClock = 0;
       g_feSeen = 0;
-      g_gridSeen = 0;
+      // (g_gridSeen stays: the grid the front end drew out to its edges keeps covering them through a page change, ADR 0019)
     }
   }
   {
@@ -1386,7 +1386,7 @@ void HudFrameEnd() {
   g_fePrev = g_feCur;
   if (g_feCur >= 10) g_feSeen = g_frames;
   g_feShown = FeActive();
-  g_gridShown = g_gridSeen != 0 && g_frames <= g_gridSeen + 2;
+  g_gridShown = g_gridSeen != 0 && g_frames <= g_gridSeen + 30;  // (a long window: the side bars do not toggle with a page change)
   g_feCur = 0;
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);

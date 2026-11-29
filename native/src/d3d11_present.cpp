@@ -1103,7 +1103,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     // of the frame, ADR 0015: its columns 1/8..7/8) or of a full-screen movie; filled only while the picture has black bars
     // at its sides. Content the game drew a few columns off-centre is moved to the middle (side_bars.h).
     const bool knownFull = known && known->kind == moviefit::Kind::Fullscreen;
-    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull);  // (a known letterbox movie fills the width)
+    // (a known letterbox movie fills the width; the front end's grid drawn out to the edges covers them: no bars, nothing to forget)
+    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull) && (knownFull || !gpu::FrontEndGridFull());
     static bool forcedBars = false;
     if (bars) {
       const int cols = static_cast<int>(BarsColumns(pw));
