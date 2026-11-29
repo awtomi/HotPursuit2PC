@@ -1106,6 +1106,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     // (a known letterbox movie fills the width; the front end's grid drawn out to the edges covers them: no bars, nothing to forget)
     const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull) && (knownFull || !gpu::FrontEndGridFull());
     static bool forcedBars = false;
+    static int holdForced = 0;  // presents left after a known full-screen movie in which its bars must be confirmed by the picture
     if (bars) {
       const int cols = static_cast<int>(BarsColumns(pw));
       if (knownFull) {  // the EA logo: its columns and the shift that puts it where the game meant it are known, flat bars at once
@@ -1120,18 +1121,27 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
         g_bars.x1 = x1;
         g_bars.shift = (cols - cols / 8) - x1;  // (the game drew it that many columns left of its area)
         forcedBars = true;
+        holdForced = 0;
       } else {
-        if (forcedBars) {  // (the movie is over: the next picture is measured from scratch)
-          ForgetBars();
+        // The movie is over: the bars stay where they were for the picture that follows (the front end, with the same columns),
+        // which is measured from scratch; forgetting them at once showed the window's black sides until the read-back adopted new
+        // ones (2-3 frames). If the new picture does not confirm them within 30 presents they go.
+        if (forcedBars) {
+          g_bars.seen = 0;
+          g_bars.cand0 = g_bars.cand1 = 0;
+          g_bars.full = 0;
           forcedBars = false;
+          holdForced = 30;
         }
         ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
+        if (holdForced > 0 && --holdForced == 0 && g_bars.on && g_bars.seen < sidebars::kAdopt) ForgetBars();
       }
       if (g_bars.on && g_bars.shift)
         vp.TopLeftX += std::round(static_cast<float>(g_bars.shift) * static_cast<float>(BarsStep(pw)) * vp.Width / static_cast<float>(pw));
     } else {
       if (g_bars.on || g_bars.cols) ForgetBars();
       forcedBars = false;
+      holdForced = 0;
     }
     g_ctx->RSSetViewports(1, &vp);
     D3D11_MAPPED_SUBRESOURCE m = {};
