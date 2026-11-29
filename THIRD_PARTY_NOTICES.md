@@ -82,6 +82,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+realesrgan-ncnn-vulkan also carries the licence of realsr-ncnn-vulkan (MIT, same text as above):
+
+```
+Copyright (c) 2019 nihui
+```
+
 ### ncnn (the neural-network runtime inside realesrgan-ncnn-vulkan)
 
 - Project: https://github.com/Tencent/ncnn, by Tencent
@@ -90,7 +96,7 @@ SOFTWARE.
 ```
 Tencent is pleased to support the open source community by making ncnn available.
 
-Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
+Copyright (C) 2017 Tencent. All rights reserved.
 
 Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
 in compliance with the License. You may obtain a copy of the License at
@@ -127,7 +133,11 @@ TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF TH
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-Note: the local copy of the Windows release that was used while developing the step contains no licence files (only a
-read-me), so the texts above are the standard ones for these licences, not copied from a release; compare them with the
-licence files in the Real-ESRGAN, realesrgan-ncnn-vulkan and ncnn repositories before relying on the exact copyright
-lines.
+ncnn also includes third-party code under zlib and BSD licences; see the upstream licence files:
+https://github.com/Tencent/ncnn/blob/master/LICENSE.txt and https://github.com/Tencent/ncnn/tree/master/src (per-file headers).
+
+None of these components is bundled with this project; they are downloaded by the user. The copyright lines above were
+checked against the upstream licence files on 2026-11-28:
+https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE,
+https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/blob/master/LICENSE and
+https://github.com/Tencent/ncnn/blob/master/LICENSE.txt.
