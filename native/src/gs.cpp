@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <immintrin.h>
 #include <intrin.h>
@@ -498,7 +499,7 @@ HWND g_hwnd = nullptr;
 std::thread g_windowThread;
 bool g_gpuPicture = false;  // the window shows the GPU renderer's picture (under g_frameMutex)
 std::uint64_t g_frameSeq = 0;                                       // bumped by Present (under g_frameMutex)
-std::string g_windowShot;                                           // development: next window picture to a file (under g_frameMutex)
+std::deque<std::string> g_windowShot;                                          // development: next window picture to a file (under g_frameMutex)
 HANDLE g_frameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // wakes the window thread for a new frame
 std::atomic<bool> g_d3dActive{false};                               // the D3D11 presenter draws (else GDI WM_PAINT)
 constexpr UINT kMenuMessage = WM_APP + 2;                           // wParam: a ui::Input from the raw controller (MenuPad)
@@ -838,8 +839,8 @@ void WindowThread() {
       std::lock_guard<std::mutex> lock(g_frameMutex);
       if (!g_windowShot.empty()) {
         static std::string pending;  // the presenter keeps the pointer until its next Draw
-        pending = g_windowShot;
-        g_windowShot.clear();
+        pending = g_windowShot.front();  // (one per pass: each pass draws, which writes the file)
+        g_windowShot.pop_front();
         present::RequestShot(pending.c_str());
         g_redraw = true;
       }
@@ -2597,7 +2598,7 @@ bool WindowFocused() { return g_hwnd && GetForegroundWindow() == g_hwnd; }
 bool OverlayVisible() { return ui::Visible(); }
 void RequestWindowShot(const char* path) {
   std::lock_guard<std::mutex> lock(g_frameMutex);
-  g_windowShot = path;
+  g_windowShot.push_back(path);
 }
 void SetWidePicture(bool wide) {
   ui::SetWidescreenActive(wide);

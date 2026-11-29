@@ -66,7 +66,7 @@ if (-not $TimeoutSeconds) { $TimeoutSeconds = [int]($Frames / 60 * 3 + 60) }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru
 if (-not $p.WaitForExit($TimeoutSeconds * 1000)) { Write-Host 'TIMEOUT - stopping the launcher'; $p.Kill(); $p.WaitForExit() }
-Write-Host ("exit code: {0}   wall time: {1:N1} s" -f $p.ExitCode, $sw.Elapsed.TotalSeconds)
+Write-Host ("exit code: {0}   wall time: {1} s" -f $p.ExitCode, $sw.Elapsed.TotalSeconds.ToString('N1', [cultureinfo]::InvariantCulture))
 
 Add-Type -AssemblyName System.Drawing
 foreach ($bmp in Get-ChildItem $shots -Filter *.bmp) {

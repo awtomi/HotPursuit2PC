@@ -51,4 +51,4 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 if ($LASTEXITCODE -ne 0) { throw "LLVM configure failed ($LASTEXITCODE)" }
 & cmake --build $build --target install
 if ($LASTEXITCODE -ne 0) { throw "LLVM build failed ($LASTEXITCODE)" }
-Write-Host ("LLVM {0} built and installed into {1} in {2:N1} minutes" -f $version, $install, $sw.Elapsed.TotalMinutes)
+Write-Host ("LLVM {0} built and installed into {1} in {2} minutes" -f $version, $install, $sw.Elapsed.TotalMinutes.ToString('N1', [cultureinfo]::InvariantCulture))

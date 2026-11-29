@@ -128,7 +128,7 @@ if ($bad) { $bad | ForEach-Object { Write-Host "Not allowed in the package: $($_
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 Get-ChildItem -LiteralPath $out | Format-Table Name, Length -AutoSize | Out-String | Write-Host
-Write-Host ("{0}  ({1:N1} MB)" -f $zip, ((Get-Item -LiteralPath $zip).Length / 1MB))
+Write-Host ("{0}  ({1} MB)" -f $zip, ((Get-Item -LiteralPath $zip).Length / 1MB).ToString('N1', [cultureinfo]::InvariantCulture))
 Write-Host "SHA-256 $hash"
 Write-Host "Paste this as the LAST line of the release notes:"
 Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $zip), $hash)
