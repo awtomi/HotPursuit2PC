@@ -210,6 +210,26 @@ TEST(a_high_byte_texture_over_32_bit_data_sees_a_change_in_the_far_block) {
   CHECK(gs::TestDecodeTexture(tex0, 0) == first);
 }
 
+TEST(the_per_primitive_texture_memo_answers_again_until_memory_or_palette_changes) {
+  UploadPalette(0x100, 0x10203040u);
+  const u64 tex0 = Tex0Of(200, 0x13, 4, 4, 0x100);
+  Upload(200, 1, 0x13, 16, 16, Ramp(256, 1));
+  const auto a = gs::TestGpuTexture(tex0, 0);
+  REQUIRE(a);
+  CHECK(gs::TestGpuTexture(tex0, 0) == a);  // memo hit: the same buffer
+  Upload(200, 1, 0x13, 16, 16, Ramp(256, 3));  // an upload into its page between two primitives
+  const auto b = gs::TestGpuTexture(tex0, 0);
+  REQUIRE(b);
+  CHECK(b != a);
+  CHECK(b[7] != a[7]);
+  CHECK(gs::TestGpuTexture(tex0, 0) == b);
+  UploadPalette(0x100, 0x55667788u);  // a palette load
+  const auto c = gs::TestGpuTexture(tex0, 0);
+  REQUIRE(c);
+  CHECK(c != b);
+  CHECK(gs::TestGpuTexture(tex0, 0x80) != nullptr);  // another TEXA is asked afresh
+}
+
 namespace {
 // A random run of palette uploads and loads over a few overlapping places (some off a page boundary); the palette buffer
 // after every load, as hashes.

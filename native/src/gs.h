@@ -82,6 +82,8 @@ void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size);  // replac
 void TestSetUploadSlow(int mode);
 // The decoded texels of a texture as the game would set it up (TEX0 with CLD, TEXA); the buffer is shared with the cache.
 std::shared_ptr<const std::uint32_t[]> TestDecodeTexture(std::uint64_t tex0, std::uint64_t texa);
+// The texture the GPU renderer's per-primitive memo answers for (TME on): tests that a write into local memory shows in the next answer.
+std::shared_ptr<const std::uint32_t[]> TestGpuTexture(std::uint64_t tex0, std::uint64_t texa);
 
 struct Stats {
   std::uint64_t triangles = 0, sprites = 0, lines = 0, points = 0, pixels = 0, textured = 0, transfers = 0, transferBytes = 0, frames = 0;

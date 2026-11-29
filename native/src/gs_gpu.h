@@ -71,6 +71,9 @@ bool ReadFrame(std::vector<std::uint32_t>& bgra, int* w, int* h);
 void Note(const char* what);
 // Some GPU target covers one of these GS pages (its contents there are on the GPU, not in GS memory).
 bool CoversPages(const std::vector<std::uint16_t>& pages);
+// Changes whenever a target or depth buffer is created or dropped, or a target covers more rows: what CoversPages answers (and
+// which target a draw uses) cannot change while this stays the same (GS thread).
+std::uint64_t TargetEpoch();
 // An upload rewrote these GS pages in GS memory: targets covering them stand for older contents and are dropped (GS memory
 // is the truth there again).
 void MemoryWritten(const std::vector<std::uint16_t>& pages);

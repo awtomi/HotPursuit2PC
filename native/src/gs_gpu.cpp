@@ -385,6 +385,9 @@ std::unordered_map<const u32*, GpuTexture> g_textures;
 std::unordered_map<u64, HdTexture> g_hdTextures;
 u64 g_hdBytes = 0;
 u64 g_clock = 0;
+// Change counters for the per-primitive memos (GpuTexture in gs.cpp, Add): bumped wherever what they remember can change.
+u64 g_targetEpoch = 1;    // targets / depth buffers created or dropped, a target covering more rows
+u64 g_texturesEpoch = 1;  // g_textures entries created, erased or given another replacement
 // Texture pack uploads by outcome (reported with the stats), and HP2_TEX_TRACE=1: game texture slots whose texels went
 // from a texture with a replacement to a near copy without one (or back) - textures that would switch between the HD and
 // the original look while the game draws the same thing.
@@ -604,6 +607,7 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   const float zero[4] = {0, 0, 0, 0};
   if (t->rtv) g_ctx->ClearRenderTargetView(t->rtv, zero);
   g_targets.push_back(t);
+  ++g_targetEpoch;
   ++g_count.targetsCreated;
   return t;
 }
@@ -650,11 +654,13 @@ Depth* GetDepth(u32 page, int w, int h) {
   }
   if (z->dsv) g_ctx->ClearDepthStencilView(z->dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
   g_depthBuffers.push_back(z);
+  ++g_targetEpoch;
   return z;
 }
 // A texture pack replacement for a cached texture: already on the GPU, ready to upload, or still loading (asked again at
 // the texture's next use).
 void Replace(GpuTexture& e) {
+  ++g_texturesEpoch;
   e.pending = false;
   const auto have = g_hdTextures.find(e.hash);
   if (have == g_hdTextures.end()) {
@@ -731,6 +737,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
     std::memcpy(hd, e.hd, sizeof e.hd);
     return e.hdSrv ? e.hdSrv : e.srv;
   }
+  ++g_texturesEpoch;
   e.keep = t.pix;
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = t.w;
@@ -760,6 +767,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
     if (trace) TraceSlot(t, e);
   }
   if (g_textures.size() > 3000) {  // forget textures not used for a while (their decoded buffers go with them)
+    ++g_texturesEpoch;
     for (auto it = g_textures.begin(); it != g_textures.end();)
       if (g_clock - it->second.used > 120 && it->second.srv != e.srv) {
         Release(it->second.srv);  // (a replacement stays in g_hdTextures)
@@ -1159,15 +1167,71 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
     for (int k = 0; k < 4; ++k) g[i].lim[k] = lim[k];
 }
 
+// The last primitive's key, for a primitive with the same state (the game draws ~30 primitives per state): MakeKey is a pure function
+// of the State, the texture, the scale and anisotropy, and the targets and texture entries the epochs stand for. Not kept while the
+// texture's entry still waits for its replacement (pending) or its dump (its srv can change at the next call). HP2_NO_DRAW_MEMO=1
+// off; HP2_VERIFY_CACHES=1 also builds the key afresh at every hit and compares.
+struct KeyMemo {
+  bool valid = false;
+  State st = {};
+  const u32* pix = nullptr;
+  u32 w = 0, h = 0;
+  bool target = false;
+  int scale = 0, aniso = 0;
+  u64 targetEpoch = 0, texturesEpoch = 0, clock = 0;
+  Key key;
+};
+KeyMemo g_keyMemo;
+
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
+  static const bool noMemo = std::getenv("HP2_NO_DRAW_MEMO") != nullptr;
+  static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;
   Key k;
-  if (!MakeKey(st, tex, k)) return;
+  KeyMemo& m = g_keyMemo;
+  const bool hit = !noMemo && m.valid && std::memcmp(&m.st, &st, sizeof st) == 0 && m.pix == tex.pix.get() && m.w == tex.w && m.h == tex.h &&
+                   m.target == tex.target && m.scale == g_scale && m.aniso == g_aniso.load() && m.targetEpoch == g_targetEpoch &&
+                   m.texturesEpoch == g_texturesEpoch && m.clock == g_clock;
+  if (hit) {
+    k = m.key;
+    if (verify) {
+      Key fresh;
+      perf::Add(perf::g.verifyChecks, 1);
+      if (!MakeKey(st, tex, fresh) || !SameKey(fresh, k)) perf::Add(perf::g.verifyMismatches, 1);
+    }
+  } else {
+    m.valid = false;
+    if (!MakeKey(st, tex, k)) return;
+    if (!noMemo) {
+      bool settled = true;
+      if (((st.prim >> 4) & 1) && !tex.target) {
+        const auto it = g_textures.find(tex.pix.get());
+        settled = it != g_textures.end() && !it->second.pending && !it->second.dumpWait;
+      }
+      if (settled) {
+        m.valid = true;
+        m.st = st;
+        m.pix = tex.pix.get();
+        m.w = tex.w;
+        m.h = tex.h;
+        m.target = tex.target;
+        m.scale = g_scale;
+        m.aniso = g_aniso.load();
+        m.targetEpoch = g_targetEpoch;
+        m.texturesEpoch = g_texturesEpoch;
+        m.clock = g_clock;
+        m.key = k;
+      }
+    }
+  }
   if (!g_verts.empty() && (!SameKey(k, g_key) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
   if (g_verts.empty()) g_key = k;
   float maxY = 0;  // rows the primitive reaches (inside the scissor): the GS memory the target now stands for
   for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y);
   const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
-  k.rt->usedRows = std::max(k.rt->usedRows, std::min(rows, k.rt->h));
+  if (const int used = std::min(rows, k.rt->h); used > k.rt->usedRows) {  // (CoversPages answers change with it)
+    k.rt->usedRows = used;
+    ++g_targetEpoch;
+  }
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
 }
@@ -1176,8 +1240,11 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
 
 void Note(const char* what) { ++g_notes[what]; }
 
+std::uint64_t TargetEpoch() { return g_targetEpoch; }
+
 void DropAll() {  // every target and depth buffer (a new internal resolution, or the software GS takes over)
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  ++g_targetEpoch;
   for (Target* t : g_targets) {
     Release(t->srv);
     Release(t->rtv);
@@ -1227,6 +1294,7 @@ void MemoryWritten(const std::vector<std::uint16_t>& pages) {
     Release(t->tex);
     delete t;
     it = g_targets.erase(it);
+    ++g_targetEpoch;
     ++g_count.targetsDropped;
   }
 }
@@ -1822,7 +1890,10 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
     const D3D11_BOX box = {static_cast<UINT>(x * n), static_cast<UINT>((y + y0) * n), 0, static_cast<UINT>((x + w) * n), static_cast<UINT>((y + y0 + rows) * n), 1};
     g_ctx->UpdateSubresource(t->tex, 0, &box, scaled.data(), static_cast<UINT>(w * n * 4), 0);
   }
-  t->usedRows = std::max(t->usedRows, std::min(y + h, t->h));
+  if (const int used = std::min(y + h, t->h); used > t->usedRows) {
+    t->usedRows = used;
+    ++g_targetEpoch;
+  }
   ++g_count.uploads;
 }
 

@@ -78,6 +78,7 @@ struct Ticks {
 };
 
 u64 g_pageVersion[512] = {};  // bumped on every write into an 8 KB page of local memory (texture cache)
+u64 g_memEpoch = 1;           // bumped wherever a page version is (any write into local memory): the per-primitive texture memo (GpuTexture)
 // ---- pixel storage formats -------------------------------------------------------------------
 enum Psm : u32 {
   CT32 = 0x00, CT24 = 0x01, CT16 = 0x02, CT16S = 0x0A, T8 = 0x13, T4 = 0x14, T8H = 0x1B, T4HL = 0x24, T4HH = 0x2C,
@@ -222,6 +223,7 @@ u32 ReadPixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y) {  // raw stored value
 void WritePixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 value, u32 mask = 0xFFFFFFFFu) {
   const u32 a = PixelAddress(psm, bp, bw, x, y);
   ++g_pageVersion[((KindOf(psm) == Kind::I4 ? a >> 1 : a) >> 13) & 511];
+  ++g_memEpoch;
   switch (KindOf(psm)) {
     case Kind::C32: case Kind::Z32: {
       u32 old;
@@ -339,6 +341,7 @@ void ForPages(const Surf& s, int x0, int x1, int y0, int y1, Fn&& fn) {  // ever
       fn(((s.base + (px + py * s.perRow) * 8192) & (kRamSize - 1)) >> 13);
 }
 void BumpRect(const Surf& s, int x0, int x1, int y0, int y1) {
+  ++g_memEpoch;
   ForPages(s, x0, x1, y0, y1, [](u32 page) { ++g_pageVersion[page]; });
 }
 
@@ -1966,9 +1969,30 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     t.target = true;
     return t;
   }
+  // A primitive that uses the texture state of the one before it (the same TEX0 and TEXA, no write into local memory, no palette load,
+  // no change to the GPU's targets in between) gets that answer again: the decode lookup and the target coverage test are skipped.
+  // HP2_NO_DRAW_MEMO=1: always asked afresh. HP2_VERIFY_CACHES=1: asked afresh as well, and compared with the memo.
+  static const bool noMemo = std::getenv("HP2_NO_DRAW_MEMO") != nullptr;
+  static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;
+  struct Memo {
+    bool valid = false;
+    u64 tex0 = 0, texa = 0, memEpoch = 0, clutVersion = 0, targetEpoch = 0;
+    gpu::Texture result;
+    char what[96] = {};
+  };
+  static Memo memo;
+  FlushTransferPages();  // (a running transfer's page bumps count: they change g_memEpoch)
+  const u64 tex0Key = c.tex0 & ~(0x7ull << 61);
+  const u64 targetEpoch = gpu::TargetEpoch();
+  const bool hit = !noMemo && memo.valid && memo.tex0 == tex0Key && memo.texa == g_texa && memo.memEpoch == g_memEpoch &&
+                   memo.clutVersion == g_clutVersion && memo.targetEpoch == targetEpoch;
+  if (hit && !verify) {
+    if (memo.result.noPack) gpu::Note(memo.what);
+    return memo.result;
+  }
   const TexCache& tc = GetTexture(c);
+  char what[96] = {};
   if (gpu::CoversPages(tc.pageList)) {
-    char what[96];
     snprintf(what, sizeof what, "texture %u/%02X %ux%u from GPU-drawn memory", static_cast<u32>(c.tex0 & 0x3FFF),
              static_cast<u32>((c.tex0 >> 20) & 0x3F), tc.w, tc.h);
     gpu::Note(what);
@@ -1978,6 +2002,20 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   t.pix = tc.pix;
   t.w = tc.w;
   t.h = tc.h;
+  if (hit) {  // verify mode: the memo's answer against the fresh one
+    perf::Add(perf::g.verifyChecks, 1);
+    if (memo.result.pix != t.pix || memo.result.w != t.w || memo.result.h != t.h || memo.result.noPack != t.noPack || memo.result.slot != t.slot)
+      perf::Add(perf::g.verifyMismatches, 1);
+  }
+  // (GetTexture may have bumped the epochs itself: the memo is filled after it, from the values the next call will see)
+  memo.valid = true;
+  memo.tex0 = tex0Key;
+  memo.texa = g_texa;
+  memo.memEpoch = g_memEpoch;
+  memo.clutVersion = g_clutVersion;
+  memo.targetEpoch = gpu::TargetEpoch();
+  memo.result = t;
+  std::memcpy(memo.what, what, sizeof what);
   return t;
 }
 // Development: HP2_DRAW_LOG=1 writes each distinct blended, textured state the GPU renderer draws (texture format and
@@ -3188,12 +3226,20 @@ void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size) {
   if (g_mem.empty()) DoReset();
   std::memcpy(g_mem.data(), data, std::min(size, g_mem.size()));
   for (u64& v : g_pageVersion) ++v;  // (as if every page was written)
+  ++g_memEpoch;
 }
 std::shared_ptr<const std::uint32_t[]> TestDecodeTexture(std::uint64_t tex0, std::uint64_t texa) {
   RegWrite(0x3B, texa);
   RegWrite(0x06, tex0);
   FlushGs();
   return GetTexture(g_ctx[0]).pix;
+}
+std::shared_ptr<const std::uint32_t[]> TestGpuTexture(std::uint64_t tex0, std::uint64_t texa) {
+  RegWrite(0x3B, texa);
+  RegWrite(0x06, tex0);
+  RegWrite(0x00, 1ull << 4);  // PRIM with TME
+  FlushGs();
+  return GpuTexture().pix;
 }
 
 void Reset() {
