@@ -1,0 +1,13 @@
+# Instrumented runs (Opus, 2 launches, installed build ~01dc7a7)
+Runs: A .cache\native\onerun\20261129-121228 (fast boot, ended Championship "Select Car"), B ...\20261129-122009 (full boot→intro→menus→Quick Race→8-car race→pause/options). Each: native.log, stutter.log, hudlog.txt (~1.5 GB), press/shots/env.txt, contact_shots.png, png\. Huge BMPs (19 GB) — archive when done. ee-ram.bin dumps: never commit.
+1 Grid: full-height band quads are TRIANGLES (prim 05C, STQ not FST; fe: u always 0). Two 512x512 layers x64..448 y0/1..448 z0.0039 ZMSK1: 4-bit (TBP 11709/13827) + 8-bit (TBP 12040/13830); plus 16x16 dark tint x63/64..448/451 (alpha 64, TBP 11265). CLAMP=5 (wms=wmt=CLAMP), TEX1 E0. One clamped 512x512 picture, NOT a repeating tile; pattern ~11 px across / ~17 px down, not exactly periodic.
+2 Header: static across pages; 16x16 tint x64..448 y0..60 + 512x32 strip x64..448 y27..55. Items slide in from right over 3 frames (panel 227..526 → 170..469 → 148..447); row bars staggered per row; selected glyphs grow y66..106 → 56..116.
+3 Movies (OLD build): no sector log; intro shown 4:3 with matched side bars, zoom only after 46 steady frames; left edge soft 1–2 px ramp only. (New code 72b6362/ba878e6 not in this run.)
+4 Textures: race uses mips: MXL 3–4, MMIN 3, 8-bit 128x128/128x64/128x256, TEX1 F0/EC, K 0x45–0x5D, LCM 0. Front end MXL 0. MIPTBP not loggable in this exe. Road filter bits not captured.
+5 Smoke: not identified. Most common blended race state: 64x64 8-bit, ALPHA 0x44, TEST 5000B, CLAMP 5, tex alpha 0..127, ~147 px², ~90/frame, but drawn into pages 0x1A2–0x1A7 (off-screen, likely mirror).
+6 No position change (8th/8), no results, no quit confirm (pause list Resume, Restart, Options, View Replay, gap, Quit Race → 4 downs). Car select only in run A (Championship).
+7 Menu perf: 56–58.5 refreshes/s, mean 17.0–17.2 ms, longest 144–230 ms, 2–4 >20 ms per window; ~12–13 texture decodes and ~24 changed-page textures per refresh (likely stutter source). 5 s STALL was the DUMP_EVERY instrumentation.
+8 native.log: known hw:/kernel/GS 0 unsupported lines only.
+(a) ScreenList chain VERIFIED: 0x003305A4 → cur+0x19C → desc+0x10 → name +0x08 ("Select Car", "Pause Menu"). GAMEFLOW @0x003305C4 reads 64 in both front end and race → WRONG. 0x00330218 is string data → NOT RCSTATE ptr (gp likely wrong for those two).
+(b) Selected glyphs orange ~RGB(208–223,96–111,0–15), normal grey ~128–143 (from shots; hud log has no vertex colours). Main-menu rows y 66..106/117..157/168..209; row bars y119..161,170..212 x148..448.
+(d) 0x0031B240 table filled per screen (multiples of 130 on Select Car, zero in race).

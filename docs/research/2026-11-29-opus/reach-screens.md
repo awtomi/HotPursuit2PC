@@ -1,0 +1,5 @@
+# Reaching hard screens (Opus, static, unverified)
+Strings: TOOK 1ST..7TH PLACE 0x2fbe34..0x2fbf0c step 0x24 (no direct xref; lookup by token/hash — trace base+pos*0x24). "Finish in %dth position" 0x2b33d0 (0x173E78,0x1742AC). $NUM_LAPS token 0x2ba610 (table 0x31b20c). Screens: MenuCarSelect 0x2b2c50, CM_GARAGE 0x2b1590, RaceResultsScreen 0x2b8dc0, EventRewardScreen 0x2b8da8, TourneyStandingsScreen 0x2b8dd8, SelectTrackScreen 0x2b56a8.
+HP2_POKE design: "addr=val@sec" / "ptr>off=val@sec", after HP2_PRESS block main.cpp:2008-2036 using ScriptTime() (:435); once, bounds+align check, log, only GAMEFLOW==6.
+Results: min laps on race setup + full throttle, extend --until; or poke RCSTATE→7 (risky: finish bookkeeping asserts). Car select: Quick Race → SelectTrackScreen → MenuCarSelect; shots at 10/14/18/22 s in $quick. Garage: needs mc0 save fixture in .cache. Took Nth place: 1 AI, slowest difficulty, min laps, full throttle (not guaranteed); deterministic needs position field (unknown).
+Helper: scratchpad\s.py (py -I s.py <elf> <regex>).

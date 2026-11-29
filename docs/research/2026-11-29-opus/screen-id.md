@@ -1,0 +1,7 @@
+# EE RAM screen id (Opus static analysis, unverified at runtime)
+gp=0x003358F0. GAMEFLOW current = u32 @0x003305C4 (requested @0x003305C8); enum 0 NONE,1 LOADING_FRONTEND,2 UNLOADING_FRONTEND,3 IN_FRONTEND,4 LOADING_TRACK_COMMON,5 LOADING_TRACK_SPECIFIC,6 RACING,7 UNLOADING_TRACK_SPECIFIC,8 UNLOADING_TRACK_COMMON,9 EXIT_DEMO_DISC. State-change fn 0x1680E8, table 0x2faea0 {name,onEnter,onExit,?}.
+RCSTATE = u32 @[u32 @0x00330218]+0 (ptr null outside race): 0 NONE,1 CAMERA_FLYBY,2 PRERACE,3 RACE_IN_PROGRESS,4 INSTANT_REPLAY,5 AUTO_REPLAY,6 PAUSE,7 POSTRACE,8 AI_DEMO_MODE,9 REPLAY_DEMO_MODE. is-paused fn 0x1680B8.
+Front-end screens not traced: strings FlailerScreenList 0x2b2708, "New Main Menu" 0x2b2f00, "TitleScreen" 0x2b2f68, "Pause Menu","PauseOptions","ReplayScreen" 0x2afa78,"EndGameScreens" 0x2afb38 → follow lui 0x2B/addiu 0x2708 to active-screen global.
+Runtime check: HP2_SCREEN_LOG in main.cpp per-vblank near 2214-2225 (Rd<u32>), log on change; expect gf 1→3 boot, 4→5→6 race, rc 1/2→3, pause 6, results 7.
+## Front-end screen (Opus, static, high conf)
+ScreenList ptr @0x003305A4 ([gp-21324]); obj 0x1E8: +0x180 back-stack depth, +0x194 list head, +0x19C current node. Name = (char*)*(*(cur+0x10)+8). Switch fn 0x16C4C0, find-by-name 0x16C8C8. TitleScreen obj separate @0x003306D4. Pause/Replay/EndGame may use same list (medium) → read regardless of GAMEFLOW, null-guard. Log on change.
