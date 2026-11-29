@@ -184,11 +184,12 @@ inline int KeepRuns(const HudBox* boxes, int n, HudBox* out, int maxOut, float f
   return count;
 }
 
-// A glyph-sized box lies inside one of the kept runs (1 column of slack).
+// A glyph box belongs to a kept run when it touches the run's box widened by 16 columns / 24 rows (glyphs of an exit animation
+// grow and drift out of the box they were measured in) and is itself no bigger than a glyph (96x64).
 inline bool InKeptRun(const HudBox& b, const HudBox* runs, int n) {
-  if (!GlyphSized(b)) return false;
+  if (b.x1 - b.x0 > 96.f || b.y1 - b.y0 > 64.f) return false;
   for (int i = 0; i < n; ++i)
-    if (b.x0 >= runs[i].x0 - 1.f && b.x1 <= runs[i].x1 + 1.f && b.y0 >= runs[i].y0 - 1.f && b.y1 <= runs[i].y1 + 1.f) return true;
+    if (b.x1 >= runs[i].x0 - 16.f && b.x0 <= runs[i].x1 + 16.f && b.y1 >= runs[i].y0 - 24.f && b.y0 <= runs[i].y1 + 24.f) return true;
   return false;
 }
 

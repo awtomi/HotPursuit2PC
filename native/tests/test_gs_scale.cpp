@@ -135,6 +135,10 @@ TEST(centred_message_glyphs_form_a_kept_run) {
   CHECK(gpuscale::KeepRuns(boxes, n, runs, 4, 512.f) == 1);
   CHECK(gpuscale::InKeptRun(boxes[0], runs, 1) && gpuscale::InKeptRun(boxes[17], runs, 1));
   CHECK(!gpuscale::InKeptRun(HudBox{70.f, 90.f, 20.f, 40.f}, runs, 1));  // another row's glyph
+  // exit animation: a glyph grown 1.3x (15x25 -> 19.5x32.5) and drifted 10 px right/down past the run's end is still in it
+  CHECK(gpuscale::InKeptRun(HudBox{370.f, 389.5f, 160.f, 192.5f}, runs, 1));
+  CHECK(!gpuscale::InKeptRun(HudBox{420.f, 440.f, 150.f, 175.f}, runs, 1));    // 43 columns past the run's end
+  CHECK(!gpuscale::InKeptRun(HudBox{200.f, 320.f, 150.f, 175.f}, runs, 1));    // too wide for a glyph
 }
 
 TEST(edge_text_is_not_a_kept_run) {
