@@ -223,6 +223,14 @@ TEST(kept_runs_persist_and_widen) {
   CHECK(s.n == 1 && s.box[0].x0 == 70.f);
 }
 
+TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
+  CHECK(gpuscale::IsRightSlideIn(200.f, 452.f, 100.f, 130.f));   // a row bar just past 448: no clip pop
+  CHECK(gpuscale::IsRightSlideIn(300.f, 520.f, 100.f, 130.f));   // mid slide
+  CHECK(!gpuscale::IsRightSlideIn(200.f, 448.f, 100.f, 130.f));  // resting inside the band: clipped as before
+  CHECK(!gpuscale::IsRightSlideIn(200.f, 520.f, 100.f, 300.f));  // too tall: a panel, not a row
+  CHECK(!gpuscale::IsRightSlideIn(50.f, 520.f, 100.f, 130.f));   // starts left of 100
+}
+
 TEST(anisotropic_plan_follows_the_short_axis) {
   const gpuscale::Aniso round = gpuscale::AnisoPlan(4.f, 4.f, 16.f, 5.f);  // magnified or round: one tap, the isotropic level
   CHECK(round.taps == 1.f);

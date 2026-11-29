@@ -1608,7 +1608,7 @@ void FrontEndClip(State& st, const Texture& tex, float xa, float xb, float ya, f
   // A right slide-in (a panel/row bar 300 columns wide, 60 high at most, coming from the right and resting at 447) enters from the
   // frame's real right edge: not clipped at 447 while it is still past it. Glow copies and leftovers keep the clip.
   static const bool noSlide = std::getenv("HP2_UI_NOSLIDE") != nullptr;
-  if (!noSlide && xa >= 100.f && xb > 456.f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f) {
+  if (!noSlide && gpuscale::IsRightSlideIn(xa, xb, ya, yb)) {
     st.scissor = (st.scissor & ~0x07FF0000ull) | (511ull << 16);
     return;
   }

@@ -192,6 +192,13 @@ inline bool InKeptRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
+// A right slide-in of the front end (a panel or row bar up to 320 columns wide and 4..60 high, coming from the right and resting
+// at 447): while any part is past the band's edge (448.5: a row bar resting at 448..456 neither pops its clip on and off) it
+// enters from the frame's real right edge instead of being clipped at 447.
+inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
+  return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f;
+}
+
 // Kept runs remembered across frames: a string whose width changes from frame to frame ("+150" growing to "+1500") or that is
 // missing from one frame keeps its decision (stay put) for `hold` frames, instead of flipping between kept and shifted. A fresh run
 // that joins a remembered one (RunsJoin) widens it to the union and refreshes it; unseen ones expire.
