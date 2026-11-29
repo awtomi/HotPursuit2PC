@@ -55,6 +55,8 @@ ID3D11Buffer* g_boundsStaging[3] = {};
 bool g_boundsQueued[3] = {};
 int g_boundsNext = 0, g_boundsW = 0, g_boundsH = 0;
 float g_content[4] = {1, 1, 0, 0};  // x0, y0, x1, y1 of the picture (0..1); empty while x1 <= x0
+int g_contentSteady = 0;            // results in a row that left the box as it was (the picture is zoomed to the box from kContentSteady on)
+constexpr int kContentSteady = 45;
 // Side bars of 4:3 content (CSEdges, CSEdgesFinish, PSBars): optional, without them the bars stay black.
 ID3D11ComputeShader* g_barsCs[4] = {};  // CSColumns, CSFindBounds, CSEdges, CSEdgesFinish
 ID3D11PixelShader* g_psBars = nullptr;
@@ -190,20 +192,32 @@ float4 PSFxaa(V i) : SV_Target {
   if (horz) at.y += amount * across; else at.x += amount * across;
   return float4(src.SampleLevel(linearS, at, 0).rgb, 1);
 }
-// Full-screen movies: the bounds of the picture's non-black part (every 4th pixel), as min x, min y, ~max x, ~max y (all
-// minimums: a buffer clear writes one value to every element).
+// Full-screen movies: the bounds of the picture's non-black part (every pixel; black = every channel under 3/255, so a dark
+// scene's dim pixels count as content), as min x, min y, ~max x, ~max y (all minimums: a buffer clear writes one value to
+// every element). Each group reduces in group memory first: one global atomic per group instead of one per pixel.
 RWBuffer<uint> bounds : register(u0);
-[numthreads(16, 16, 1)] void CSBounds(uint3 id : SV_DispatchThreadID) {
+groupshared uint groupBounds[4];
+[numthreads(16, 16, 1)] void CSBounds(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+  if (gi == 0) groupBounds[0] = groupBounds[1] = groupBounds[2] = groupBounds[3] = 0xFFFFFFFFu;
+  GroupMemoryBarrierWithGroupSync();
   uint w, h;
   src.GetDimensions(w, h);
-  const uint2 p = id.xy * 4;
-  if (p.x >= w || p.y >= h) return;
-  const float3 c = src.Load(int3(p, 0)).rgb;
-  if (max(c.r, max(c.g, c.b)) < 0.1) return;
-  InterlockedMin(bounds[0], p.x);
-  InterlockedMin(bounds[1], p.y);
-  InterlockedMin(bounds[2], ~p.x);
-  InterlockedMin(bounds[3], ~p.y);
+  if (id.x < w && id.y < h) {
+    const float3 c = src.Load(int3(id.xy, 0)).rgb;
+    if (max(c.r, max(c.g, c.b)) >= 0.012) {
+      InterlockedMin(groupBounds[0], id.x);
+      InterlockedMin(groupBounds[1], id.y);
+      InterlockedMin(groupBounds[2], ~id.x);
+      InterlockedMin(groupBounds[3], ~id.y);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0 && groupBounds[0] != 0xFFFFFFFFu) {
+    InterlockedMin(bounds[0], groupBounds[0]);
+    InterlockedMin(bounds[1], groupBounds[1]);
+    InterlockedMin(bounds[2], groupBounds[2]);
+    InterlockedMin(bounds[3], groupBounds[3]);
+  }
 }
 // Side bars of 4:3 content in a 16:9 window ("Side bars: Matched edges", ADR 0019), measured on the GS-pixel grid of the
 // picture and painted on the GPU; which columns are the content is decided on the CPU (side_bars.h) from CSFindBounds'
@@ -880,6 +894,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       for (bool& q : g_boundsQueued) q = false;  // (results of the previous movie are dropped)
       g_content[0] = g_content[1] = 1;
       g_content[2] = g_content[3] = 0;
+      g_contentSteady = 0;
       g_boundsW = pw;
       g_boundsH = ph;
     }
@@ -890,13 +905,18 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       const std::uint32_t* b = static_cast<const std::uint32_t*>(m.pData);
       if (b[0] != 0xFFFFFFFFu && b[1] != 0xFFFFFFFFu) {  // (else nothing but black yet)
         const float box[4] = {static_cast<float>(b[0]) / static_cast<float>(pw), static_cast<float>(b[1]) / static_cast<float>(ph),
-                              std::min(static_cast<float>(~b[2] + 4) / static_cast<float>(pw), 1.0f),
-                              std::min(static_cast<float>(~b[3] + 4) / static_cast<float>(ph), 1.0f)};
+                              std::min(static_cast<float>(~b[2] + 1) / static_cast<float>(pw), 1.0f),
+                              std::min(static_cast<float>(~b[3] + 1) / static_cast<float>(ph), 1.0f)};
         const bool empty = g_content[2] <= g_content[0];
+        const float before[4] = {g_content[0], g_content[1], g_content[2], g_content[3]};
         g_content[0] = empty ? box[0] : std::min(g_content[0], box[0]);
         g_content[1] = empty ? box[1] : std::min(g_content[1], box[1]);
         g_content[2] = empty ? box[2] : std::max(g_content[2], box[2]);
         g_content[3] = empty ? box[3] : std::max(g_content[3], box[3]);
+        // the box counts as settled once it has not grown for a while (a dark opening or a scene with black at its edge
+        // must not make a movie zoom in on part of its picture)
+        if (g_content[0] != before[0] || g_content[1] != before[1] || g_content[2] != before[2] || g_content[3] != before[3]) g_contentSteady = 0;
+        else ++g_contentSteady;
       }
       g_ctx->Unmap(g_boundsStaging[k], 0);
       g_boundsQueued[k] = false;
@@ -908,7 +928,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       g_ctx->CSSetShader(g_boundsCs, nullptr, 0);
       g_ctx->CSSetShaderResources(0, 1, &picture);
       g_ctx->CSSetUnorderedAccessViews(0, 1, &g_boundsUav, nullptr);
-      g_ctx->Dispatch(static_cast<UINT>((pw / 4 + 15) / 16), static_cast<UINT>((ph / 4 + 15) / 16), 1);
+      g_ctx->Dispatch(static_cast<UINT>((pw + 15) / 16), static_cast<UINT>((ph + 15) / 16), 1);
       ID3D11ShaderResourceView* noSrv = nullptr;
       ID3D11UnorderedAccessView* noUav = nullptr;
       g_ctx->CSSetShaderResources(0, 1, &noSrv);
@@ -919,16 +939,23 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     }
     static const bool boundsLog = std::getenv("HP2_MOVIE_BOX_LOG") != nullptr;  // development
     static int logged = 0;
-    if (boundsLog && logged++ < 300)
-      if (FILE* f = std::fopen(".cache/native/movie_box.txt", logged == 1 ? "w" : "a")) {
-        std::fprintf(f, "movie %d picture %dx%d content %.3f %.3f %.3f %.3f\n", movie, pw, ph, g_content[0], g_content[1], g_content[2], g_content[3]);
-        std::fclose(f);
-      }
+    static float loggedBox[5] = {};
     const float cw0 = g_content[2] - g_content[0], ch0 = g_content[3] - g_content[1];
-    if (cw0 > 0.25f && ch0 > 0.25f && cw0 * ch0 < 0.97f) fit = g_content;  // (all of it: nothing to enlarge)
+    // zoom only on a settled box that is a real part of the picture (all of it: nothing to enlarge; any growth keeps the
+    // picture whole again until the box settles; the box never shrinks)
+    if (g_contentSteady >= kContentSteady && cw0 > 0.25f && ch0 > 0.25f && cw0 * ch0 < 0.97f) fit = g_content;
+    if (boundsLog && logged < 2000 && (std::memcmp(loggedBox, g_content, sizeof g_content) != 0 || loggedBox[4] != (fit ? 1.0f : 0.0f)))
+      if (FILE* f = std::fopen(".cache/native/movie_box.txt", logged++ == 0 ? "w" : "a")) {  // (when the box or the zoom changes)
+        std::fprintf(f, "movie %d picture %dx%d content %.5f %.5f %.5f %.5f steady %d zoom %d\n", movie, pw, ph, g_content[0], g_content[1], g_content[2],
+                     g_content[3], g_contentSteady, fit ? 1 : 0);
+        std::fclose(f);
+        std::memcpy(loggedBox, g_content, sizeof g_content);
+        loggedBox[4] = fit ? 1.0f : 0.0f;
+      }
   } else if (!movie) {
     g_content[0] = g_content[1] = 1;
     g_content[2] = g_content[3] = 0;
+    g_contentSteady = 0;
     for (bool& q : g_boundsQueued) q = false;
   }
   if (picture && pw > 0 && ph > 0) {
@@ -950,8 +977,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       const float k = std::min(static_cast<float>(cw) / bw, static_cast<float>(ch) / bh);  // window pixels per picture height
       vw = k * shape;
       vh = k;
-      vp = {std::floor(static_cast<float>(cw) / 2 - (fit[0] + fit[2]) / 2 * vw), std::floor(static_cast<float>(ch) / 2 - (fit[1] + fit[3]) / 2 * vh),
-            vw, vh, 0, 1};
+      // (no rounding: the box's centre lands on the window's centre exactly; the picture is sampled at the pixel centres anyway)
+      vp = {static_cast<float>(cw) / 2 - (fit[0] + fit[2]) / 2 * vw, static_cast<float>(ch) / 2 - (fit[1] + fit[3]) / 2 * vh, vw, vh, 0, 1};
     }
     // Side bars (Matched edges): the 4:3 content of a 16:9 picture (the front end, which the game squeezes into the middle
     // of the frame, ADR 0015: its columns 1/8..7/8) or of a full-screen movie; filled only while the picture has black bars
