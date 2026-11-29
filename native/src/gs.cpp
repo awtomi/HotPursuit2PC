@@ -917,6 +917,18 @@ u32 g_lastCbp[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
 
 bool IsIndexed(u32 psm) { return psm == T8 || psm == T4 || psm == T8H || psm == T4HL || psm == T4HH; }
 
+// Palette loads that find the same palette in the same unchanged memory (a game sends one with most TEX0 writes: ~2000 per
+// refresh in a race) are answered from a snapshot of what the load read: CSM1 only (a palette block of at most 1 KB at
+// CBP * 256, so two pages), valid while the page versions of those pages are the same. The result (g_clut, g_clut16 and the
+// palette version) is what a full load would have made.
+struct ClutMemo {
+  u64 key = ~0ull;  // CBP, CPSM, CSA (4-bit only) and entry count of the load
+  u64 ver = 0;      // sum of the two pages' versions when it was read
+  u32 entries[256];
+};
+ClutMemo g_clutMemo[128];
+void ForgetClutMemos() { for (ClutMemo& m : g_clutMemo) m.key = ~0ull; }
+
 void LoadClut(u64 tex0) {
   const u32 psm = static_cast<u32>((tex0 >> 20) & 0x3F);
   if (!IsIndexed(psm)) return;
@@ -927,8 +939,35 @@ void LoadClut(u64 tex0) {
   const bool c16 = cpsm == CT16 || cpsm == CT16S;
   const u32 entries = is4 ? 16 : 256;
   FlushTransferPages();
+  static const bool noMemo = std::getenv("HP2_NO_CLUT_MEMO") != nullptr;  // diagnostic: always read the palette
+  ClutMemo* memo = nullptr;
+  u64 pageVer = 0;
   if (csm2) DrawBarrier();               // (a line anywhere in a buffer)
-  else SyncPages(cbp * 256 / 8192, 2, kWaitPalette);   // the palette block may have just been drawn
+  else {
+    const u32 firstPage = cbp * 256 / 8192;
+    if (!noMemo) {
+      const u64 key = static_cast<u64>(cbp) | (static_cast<u64>(cpsm) << 14) | (static_cast<u64>(is4 ? csa + 1 : 0) << 18) | (static_cast<u64>(is4) << 24);
+      memo = &g_clutMemo[(key * 0x9E3779B97F4A7C15ull) >> 57];
+      pageVer = g_pageVersion[firstPage & 511] + g_pageVersion[(firstPage + 1) & 511];
+      if (memo->key == key && memo->ver == pageVer) {  // nothing wrote or drew there since: the same palette
+        const u32 base = is4 ? csa * 16 : 0;
+        bool same = g_clut16 == c16;
+        for (u32 e = 0; e < entries && same; ++e) same = g_clut[(base + e) & 255] == memo->entries[e];
+        if (!same) {
+          g_clut16 = c16;
+          for (u32 e = 0; e < entries; ++e) g_clut[(base + e) & 255] = memo->entries[e];
+          u64 h = 1469598103934665603ull;
+          for (u32 v : g_clut) h = (h ^ v) * 1099511628211ull;
+          g_clutVersion = h | 1;
+        }
+        perf::Add(perf::g.clutSkips, 1);
+        return;
+      }
+      memo->key = key;
+      memo->ver = pageVer;
+    }
+    SyncPages(firstPage, 2, kWaitPalette);   // the palette block may have just been drawn
+  }
   g_clut16 = c16;
   const u32 fmt = cpsm == CT16S ? CT16S : (c16 ? CT16 : CT32);
   const Surf src = MakeSurf(fmt, cbp, csm2 ? static_cast<u32>(g_texclut & 63) : 1);  // (a palette load comes with most TEX0 writes)
@@ -945,6 +984,7 @@ void LoadClut(u64 tex0) {
       x = i & 15; y = i >> 4;
     }
     g_clut[((is4 ? csa * 16 : 0) + e) & 255] = SurfReadRaw(src, x, y);
+    if (memo) memo->entries[e] = g_clut[((is4 ? csa * 16 : 0) + e) & 255];
   }
   // the version is the palette's content: games reload the same palette with every TEX0 write, which must not
   // invalidate the decoded indexed textures (hundreds of needless decodes per frame in races)
@@ -2265,6 +2305,7 @@ void PutRunKind(const Get& get, std::size_t count) {
 void DoReset() {
   DrawBarrier();
   g_pipeValid = false;
+  ForgetClutMemos();  // (memory is cleared without page versions changing)
   g_mem.assign(kRamSize, 0);
   g_frame.clear();
 }
