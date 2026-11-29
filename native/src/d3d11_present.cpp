@@ -322,12 +322,32 @@ float4 PSBarMix(V i) : SV_Target {
   const float a = grid.w != 0 ? 1.0 : lerp(0.10, 1.0, smoothstep(0.30, 0.55, d));
   return float4(lerp(old, now, a), 1);
 }
+Texture2D pic : register(t4);  // the picture itself (PSBars: the content's edge columns)
+// The mean colour of the content's edge column on one side (a GS pixel and a half inside, the outermost one is often half
+// blended) and whether it is (near-)uniform along the whole height: a flat colour (the EA screen's white, a black movie
+// border) is continued as it is, without blur, dimming or ramps. xyz the colour, w 1 uniform.
+float4 EdgeColour(bool left) {
+  const float4 r = ContentRect();
+  const float gx = grid.x / barPrm.y;
+  const float x = left ? r.x + 0.5 * gx : r.z - 0.5 * gx;
+  float3 sum = 0, lo = 1, hi = 0;
+  [unroll] for (int k = 0; k < 16; ++k) {
+    const float3 c = pic.SampleLevel(linearS, float2(x, lerp(r.y, r.w, (k + 0.5) / 16)), 0).rgb;
+    sum += c;
+    lo = min(lo, c);
+    hi = max(hi, c);
+  }
+  const float3 d = hi - lo;
+  return float4(sum / 16, max(d.r, max(d.g, d.b)) < 8.0 / 255 ? 1 : 0);
+}
 float4 PSBars(V i) : SV_Target {
   const float2 uv = (i.pos.xy - view.xy) / view.zw;  // in the picture
   const float4 r = ContentRect();
   if (uv.x >= r.x && uv.x <= r.z) discard;
   if (uv.y * barPrm.z < (float)band.x || uv.y * barPrm.z > (float)band.y) discard;
   const bool left = uv.x < r.x;
+  const float4 uni = EdgeColour(left);
+  if (uni.w > 0.5) return float4(uni.rgb, 1);
   const float width = r.z - r.x;
   const float d = (left ? r.x - uv.x : uv.x - r.z) / width;  // the distance from the seam, in content widths
   float x = frac(d * 0.5) * 2;                                 // mirrored about the edge (folded again past the far edge)
@@ -645,8 +665,10 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
   g_ctx->RSSetViewports(1, &whole);
   g_ctx->PSSetShader(g_psBars, nullptr, 0);
   g_ctx->PSSetShaderResources(0, 1, &g_barTex[cur].srv);
+  g_ctx->PSSetShaderResources(4, 1, &picture);
   g_ctx->Draw(3, 0);
   g_ctx->PSSetShaderResources(0, 1, &none);
+  g_ctx->PSSetShaderResources(4, 1, &none);
 }
 
 }  // namespace

@@ -83,3 +83,12 @@ picture (about 10 % per frame; a change above about half the range, such as the 
 75 %, at 75 % brightness at the seam falling to 40 % over a third of the bar, with a trace of noise against banding. No
 shapes or streaks remain. `CSEdges` / `CSEdgesFinish` are gone; the setting, its name, modes and the CPU decision logic
 (`side_bars.h`) are unchanged. Cost: four 48 x 27 passes (the first takes 64 taps per texel) plus the bar pass.
+
+## Addendum (2026-11-29): flat edge columns are continued as they are
+
+When the content's edge column on a side is (near-)uniform over its whole height (every channel within 8/255 over 16 samples,
+a GS pixel and a half inside the edge: the EA screen's white, a movie's black border), `PSBars` fills that side's bar with
+exactly the sampled mean colour of the picture itself (`EdgeColour`, picture bound at t4): no blur, no desaturation, no
+dimming, no noise, and since it reads the current picture rather than the eased tiny one, no fade or ramp (the EA screen's
+white is solid white from the first frame it is on screen). Any other edge keeps the blended bars above. The decision is
+per side and per frame.
