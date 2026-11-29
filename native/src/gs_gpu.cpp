@@ -1643,6 +1643,14 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     std::fprintf(hudLog, "off: clock %llu x %.1f..%.1f scis %llu..%llu tgt %d fbw %d\n", static_cast<unsigned long long>(g_clock), xa, xb, static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), tex.target ? 1 : 0, static_cast<int>((st.frame >> 16) & 63));
     std::fflush(hudLog);
   }
+  if (static const bool logAll = std::getenv("HP2_HUD_LOG_ALL") != nullptr; hudLog && logAll && xa < 200.f) {  // the top-left corner (position indicator)
+    float ya = g[0].y, yb = g[0].y, zlo = g[0].z;
+    for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); zlo = std::min(zlo, g[i].z); }
+    if (ya < 90.f && zlo >= 0.003f)  // (the 3D world's prims are at the near end of depth: millions of lines otherwise)
+      std::fprintf(hudLog, "tl: clock %llu x %.1f..%.1f y %.1f..%.1f z %.4f zmsk %d tex %ux%u tgt %d scis %llu..%llu alpha %llx n %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, zlo,
+                   static_cast<int>((st.zbuf >> 32) & 1), tex.w, tex.h, tex.target ? 1 : 0, static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF),
+                   static_cast<unsigned long long>(st.alpha), n);
+  }
   if (hudLog && xb - xa >= 250.f) {
     float ya = g[0].y, yb = g[0].y, zlo = g[0].z;
     for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); zlo = std::min(zlo, g[i].z); }
