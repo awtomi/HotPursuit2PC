@@ -53,3 +53,21 @@ and the variable `HP2_NO_LETTERBOX` are gone (`letterbox_wide`, `HP2_LETTERBOX_W
 - HUD sharp bilinear: the blend at texel boundaries is `HP2_HUD_SOFT` output pixels wide (default 3; 1 was the old, blocky
   look at 8x), so scaled text edges are rounded instead of stair-stepped.
 - `HP2_HUD_LOG=<file>` writes every primitive wider than 250 columns (diagnostic).
+
+## Addendum 2 (2026-11-29): menu screens anchored to the 16:9 frame (`UiAnchor`)
+The game lays its 2D screens out in the squeezed band (columns 64..448, menu panels reach 454). On a menu screen over the 3D
+picture (the pause menu and its pages, the quit confirmation, the Starting Grid: told by the band panel of the previous addendum,
+`UiFrameNow`) each flat element is placed from its own 4:3 box (`gpuscale::UiAnchorMode`, pure, unit-tested; sprites and the
+triangle halves of axis-aligned quads): a quad touching the band's left and/or right edge runs on to the frame's edge on that
+side (panel, header bar, red rule, row stripes, bottom line); a small element in a corner (the NFS logo, "next" / "Help"
+prompts) moves out by the 64-column margin to the same corner of the frame; everything else (centred titles, lists, option
+values, text inside panels) stays, so panels keep their inner margins and centred content stays centred. The decision uses
+only the element's own box, so every frame gives the same answer (no per-frame state, no flicker; a panel that slides in
+across the band edge would snap, none was seen). Gated by the existing "HUD at screen edges" setting (16:9 only).
+Evidence (before: 4:3 `HP2_ASPECT=1`, `.cache/native/test/2026-11-29 083713`; after 16:9: `2026-11-29 083540`, pause `shot_78.5`,
+quit confirmation `shot_85`, Starting Grid `shot_9`; options page `2026-11-29 083333/shot_84.png`).
+Not covered, on purpose: the front-end's blueprint screens (main menu, Quick Race lists, loading, car select...). They are 4:3
+artwork inside the band with the matched side bars of ADR 0019, whose content measurement clamps anything drawn past the band
+(a first try that moved their corner texts and logo cut them off at the band edge). Anchoring those needs the side-bar
+logic to follow the moved elements: open. `HP2_HUD_LOG=<file>` also logs every anchored element (`ui:` lines, mode 1 stretch,
+2 extend left, 3 extend right, 4 shift left, 5 shift right).

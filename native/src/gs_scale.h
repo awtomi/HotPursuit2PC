@@ -177,6 +177,33 @@ inline bool IsBandPanel(float x0, float x1, float y0, float y1, float frameW) {
          w <= frameW * (460.f / 512.f) && y1 - y0 >= 150.f;
 }
 
+// Menu screens in a 16:9 picture (ADR 0021 addendum 2): the game lays its 2D screens out in the middle three quarters of the
+// frame (the squeezed 4:3 band, columns frameW/8 .. 7*frameW/8). Per flat element (decided from its box alone, so every frame
+// gives the same answer): a quad that touches the band's left and/or right edge runs on to the frame's edge on that side (full
+// panels, strips, header bars, rules; a picture as tall as the screen is left to the side bars); a small element in a corner
+// of the band (logo, button prompts) moves out by the margin to the same corner of the frame; everything else (centred
+// titles, lists, text inside panels) stays.
+enum class UiMode { None, Stretch, ExtendLeft, ExtendRight, ShiftLeft, ShiftRight };
+inline UiMode UiAnchorMode(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, margin = frameW * 0.125f;
+  const float lo = margin, hi = frameW - margin;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (x0 < lo - 8.f * s || x1 > hi + 8.f * s) return UiMode::None;  // (the game's menu panels reach column 454, a few past the band)  // outside the band: not a squeezed 2D element
+  const float w = x1 - x0, h = y1 - y0;
+  const bool l = x0 <= lo + 3.f * s, r = x1 >= hi - 3.f * s;
+  const bool cornerY = y1 <= frameH * (100.f / 448.f) || y0 >= frameH * (348.f / 448.f);
+  const float c = 0.5f * (x0 + x1);
+  if (w <= 110.f * s && h <= 70.f * s && cornerY) {  // (a logo's box may start at the band's edge: it moves, it does not stretch)
+    if (c < lo + 80.f * s) return UiMode::ShiftLeft;
+    if (c > hi - 80.f * s) return UiMode::ShiftRight;
+  }
+  if (l && r) return h < frameH * (380.f / 448.f) && h > 0.f ? UiMode::Stretch : UiMode::None;
+  if (l && w > 24.f * s && h < frameH * (380.f / 448.f)) return UiMode::ExtendLeft;
+  if (r && w > 24.f * s && h < frameH * (380.f / 448.f)) return UiMode::ExtendRight;
+  return UiMode::None;
+}
+
 // Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it
 // touches: used for the game's letterbox bars and the menu panels in a 16:9 picture.
 inline float ExtendLeft(float x, float frameW) { return x <= frameW * (70.f / 512.f) ? 0.f : x; }

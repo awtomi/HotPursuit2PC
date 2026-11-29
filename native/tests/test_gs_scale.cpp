@@ -164,4 +164,19 @@ TEST(extend_moves_only_the_band_edges) {
   CHECK(gpuscale::ExtendRight(467.f, 512.f) == 512.f && gpuscale::ExtendRight(256.f, 512.f) == 256.f);
 }
 
+TEST(ui_anchor_modes) {
+  using gpuscale::UiMode;
+  const auto m = [](float x0, float x1, float y0, float y1) { return gpuscale::UiAnchorMode(x0, x1, y0, y1, 512.f, 448.f); };
+  CHECK(m(165.f, 448.f, 110.f, 118.f) == UiMode::ExtendRight);   // pause header rule / row stripe: touches the band's right edge
+  CHECK(m(64.f, 180.f, 90.f, 300.f) == UiMode::ExtendLeft);      // a left panel
+  CHECK(m(64.f, 448.f, 84.f, 364.f) == UiMode::Stretch);         // full panel
+  CHECK(m(64.f, 448.f, 0.f, 448.f) == UiMode::None);             // a picture as tall as the screen: the side bars' business
+  CHECK(m(80.f, 165.f, 25.f, 45.f) == UiMode::ShiftLeft);        // logo, top left
+  CHECK(m(70.f, 110.f, 400.f, 420.f) == UiMode::ShiftLeft);      // "Help" bottom left
+  CHECK(m(400.f, 440.f, 400.f, 420.f) == UiMode::ShiftRight);    // a bottom-right prompt
+  CHECK(m(180.f, 330.f, 60.f, 90.f) == UiMode::None);            // centred title
+  CHECK(m(80.f, 120.f, 200.f, 215.f) == UiMode::None);           // a list entry: not a corner
+  CHECK(m(0.f, 100.f, 10.f, 20.f) == UiMode::None);              // outside the band
+}
+
 MINITEST_MAIN()

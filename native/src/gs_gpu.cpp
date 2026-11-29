@@ -1295,11 +1295,66 @@ void ExtendToEdges(State& st, GpuVertex* g, int n) {  // (the scissor x range be
 std::uint64_t g_menuPanelClock = 0;
 std::vector<gpuscale::HudBox> g_hudBoxes;
 std::vector<gpuscale::HudBox> g_keptRuns;
+bool UiFrameNow() {  // a menu screen over the 3D picture (pause, its pages, Starting Grid): a band panel was drawn in the last presents
+  return g_menuPanelClock != 0 && g_clock <= g_menuPanelClock + 3;
+}
 void HudFrameEnd() {
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
   g_keptRuns.assign(runs, runs + k);
   g_hudBoxes.clear();
+}
+
+// One of the two triangles of an axis-aligned rectangle (two distinct x and two distinct y values: the 2D UI's quads drawn as
+// triangles; a 3D triangle practically never is).
+bool HalfOfAxisQuad(const GpuVertex* g) {
+  const auto distinct = [](float a, float b, float c) {
+    int k = 1;
+    if (std::fabs(b - a) > 0.01f) ++k;
+    if (std::fabs(c - a) > 0.01f && std::fabs(c - b) > 0.01f) ++k;
+    return k;
+  };
+  return distinct(g[0].x, g[1].x, g[2].x) == 2 && distinct(g[0].y, g[1].y, g[2].y) == 2;
+}
+
+std::FILE* HudLogFile() {  // HP2_HUD_LOG=<file>: diagnostics of the HUD / menu placement
+  static std::FILE* const f = std::getenv("HP2_HUD_LOG") ? std::fopen(std::getenv("HP2_HUD_LOG"), "w") : nullptr;
+  return f;
+}
+
+// Menu screens in a 16:9 picture: per flat element, anchored to the frame's edges or corners (gpuscale::UiAnchorMode).
+// Sprites only (flat 2D); the decision comes from the element's own box, so every frame gives the same answer.
+bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
+  if (!g_hudEdges || ((st.frame >> 16) & 63) != 8 || tex.target) return false;
+  float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y, zlo = g[0].z;
+  for (int i = 1; i < n; ++i) {
+    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+    zlo = std::min(zlo, g[i].z);
+  }
+  if (zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f)) g_menuPanelClock = g_clock + 1;
+  if (!UiFrameNow() || (st.scissor & 0x7FF) > 66) return false;
+  using gpuscale::UiMode;
+  const bool panel = zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f);
+  const UiMode m = panel ? UiMode::Stretch : gpuscale::UiAnchorMode(xa, xb, ya, yb, 512.f, 448.f);
+  if (std::FILE* f = HudLogFile()) {
+    std::fprintf(f, "ui: clock %llu mode %d x %.1f..%.1f y %.1f..%.1f z %.4f tex %d\n", static_cast<unsigned long long>(g_clock), static_cast<int>(m), xa, xb, ya, yb, zlo, tex.pix ? 1 : 0);
+    std::fflush(f);
+  }
+  if (m == UiMode::None) return false;
+  for (int i = 0; i < n; ++i) {
+    const bool atL = g[i].x <= xa + 0.01f, atR = g[i].x >= xb - 0.01f;
+    switch (m) {
+      case UiMode::Stretch: if (atL) g[i].x = 0.f; else if (atR) g[i].x = 512.f; break;
+      case UiMode::ExtendLeft: if (atL) g[i].x = 0.f; break;
+      case UiMode::ExtendRight: if (atR) g[i].x = 512.f; break;
+      case UiMode::ShiftLeft: g[i].x -= 64.f; break;
+      case UiMode::ShiftRight: g[i].x += 64.f; break;
+      default: break;
+    }
+  }
+  st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+  return true;
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
@@ -1310,7 +1365,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     xa = std::min(xa, g[i].x);
     xb = std::max(xb, g[i].x);
   }
-  static std::FILE* const hudLog = std::getenv("HP2_HUD_LOG") ? std::fopen(std::getenv("HP2_HUD_LOG"), "w") : nullptr;
+  std::FILE* const hudLog = HudLogFile();
   if (hudLog && xb - xa >= 250.f) {
     float ya = g[0].y, yb = g[0].y, zlo = g[0].z;
     for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); zlo = std::min(zlo, g[i].z); }
@@ -1346,7 +1401,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
     return;
   }
-  if (g_menuPanelClock != 0 && g_clock <= g_menuPanelClock + 3) return;
+  if (UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
   if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
   if (gpuscale::InKeptRun(box, g_keptRuns.data(), static_cast<int>(g_keptRuns.size()))) return;  // (part of a centred string)
@@ -1376,6 +1431,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
   State s2 = st;
   if (Letterbox(st, tex, g, 3)) ExtendToEdges(s2, g, 3);
+  else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) {}
   else HudEdges(s2, tex, g, 3);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
@@ -1393,6 +1449,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   GpuVertex g[6] = {q, c1, c2, c1, p, c2};
   State s2 = st;
   if (Letterbox(st, tex, g, 6)) ExtendToEdges(s2, g, 6);
+  else if (UiAnchor(s2, tex, g, 6)) {}
   else HudEdges(s2, tex, g, 6);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
