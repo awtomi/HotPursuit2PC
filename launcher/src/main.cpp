@@ -279,9 +279,15 @@ void Launch() {
   g.gameStarted = Clock();
   g.problem.clear();
   ShowWindow(g.wnd, SW_HIDE);
+  // The watcher is detached: it touches no GDI+ object and nothing of g (it may outlive the window and the launcher's teardown,
+  // where a post to a destroyed window just fails), and waits on its own copy of the process handle, so GameEnded closing g.game
+  // can never leave it waiting on a closed or reused handle.
   HWND wnd = g.wnd;
-  std::thread([h, wnd] {
-    WaitForSingleObject(h, INFINITE);
+  HANDLE own = nullptr;
+  if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &own, SYNCHRONIZE, FALSE, 0)) own = nullptr;
+  std::thread([own, h, wnd] {
+    WaitForSingleObject(own ? own : h, INFINITE);  // (no copy: g.game is closed only after this posts)
+    if (own) CloseHandle(own);
     PostMessageW(wnd, kGameEnded, 0, 0);
   }).detach();
 }
