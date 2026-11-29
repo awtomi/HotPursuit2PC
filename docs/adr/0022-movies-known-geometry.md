@@ -17,7 +17,7 @@ runtime logs `avi: sector N video WxH` and passes the sector to `gs::SetFullScre
 - **EA logo (1208333, Fullscreen):** shown as it is (no zoom). The side bars and their shift (6 columns right: the logo is
   where the game meant it) are on from the first frame, flat white (the bar colour continues the picture's uniform edge colour
   with no blur or ramp, ADR 0019).
-- **Intro (1389270, Letterbox):** the picture, columns 64..446 and rows 60..343 (the area measured from captures, junk and
+- **Intro (1389270, Letterbox):** the picture, columns 65..445 and rows 60..343 (columns 64 and 446 left out so the linear filter never reaches the separator; the area measured from captures, junk and
   separator excluded), is fitted with its centre on the window's centre and its width on the window's, from the first frame
   to the last (`moviefit::FitBox`). No transition, nothing measured.
 - Any other movie (and 4:3 windows) keeps the measuring path, now restricted to the 4:3 area's columns so that the junk can

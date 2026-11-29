@@ -30,10 +30,11 @@ struct Movie {
 };
 
 // EA logo: white columns 64..441 on every row (the game draws it 6 columns to the left of its area, columns 442..447 stay black).
-// Intro: picture columns 64..446, rows 60..343 (column 447 is the black separator).
+// Intro: picture columns 64..446, rows 60..343 (column 447 is the black separator); the area is one column narrower on each side
+// so that the linear filter at the window's edge never blends in the junk next to it (columns 63 and 447).
 inline constexpr Movie kMovies[] = {
     {1208333, Kind::Fullscreen, {64, 0, 442, 444}},
-    {1389270, Kind::Letterbox, {64, 60, 447, 344}},
+    {1389270, Kind::Letterbox, {65, 60, 446, 344}},
 };
 
 inline const Movie* Find(std::uint32_t sector) {

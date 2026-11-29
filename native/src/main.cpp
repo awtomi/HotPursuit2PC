@@ -1424,6 +1424,7 @@ bool DiscRead(std::uint64_t offset, void* out, std::uint64_t count) {
 // (the EA logo's track is 5 x 0x10000 bytes), at the pitch the game sets.
 std::uint32_t g_aviLsn = 0;
 bool g_musicIsMovie = false;  // the music channel plays a movie's sound
+std::uint32_t g_movieLsn = 0;  // the AVI of the movie playing, latched when it starts (a later read of another AVI does not change it)
 int g_movieCount = 0;         // movies started (each one's number tells the window a new picture to fit)  // first sector of the AVI file the game last read the start of (game thread)
 std::mutex g_movieMutex;
 std::vector<std::pair<std::uint64_t, std::uint32_t>> g_movieChunks;  // disc offset and size of each sound chunk, in order
@@ -1712,7 +1713,10 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
           ch.durationVblanks = f.length ? VblanksFor(s == 0 ? f.length / 2 : f.length, ch.rate) : ~0ull;
           const bool movie = s == 0 && f.lsn == 0 && f.size == 0x7FFFFFFFu;  // a movie's sound (see MovieRead)
           if (s == 0) g_musicIsMovie = movie;
-          if (movie) ++g_movieCount;
+          if (movie) {
+            ++g_movieCount;
+            g_movieLsn = g_aviLsn;
+          }
           if (movie && audio::Available()) {
             const std::uint32_t bytes = MovieIndex(g_aviLsn);
             Log("streamer: vblank %llu movie sound: AVI at sector %u, %u bytes", static_cast<unsigned long long>(g_vblanks), g_aviLsn, bytes);
@@ -1760,7 +1764,7 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
     }
     i += 2u + na;
   }
-  gs::SetFullScreenMovie(g_music.active && g_musicIsMovie ? g_movieCount : 0, g_aviLsn);  // (the window fills the screen with it)
+  gs::SetFullScreenMovie(g_music.active && g_musicIsMovie ? g_movieCount : 0, g_movieLsn);  // (the window fills the screen with it)
   std::uint32_t* w = reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv));
   std::uint32_t entries = 0;
   const auto entry = [&](std::uint32_t slot, std::uint32_t voice, std::uint32_t pos, std::uint32_t wraps, std::uint32_t base,

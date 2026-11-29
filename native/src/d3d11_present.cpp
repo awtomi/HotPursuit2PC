@@ -1128,8 +1128,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       }
       if (g_bars.on && g_bars.shift)
         vp.TopLeftX += std::round(static_cast<float>(g_bars.shift) * static_cast<float>(BarsStep(pw)) * vp.Width / static_cast<float>(pw));
-    } else if (g_bars.on || g_bars.cols) {
-      ForgetBars();
+    } else {
+      if (g_bars.on || g_bars.cols) ForgetBars();
       forcedBars = false;
     }
     g_ctx->RSSetViewports(1, &vp);
