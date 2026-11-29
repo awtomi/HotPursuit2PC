@@ -32,20 +32,19 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - **Mouse in the F1 menu**: hover to select, click to change, wheel, right-click to go back. The pointer hides itself
   while you play with the keyboard or pad.
 - **Launcher settings page** redesigned in two readable columns, and a **screenshot slideshow** background with
-  parallax, using about 13-20% of one CPU core (it was about 70%).
+  parallax, using about 13% of one CPU core (it was about 70%).
 
 ### Performance
 
-- **60 fps at 8x in races and the countdown.** In the second playtest the countdown ran at 44 fps and races dipped with
-  stalls of 100-200 ms; both now hold 60 fps with no long stalls.
+- **Smoother at 8x.** In the second playtest the countdown ran at 44 fps and races stalled for 100-200 ms; the countdown and races now run at or near 60 fps, with fewer and shorter stalls.
 - **Texture content cache**: textures the game uploads again share one decoded copy, so the GPU texture and its HD
   replacement are kept. A texture's identity covers only the blocks it reads.
 - **Block uploads**: image transfers are assembled and compared a GS block at a time.
 - **Palette reuse**: loading a palette that has not changed is answered from a snapshot.
 - **Present outside the graphics lock** and a **waitable swap chain**: the presenter waits for a free slot first, so
   the renderer is no longer held up behind the display.
-- **Anisotropic taps scale with internal resolution** (at 8x fewer taps are enough), removing the GPU back-pressure
-  that caused the long stalls.
+- **Anisotropic taps scale with internal resolution** (at 8x fewer taps are enough), reducing the GPU back-pressure
+  behind the long stalls.
 - Fewer per-primitive lookups, reused DMA/VIF buffers, and a cheaper vblank check.
 
 ### Changed
