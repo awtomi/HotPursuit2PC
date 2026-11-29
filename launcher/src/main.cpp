@@ -22,10 +22,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <ctime>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -126,6 +128,8 @@ struct App {
   int hoverTitle = 0;  // 1 minimise, 2 close
   Thumbs thumbs;
   std::unique_ptr<Bitmap> bg;  // cached background (grid, strips) of the current size
+  std::unique_ptr<Bitmap> top;  // slideshow: darkening, grid, strips and the whole interface in one transparent layer (repainted when dirty)
+  bool overSlides = false;      // the interface is being drawn over the slideshow (it gets a darker plate under the page)
   std::unique_ptr<Bitmap> viewerBmp;  // the screenshot shown full size
   std::wstring viewerPath;
   DiscCheck disc;
@@ -185,7 +189,9 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
 
 // A small orange heading (like the game's section labels).
 void Section(Graphics& gr, const std::wstring& s, float x, float y, float w) {
-  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 17, hc::orange, Align::Left, 0.0f, 2.0f);
+  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, hc::orange, Align::Left, 0.0f, 2.0f);
+  Pen rule(Color(110, 0xE4, 0x7C, 0x08), 1.0f);  // a thin amber rule under the heading groups what follows
+  gr.DrawLine(&rule, x, y + 25.5f, x + w, y + 25.5f);
 }
 // Running text.
 void Body(Graphics& gr, const std::wstring& s, RectF r, ARGB c = hc::text, float size = 16, bool wrap = true) {
@@ -446,8 +452,8 @@ constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanel
 constexpr float kTickerY = 642, kTickerH = 30;
 constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
 
-void PaintBackground(Graphics& gr) {
-  st::Grid(gr, RectF(0, 0, kW, kH), 40);
+void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
+  st::Grid(gr, RectF(0, 0, kW, kH), 40, gridAlpha);
   st::SteelStrip(gr, RectF(0, kStripY, kW, kStripH));
   st::Rules(gr, 0, kW, kRulesY, 250);
   st::SteelStrip(gr, RectF(250, kTickerY, kW - 250, kTickerH), 0.95f);
@@ -602,34 +608,51 @@ void PaintHome(Graphics& gr) {
 }
 
 struct SettingRow {
-  int setting;  // index into ui::Setting(), -1: the launcher's own option
+  int setting;        // index into ui::Setting(), -1: the launcher's own "after the game", -2: its background
+  const wchar_t* key; // the setting's ini key (checked against ui::Setting() by the self-test: the indices cannot drift)
+  int group;          // 0 Picture, 1 Filters (left column); 2 16:9 layout, 3 General (right column)
   const wchar_t* help;
 };
 const SettingRow kRows[] = {
-    {1, L"Renders the game at a multiple of the PS2's resolution and averages it down to your screen (supersampling): "
-        L"higher is sharper and smoother, and needs a faster graphics card. If the game stutters, choose a lower one."},
-    {2, L"60 doubles the PlayStation 2's 30 frames per second in races, with the game at its normal speed. 30 is the original."},
-    {6, L"16:9 shows a wider view in races and keeps the menus' shape. Changing between 16:9 and 4:3 takes effect the next "
-        L"time the game starts."},
-    {3, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
-    {4, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
-    {5, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
-    {8, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
-    {9, L"Darkens alternate lines like a CRT television."},
-    {10, L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
-        L"smooth, so the difference is small."},
-    {0, L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
-        L"kept for comparison."},
-    {12, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
-    {-1, L"What happens when you quit the game: come back to this launcher, or close it too."},
+    {1, L"resolution", 0,
+     L"Renders the game at a multiple of the PS2's resolution and averages it down to your screen (supersampling): "
+     L"higher is sharper and smoother, and needs a faster graphics card. If the game stutters, choose a lower one."},
+    {2, L"framerate", 0, L"60 doubles the PlayStation 2's 30 frames per second in races, with the game at its normal speed. 30 is the original."},
+    {6, L"aspect_ratio", 0,
+     L"16:9 shows a wider view in races and keeps the menus' shape. Changing between 16:9 and 4:3 takes effect the next "
+     L"time the game starts."},
+    {3, L"fullscreen", 0, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
+    {4, L"vsync", 0, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
+    {5, L"filter", 1, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
+    {10, L"sharpen", 1, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
+    {11, L"scanlines", 1, L"Darkens alternate lines like a CRT television."},
+    {12, L"antialiasing", 1,
+     L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
+     L"smooth, so the difference is small."},
+    {7, L"side_bars", 2,
+     L"In 16:9, the menus and movies keep their 4:3 shape. Matched edges continues the picture's own edge colours into the side "
+     L"bars; Black leaves them plain."},
+    {8, L"hud_edges", 2,
+     L"In 16:9 races, puts the speedometer and the other HUD elements at the screen's edges, where the 4:3 picture had them, "
+     L"instead of squeezed towards the middle."},
+    {9, L"letterbox_wide", 2,
+     L"In 16:9, the game's own black bars (pre-race camera, countdown) run across the whole screen. Off keeps them as wide as "
+     L"the 4:3 picture."},
+    {0, L"renderer", 3,
+     L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
+     L"kept for comparison."},
+    {14, L"language", 3, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
+    {-1, L"", 3, L"What happens when you quit the game: come back to this launcher, or close it too."},
+    {-2, L"", 3, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
 int RowValue(int row, int** field, int* count) {
   if (kRows[row].setting < 0) {
-    if (field) *field = &g.cfg.afterGame;
+    int& v = kRows[row].setting == -2 ? g.cfg.classicBackground : g.cfg.afterGame;
+    if (field) *field = &v;
     if (count) *count = 2;
-    return g.cfg.afterGame;
+    return v;
   }
   const ui::SettingInfo& s = ui::Setting(kRows[row].setting);
   if (field) *field = &(g.set.*s.field);
@@ -638,52 +661,75 @@ int RowValue(int row, int** field, int* count) {
 }
 
 std::wstring RowLabel(int r) {
-  return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
+  return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -2 ? L"Launcher Background"
+         : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
 void PaintSettings(Graphics& gr) {
-  const float x = kIn0, w = 590, rh = 32;
-  float y = 154;
-  int focusedRow = -1;
+  // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
+  // the general options at the right; the explanation of the focused row on a plate along the bottom.
+  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 34;
+  float colY[2] = {150, 150};
+  const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General"};
+  int focusedRow = -1, lastGroup = -1;
   for (int r = 0; r < kRowCount; ++r) {
-    if (r == 0 || r == kRowCount - 2) {
-      Section(gr, r == 0 ? L"Picture" : L"General", x, y, 300);
-      y += 24;
+    const int group = kRows[r].group, c = group >= 2 ? 1 : 0;
+    const float x = colX[c], w = colW[c];
+    float& y = colY[c];
+    if (group != lastGroup) {  // a group heading with its rule
+      Section(gr, heads[group], x, y, w);
+      y += 30;
+      lastGroup = group;
     }
     const RectF row(x, y, w, rh - 3);
     const bool f = Add(kSetRow + r, row, r, 0, true);
     if (f) focusedRow = r;
     st::Row(gr, row, f);
-    st::Item(gr, RowLabel(r), RectF(x + 14, y, 250, rh - 3), 21, f);
+    if (f) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
+      SolidBrush bar{Color(hc::orangeHi)};
+      gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
+    }
+    st::Item(gr, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 21, f);
     int count = 0;
     const int v = RowValue(r, nullptr, &count);
-    std::wstring value = kRows[r].setting == 1   ? kQuality[v]
-                         : kRows[r].setting < 0 ? (v ? L"Close the launcher" : L"Show the launcher")
-                                                : ui::Setting(kRows[r].setting).names[v];
-    if (f) value = L"‹  " + std::wstring(T(value.c_str())) + L"  ›";
-    st::Item(gr, value, RectF(x + 270, y, w - 286, rh - 3), 21, f, Align::Right);
-    if (kRows[r].setting == 1 && v == g.recommended)
-      st::Outlined(gr, L"Recommended", RectF(x + w + 12, y, 140, rh - 3), st::ItemFamily(), FontStyleBold, 15, hc::orangeHi,
-                   Align::Left, 0.0f, 0.0f);
+    std::wstring value = kRows[r].setting == 1    ? kQuality[v]
+                         : kRows[r].setting == -2 ? (v ? L"Classic" : L"Screenshots")
+                         : kRows[r].setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
+                                                  : ui::Setting(kRows[r].setting).names[v];
+    if (f) value = L"\u2039  " + std::wstring(T(value.c_str())) + L"  \u203A";
+    // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
+    st::Outlined(gr, value, RectF(x + w * 0.38f, y, w * 0.62f - 14, rh - 3), st::ItemFamily(), FontStyleBold, 21,
+                 f ? hc::orangeHi : 0xFFEDEFF1, Align::Right, 0.0f);
+    if (kRows[r].setting == 1 && v == g.recommended && !f) {  // a small amber diamond: the choice recommended for this screen
+      const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
+      SolidBrush amber{Color(hc::orangeHi)};
+      gr.FillPolygon(&amber, d, 4);
+    }
     y += rh;
   }
-  Button(gr, kSetReset, RectF(x, y + 8, 260, 36), L"Reset to Defaults", kRowCount, 0, 20);
-  // the focused row's explanation
-  const float hx = x + w + 30, hw = kIn1 - hx;
-  if (focusedRow >= 0) {
-    Section(gr, RowLabel(focusedRow), hx, 182, hw);
-    std::wstring help = T(kRows[focusedRow].help);
-    if (kRows[focusedRow].setting == 1) help += L"\n\n" + F(L"Recommended: {0}.", {Recommendation()});
-    if (kRows[focusedRow].setting == 1 && ExtremeLocked())  // (greyed out, with its reason)
-      st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(hx, 470, hw, 22), 15, hc::faint);
-    Body(gr, help, RectF(hx, 212, hw, 300), hc::text, 15.5f);
-  } else {
-    Body(gr, L"Pick a setting to see what it does.", RectF(hx, 182, hw, 60), hc::dim, 15.5f);
+  Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 36), L"Reset to Defaults", kRowCount, 0, 21, true, Align::Left);
+  // the explanation of the focused row
+  const RectF plate(kIn0, 530, kIn1 - kIn0, 98);
+  {
+    SolidBrush shade(Color(120, 4, 7, 11));
+    gr.FillRectangle(&shade, plate);
+    st::Panel(gr, plate);
+    SolidBrush top{Color(hc::orange)};
+    gr.FillRectangle(&top, plate.X, plate.Y, plate.Width, 3.0f);
   }
-  Body(gr, L"Saved in hp2native.ini in the game folder. In the game, F1 changes them while you play.", RectF(hx, 540, hw, 60),
-       hc::faint, 14);
+  if (focusedRow >= 0) {
+    Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
+    Body(gr, T(kRows[focusedRow].help), RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), 0xFFDADCDE, 17);
+    if (kRows[focusedRow].setting == 1) {
+      st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, hc::orangeHi,
+                Align::Right);
+      if (ExtremeLocked())  // (greyed out, with its reason)
+        st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(colX[0], colY[0] + 4, colW[0], 24), 15.5f, hc::dim);
+    }
+  } else {
+    Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), hc::dim, 17);
+  }
 }
-
 
 // ---- Controls: the layouts, every binding, "press a key / button", restore defaults ----
 const wchar_t* kPadLayouts[] = {L"Classic (PS2)", L"Modern (triggers)", L"Custom"};
@@ -1102,28 +1148,23 @@ void PaintWizard(Graphics& gr) {
 }
 
 // ------------------------------------------------------------------------------------------------------ frame ----
-void PaintAll(Graphics& gr) {
+// The interface proper: page title, panel, rail, the page, title bar, ticker, hints. Over whatever is already drawn.
+void PaintUi(Graphics& gr) {
   g.widgets.clear();
   gr.SetSmoothingMode(SmoothingModeAntiAlias);
   gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
   gr.SetPixelOffsetMode(PixelOffsetModeHalf);
   gr.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-  // background (grid, strips, rules): drawn once per window size
-  if (!g.bg || static_cast<int>(g.bg->GetWidth()) != g.cw || static_cast<int>(g.bg->GetHeight()) != g.ch) {
-    g.bg = std::make_unique<Bitmap>(std::max(1, g.cw), std::max(1, g.ch), PixelFormat32bppPARGB);
-    Graphics bgr(g.bg.get());
-    bgr.SetSmoothingMode(SmoothingModeAntiAlias);
-    bgr.SetPixelOffsetMode(PixelOffsetModeHalf);
-    bgr.ScaleTransform(g.scale, g.scale);
-    PaintBackground(bgr);
-  }
-  gr.DrawImage(g.bg.get(), Rect(0, 0, g.cw, g.ch));
   gr.ScaleTransform(g.scale, g.scale);
   if (g.wizard) {
     PaintPageTitle(gr, L"Setup");
     PaintWizard(gr);
   } else {
     PaintPageTitle(gr, kPageTitles[static_cast<int>(g.page)]);
+    if (g.overSlides) {  // over the photos the page needs a darker plate to stay readable
+      SolidBrush plate(Color(105, 4, 7, 11));
+      gr.FillRectangle(&plate, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
+    }
     st::Panel(gr, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
     PaintRail(gr);
     switch (g.page) {
@@ -1156,7 +1197,235 @@ void PaintAll(Graphics& gr) {
   }
 }
 
-void Render(HDC target) {
+void PaintAll(Graphics& gr) {
+  gr.SetSmoothingMode(SmoothingModeAntiAlias);
+  gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+  gr.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+  // background (grid, strips, rules): drawn once per window size
+  if (!g.bg || static_cast<int>(g.bg->GetWidth()) != g.cw || static_cast<int>(g.bg->GetHeight()) != g.ch) {
+    g.bg = std::make_unique<Bitmap>(std::max(1, g.cw), std::max(1, g.ch), PixelFormat32bppPARGB);
+    Graphics bgr(g.bg.get());
+    bgr.SetSmoothingMode(SmoothingModeAntiAlias);
+    bgr.SetPixelOffsetMode(PixelOffsetModeHalf);
+    bgr.ScaleTransform(g.scale, g.scale);
+    PaintBackground(bgr);
+  }
+  gr.DrawImage(g.bg.get(), Rect(0, 0, g.cw, g.ch));
+  PaintUi(gr);
+}
+
+// ------------------------------------------------------------------------------------------ slideshow ----
+// The launcher's background (ADR 0016 addendum): the player's screenshots, one after another, each with a slow zoom and pan, the
+// picture also following the mouse a little (parallax), crossfading every kHold seconds. Images are decoded and scaled on a
+// thread of their own (a 4K PNG takes a moment); the window thread only draws two ready bitmaps. The interface is drawn once into
+// `g.top` (darkening, grid, strips, interface: repainted when something changed), so a frame of the slideshow costs one photo
+// draw and one blend of that layer.
+constexpr double kHold = 8.0, kFade = 1.2;
+struct Slides {
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<fs::path> list;       // (under m) the screenshots, newest first
+  int want = -1;                    // (under m) index the worker should load next
+  std::unique_ptr<Bitmap> ready;    // (under m) its result; null with done = it could not be read
+  int readyIdx = -1;
+  bool done = false, stop = false;
+  std::thread worker;
+  // window thread only
+  std::unique_ptr<Bitmap> cur, prev, pending;
+  int curIdx = -1, pendingIdx = -1, nextIdx = 0, failures = 0;
+  double curStart = 0, prevStart = 0, fadeStart = -100;
+  unsigned curSeed = 0, prevSeed = 0, seedCounter = 0;
+  bool asked = false, dead = false;
+  float parX = 0, parY = 0;
+  double lastFrame = 0;
+} sl;
+
+std::unique_ptr<Bitmap> LoadSlide(const fs::path& p) {
+  Bitmap src(p.c_str());
+  if (src.GetLastStatus() != Ok || src.GetWidth() < 16 || src.GetHeight() < 16) return nullptr;
+  const float sw = static_cast<float>(src.GetWidth()), sh = static_cast<float>(src.GetHeight());
+  const float k = std::min(1.0f, std::min(1920.0f / sw, 1080.0f / sh));
+  const int w = std::max(16, static_cast<int>(sw * k)), h = std::max(16, static_cast<int>(sh * k));
+  auto b = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);  // premultiplied: the format the screen blends fastest
+  Graphics tg(b.get());
+  tg.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  tg.SetPixelOffsetMode(PixelOffsetModeHalf);
+  tg.DrawImage(&src, Rect(0, 0, w, h), 0, 0, static_cast<int>(sw), static_cast<int>(sh), UnitPixel);
+  return b;
+}
+
+void SlideWorker() {
+  std::unique_lock lk(sl.m);
+  for (;;) {
+    sl.cv.wait(lk, [] { return sl.stop || sl.want >= 0; });
+    if (sl.stop) return;
+    const int idx = sl.want;
+    sl.want = -1;
+    const fs::path p = idx < static_cast<int>(sl.list.size()) ? sl.list[idx] : fs::path();
+    lk.unlock();
+    auto bmp = p.empty() ? nullptr : LoadSlide(p);
+    lk.lock();
+    sl.ready = std::move(bmp);
+    sl.readyIdx = idx;
+    sl.done = true;
+  }
+}
+
+void AskSlide(int idx) {
+  std::lock_guard l(sl.m);
+  sl.want = idx;
+  sl.asked = true;
+  sl.cv.notify_one();
+}
+
+void StopSlides() {
+  {
+    std::lock_guard l(sl.m);
+    sl.stop = true;
+    sl.cv.notify_all();
+  }
+  if (sl.worker.joinable()) sl.worker.join();
+  sl.cur.reset();
+  sl.prev.reset();
+  sl.pending.reset();
+  sl.ready.reset();
+  g.top.reset();
+}
+
+bool SlidesOn() { return !g.cfg.classicBackground && sl.cur != nullptr && !sl.dead; }
+
+// Window timer: follows the screenshot list, takes finished images, starts a crossfade when it is time. True when the look changed
+// in a way the interface layer must be rebuilt for (the slideshow appeared or went away).
+bool SlideStep(double now) {
+  const bool wasOn = SlidesOn();
+  if (g.cfg.classicBackground || g.shots.empty() || sl.dead) {
+    if (sl.cur && (g.cfg.classicBackground || g.shots.empty())) {  // switched off, or nothing to show: back to the classic look
+      sl.cur.reset();
+      sl.prev.reset();
+      sl.pending.reset();
+      sl.curIdx = sl.pendingIdx = -1;
+      sl.asked = false;
+    }
+    return wasOn != SlidesOn();
+  }
+  if (!sl.worker.joinable()) sl.worker = std::thread(SlideWorker);
+  {
+    std::lock_guard l(sl.m);
+    if (sl.list != g.shots) sl.list = g.shots;  // new screenshots show up in the rotation
+  }
+  const int n = static_cast<int>(g.shots.size());
+  if (!sl.asked) {
+    sl.nextIdx = 0;
+    AskSlide(0);
+  }
+  std::unique_ptr<Bitmap> got;
+  int gotIdx = -1;
+  bool have = false;
+  {
+    std::lock_guard l(sl.m);
+    if (sl.done) {
+      sl.done = false;
+      have = true;
+      got = std::move(sl.ready);
+      gotIdx = sl.readyIdx;
+    }
+  }
+  if (have) {
+    if (!got) {  // this one could not be read: the next one; when none can be, the classic look stays
+      if (++sl.failures >= n) sl.dead = true;
+      else AskSlide(sl.nextIdx = (gotIdx + 1) % n);
+    } else {
+      sl.failures = 0;
+      if (!sl.cur) {  // the first one: fades in from the dark
+        sl.cur = std::move(got);
+        sl.curIdx = gotIdx;
+        sl.curStart = sl.fadeStart = now;
+        sl.curSeed = sl.seedCounter++;
+        if (n > 1) AskSlide(sl.nextIdx = (gotIdx + 1) % n);
+      } else {
+        sl.pending = std::move(got);
+        sl.pendingIdx = gotIdx;
+      }
+    }
+  }
+  if (sl.cur && sl.pending && now - sl.curStart >= kHold) {
+    sl.prev = std::move(sl.cur);
+    sl.prevStart = sl.curStart;
+    sl.prevSeed = sl.curSeed;
+    sl.cur = std::move(sl.pending);
+    sl.curIdx = sl.pendingIdx;
+    sl.curStart = sl.fadeStart = now;
+    sl.curSeed = sl.seedCounter++;
+    if (n > 1) AskSlide(sl.nextIdx = (sl.curIdx + 1) % n);
+  }
+  if (sl.prev && now - sl.fadeStart >= kFade) sl.prev.reset();
+  return wasOn != SlidesOn();
+}
+
+// One photo: covers the window, slowly zooming in and panning (direction by `seed`), shifted against the mouse (parallax).
+void DrawSlide(Graphics& gr, Bitmap* img, double age, unsigned seed, float alpha) {
+  const float cw = static_cast<float>(g.cw), ch = static_cast<float>(g.ch);
+  const float sw = static_cast<float>(img->GetWidth()), sh = static_cast<float>(img->GetHeight());
+  const float s = std::max(cw / sw, ch / sh);
+  const float u = static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0));
+  const float zoom = 1.12f + 0.08f * u;
+  const float vw = cw / (s * zoom), vh = ch / (s * zoom);
+  const float roomX = (sw - vw) / 2, roomY = (sh - vh) / 2;
+  const float dx = (seed & 1) ? 1.0f : -1.0f, dy = (seed & 2) ? 1.0f : -1.0f;
+  const float cx = std::clamp(sw / 2 + dx * (u - 0.5f) * 0.8f * roomX - sl.parX * 0.5f * roomX, vw / 2, sw - vw / 2);
+  const float cy = std::clamp(sh / 2 + dy * (u - 0.5f) * 0.6f * roomY - sl.parY * 0.5f * roomY, vh / 2, sh - vh / 2);
+  ImageAttributes ia;
+  ia.SetWrapMode(WrapModeTileFlipXY);  // (no seam at the borders)
+  if (alpha < 0.999f) {
+    ColorMatrix cm = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha, 0, 0, 0, 0, 0, 1};
+    ia.SetColorMatrix(&cm);
+  }
+  gr.DrawImage(img, RectF(0, 0, cw, ch), cx - vw / 2, cy - vh / 2, vw, vh, UnitPixel, &ia);
+}
+
+void BuildTop() {
+  g.top = std::make_unique<Bitmap>(std::max(1, g.cw), std::max(1, g.ch), PixelFormat32bppPARGB);
+  Graphics tg(g.top.get());
+  tg.Clear(Color(0, 0, 0, 0));
+  tg.SetSmoothingMode(SmoothingModeAntiAlias);
+  tg.SetPixelOffsetMode(PixelOffsetModeHalf);
+  SolidBrush dark(Color(75, 3, 6, 10));  // darkening so the interface stays readable over any photo
+  tg.FillRectangle(&dark, 0, 0, g.cw, g.ch);
+  tg.ScaleTransform(g.scale, g.scale);
+  PaintBackground(tg, 0.5f);  // the blueprint grid and the vignette of the game's backdrop, translucent, and the steel strips
+  tg.ResetTransform();
+  g.overSlides = true;
+  PaintUi(tg);
+  g.overSlides = false;
+}
+
+void ComposeSlideshow(Graphics& gr, bool uiStale) {
+  const double now = Clock();
+  const double dt = std::clamp(now - sl.lastFrame, 0.0, 0.2);
+  sl.lastFrame = now;
+  float tx = 0, ty = 0;  // the mouse, -1..1 across the window
+  if (g.lastMouse.x >= 0 && g.cw > 0 && g.ch > 0) {
+    tx = std::clamp(static_cast<float>(g.lastMouse.x) / static_cast<float>(g.cw) * 2 - 1, -1.0f, 1.0f);
+    ty = std::clamp(static_cast<float>(g.lastMouse.y) / static_cast<float>(g.ch) * 2 - 1, -1.0f, 1.0f);
+  }
+  const float k = 1.0f - std::exp(-static_cast<float>(dt) * 3.0f);  // eased: the picture trails the pointer
+  sl.parX += (tx - sl.parX) * k;
+  sl.parY += (ty - sl.parY) * k;
+  if (uiStale || !g.top || static_cast<int>(g.top->GetWidth()) != g.cw || static_cast<int>(g.top->GetHeight()) != g.ch) BuildTop();
+  gr.SetCompositingQuality(CompositingQualityHighSpeed);
+  gr.SetInterpolationMode(InterpolationModeBilinear);
+  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+  SolidBrush ink(Color(0xFF05080B));
+  gr.FillRectangle(&ink, 0, 0, g.cw, g.ch);
+  auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return static_cast<float>(t * t * (3 - 2 * t)); };
+  if (sl.prev) DrawSlide(gr, sl.prev.get(), now - sl.prevStart, sl.prevSeed, 1.0f);
+  DrawSlide(gr, sl.cur.get(), now - sl.curStart, sl.curSeed, ease((now - sl.fadeStart) / kFade));
+  gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
+  gr.DrawImage(g.top.get(), Rect(0, 0, g.cw, g.ch));
+}
+
+void Render(HDC target, bool uiStale) {
   if (g.cw <= 0 || g.ch <= 0) return;
   if (!g.memDc || g.memW != g.cw || g.memH != g.ch) {
     if (g.memDc) DeleteDC(g.memDc);
@@ -1169,7 +1438,8 @@ void Render(HDC target) {
   }
   {
     Graphics gr(g.memDc);
-    PaintAll(gr);
+    if (SlidesOn()) ComposeSlideshow(gr, uiStale);
+    else PaintAll(gr);
   }
   BitBlt(target, 0, 0, g.cw, g.ch, g.memDc, 0, 0, SRCCOPY);
 }
@@ -1263,6 +1533,7 @@ void Activate(int id) {
       g.set = ui::Settings{};
       g.set.resolution = g.recommended;
       g.cfg.afterGame = 0;
+      g.cfg.classicBackground = 0;
       ui::Save(g.set);
       SaveConfig(g.paths, g.cfg);
       return Toast(L"Settings reset (picture quality as recommended for your screen)");
@@ -1640,8 +1911,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: {
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(h, &ps);
+      const bool uiStale = g.dirty;
       g.dirty = false;  // before drawing: the drawing may ask for another frame (a focus it chose)
-      Render(dc);
+      Render(dc, uiStale);
       EndPaint(h, &ps);
       return 0;
     }
@@ -1654,7 +1926,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g.drives = std::move(drives);
       }
       if ((g.job.running && g.job.job != Job::CheckPackage) || Clock() - g.toastAt < 3.6) g.dirty = true;
-      if (g.dirty) InvalidateRect(h, nullptr, FALSE);
+      if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
+      if (SlidesOn() && !IsIconic(h) && !g.game) InvalidateRect(h, nullptr, FALSE);  // a frame of the slideshow
+      else if (g.dirty) InvalidateRect(h, nullptr, FALSE);
       return 0;
     }
     case WM_MOUSEMOVE: {
@@ -1836,6 +2110,11 @@ int DrawScreens(const fs::path* outDir) {
       ++failures;
     }
   }
+  for (int r = 0; r < kRowCount; ++r)  // every row's setting index still names its ini key (the settings list grows over time)
+    if (kRows[r].setting >= 0 && std::wstring(ui::Setting(kRows[r].setting).key) != kRows[r].key) {
+      fwprintf(stderr, L"settings row %d expects key %ls, found %ls\n", r, kRows[r].key, ui::Setting(kRows[r].setting).key);
+      ++failures;
+    }
   g.job.running = false;
   g.controller = false;
   for (int pad = 0; pad < 2; ++pad) {  // the in-game settings overlay, with the keyboard legend and with the controller legend
@@ -1862,6 +2141,7 @@ int DrawScreens(const fs::path* outDir) {
 
 void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the process ends
   if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
+  StopSlides();
   g.bg.reset();
   g.viewerBmp.reset();
   {

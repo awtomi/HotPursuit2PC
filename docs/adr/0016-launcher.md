@@ -75,3 +75,20 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
   counted. `--check-package`: 0 with the matching package, 5 without the disc. F12 wrote PNG files during the intro.
 - Not verified: a real DVD drive or a mounted `.iso` (none here), the restore of a real save, an Xbox controller in the
   launcher, other DPI scales than 100 %.
+
+## Addendum (2026-11-29): readable settings page and a screenshot slideshow behind the launcher
+
+- **Settings page.** The rows now follow the ini keys (`SettingRow::key`, checked by `--selftest`): the list had drifted from the
+  in-game settings and showed the wrong rows. It is laid out in two columns in reading order (Up/Down walk them in that order):
+  Picture and Filters at the left, 16:9 layout (side bars, HUD at screen edges, letterbox) and General at the right, each group with
+  an amber heading and rule. Larger type (rows 21 px on 34 px bands, explanations 17 px), the focused row has an amber bar, orange
+  lettering and underline and shows `‹ value ›`; values are the brightest text of a row; a plate along the bottom explains the
+  focused row (and shows the recommended picture quality). A small amber diamond marks the recommended quality. Nothing was removed;
+  new: **Launcher Background** (Screenshots / Classic, `[launcher] classic_background` in the launcher's ini).
+- **Slideshow background.** With screenshots in `screenshots\` next to the launcher (PNG, BMP, JPG, newest first) the window shows
+  them one after another: slow zoom and pan (Ken Burns), the picture shifting against the mouse (parallax, eased), a 1.2 s
+  crossfade every 8 s. Decoding and scaling (to at most 1920x1080, premultiplied) run on a worker thread; the window thread only
+  draws two ready bitmaps. The darkening, the translucent blueprint grid, the steel strips and the whole interface are drawn into
+  one transparent layer that is rebuilt only when something changed, so a frame costs one photo draw and one blend (30 Hz timer,
+  no frames while minimised or while the game runs; double buffered through the existing memory DC, so no flicker). Without
+  screenshots, with only unreadable ones, or with the option set to Classic, the previous opaque background is used.

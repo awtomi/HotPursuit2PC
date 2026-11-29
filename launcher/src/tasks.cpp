@@ -198,6 +198,7 @@ Config LoadConfig(const Paths& p) {
   c.disc = ReadIni(p, L"disc", L"folder");
   c.verified = ReadIniInt(p, L"disc", L"verified");
   c.afterGame = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"after_game"), 0, 1));
+  c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
   c.playedSeconds = ReadIniInt(p, L"stats", L"played_seconds");
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
@@ -209,6 +210,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"disc", L"folder", c.disc);
   WriteIni(p, L"disc", L"verified", std::to_wstring(c.verified));
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
+  WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));

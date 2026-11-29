@@ -29,6 +29,7 @@ struct Config {
   std::wstring disc;            // folder with the contents of the user's disc
   std::int64_t verified = 0;    // time the whole disc was checked against the manifest (0 never)
   int afterGame = 0;            // 0 show the launcher again, 1 close it
+  int classicBackground = 0;    // 0 slideshow of the screenshots behind the launcher (default), 1 the plain blueprint grid
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
