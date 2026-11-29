@@ -286,6 +286,7 @@ bool SameKey(const Key& a, const Key& b) {
 }
 
 std::atomic<bool> g_hudEdges{false};  // SetHudEdges
+std::atomic<bool> g_noLetterbox{false};  // SetNoLetterbox
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
@@ -1226,6 +1227,7 @@ void SetScale(int n) {
 }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }
+void SetNoLetterbox(bool on) { g_noLetterbox = on; }
 
 namespace {
 // The race HUD at the screen's edges (ADR 0021): the flat, depth-mask quads of the squeezed HUD band (the HUD does not write
@@ -1258,6 +1260,26 @@ bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
   static Clock::time_point lastRace = start - std::chrono::hours(1);
   if ((cur >= 20 || prev >= 20) && (mirror > 0 || prevMirror > 0)) lastRace = now;
   return now - lastRace < std::chrono::milliseconds(600) && dim == 0 && prevDim == 0;
+}
+
+// The game's own letterbox (pre-race camera, countdown): black 64x64-texture quads over the top 84 and bottom 84 rows of the
+// squeezed 4:3 band (x 64..467) plus an 8-row edge strip at each, all at the far end of the depth range with the depth mask on.
+// The 3D picture is complete underneath (full frame), so in a 16:9 picture they are simply not drawn (ADR 0021).
+bool Letterbox(const State& st, const Texture& tex, const GpuVertex* g, int n) {
+  if (!g_noLetterbox || tex.target || !((st.zbuf >> 32) & 1) || ((st.frame >> 16) & 63) != 8) return false;
+  float xa = g[0].x, xb = xa, ya = g[0].y, yb = ya;
+  for (int i = 0; i < n; ++i) {
+    if (g[i].z < 0.99f) return false;
+    xa = std::min(xa, g[i].x);
+    xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y);
+    yb = std::max(yb, g[i].y);
+  }
+  if (xa > 66.f || xb < 440.f || xb > 470.f) return false;  // (the squeezed band's width)
+  const bool top = ya <= 1.f && yb >= 76.f && yb <= 90.f;
+  const bool bottom = ya >= 358.f && ya <= 372.f && yb >= 440.f && yb <= 449.f;
+  const bool strip = yb - ya <= 9.f && ((ya >= 74.f && yb <= 90.f) || (ya >= 358.f && yb <= 372.f));
+  return top || bottom || strip;
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
@@ -1312,6 +1334,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
+  if (Letterbox(st, tex, g, 3)) return;
   State s2 = st;
   HudEdges(s2, tex, g, 3);
   Limits(s2, tex, g, 3, g);
@@ -1328,6 +1351,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   c2.y = p.y; c2.t = p.t; c2.v = p.v;
   c1.q = c2.q = q.q;  // (STQ sprites: Q is the same at the corners in practice)
   GpuVertex g[6] = {q, c1, c2, c1, p, c2};
+  if (Letterbox(st, tex, g, 6)) return;
   State s2 = st;
   HudEdges(s2, tex, g, 6);
   Limits(s2, tex, g, 6, g);

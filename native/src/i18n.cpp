@@ -251,6 +251,7 @@ const Row kRows[] = {
     {L"Aspect ratio", L"Relación de aspecto", L"Proporção", L"Format d'image", L"Seitenverhältnis", L"Formato"},
     {L"Side bars", L"Barras laterales", L"Barras laterais", L"Bandes latérales", L"Seitenränder", L"Bande laterali"},
     {L"HUD at screen edges", L"HUD en los bordes de la pantalla", L"HUD nas bordas da tela", L"ATH aux bords de l'écran", L"HUD am Bildschirmrand", L"HUD ai bordi dello schermo"},
+    {L"Remove letterbox (16:9)", L"Quitar barras negras (16:9)", L"Remover barras pretas (16:9)", L"Supprimer les bandes noires (16:9)", L"Letterbox entfernen (16:9)", L"Rimuovi bande nere (16:9)"},
     {L"Anti-aliasing", L"Antialiasing", L"Antisserrilhado", L"Anticrénelage", L"Kantenglättung", L"Antialiasing"},
     {L"Sharpening", L"Nitidez", L"Nitidez", L"Netteté", L"Schärfe", L"Nitidezza"},
     {L"Scanlines", L"Líneas de barrido", L"Scanlines", L"Lignes de balayage", L"Scanlines", L"Scanline"},

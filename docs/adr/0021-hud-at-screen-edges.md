@@ -29,3 +29,10 @@ hp2native.ini, `HP2_HUD_EDGES=0/1`), 16:9 pictures only; 4:3 modes are untouched
 
 ## Consequences
 Heuristic: a new HUD element placed inside 180..330 does not move. Elements centred in the dead zone stay squeezed.
+
+## Addendum: the game's letterbox (setting "Remove letterbox (16:9)", HP2_NO_LETTERBOX)
+The pre-race camera and the countdown (and the Starting Grid screen) draw black bars over a complete 3D picture: two 64x64-textured
+quads (x 64..467, rows 0..83 and 364..447) and an 8-row edge strip at each, all at the far end of depth with ZMSK 1, in a 512-column
+frame, so the HUD discriminator above would also see them. In a 16:9 picture with the setting on (default) `gpu::Letterbox`
+drops exactly those primitives before the HUD pass; the 3D underneath covers the whole frame (checked in shots, no stale rows).
+4:3 keeps the bars. Not covered: replays and any other bar-like effect (not checked).
