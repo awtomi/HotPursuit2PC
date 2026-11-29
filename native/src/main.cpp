@@ -354,6 +354,21 @@ void AnchorClock() {  // once per refresh: exact again, and the cycle rate refin
   g_anchorQpc = n.QuadPart;
   g_anchorTsc = t;
 }
+// The refresh is due: NowQpc() >= g_nextVblank, as a comparison of cycle counters (the deadline is worked out again only
+// when the refresh time or the anchor changes: once per refresh), so the check made after every 64 code entries costs a
+// __rdtsc and no floating-point conversion.
+bool VblankDue() {
+  if (g_qpcPerTsc <= 0.0) return NowQpc() >= g_nextVblank.QuadPart;
+  static LONGLONG stampNext = -1;
+  static std::uint64_t stampAnchor = 0, deadline = 0;
+  if (stampNext != g_nextVblank.QuadPart || stampAnchor != g_anchorTsc) {
+    stampNext = g_nextVblank.QuadPart;
+    stampAnchor = g_anchorTsc;
+    const double cycles = static_cast<double>(g_nextVblank.QuadPart - g_anchorQpc) / g_qpcPerTsc;
+    deadline = cycles <= 0.0 ? 0 : g_anchorTsc + static_cast<std::uint64_t>(std::ceil(cycles));
+  }
+  return __rdtsc() >= deadline;
+}
 std::uint64_t g_idleTicks = 0;  // time with every game thread waiting (perf line: what is left of each refresh)
 std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (everything it starts included), in VU1 microprograms
                                                 // (CPU cycles, __rdtsc: a QueryPerformanceCounter per entry cost ~2 ms per refresh)
@@ -790,10 +805,29 @@ std::size_t VifCommandBytes(std::uint32_t code) {
   return 4;
 }
 
+// A byte buffer reused from call to call (its capacity stays: a transfer a frame no longer allocates and frees one each time).
+// A nested use (the buffer is already taken) gets a buffer of its own.
+struct Scratch {
+  std::vector<std::uint8_t> own;
+  std::vector<std::uint8_t>& buffer;
+  bool& taken;
+  bool owner;
+  Scratch(std::vector<std::uint8_t>& shared, bool& busy) : buffer(busy ? own : shared), taken(busy), owner(!busy) {
+    if (owner) { busy = true; shared.clear(); }
+  }
+  ~Scratch() { if (owner) taken = false; }
+  Scratch(const Scratch&) = delete;
+  Scratch& operator=(const Scratch&) = delete;
+};
+
 void ParseVif1(const std::vector<std::uint8_t>& incoming) {
-  std::vector<std::uint8_t> joined;
+  static std::vector<std::uint8_t> sharedJoined;
+  static bool joinedBusy = false;
+  Scratch scratch(sharedJoined, joinedBusy);
+  std::vector<std::uint8_t>& joined = scratch.buffer;
   if (!g_vifCarry.empty()) {  // continue the command that was cut at the end of the previous transfer
-    joined.swap(g_vifCarry);
+    joined.insert(joined.end(), g_vifCarry.begin(), g_vifCarry.end());
+    g_vifCarry.clear();
     joined.insert(joined.end(), incoming.begin(), incoming.end());
     ++g_vifCarried;
   }
@@ -861,7 +895,10 @@ void RunDma(std::uint32_t channel, std::uint32_t base, std::uint32_t chcr) {
     }
     return;
   }
-  std::vector<std::uint8_t> data;
+  static std::vector<std::uint8_t> sharedData;
+  static bool dataBusy = false;
+  Scratch gathered(sharedData, dataBusy);
+  std::vector<std::uint8_t>& data = gathered.buffer;
   auto take = [&](std::uint32_t address, std::uint32_t qwc) {
     const bool spr = (address & 0x80000000u) != 0;
     const std::uint32_t a0 = address & 0x7FFFFFFFu, n = qwc * 16;
@@ -2485,7 +2522,7 @@ void Step(NativeState& s) {
     bool due = false;
     if (++g_sinceCheck >= 64) {
       g_sinceCheck = 0;  // a refresh interrupt is due: let the scheduler deliver it
-      due = NowQpc() >= g_nextVblank.QuadPart;
+      due = VblankDue();
     }
     if (s.pc == pc || s.cycle_quota <= 0 || g_resched || due) {  // also: a pass of a waiting loop, time slice used up
       g_resched = false;
