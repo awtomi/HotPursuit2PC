@@ -2573,7 +2573,20 @@ void DoRegWrite(std::uint32_t reg, std::uint64_t v) {
   if (!(reg >= 0x01 && reg <= 0x05) && reg != 0x0A && reg != 0x0C && reg != 0x0D && !(reg >= 0x50 && reg <= 0x54) && reg < 0x60) g_pipeValid = false;
   switch (reg) {
     case 0x00: g_prim = v & 0x7FF; g_queued = 0; break;
-    case 0x01: g_rgbaq = v; break;
+    case 0x01: {  // RGBAQ: the colour and Q (bits 32..63, float). The game's smoke/dust particles give their Q this way (A+D) with
+      g_rgbaq = v;  // their atlas S/T in 0..1: a Q left from earlier geometry (15..46) squeezed each puff to a few texels of a flat,
+                    // hard-edged quad
+      // A Q of 0 counts as 1 (as PCSX2 does): the race HUD's S/T sprites lost every glyph without it (Q = 0 samples texel 0).
+      static const bool staleQ = getenv("HP2_STALE_Q") != nullptr;  // development: the old behaviour (Q only from PACKED ST), for A/B
+      const u32 q = static_cast<u32>(v >> 32);
+      const float one = 1.0f;
+      if (!staleQ) {
+        const u32 e = (q >> 23) & 0xFF;
+        if (e == 0 || e == 0xFF) g_q = one;  // (zero and denormals; NaN and infinity: nothing a texture coordinate can use)
+        else memcpy(&g_q, &q, 4);
+      }
+      break;
+    }
     case 0x02: g_st = v; break;
     case 0x03: g_uv = v; break;
     case 0x04: Kick(true, v, true); break;
@@ -2983,7 +2996,12 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
       const u64 xy = (w[0] & 0xFFFFull) | ((w[1] & 0xFFFFull) << 16);
       switch (reg) {
         case 0: DoRegWrite(0x00, lo & 0x7FF); break;
-        case 1: DoRegWrite(0x01, (w[0] & 0xFFull) | ((w[1] & 0xFFull) << 8) | ((w[2] & 0xFFull) << 16) | ((w[3] & 0xFFull) << 24)); break;
+        case 1: {  // PACKED RGBA: Q stays the one the last PACKED ST latched
+          u32 q;
+          memcpy(&q, &g_q, 4);
+          DoRegWrite(0x01, (w[0] & 0xFFull) | ((w[1] & 0xFFull) << 8) | ((w[2] & 0xFFull) << 16) | ((w[3] & 0xFFull) << 24) | (static_cast<u64>(q) << 32));
+          break;
+        }
         case 2: DoRegWrite(0x02, lo); DoStQ(w[0], w[1], w[2]); break;
         case 3: DoRegWrite(0x03, (w[0] & 0x3FFFull) | ((w[1] & 0x3FFFull) << 16)); break;
         case 4: DoRegWrite((w[3] & 0x8000) ? 0x0C : 0x04, xy | (((w[2] >> 4) & 0xFFFFFFull) << 32) | (((w[3] >> 4) & 0xFFull) << 56)); break;
