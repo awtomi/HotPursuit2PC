@@ -327,7 +327,10 @@ Texture2D hist : register(t3);                  // the tiny picture of the previ
 // blended with the black), its rows
 float4 ContentRect() {
   const float gx = grid.x / barPrm.y;
-  return float4((band.z + 1) * gx, (float)band.x / barPrm.z, (band.w - 1) * gx, (float)band.y / barPrm.z);
+  // (a full-screen movie, barPrm.w 2: one GS column more on each side - at N x its outermost columns blend in the movie
+  // player's black separator, a grey line beside the bars)
+  const float inset = barPrm.w > 1.5 ? 1.0 / 512 : 0.0;
+  return float4((band.z + 1) * gx + inset, (float)band.x / barPrm.z, (band.w - 1) * gx - inset, (float)band.y / barPrm.z);
 }
 float4 PSBarDown(V i) : SV_Target {
   const float4 r = ContentRect();
@@ -387,8 +390,10 @@ float4 PSBars(V i) : SV_Target {
   const bool left = uv.x < r.x;
   const float4 uni = EdgeColour(left);
   float3 over = pic.SampleLevel(linearS, uv, 0).rgb;  // what the picture itself shows here: anchored menu elements drawn past the band
-  const bool fe = barPrm.w != 0;  // front end: the bar is the picture's own colour (a seam without a step), any visible element stays
-  const float keep = saturate(max(over.r, max(over.g, over.b)) * (fe ? 127.5 : 6.0));  // (black: the bar; any element: the element, soft at its edges)
+  const bool fe = barPrm.w > 0.5 && barPrm.w < 1.5;  // front end: the bar is the picture's own colour (a seam without a step), any visible element stays
+  // (black: the bar; any element: the element, soft at its edges. A movie has no elements past its picture: what the picture shows
+  // there is the player's separator and junk, never kept)
+  const float keep = barPrm.w > 1.5 ? 0.0 : saturate(max(over.r, max(over.g, over.b)) * (fe ? 127.5 : 6.0));
   if (uni.w > 0.5) return float4(lerp(uni.rgb, over, keep), 1);
   const float width = r.z - r.x;
   const float d = (left ? r.x - uv.x : uv.x - r.z) / width;  // the distance from the seam, in content widths
@@ -643,7 +648,7 @@ void ForgetBars() {
 // `bandY0`..`bandY1` are the rows that count (0..1 of the picture's height: a movie's rectangle), `vp` the picture's
 // viewport in the window. Measures the picture on the GPU (the CPU reads the content's columns later), then paints the bars
 // where g_bars says there are some.
-void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, float bandY1, const D3D11_VIEWPORT& vp, int cw, int ch) {
+void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, float bandY1, const D3D11_VIEWPORT& vp, int cw, int ch, bool movie) {
   const UINT step = BarsStep(pw);
   const UINT cols = BarsColumns(pw), rows = (static_cast<UINT>(ph) + step - 1) / step;
   const auto at = [ph](float f) { return static_cast<UINT>(std::clamp(f, 0.0f, 1.0f) * static_cast<float>(ph) + 0.5f); };
@@ -653,7 +658,7 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
     float view[4], prm[4];
     UINT grid[4], band[4];
   } c = {{vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height},
-         {static_cast<float>(cw), static_cast<float>(pw), static_cast<float>(ph), gpu::FrontEndAnchored() ? 1.0f : 0.0f},
+         {static_cast<float>(cw), static_cast<float>(pw), static_cast<float>(ph), movie ? 2.0f : gpu::FrontEndAnchored() ? 1.0f : 0.0f},
          {step, cols, rows, g_bars.fresh ? 1u : 0u},
          {at(bandY0), at(bandY1), static_cast<UINT>(g_bars.x0), static_cast<UINT>(g_bars.x1)}};
   static_assert(sizeof c == 64, "Bars constant buffer");
@@ -1290,7 +1295,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->PSSetShaderResources(0, 1, &shown);
     g_ctx->Draw(3, 0);
     g_ctx->PSSetShaderResources(0, 1, &none);  // (g_aa is a render target again next frame)
-    if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch);
+    if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch, movie != 0);
   }
   if (overlay && g_overlay.srv && g_overlay.w == cw && g_overlay.h == ch) {
     D3D11_VIEWPORT vp = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
