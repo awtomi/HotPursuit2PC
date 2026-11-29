@@ -1255,14 +1255,18 @@ bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
-  if (!g_hudEdges || ((st.frame >> 16) & 63) != 8) return;
+  if (!g_hudEdges) return;
   float xa = g[0].x, xb = g[0].x;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x);
     xb = std::max(xb, g[i].x);
   }
-  const bool race = RaceFrame(st, tex, xa, xb);
-  if (!race || !((st.zbuf >> 32) & 1) || tex.target) return;
+  if (((st.frame >> 16) & 63) != 8) return;
+  // (no race signal: the discriminator below - depth mask, a 512-column frame, not a render target, every vertex at the far end
+  // of the depth range - is strong enough alone; the front end's elements are outside the squeezed band or do not match it.
+  // HP2_HUD_SIGNAL=1 brings the old, 3D-world race signal back, for comparison.)
+  static const bool useSignal = std::getenv("HP2_HUD_SIGNAL") != nullptr;
+  if (!((st.zbuf >> 32) & 1) || tex.target || (useSignal && !RaceFrame(st, tex, xa, xb))) return;
   // The HUD is drawn at the far end of the depth range (Z = 0xFFFFFFFF-ish, GEQUAL: in front of everything), whatever its
   // shape (rectangles, the minimap's rotated track and markers, the tachometer's needle); the 3D world that does not write depth
   // either (smoke, skid marks, glass) has the depth of its place in the scene (measured: <= 0.004 of the range).
@@ -1272,7 +1276,13 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   if (d == 0.f) return;
   for (int i = 0; i < n; ++i) g[i].x += d;
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
-  const std::uint64_t nx0 = sx0 > 64 ? sx0 - 64 : 0, nx1 = std::min<std::uint64_t>(sx1 + 64, 2047);
+  // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
+  // markers) moves with the element, so it clips the same pixels of it.
+  const bool general = sx0 <= 64 && sx1 >= 447;
+  const std::int64_t m0 = general ? (sx0 > 64 ? static_cast<std::int64_t>(sx0) - 64 : 0) : static_cast<std::int64_t>(sx0) + static_cast<std::int64_t>(d);
+  const std::int64_t m1 = general ? static_cast<std::int64_t>(sx1) + 64 : static_cast<std::int64_t>(sx1) + static_cast<std::int64_t>(d);
+  const std::uint64_t nx0 = static_cast<std::uint64_t>(std::max<std::int64_t>(m0, 0));
+  const std::uint64_t nx1 = static_cast<std::uint64_t>(std::clamp<std::int64_t>(m1, 0, 2047));
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
 }
 }  // namespace
