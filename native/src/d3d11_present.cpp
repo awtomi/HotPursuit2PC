@@ -1040,12 +1040,18 @@ void PassTimerEnd() {  // (gfx lock held; only after a PassTimerBegin that retur
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
           bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
   if (!g_swap || !g_rtv) return;
-  std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
+  std::unique_lock<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
   const std::uint64_t heldT0 = __rdtsc();
+  bool heldCounted = false;
   struct HeldTimer {
     std::uint64_t t0;
-    ~HeldTimer() { perf::Add(perf::g.presenterLock, __rdtsc() - t0); }
-  } heldTimer{heldT0};
+    bool* counted;
+    void Stop() {
+      if (!*counted) perf::Add(perf::g.presenterLock, __rdtsc() - t0);
+      *counted = true;
+    }
+    ~HeldTimer() { Stop(); }
+  } heldTimer{heldT0, &heldCounted};
   RECT rc = {};
   GetClientRect(g_hwnd, &rc);
   const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
@@ -1295,6 +1301,14 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_screenshotFolder.clear();
   }
   if (passTimed) PassTimerEnd();
+  // The swap chain's Present (it can block on the GPU or the compositor) runs outside the graphics lock, so the GS thread's batches are
+  // not held up behind it; the device is multithread-protected and only this thread presents or resizes. HP2_PRESENT_IN_LOCK=1 = old.
+  static const bool inLock = std::getenv("HP2_PRESENT_IN_LOCK") != nullptr;
+  if (!inLock) {
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    heldTimer.Stop();
+    gfxLock.unlock();
+  }
   const std::uint64_t swapT0 = __rdtsc();
   if (s.vsync) g_swap->Present(1, 0);
   else g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
