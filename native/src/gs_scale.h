@@ -210,6 +210,26 @@ inline bool FeMirrorLayer(bool grid, bool feActive, bool bgPhase, unsigned tw, u
   return tw >= 64 && th >= 64 && (grid || (feActive && bgPhase));
 }
 
+// The value a triangle's Gouraud attribute (a colour channel, alpha) takes at (px, py): the plane through its three vertices,
+// extrapolated outside it and kept within the vertices' range. An edge strip continues a quad with the colour its edge has, not
+// with the quad's own left-to-right ramp started over. A degenerate triangle gives the vertex nearest in x.
+inline float PlaneAt(const float x[3], const float y[3], const float c[3], float px, float py) {
+  const float lo = std::fmin(c[0], std::fmin(c[1], c[2])), hi = std::fmax(c[0], std::fmax(c[1], c[2]));
+  const float dx1 = x[1] - x[0], dy1 = y[1] - y[0], dx2 = x[2] - x[0], dy2 = y[2] - y[0];
+  const float d = dx1 * dy2 - dx2 * dy1;
+  if (std::fabs(d) < 1e-6f) {
+    int k = 0;
+    for (int i = 1; i < 3; ++i)
+      if (std::fabs(x[i] - px) < std::fabs(x[k] - px)) k = i;
+    return c[k];
+  }
+  const float dc1 = c[1] - c[0], dc2 = c[2] - c[0];
+  const float inv = 1.f / std::copysign(std::fmax(std::fabs(d), 1e-6f), d);  // (|d| >= 1e-6 here; the form keeps C4723 quiet)
+  const float a = (dc1 * dy2 - dc2 * dy1) * inv, b = (dx1 * dc2 - dx2 * dc1) * inv;
+  const float v = c[0] + a * (px - x[0]) + b * (py - y[0]);
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
 // Kept runs remembered across frames: a string whose width changes from frame to frame ("+150" growing to "+1500") or that is
 // missing from one frame keeps its decision (stay put) for `hold` frames, instead of flipping between kept and shifted. A fresh run
 // that joins a remembered one (RunsJoin) widens it to the union and refreshes it; unseen ones expire.

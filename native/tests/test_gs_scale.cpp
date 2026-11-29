@@ -235,6 +235,19 @@ TEST(fe_mirror_layer_needs_grid_or_background_phase) {
   CHECK(!gpuscale::FeMirrorLayer(true, true, true, 32, 512));     // too small
 }
 
+TEST(edge_strip_takes_the_colour_at_the_quad_edge) {
+  // the pause menu's rule: one triangle of a quad x 166..448 fading 177 -> 48 left to right
+  const float x[3] = {166.f, 448.f, 166.f}, y[3] = {60.f, 60.f, 62.f}, c[3] = {177.f, 48.f, 177.f};
+  CHECK(std::fabs(gpuscale::PlaneAt(x, y, c, 448.f, 62.f) - 48.f) < 0.01f);   // the edge colour on the far row too
+  CHECK(std::fabs(gpuscale::PlaneAt(x, y, c, 166.f, 60.f) - 177.f) < 0.01f);  // the left edge (a left strip)
+  CHECK(std::fabs(gpuscale::PlaneAt(x, y, c, 307.f, 61.f) - 112.5f) < 0.01f); // inside: the Gouraud value
+  const float c2[3] = {10.f, 20.f, 30.f};                                     // a vertical ramp extrapolated: kept in range
+  const float y2[3] = {0.f, 0.f, 10.f};
+  CHECK(gpuscale::PlaneAt(x, y2, c2, 448.f, 40.f) <= 30.f);
+  const float xd[3] = {5.f, 5.f, 5.f};                                        // degenerate: the nearest vertex
+  CHECK(gpuscale::PlaneAt(xd, y, c, 448.f, 61.f) == 177.f);
+}
+
 TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(gpuscale::IsRightSlideIn(200.f, 452.f, 100.f, 130.f));   // a row bar just past 448: no clip pop
   CHECK(gpuscale::IsRightSlideIn(300.f, 520.f, 100.f, 130.f));   // mid slide

@@ -1508,7 +1508,7 @@ struct Strip {
   int n;
 };
 std::vector<Strip> g_strips;
-void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, bool right, int col) {
+void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, bool right, float uHold) {
   // (primitives of more than 6 vertices are not extended - none of the front end's flat quads is one - and the queue is flushed by
   // FlushStrips right after the primitive that queued it is Added: Limits there uses that primitive's own texture)
   if (n > 6 || xb - xa < 0.01f) return;
@@ -1518,14 +1518,26 @@ void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, 
   const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15));
   const bool fst = ((st.prim >> 8) & 1) != 0;
   // (the strip starts at the band's edge 448 at most: the base quad is clipped there by FrontEndClip, no gap 448..xb)
-  const float xr = std::min(xb, 448.f);
+  // (and the left one ends at 64 at least: UiAnchor clips the base quad to the band, so the two never overlap - a
+  // translucent row bar drawn twice over 448..455 was a light stripe beside the band - and never leave a gap)
+  const float xr = std::min(xb, 448.f), xl = std::max(xa, 64.f);
+  // (the strip is flat across x: every vertex takes the colour and alpha the quad has at its edge on that vertex's row - a quad
+  // with a left-to-right ramp, the pause menu's rules and rows, does not start its ramp over beside the band)
+  const float ex = right ? xb : xa;
   for (int i = 0; i < n; ++i) {
     s.v[i] = g[i];
+    const GpuVertex* tri = g + (i / 3) * 3;
+    const float tx[3] = {tri[0].x, tri[1].x, tri[2].x}, ty[3] = {tri[0].y, tri[1].y, tri[2].y};
+    float GpuVertex::* const ch[4] = {&GpuVertex::r, &GpuVertex::g, &GpuVertex::b, &GpuVertex::a};
+    for (float GpuVertex::* c : ch) {
+      const float tc[3] = {tri[0].*c, tri[1].*c, tri[2].*c};
+      s.v[i].*c = gpuscale::PlaneAt(tx, ty, tc, ex, g[i].y);
+    }
     const float t = (g[i].x - xa) / (xb - xa);
-    s.v[i].x = right ? xr + t * (512.f - xr) : t * xa;
-    if (col >= 0) {
-      if (fst) s.v[i].u = static_cast<float>(col) + 0.5f;
-      else s.v[i].s = (static_cast<float>(col) + 0.5f) / tw * s.v[i].q;
+    s.v[i].x = right ? xr + t * (512.f - xr) : t * xl;
+    if (uHold >= 0.f) {
+      if (fst) s.v[i].u = uHold;
+      else s.v[i].s = uHold / tw * s.v[i].q;
     }
   }
   s.st.scissor = (s.st.scissor & ~0x07FF07FFull) | (511ull << 16);
@@ -1535,8 +1547,8 @@ void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, 
 // Whether the edge a quad is extended from is flat across x: the texture column at that edge (over the rows the quad shows) is one
 // colour, so repeating it looks like more of the same (panels, rules, header bars); a picture's edge would smear. An untextured
 // quad, or one whose texture coordinate does not change along x, is always flat.
-bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n, bool right, int* colOut) {
-  if (colOut) *colOut = -1;
+bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n, bool right, float* uOut) {
+  if (uOut) *uOut = -1.f;
   if (!((st.prim >> 4) & 1) || !tex.pix || tex.w == 0 || tex.h == 0) return true;
   if (tex.w < 8) return false;  // (too narrow to compare an edge column with one inside it)
   const bool fst = ((st.prim >> 8) & 1) != 0;
@@ -1562,7 +1574,12 @@ bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n,
   const bool upward = right == (du > 0.f);  // the edge's texel column is the one below uEdge
   int col = upward ? static_cast<int>(std::ceil(uEdge)) - 1 : static_cast<int>(std::floor(uEdge));
   col = std::clamp(col, 0, std::min(static_cast<int>(tex.w), static_cast<int>(tw)) - 1);  // (the same width basis as QueueStrip's tw)
-  if (colOut) *colOut = col;
+  // the strip holds the texture coordinate the band's outermost pixel samples (half a pixel in, at the internal resolution): with
+  // the bilinear filter that is the very colour beside the seam, also where the edge texel differs from its neighbour (a bevel)
+  if (uOut) {
+    const float wmax = static_cast<float>(std::min(static_cast<int>(tex.w), static_cast<int>(tw)));
+    *uOut = std::clamp(uEdge + (right ? -du : du) * 0.5f / static_cast<float>(std::max(1, g_scale)), 0.5f, wmax - 0.5f);
+  }
   float vmin = V[0], vmax = V[0];
   for (int i = 1; i < n; ++i) { vmin = std::min(vmin, V[i]); vmax = std::max(vmax, V[i]); }
   const int r0 = std::clamp(static_cast<int>(std::floor(vmin)), 0, static_cast<int>(tex.h) - 1);
@@ -1682,13 +1699,20 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
-  int col = -1;
+  float col = -1.f;
   if (tex.pix && !gpuscale::EdgeStripAllowed(tex.w, tex.h)) return false;  // (a big picture: no strip, whatever its edge looks like)
+  const State base = st;  // (the strips keep the quad's own state; the quad is clipped to the band on an extended side)
   if (m == UiMode::Stretch || m == UiMode::ExtendLeft)
-    if (EdgeUniform(st, tex, g, n, false, &col)) QueueStrip(st, g, n, xa, xb, false, col);
+    if (EdgeUniform(base, tex, g, n, false, &col)) {
+      QueueStrip(base, g, n, xa, xb, false, col);
+      st.scissor = (st.scissor & ~0x7FFull) | std::max<std::uint64_t>(st.scissor & 0x7FF, 64);
+    }
   if (m == UiMode::Stretch || m == UiMode::ExtendRight)
-    if (EdgeUniform(st, tex, g, n, true, &col)) QueueStrip(st, g, n, xa, xb, true, col);
-  return false;  // (the quad itself is drawn as it is)
+    if (EdgeUniform(base, tex, g, n, true, &col)) {
+      QueueStrip(base, g, n, xa, xb, true, col);
+      st.scissor = (st.scissor & ~0x07FF0000ull) | (std::min<std::uint64_t>((st.scissor >> 16) & 0x7FF, 447) << 16);
+    }
+  return false;  // (the quad itself is drawn as it is, up to the band's edge)
 }
 
 // On a front-end screen what the game draws past the band (loading leftovers, glow copies of the selected line, slide-ins) was
@@ -1702,7 +1726,7 @@ void FrontEndClip(State& st, const Texture& tex, float xa, float xb, float ya, f
   // A right slide-in (a panel/row bar 300 columns wide, 60 high at most, coming from the right and resting at 447) enters from the
   // frame's real right edge: not clipped at 447 while it is still past it. Glow copies and leftovers keep the clip.
   static const bool noSlide = std::getenv("HP2_UI_NOSLIDE") != nullptr;
-  if (!noSlide && gpuscale::IsRightSlideIn(xa, xb, ya, yb)) {
+  if (!noSlide && g_strips.empty() && gpuscale::IsRightSlideIn(xa, xb, ya, yb)) {  // (one with an edge strip stays clipped: the strip continues it)
     st.scissor = (st.scissor & ~0x07FF0000ull) | (511ull << 16);
     return;
   }
