@@ -1093,7 +1093,8 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
   // Soft outlines cut by the texture rectangle (HUD glyphs): the rectangle grows into fully transparent texels beyond its edge
   // (XY by the same amount at the quad's own scale), at every internal resolution. Alpha-blended textures only, never a render
   // target (a mirror's picture) and never into a visible texel.
-  if (!tex.target && tex.pix && tex.w > 0 && tex.h > 0 && ((st.prim >> 6) & 1) && std::getenv("HP2_NO_GLYPH_GROW") == nullptr) {
+  static const bool noGlyphGrow = std::getenv("HP2_NO_GLYPH_GROW") != nullptr;  // (a getenv per textured primitive cost ~2 % of the GS thread)
+  if (!tex.target && tex.pix && tex.w > 0 && tex.h > 0 && ((st.prim >> 6) & 1) && !noGlyphGrow) {
     const int iw = static_cast<int>(tex.w), ih = static_cast<int>(tex.h);
     const float ua0 = U[ix0], ub0 = U[ix1], va0 = V[iy0], vb0 = V[iy1];
     const float umin = std::min(ua0, ub0), umax = std::max(ua0, ub0), vmin = std::min(va0, vb0), vmax = std::max(va0, vb0);
