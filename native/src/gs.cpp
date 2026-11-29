@@ -556,6 +556,44 @@ void MenuInput(HWND h, ui::Input in) {
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);  // Quit game: the same ending as the window's close button
   g_overlayDirty = g_redraw = true;
 }
+// Mouse pointer: hidden after 3 s without moving (it comes back on the next move); the F1 menu keeps it visible (it is clickable).
+bool g_cursorHidden = false;
+POINT g_lastMouse = {-1, -1};
+ULONGLONG g_lastMouseMove = 0;
+constexpr ULONGLONG kCursorHideMs = 3000;
+void ShowCursorNow() {
+  g_cursorHidden = false;
+  g_lastMouseMove = GetTickCount64();
+  SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+}
+void UpdateCursor(HWND h) {  // each pass of the window thread's loop
+  if (ui::Visible()) {
+    if (g_cursorHidden) ShowCursorNow();
+    return;
+  }
+  if (g_cursorHidden || GetTickCount64() - g_lastMouseMove < kCursorHideMs || GetForegroundWindow() != h) return;
+  POINT p = {};
+  RECT rc = {};
+  GetCursorPos(&p);
+  ScreenToClient(h, &p);
+  GetClientRect(h, &rc);
+  if (!PtInRect(&rc, p)) return;  // (outside the picture the pointer is the system's)
+  g_cursorHidden = true;
+  SetCursor(nullptr);
+}
+void MouseMenu(HWND h, LPARAM l, int kind, int wheel = 0) {  // kind: 0 move, 1 left, 2 right, 3 wheel
+  RECT rc = {};
+  GetClientRect(h, &rc);
+  POINT p = {static_cast<int>(static_cast<short>(LOWORD(l))), static_cast<int>(static_cast<short>(HIWORD(l)))};
+  if (kind == 3) ScreenToClient(h, &p);  // (the wheel message carries screen coordinates)
+  bool applied = false, redraw = false;
+  if (kind == 0) redraw = ui::MouseMove(p.x, p.y, rc.right, rc.bottom);
+  else if (kind == 3) applied = ui::MouseWheel(wheel, p.x, p.y, rc.right, rc.bottom, g_settings), redraw = true;
+  else applied = ui::MouseButton(kind == 1 ? ui::MouseBtn::Left : ui::MouseBtn::Right, p.x, p.y, rc.right, rc.bottom, g_settings), redraw = true;
+  if (applied) SettingsChanged(h);
+  if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);
+  if (redraw) g_overlayDirty = g_redraw = true;
+}
 void ToggleMenu() {
   if (!g_d3dActive) return;  // the menu needs the D3D11 presenter
   ui::Toggle();
@@ -606,6 +644,29 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
       }
       break;
+    case WM_SETCURSOR:
+      if (LOWORD(l) == HTCLIENT && g_cursorHidden && !ui::Visible()) {
+        SetCursor(nullptr);
+        return TRUE;
+      }
+      break;
+    case WM_MOUSEMOVE: {
+      const POINT p = {static_cast<int>(static_cast<short>(LOWORD(l))), static_cast<int>(static_cast<short>(HIWORD(l)))};
+      if (p.x == g_lastMouse.x && p.y == g_lastMouse.y) return 0;  // (no real movement)
+      g_lastMouse = p;
+      ShowCursorNow();
+      if (ui::Visible()) MouseMenu(h, l, 0);
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+      ShowCursorNow();
+      if (ui::Visible()) MouseMenu(h, l, m == WM_LBUTTONDOWN ? 1 : 2);
+      return 0;
+    case WM_MOUSEWHEEL:
+      ShowCursorNow();
+      if (ui::Visible()) MouseMenu(h, l, 3, GET_WHEEL_DELTA_WPARAM(w));
+      return 0;
     case kPadMessage:
       if (w & 0x10000) { ToggleMenu(); return 0; }
       if (w & 0x20000) {  // open from the game's menu
@@ -759,7 +820,7 @@ void WindowThread() {
   bool gpuPicture = false;  // the GPU renderer's picture instead of `frame`
   for (;;) {
     // one present per new game frame (at most the game's 60; more only with real in-between frames, ADR 0013 §4)
-    MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, 50, QS_ALLINPUT);
+    MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, ui::Visible() ? 16 : 50, QS_ALLINPUT);  // (the menu's glint animates)
     MSG msg;
     bool quit = false;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -798,6 +859,8 @@ void WindowThread() {
       g_redraw = true;
     }
     const bool menu = ui::Visible();
+    UpdateCursor(g_hwnd);
+    if (menu) g_redraw = true;  // the lettering's glint moves every pass
     bool menuChanged = false;
     if (menu && g_overlayDirty) {
       RECT rc = {};

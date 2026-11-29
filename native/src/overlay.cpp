@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -47,6 +49,21 @@ constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
 // the rows: the settings, then Apply changes, Back, and (in a panel of its own) Quit to Windows
 constexpr int kRowApply = kItemCount, kRowBack = kItemCount + 1, kRowQuit = kItemCount + 2, kRows = kItemCount + 3;
 Settings g_pend;                    // the values shown; they reach the game only through Apply
+
+// The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
+constexpr float kX0 = 290, kX1 = 990, kY0 = 40, kRowH = 30, kGap = 10;
+constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kItemCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
+constexpr float kFootY = kQuitY + 34 + 14, kY1 = kFootY + 30 + 8;
+constexpr float kDlgW = 540, kDlgH = 200;
+float RowTop(int i) { return i < kRowApply ? kListY + i * kRowH : i == kRowQuit ? kQuitY : kApplyY + (i - kRowApply) * kRowH; }
+Gdiplus::RectF RowRect(int i) { return Gdiplus::RectF(kX0 + 16, RowTop(i), kX1 - kX0 - 32, i == kRowQuit ? 34.0f : kRowH - 4); }
+Gdiplus::RectF DialogButton(int count, int i) {
+  const float cx = (kX0 + kX1) / 2, cy = (kY0 + kY1) / 2, x = cx - kDlgW / 2, y = cy - kDlgH / 2, gap = 12;
+  const float bw = (kDlgW - 56 - gap * (count - 1)) / count;
+  return Gdiplus::RectF(x + 28 + i * (bw + gap), y + kDlgH - 56, bw, 36);
+}
+float g_splitX = -1;                // the selected value's text centre (design space), measured by Render: left of it = previous value
+int g_splitRow = -1;
 
 std::wstring IniPath() {
   wchar_t path[MAX_PATH] = {};
@@ -185,12 +202,130 @@ bool Navigate(Input in, Settings& s) {
 }
 
 namespace {
+bool ToDesign(int px, int py, int w, int h, float& dx, float& dy) {
+  if (w < 64 || h < 64) return false;
+  const float k = std::min(h / 720.0f, w / 1280.0f);
+  dx = (static_cast<float>(px) - (w - 1280 * k) / 2) / k;
+  dy = (static_cast<float>(py) - (h - 720 * k) / 2) / k;
+  return true;
+}
+// The row under the pointer (the settings' rows cover the whole pitch, so there is no dead strip between two), or -1.
+int RowAt(float dx, float dy) {
+  for (int i = 0; i < kRows; ++i) {
+    Gdiplus::RectF r = RowRect(i);
+    if (i != kRowQuit) r.Height = kRowH;
+    if (r.Contains(dx, dy)) return i;
+  }
+  return -1;
+}
+int ChoiceAt(float dx, float dy) {
+  const int n = g_mode == Mode::ConfirmApply ? 3 : 2;
+  for (int i = 0; i < n; ++i)
+    if (DialogButton(n, i).Contains(dx, dy)) return i;
+  return -1;
+}
+}  // namespace
+
+bool MouseMove(int px, int py, int w, int h) {
+  float dx, dy;
+  if (!g_visible || !ToDesign(px, py, w, h, dx, dy)) return false;
+  if (g_mode != Mode::List) {
+    const int c = ChoiceAt(dx, dy);
+    if (c < 0 || c == g_choice) return false;
+    g_choice = c;
+    return true;
+  }
+  const int r = RowAt(dx, dy);
+  if (r < 0 || r == g_selected) return false;
+  g_selected = r;
+  return true;
+}
+
+bool MouseButton(MouseBtn b, int px, int py, int w, int h, Settings& s) {
+  float dx, dy;
+  if (!g_visible) return false;
+  if (b == MouseBtn::Right) return Navigate(Input::Back, s);
+  if (!ToDesign(px, py, w, h, dx, dy)) return false;
+  Sync(s);
+  if (g_mode != Mode::List) {
+    const int c = ChoiceAt(dx, dy);
+    if (c < 0) return false;
+    g_choice = c;
+    return Navigate(Input::Accept, s);
+  }
+  const int r = RowAt(dx, dy);
+  if (r < 0) return false;
+  g_selected = r;
+  if (r >= kItemCount) return Navigate(Input::Accept, s);
+  const Gdiplus::RectF row = RowRect(r);
+  if (dx >= row.X + 300) {  // the value's area: left of the text's middle = previous, right of it = next
+    const float split = g_splitRow == r ? g_splitX : row.X + 300 + (row.Width - 316) * 0.65f;
+    return Navigate(dx < split ? Input::Left : Input::Right, s);
+  }
+  return Navigate(Input::Accept, s);  // the label: toggles / goes to the next value
+}
+
+bool MouseWheel(int delta, int px, int py, int w, int h, Settings& s) {
+  float dx, dy;
+  if (!g_visible || delta == 0 || !ToDesign(px, py, w, h, dx, dy)) return false;
+  Sync(s);
+  if (g_mode != Mode::List) return Navigate(delta > 0 ? Input::Left : Input::Right, s);
+  const int r = RowAt(dx, dy);
+  if (r >= 0 && r < kItemCount && dx >= RowRect(r).X + 300) {  // over a value: change it (wheel up = previous)
+    g_selected = r;
+    return Navigate(delta > 0 ? Input::Left : Input::Right, s);
+  }
+  return Navigate(delta > 0 ? Input::Up : Input::Down, s);
+}
+
+bool GlintNow(int w, int h, Glint& out) {
+  if (!g_visible || w < 64 || h < 64) return false;
+  using Clock = std::chrono::steady_clock;
+  static const Clock::time_point t0 = Clock::now();
+  static int lastSel = -1;
+  static Mode lastMode = Mode::List;
+  static double selSince = 0;
+  const double now = std::chrono::duration<double>(Clock::now() - t0).count();
+  if (g_selected != lastSel || g_mode != lastMode) {  // a new selection: its sweep starts at once, then repeats
+    lastSel = g_selected;
+    lastMode = g_mode;
+    selSince = now;
+  }
+  const float k = std::min(h / 720.0f, w / 1280.0f), ox = (w - 1280 * k) / 2, oy = (h - 720 * k) / 2;
+  auto put = [&](int slot, float x0, float y0, float x1, float y1, double cycleT, double cycle, double sweep) {
+    out.rect[slot][0] = ox + x0 * k;
+    out.rect[slot][1] = oy + y0 * k;
+    out.rect[slot][2] = ox + x1 * k;
+    out.rect[slot][3] = oy + y1 * k;
+    const double u = cycleT < 0 ? -1.0 : std::fmod(cycleT, cycle) / sweep;
+    out.phase[slot] = u < 0 || u > 1 ? -1.0f : static_cast<float>(u * u * (3 - 2 * u));  // eased: starts and ends gently
+  };
+  const std::wstring title = i18n::T(L"Settings");
+  put(0, kX0 + 14, kY0 + 8, std::min(kX1, kX0 + 40 + 34.0f * static_cast<float>(title.size())), kY0 + 82, now + 0.4, 4.0, 1.1);
+  out.phase[1] = -1;
+  for (int a = 0; a < 4; ++a) out.rect[1][a] = 0;
+  if (g_mode == Mode::List) {
+    const Gdiplus::RectF row = RowRect(g_selected);
+    const wchar_t* label = g_selected < kItemCount ? kItems[g_selected].label
+                           : g_selected == kRowApply ? L"Apply changes"
+                           : g_selected == kRowBack ? (g_fromGame ? L"Back to Display menu" : L"Back to game") : L"Quit to Windows";
+    const float len = std::min(300.0f, 11.5f * static_cast<float>(std::wstring(i18n::T(label)).size()) + 24);
+    const double since = now - selSince - 0.12;
+    put(1, row.X + 8, row.Y, row.X + 16 + len, row.Y + row.Height, since, 4.0, 0.7);
+    if (since < 0) out.phase[1] = -1;
+  }
+  out.halfWidth = std::max(6.0f, 22.0f * k);
+  out.slant = 0.3f;
+  return true;
+}
+
+namespace {
 // A confirmation panel in the front end's style: dark angled slab, accent bar, title, text and a row of buttons.
 void Dialog(Gdiplus::Graphics& g, const wchar_t* title, const wchar_t* text, const wchar_t* const* choices, int count, int sel,
             Gdiplus::ARGB accent, int dangerChoice, float cx, float cy) {
   using namespace Gdiplus;
   namespace st = hp2style;
-  const float w = 540, h = 200, x = cx - w / 2, y = cy - h / 2, cut = 16;
+  const float w = kDlgW, h = kDlgH, x = cx - w / 2, y = cy - h / 2, cut = 16;
   const PointF pts[] = {{x + cut, y}, {x + w, y}, {x + w, y + h - cut}, {x + w - cut, y + h}, {x, y + h}, {x, y + cut}};
   GraphicsPath slab;
   slab.AddPolygon(pts, 6);
@@ -233,9 +368,7 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
     g.TranslateTransform((width - 1280 * k) / 2, (height - 720 * k) / 2);
     g.ScaleTransform(k, k);
 
-    const float x0 = 290, x1 = 990, y0 = 40, rowH = 30, gap = 10;
-    const float listY = y0 + 102, applyY = listY + rowH * kItemCount + gap, quitY = applyY + 2 * rowH + 14;
-    const float footY = quitY + 34 + 14, y1 = footY + 30 + 8;
+    const float x0 = kX0, x1 = kX1, y0 = kY0, gap = kGap, applyY = kApplyY, footY = kFootY, y1 = kY1;
     const bool dim = g_mode != Mode::List;
     {
       const GraphicsState clip = g.Save();
@@ -249,8 +382,8 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
 
     for (int i = 0; i < kRows; ++i) {
       const bool sel = i == g_selected && !dim;
-      const float y = i < kRowApply ? listY + i * rowH : i == kRowQuit ? quitY : applyY + (i - kRowApply) * rowH;
-      const RectF row(x0 + 16, y, x1 - x0 - 32, i == kRowQuit ? 34.0f : rowH - 4);
+      const float y = RowTop(i);
+      const RectF row = RowRect(i);
       const RectF label(row.X + 16, y, 300, row.Height), value(row.X + 300, y, row.Width - 316, row.Height);
       if (i == kRowQuit) {  // a panel of its own at the bottom, in a warning colour
         st::Panel(g, RectF(row.X, row.Y - 4, row.Width, row.Height + 8), 1.0f);
@@ -281,7 +414,15 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       st::Item(g, kItems[i].label, label, 21, sel);
       std::wstring name = i18n::T(kItems[i].names[g_pend.*kItems[i].field]);
       if (kItems[i].field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
-      st::Item(g, sel ? L"‹  " + name + L"  ›" : name, value, 19, sel || changed, st::Align::Right);
+      const std::wstring shown = sel ? L"‹  " + name + L"  ›" : name;
+      st::Item(g, shown, value, 19, sel || changed, st::Align::Right);
+      if (sel) {  // where the value's text sits: a click left of its middle goes to the previous value, right of it to the next
+        Font f(st::ItemFamily(), 19, FontStyleBold, UnitPixel);
+        RectF b;
+        g.MeasureString(shown.c_str(), -1, &f, PointF(0, 0), &b);
+        g_splitX = value.GetRight() - b.Width / 2 - 4;
+        g_splitRow = i;
+      }
     }
     {  // a faint rule between the settings and the action rows
       Pen rule(Color(90, 200, 200, 200), 1.0f);

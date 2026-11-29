@@ -52,6 +52,23 @@ bool TakeQuit();
 void SetWidescreenActive(bool wide);
 // Tests / screenshots: show the controls legend of the pad (1) or the keyboard (0) whatever is connected; -1 detects it (default).
 void SetLegendDevice(int device);
+// Mouse (window pixels; w, h = the client size, the same as Render's). The pointer is mapped to the menu's 1280x720 design space
+// whatever the window's size and aspect. MouseMove: hover selects (true when the picture changes). MouseButton: left activates the
+// row / changes the value (click left or right of the value's text) / presses a confirmation button, right = Back; true when
+// changes were applied to `s`, as Navigate. MouseWheel: over a setting's value changes it, elsewhere moves the selection.
+enum class MouseBtn { Left, Right };
+bool MouseMove(int px, int py, int w, int h);
+bool MouseButton(MouseBtn b, int px, int py, int w, int h, Settings& s);
+bool MouseWheel(int delta, int px, int py, int w, int h, Settings& s);
+// The glint of the menu's lettering (the game's own menu shine): up to two text boxes in window pixels, each with the sweep's
+// progress 0..1 (negative: idle). The presenter's overlay shader brightens only the bright lettering inside the boxes.
+struct Glint {
+  float rect[2][4];  // x0, y0, x1, y1 in window pixels
+  float phase[2];
+  float halfWidth;   // the band's half width in pixels
+  float slant;       // band lean (italic): x shift per pixel of y
+};
+bool GlintNow(int w, int h, Glint& out);  // false: nothing to animate (menu hidden)
 // Draws the menu (when visible) into a premultiplied BGRA image of the given size. Returns false when there is nothing to draw.
 bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>& out);
 

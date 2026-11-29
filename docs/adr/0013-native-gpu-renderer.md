@@ -81,3 +81,19 @@ settings page; the page keeps the game's look so the flow reads as part of the g
 
 - Profiling showing CPU-bound draw submission in stage 2 → add the D3D12 backend.
 - The owner preferring the settings inside the game's Options menu from the start.
+
+## Addendum (2026-11-29): mouse, pointer and lettering glint in the F1 menu
+
+- **Pointer.** The window hides the mouse pointer after 3 s without movement and shows it again on the next move
+  (`WM_SETCURSOR` + `UpdateCursor` in `gs.cpp`). While the F1 menu is open the pointer stays visible, because the menu is clickable.
+- **Mouse in the menu** (`overlay.cpp`: `MouseMove`, `MouseButton`, `MouseWheel`). The window pixel is mapped to the menu's
+  1280x720 design space with the same scale and offset `Render` uses, so hit-testing is right at any window size, aspect and
+  internal resolution (the overlay is always the client size). Hover selects a row; left click activates it or changes the
+  value (left of the value text's middle = previous, right of it = next, on the label = next); on a confirmation panel hover
+  selects the button and a click presses it; right click = Back; the wheel over a value changes it, elsewhere it moves the selection.
+  The row layout is shared by `Render` and the hit-test (`kX0 ... RowRect`), so they cannot drift apart.
+- **Lettering glint** (the game's own menu shine). A leaning band sweeps (eased, about 1 s every 4 s) over the title and, started
+  at each new selection, over the selected item. It runs in the overlay pixel shader (`PSOverlay`, constant buffer b2 filled from
+  `ui::GlintNow`): inside two text boxes it brightens only bright lettering (luminance or orange), never the panels, strips or
+  outlines. Being per pixel on the GPU it is crisp at 4K and costs no GDI+ redraw; the window loop only presents at about 60 Hz
+  while the menu is open.

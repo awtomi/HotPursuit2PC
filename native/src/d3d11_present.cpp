@@ -46,6 +46,7 @@ ID3D11SamplerState* g_linear = nullptr;
 ID3D11BlendState* g_premul = nullptr;
 ID3D11RasterizerState* g_raster = nullptr;
 ID3D11Buffer* g_cb = nullptr;
+ID3D11Buffer* g_glintCb = nullptr;  // the overlay's lettering glint (ui::Glint)
 // Full-screen movies (Draw's fitContent): CSBounds finds the picture's non-black part; its result comes back through a ring
 // of staging buffers read without waiting. The part only grows while the movie plays (dark scenes do not shrink it).
 ID3D11ComputeShader* g_boundsCs = nullptr;
@@ -151,7 +152,30 @@ float4 PSFrame(V i) : SV_Target {
   }
   return float4(saturate(c), 1);
 }
-float4 PSOverlay(V i) : SV_Target { return src.SampleLevel(pointS, i.uv, 0); }
+cbuffer Glint : register(b2) {
+  float4 gRect[2];  // text boxes in window pixels: x0, y0, x1, y1
+  float4 gPrm;      // sweep progress of box 0 and box 1 (negative: idle), band half width, band lean
+};
+// The menu lettering's glint (the game's own menu shine): a leaning band sweeps over each text box and brightens only the bright
+// lettering (silver or orange), not the panels, the outline or the strips behind it.
+float4 PSOverlay(V i) : SV_Target {
+  float4 c = src.SampleLevel(pointS, i.uv, 0);
+  [unroll] for (int k = 0; k < 2; ++k) {
+    const float ph = k == 0 ? gPrm.x : gPrm.y;
+    const float4 r = gRect[k];
+    const float2 p = i.pos.xy;
+    if (ph >= 0 && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w && c.a > 0.95) {
+      const float pos = p.x + (p.y - (r.y + r.w) * 0.5) * gPrm.w;
+      const float center = lerp(r.x - gPrm.z, r.z + gPrm.z, ph);
+      float b = saturate(1.0 - abs(pos - center) / gPrm.z);
+      b = b * b * (3.0 - 2.0 * b);
+      const float lum = dot(c.rgb, float3(0.299, 0.587, 0.114));
+      const float mask = max(smoothstep(0.58, 0.70, lum), smoothstep(0.35, 0.55, c.r - c.b));
+      c.rgb = lerp(c.rgb, float3(1.0, 0.97, 0.88), b * mask * 0.8);
+    }
+  }
+  return c;
+}
 // Anti-aliasing (FXAA-style, on the game's picture at its own size): where the brightness changes sharply, find the edge's
 // direction and how far it runs each way, then sample across it by the pixel's place along the edge (stairs become ramps);
 // single-pixel specks get a small blend with their neighbours.
@@ -877,6 +901,8 @@ bool Init(HWND__* window) {
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     ok = ok && SUCCEEDED(g_dev->CreateBuffer(&cb, nullptr, &g_cb));
+    cb.ByteWidth = 48;
+    ok = ok && SUCCEEDED(g_dev->CreateBuffer(&cb, nullptr, &g_glintCb));
   }
   if (!ok) Shutdown();
   return ok;
@@ -895,6 +921,7 @@ void Shutdown() {
   Release(g_psFxaa);
   ReleaseBars();
   Release(g_cb);
+  Release(g_glintCb);
   for (ID3D11Buffer*& b : g_boundsStaging) Release(b);
   Release(g_boundsUav);
   Release(g_boundsBuf);
@@ -1089,6 +1116,15 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->OMSetBlendState(g_premul, nullptr, 0xFFFFFFFF);
     g_ctx->PSSetShader(g_psOverlay, nullptr, 0);
+    ui::Glint gl = {};
+    D3D11_MAPPED_SUBRESOURCE gm = {};
+    if (g_glintCb && ui::GlintNow(cw, ch, gl) && SUCCEEDED(g_ctx->Map(g_glintCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &gm))) {
+      const float p[12] = {gl.rect[0][0], gl.rect[0][1], gl.rect[0][2], gl.rect[0][3], gl.rect[1][0], gl.rect[1][1],
+                           gl.rect[1][2], gl.rect[1][3], gl.phase[0], gl.phase[1], gl.halfWidth, gl.slant};
+      std::memcpy(gm.pData, p, sizeof p);
+      g_ctx->Unmap(g_glintCb, 0);
+      g_ctx->PSSetConstantBuffers(2, 1, &g_glintCb);
+    }
     g_ctx->PSSetShaderResources(0, 1, &g_overlay.srv);
     g_ctx->Draw(3, 0);
   }
