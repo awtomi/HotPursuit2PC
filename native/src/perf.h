@@ -1,0 +1,33 @@
+// Performance counters (development): written by the GS thread, the presenter, the audio mixer and the game's thread, read
+// once per refresh by the stutter recorder (stutter.log). Times are CPU time-stamp cycles (__rdtsc); relaxed atomics, so a
+// reader may see a slightly old value, never a torn one.
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace perf {
+
+struct Counters {
+  std::atomic<std::uint64_t> gsBusy{0};        // cycles the GS thread spent processing commands (not spinning or sleeping)
+  std::atomic<std::uint64_t> lockWait{0};      // cycles gpu::Flush waited for gfx::Lock (the presenter holds it)
+  std::atomic<std::uint64_t> presenterLock{0}; // cycles the presenter held gfx::Lock in Draw
+  std::atomic<std::uint64_t> swapPresent{0};   // ... of which inside IDXGISwapChain::Present
+  std::atomic<std::uint64_t> gpuUploads{0};    // decoded textures uploaded to the GPU
+  std::atomic<std::uint64_t> packUploads{0};   // ... of which looked up in the texture pack
+  std::atomic<std::uint64_t> clutCalls{0};     // palette loads asked for (LoadClut)
+  std::atomic<std::uint64_t> clutSkips{0};     // ... answered without reading the palette again
+  std::atomic<std::uint64_t> flushFallback{0}; // cycles the game's thread waited in LocalToHost's FlushGs
+  std::atomic<std::uint64_t> flushFallbacks{0};
+  std::atomic<std::uint64_t> depthBlock{0};    // cycles ReadDepth blocked in Map
+  std::atomic<std::uint64_t> audioStarve{0};   // mixer callbacks with a stream out of samples
+  std::atomic<std::uint64_t> discBlocked{0};   // cycles the game's thread waited for disc reads
+  std::atomic<std::uint64_t> gpuMicros{0};     // GPU time of finished frames (timestamp queries), microseconds
+  std::atomic<std::uint64_t> gpuFrames{0};
+  std::atomic<std::uint64_t> texCacheHits{0};  // decoded-texture cache (P3)
+  std::atomic<std::uint64_t> texCacheMisses{0};
+};
+inline Counters g;
+inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
+inline std::uint64_t Get(const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); }
+
+}  // namespace perf

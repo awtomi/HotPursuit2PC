@@ -3,6 +3,8 @@
 // bytes of 4-bit samples. A voice reaching a block with bit 0 jumps to its loop start when bit 1 is set, else it stops.
 #include "audio.h"
 
+#include "perf.h"
+
 #include <windows.h>
 #include <xaudio2.h>
 
@@ -204,6 +206,7 @@ void Mix(float* out) {  // kFrames stereo frames, lock held
   for (Stream& s : g_stream) {
     if (!s.on || s.paused) continue;
     if (!s.eof && s.Available() < kDecodedAhead / 2) g_feed.notify_one();
+    if (!s.eof && s.Available() == 0) perf::Add(perf::g.audioStarve, 1);  // (stutter.log: the feeder is late)
     for (std::uint32_t f = 0; f < kFrames; ++f) {
       if (s.Available() > 0) s.frac += s.pitch;  // starved (the feeder is late): hold the last sample, no jump later
       while (s.frac >= 0x1000 && s.Available() > 0) {

@@ -6,9 +6,11 @@
 #include "gfx_device.h"
 #include "gs_gpu.h"
 #include "movie_fit.h"
+#include "perf.h"
 #include "side_bars.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -972,6 +974,11 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
           bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
   if (!g_swap || !g_rtv) return;
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
+  const std::uint64_t heldT0 = __rdtsc();
+  struct HeldTimer {
+    std::uint64_t t0;
+    ~HeldTimer() { perf::Add(perf::g.presenterLock, __rdtsc() - t0); }
+  } heldTimer{heldT0};
   RECT rc = {};
   GetClientRect(g_hwnd, &rc);
   const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
@@ -1219,8 +1226,10 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     SaveScreenshot(g_screenshotFolder);
     g_screenshotFolder.clear();
   }
+  const std::uint64_t swapT0 = __rdtsc();
   if (s.vsync) g_swap->Present(1, 0);
   else g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  perf::Add(perf::g.swapPresent, __rdtsc() - swapT0);
 }
 
 }  // namespace present

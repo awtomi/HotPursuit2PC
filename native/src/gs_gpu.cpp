@@ -10,10 +10,12 @@
 
 #include "gfx_device.h"
 #include "gs_scale.h"
+#include "perf.h"
 #include "screen_state.h"
 #include "texture_pack.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -740,6 +742,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   g_dev->CreateTexture2D(&d, &data, &e.tex);
   if (e.tex) g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
   ++g_count.textureUploads;
+  perf::Add(perf::g.gpuUploads, 1);
   // texture pack (ADR 0018): every texture the game uploaded (not those drawn by the GPU), outside movies. The decision
   // is the hash's alone - a texture with a replacement is drawn with it at every upload (races upload the same textures
   // again every frame), from the moment it is loaded until the end of the run.
@@ -749,6 +752,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
     e.h = t.h;
     e.dumpWait = !texpack::Dump(e.hash, t.pix, t.w, t.h, g_clock);
     Replace(e);
+    perf::Add(perf::g.packUploads, 1);
     ++(e.hdSrv ? g_pack.hd : e.pending ? g_pack.loading : g_pack.none);
     static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;
     if (trace) TraceSlot(t, e);
@@ -769,7 +773,9 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
 
 void Flush() {
   if (g_verts.empty()) return;
+  const std::uint64_t lockT0 = __rdtsc();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  perf::Add(perf::g.lockWait, __rdtsc() - lockT0);
   const Key& k = g_key;
   ++g_count.batches;
   ID3D11ShaderResourceView* srv = k.srv;
@@ -1813,6 +1819,56 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
   ++g_count.uploads;
 }
 
+// GPU time per frame (development, stutter.log): a disjoint + two timestamp queries around the work between two presents, read
+// back a few frames later without waiting (DO_NOT_WAIT); frames whose result is not ready by then are not counted.
+struct GpuTimer {
+  ID3D11Query *disjoint = nullptr, *begin = nullptr, *end = nullptr;
+  bool open = false, closed = false;
+};
+GpuTimer g_gpuTimers[4];
+int g_gpuTimerCur = 0;
+void GpuTimerFrameEnd() {
+  if (!g_dev || !g_ctx) return;
+  if (!g_gpuTimers[0].disjoint) {
+    D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
+    for (GpuTimer& t : g_gpuTimers) {
+      g_dev->CreateQuery(&qd, &t.disjoint);
+      g_dev->CreateQuery(&ts, &t.begin);
+      g_dev->CreateQuery(&ts, &t.end);
+      if (!t.disjoint || !t.begin || !t.end) return;
+    }
+  }
+  GpuTimer& cur = g_gpuTimers[g_gpuTimerCur];
+  if (cur.open) {  // close this frame's interval
+    g_ctx->End(cur.end);
+    g_ctx->End(cur.disjoint);
+    cur.open = false;
+    cur.closed = true;
+  }
+  g_gpuTimerCur = (g_gpuTimerCur + 1) % 4;
+  GpuTimer& next = g_gpuTimers[g_gpuTimerCur];
+  if (!next.closed) {  // (a slot still waiting for its result is skipped: the ring is full)
+    g_ctx->Begin(next.disjoint);
+    g_ctx->End(next.begin);
+    next.open = true;
+  }
+  for (GpuTimer& t : g_gpuTimers) {  // results of closed intervals that are ready
+    if (!t.closed) continue;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    if (g_ctx->GetData(t.disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+    UINT64 a = 0, b = 0;
+    if (g_ctx->GetData(t.begin, &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+        g_ctx->GetData(t.end, &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+      continue;
+    t.closed = false;
+    if (!dj.Disjoint && dj.Frequency && b >= a) {
+      perf::Add(perf::g.gpuMicros, static_cast<std::uint64_t>(static_cast<double>(b - a) * 1.0e6 / static_cast<double>(dj.Frequency)));
+      perf::Add(perf::g.gpuFrames, 1);
+    }
+  }
+}
+
 bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   const u32 page = static_cast<u32>(dispfb & 0x1FF), fbw = static_cast<u32>((dispfb >> 9) & 63), psm = static_cast<u32>((dispfb >> 15) & 31);
   Target* t = FindTarget(page, fbw, psm == 0x02 || psm == 0x0A);
@@ -1844,6 +1900,8 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
                          static_cast<UINT>(std::min(y + h, t->h) * g_scale), 1};
   g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
+  static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
+  if (gpuTime) GpuTimerFrameEnd();
   std::lock_guard<std::mutex> pl(g_pictureMutex);
   g_newest = g_next;
   g_next = (g_next + 1) % 3;
@@ -1966,8 +2024,11 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   ReadSlot* done = nullptr;  // the newest copy the GPU has finished (DO_NOT_WAIT fails for the others)
   for (int i = 0; i < n && !done && !wait; ++i)
     if (g_ctx->Map(order[i]->staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK) done = order[i];
-  if (!done && (wait || g_lastKey != key) && g_ctx->Map(slot.staging, 0, D3D11_MAP_READ, 0, &m) == S_OK)
-    done = &slot;  // nothing earlier to answer with: this copy, waited for
+  if (!done && (wait || g_lastKey != key)) {
+    const std::uint64_t blockT0 = __rdtsc();
+    if (g_ctx->Map(slot.staging, 0, D3D11_MAP_READ, 0, &m) == S_OK) done = &slot;  // nothing earlier to answer with: this copy, waited for
+    perf::Add(perf::g.depthBlock, __rdtsc() - blockT0);
+  }
   if (done) {
     g_lastDepth.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
     g_ctx->Unmap(done->staging, 0);

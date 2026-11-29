@@ -2,6 +2,7 @@
 
 #include "controls.h"
 #include "overlay.h"
+#include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
 #include "texture_pack.h"
@@ -919,6 +920,7 @@ bool IsIndexed(u32 psm) { return psm == T8 || psm == T4 || psm == T8H || psm == 
 void LoadClut(u64 tex0) {
   const u32 psm = static_cast<u32>((tex0 >> 20) & 0x3F);
   if (!IsIndexed(psm)) return;
+  perf::Add(perf::g.clutCalls, 1);
   const u32 cbp = static_cast<u32>((tex0 >> 37) & 0x3FFF), cpsm = static_cast<u32>((tex0 >> 51) & 15), csa = static_cast<u32>((tex0 >> 56) & 31);
   const bool csm2 = ((tex0 >> 55) & 1) != 0;
   const bool is4 = KindOf(psm) == Kind::I4;
@@ -2853,6 +2855,7 @@ class GsThread {
         m_sleeping.store(false);
         since = __rdtsc();
       }
+      const u64 busyT0 = __rdtsc();
       for (; tail < pub; ++tail) {
         const Cmd& c = m_cmds[tail % kCmds];
         switch (c.type) {
@@ -2873,6 +2876,7 @@ class GsThread {
         }
         m_tail.store(tail + 1, std::memory_order_release);
       }
+      perf::Add(perf::g.gsBusy, __rdtsc() - busyT0);
     }
   }
 
@@ -2931,7 +2935,10 @@ std::size_t LocalToHost(std::uint8_t* out, std::size_t bytes) {
     if (g_hostAnswer.empty()) g_hostAnswerReady = false;
     return n;
   }
+  const u64 flushT0 = __rdtsc();
   FlushGs();  // (the TRXDIR write and every drawing before it are done)
+  perf::Add(perf::g.flushFallback, __rdtsc() - flushT0);
+  perf::Add(perf::g.flushFallbacks, 1);
   const std::size_t n = std::min(bytes, g_readback.size());
   if (n) std::memcpy(out, g_readback.data(), n);
   if (bytes > n) std::memset(out + n, 0, bytes - n);

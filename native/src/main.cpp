@@ -38,6 +38,7 @@
 #include "gs.h"
 #include "gs_gpu.h"
 #include "memcard.h"
+#include "perf.h"
 #include "texture_pack.h"
 #include <set>
 #include <string>
@@ -365,7 +366,10 @@ std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (e
 FILE* g_stutter = nullptr;
 void StutterTick() {
   if (!g_stutter) return;
-  struct Snap { std::uint64_t qpc, tsc, code, vu1, wait, draw, tex, xfer, decodes, flips; };
+  struct Snap {
+    std::uint64_t qpc, tsc, code, vu1, wait, draw, tex, xfer, decodes, flips;
+    std::uint64_t busy, lockWait, presLock, swapP, uploads, packUp, clutCalls, clutSkips, xferBytes, fbCycles, fbCount, depthBlk, starve, disc, gpuUs, gpuN;
+  };
   static Snap ring[16] = {};
   static std::uint64_t lastFlipVblank = 0, secondStart = 0, drops = 0, maxGap = 0;
   static Snap second = {};
@@ -373,7 +377,11 @@ void StutterTick() {
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   const Snap now = {static_cast<std::uint64_t>(q.QuadPart), __rdtsc(), g_codeTicks, g_vu1Ticks, gs::GameWaitCycles(), st.drawTicks,
-                    st.textureTicks, st.transferTicks, st.textureDecodes, st.flips};
+                    st.textureTicks, st.transferTicks, st.textureDecodes, st.flips,
+                    perf::Get(perf::g.gsBusy), perf::Get(perf::g.lockWait), perf::Get(perf::g.presenterLock), perf::Get(perf::g.swapPresent),
+                    perf::Get(perf::g.gpuUploads), perf::Get(perf::g.packUploads), perf::Get(perf::g.clutCalls), perf::Get(perf::g.clutSkips),
+                    st.transferBytes, perf::Get(perf::g.flushFallback), perf::Get(perf::g.flushFallbacks), perf::Get(perf::g.depthBlock),
+                    perf::Get(perf::g.audioStarve), perf::Get(perf::g.discBlocked), perf::Get(perf::g.gpuMicros), perf::Get(perf::g.gpuFrames)};
   ring[g_vblanks % 16] = now;
   static LARGE_INTEGER qpf = {};
   if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
@@ -381,13 +389,23 @@ void StutterTick() {
     const double secs = static_cast<double>(b.qpc - a.qpc) / static_cast<double>(qpf.QuadPart);
     const double msPerCycle = b.tsc > a.tsc ? secs * 1000.0 / static_cast<double>(b.tsc - a.tsc) : 0.0;
     const double msPerTick = 1000.0 / static_cast<double>(qpf.QuadPart);
-    char text[256];
+    char text[640];
+    // (snprintf honours the C locale unless the program sets one: decimals stay '.')
+    const auto cyc = [&](std::uint64_t d) { return static_cast<double>(d) * msPerCycle / per; };  // ms per refresh
+    const auto cnt = [&](std::uint64_t d) { return static_cast<double>(d) / per; };
+    const double wall = static_cast<double>(b.tsc - a.tsc);
     snprintf(text, sizeof text,
-             "game code %.1f, VU1 %.1f, waiting for GS %.1f | GS set-up %.1f, textures %.1f (%llu decodes), transfers %.1f ms",
-             static_cast<double>(b.code - a.code) * msPerCycle / per, static_cast<double>(b.vu1 - a.vu1) * msPerCycle / per,
-             static_cast<double>(b.wait - a.wait) * msPerCycle / per, static_cast<double>(b.draw - a.draw) * msPerTick / per,
+             "game code %.1f, VU1 %.1f, waiting for GS %.1f | GS set-up %.1f, textures %.1f (%llu decodes), transfers %.1f ms"
+             " | GS busy %.0f%%, lock wait %.2f, presenter lock %.2f (swap %.2f), GPU %.2f ms; uploads %.1f (pack %.1f), palettes %.1f (%.1f skipped),"
+             " transfer %.0f KB; flush fallback %.2f ms (%.2f), depth block %.2f ms, audio starved %llu, disc %.2f ms",
+             cyc(b.code - a.code), cyc(b.vu1 - a.vu1), cyc(b.wait - a.wait), static_cast<double>(b.draw - a.draw) * msPerTick / per,
              static_cast<double>(b.tex - a.tex) * msPerTick / per, static_cast<unsigned long long>(b.decodes - a.decodes),
-             static_cast<double>(b.xfer - a.xfer) * msPerTick / per);
+             static_cast<double>(b.xfer - a.xfer) * msPerTick / per, wall > 0 ? 100.0 * static_cast<double>(b.busy - a.busy) / wall : 0.0,
+             cyc(b.lockWait - a.lockWait), cyc(b.presLock - a.presLock), cyc(b.swapP - a.swapP),
+             b.gpuN > a.gpuN ? static_cast<double>(b.gpuUs - a.gpuUs) / 1000.0 / static_cast<double>(b.gpuN - a.gpuN) : 0.0,
+             cnt(b.uploads - a.uploads), cnt(b.packUp - a.packUp), cnt(b.clutCalls - a.clutCalls), cnt(b.clutSkips - a.clutSkips),
+             cnt(b.xferBytes - a.xferBytes) / 1024.0, cyc(b.fbCycles - a.fbCycles), cnt(b.fbCount - a.fbCount), cyc(b.depthBlk - a.depthBlk),
+             static_cast<unsigned long long>(b.starve - a.starve), cyc(b.disc - a.disc));
     return std::string(text);
   };
   if (!secondStart) {
@@ -1410,6 +1428,11 @@ bool g_profile = true;
 std::shared_ptr<hp2::VirtualDisc> g_disc;
 bool DiscRead(std::uint64_t offset, void* out, std::uint64_t count) {
   if (!g_disc) return false;
+  const std::uint64_t t0 = __rdtsc();
+  struct Timer {  // (the audio feeder thread reads too: its time counts as well, it is a different thread's wait)
+    std::uint64_t t0;
+    ~Timer() { perf::Add(perf::g.discBlocked, __rdtsc() - t0); }
+  } timer{t0};
   try {
     return g_disc->Read(offset, out, count) == count;
   } catch (const std::exception&) {
