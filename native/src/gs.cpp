@@ -882,6 +882,7 @@ void WindowThread() {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
       void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh) : nullptr;
+      present::WaitForFrameSlot(50);  // (before the graphics lock: the GS thread's renderer keeps drawing meanwhile)
       ui::Settings shown = g_settings;  // the game's picture is 16:9 or 4:3 from the start (a change of mode needs a restart)
       if (g_widePicture) shown.aspect = 0;
       else if (shown.aspect == 0) shown.aspect = 1;
@@ -930,6 +931,24 @@ struct ClutMemo {
 ClutMemo g_clutMemo[128];
 void ForgetClutMemos() { for (ClutMemo& m : g_clutMemo) m.key = ~0ull; }
 
+// Entry `e` of the palette TEX0 describes, read from local memory through `src` (the palette's buffer).
+u32 ReadClutEntry(const Surf& src, u32 e, u64 tex0) {
+  const u32 psm = static_cast<u32>((tex0 >> 20) & 0x3F), cpsm = static_cast<u32>((tex0 >> 51) & 15), csa = static_cast<u32>((tex0 >> 56) & 31);
+  const bool csm2 = ((tex0 >> 55) & 1) != 0, is4 = KindOf(psm) == Kind::I4, c16 = cpsm == CT16 || cpsm == CT16S;
+  u32 x, y;
+  if (csm2) {  // CSM2: entries in a line of a buffer whose width and start come from TEXCLUT
+    x = static_cast<u32>((g_texclut >> 6) & 63) * 16 + e;
+    y = static_cast<u32>((g_texclut >> 12) & 0x3FF);
+  } else if (is4) {  // CSM1, 4-bit: 16 entries; CT32 as 8x2 groups tiled in a 16x16 area, CT16 as one row of 16 per group
+    if (c16) { x = e; y = csa; }
+    else { x = (csa & 1) * 8 + (e & 7); y = (csa >> 1) * 2 + (e >> 3); }
+  } else {  // CSM1, 8-bit: 16x16 entries, index bits 3 and 4 swapped
+    const u32 i = (e & 0xE7) | ((e & 8) << 1) | ((e & 16) >> 1);
+    x = i & 15; y = i >> 4;
+  }
+  return SurfReadRaw(src, x, y);
+}
+
 void LoadClut(u64 tex0) {
   const u32 psm = static_cast<u32>((tex0 >> 20) & 0x3F);
   if (!IsIndexed(psm)) return;
@@ -952,6 +971,15 @@ void LoadClut(u64 tex0) {
       pageVer = g_pageVersion[firstPage & 511] + g_pageVersion[(firstPage + 1) & 511];
       if (memo->key == key && memo->ver == pageVer) {  // nothing wrote or drew there since: the same palette
         const u32 base = is4 ? csa * 16 : 0;
+        static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;  // development: read the palette again and compare
+        if (verify) {
+          SyncPages(firstPage, 2, kWaitPalette);
+          const Surf vs = MakeSurf(cpsm == CT16S ? CT16S : (c16 ? CT16 : CT32), cbp, 1);
+          bool equal = true;
+          for (u32 e = 0; e < entries; ++e) equal = equal && ReadClutEntry(vs, e, tex0) == memo->entries[e];
+          perf::Add(perf::g.verifyChecks, 1);
+          if (!equal) perf::Add(perf::g.verifyMismatches, 1);
+        }
         bool same = g_clut16 == c16;
         for (u32 e = 0; e < entries && same; ++e) same = g_clut[(base + e) & 255] == memo->entries[e];
         if (!same) {
@@ -973,18 +1001,7 @@ void LoadClut(u64 tex0) {
   const u32 fmt = cpsm == CT16S ? CT16S : (c16 ? CT16 : CT32);
   const Surf src = MakeSurf(fmt, cbp, csm2 ? static_cast<u32>(g_texclut & 63) : 1);  // (a palette load comes with most TEX0 writes)
   for (u32 e = 0; e < entries; ++e) {
-    u32 x, y;
-    if (csm2) {  // CSM2: entries in a line of a buffer whose width and start come from TEXCLUT
-      x = static_cast<u32>((g_texclut >> 6) & 63) * 16 + e;
-      y = static_cast<u32>((g_texclut >> 12) & 0x3FF);
-    } else if (is4) {  // CSM1, 4-bit: 16 entries; CT32 as 8x2 groups tiled in a 16x16 area, CT16 as one row of 16 per group
-      if (c16) { x = e; y = csa; }
-      else { x = (csa & 1) * 8 + (e & 7); y = (csa >> 1) * 2 + (e >> 3); }
-    } else {  // CSM1, 8-bit: 16x16 entries, index bits 3 and 4 swapped
-      const u32 i = (e & 0xE7) | ((e & 8) << 1) | ((e & 16) >> 1);
-      x = i & 15; y = i >> 4;
-    }
-    g_clut[((is4 ? csa * 16 : 0) + e) & 255] = SurfReadRaw(src, x, y);
+    g_clut[((is4 ? csa * 16 : 0) + e) & 255] = ReadClutEntry(src, e, tex0);
     if (memo) memo->entries[e] = g_clut[((is4 ? csa * 16 : 0) + e) & 255];
   }
   // the version is the palette's content: games reload the same palette with every TEX0 write, which must not
@@ -1203,8 +1220,33 @@ const TexCache& GetTexture(const Ctx& c) {
   slot->count = count;
   // The same texels decoded before (by content, whatever address they were at): share that buffer.
   const TexContentKey contentKey{TexContentShape(c.tex0), g_texa, raw};
+  const auto decodeInto = [&](u32* out) {
+    // Indexed textures: the palette packed once, then one table look-up per texel (per texel it was a CLUT unpack and repack).
+    u32 pal[256];
+    const u32 entries = psm == T8 || psm == T8H ? 256 : 16;
+    const u32 shift = psm == T8H || psm == T4HL ? 24 : psm == T4HH ? 28 : 0;
+    if (indexed)
+      for (u32 i = 0; i < entries; ++i) pal[i] = Pack32(ClutLookup(c, i));
+    auto row = [&](int y) {  // rows are independent (read-only GS memory and CLUT): large textures are split between threads
+      u32* line = out + static_cast<std::size_t>(y) * tw;
+      if (indexed)
+        for (u32 x = 0; x < tw; ++x) line[x] = pal[(SurfReadRaw(src, x, static_cast<u32>(y)) >> shift) & (entries - 1)];
+      else
+        for (u32 x = 0; x < tw; ++x) line[x] = Pack32(TexelFast(c, src, psm, x, static_cast<u32>(y)));
+    };
+    // (the row pool's hand-off costs more than a small texture: only large ones are split)
+    if (count >= 65536) Pool().Run(0, static_cast<int>(th) - 1, row);
+    else for (u32 y = 0; y < th; ++y) row(static_cast<int>(y));
+  };
   if (!noCache) {
     if (auto hit = g_contentCache.Find(contentKey)) {
+      static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;  // development: decode again and compare
+      if (verify) {
+        std::vector<u32> again(count);
+        decodeInto(again.data());
+        perf::Add(perf::g.verifyChecks, 1);
+        if (std::memcmp(again.data(), hit.get(), count * 4) != 0) perf::Add(perf::g.verifyMismatches, 1);
+      }
       slot->pix = std::move(hit);
       perf::Add(perf::g.texCacheHits, 1);
       return *slot;
@@ -1214,25 +1256,9 @@ const TexCache& GetTexture(const Ctx& c) {
   Ticks timer(g_stats.textureTicks);
   ++g_stats.textureDecodes;
   std::shared_ptr<u32[]> pix(new u32[count]);  // (not zero-filled: every texel is written below)
-  u32* out = pix.get();
   slot->pix = pix;
   if (!noCache) g_contentCache.Insert(contentKey, pix, bytes);
-  // Indexed textures: the palette packed once, then one table look-up per texel (per texel it was a CLUT unpack and repack).
-  u32 pal[256];
-  const u32 entries = psm == T8 || psm == T8H ? 256 : 16;
-  const u32 shift = psm == T8H || psm == T4HL ? 24 : psm == T4HH ? 28 : 0;
-  if (indexed)
-    for (u32 i = 0; i < entries; ++i) pal[i] = Pack32(ClutLookup(c, i));
-  auto row = [&](int y) {  // rows are independent (read-only GS memory and CLUT): large textures are split between threads
-    u32* line = out + static_cast<std::size_t>(y) * tw;
-    if (indexed)
-      for (u32 x = 0; x < tw; ++x) line[x] = pal[(SurfReadRaw(src, x, static_cast<u32>(y)) >> shift) & (entries - 1)];
-    else
-      for (u32 x = 0; x < tw; ++x) line[x] = Pack32(TexelFast(c, src, psm, x, static_cast<u32>(y)));
-  };
-  // (the row pool's hand-off costs more than a small texture: only large ones are split)
-  if (count >= 65536) Pool().Run(0, static_cast<int>(th) - 1, row);
-  else for (u32 y = 0; y < th; ++y) row(static_cast<int>(y));
+  decodeInto(pix.get());
   return *slot;
 }
 

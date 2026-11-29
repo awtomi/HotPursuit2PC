@@ -13,6 +13,10 @@ namespace present {
 bool Init(HWND__* window);  // false: D3D11 or the shader compiler is unavailable (the caller keeps GDI)
 void Shutdown();
 void Resize();              // after the window's client size changed
+// Waits (at most `ms`) until the swap chain can take another picture, without holding the graphics lock: a Present made
+// while the flip queue is full blocks, and the GS thread's renderer would wait for the lock all that time (P5). No effect
+// without a waitable swap chain (HP2_NO_WAITABLE=1 or an old system).
+void WaitForFrameSlot(unsigned ms);
 // frame: BGRA (alpha ignored), overlay: premultiplied BGRA of the client size (nullptr when hidden).
 // Development: the next Draw also writes the back buffer (before it is presented) as a BMP file.
 void RequestShot(const char* path);

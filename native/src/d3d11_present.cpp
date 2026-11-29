@@ -76,6 +76,11 @@ int g_barsNext = 0;
 sidebars::State g_bars;  // which columns are the content (side_bars.h)
 constexpr UINT kEdgeAccCount = 32 + 2 * 1024 * 4 + 2 * 1024, kEdgeResCount = 16 + 2 * 1024 * 3;
 bool g_tearing = false;
+bool g_waitableWanted = false;
+HANDLE g_waitable = nullptr;  // IDXGISwapChain2::GetFrameLatencyWaitableObject (owned by the swap chain)
+UINT SwapFlags() {            // creation and ResizeBuffers must agree
+  return (g_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) | (g_waitableWanted ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0);
+}
 
 struct Tex {
   ID3D11Texture2D* tex = nullptr;
@@ -781,9 +786,17 @@ bool Init(HWND__* window) {
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.BufferCount = 2;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.Flags = g_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    g_waitableWanted = std::getenv("HP2_NO_WAITABLE") == nullptr;
+    sd.Flags = SwapFlags();
     ok = SUCCEEDED(factory->CreateSwapChainForHwnd(g_dev, window, &sd, nullptr, nullptr, &g_swap));
     if (ok) factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
+    if (ok && g_waitableWanted) {  // at most two pictures queued; the presenter waits for a slot before it takes the graphics lock
+      IDXGISwapChain2* sc2 = nullptr;
+      if (SUCCEEDED(g_swap->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void**>(&sc2)))) {
+        if (SUCCEEDED(sc2->SetMaximumFrameLatency(2))) g_waitable = sc2->GetFrameLatencyWaitableObject();
+        sc2->Release();
+      }
+    }
   }
   Release(factory);
   Release(adapter);
@@ -956,6 +969,7 @@ void Shutdown() {
   Release(g_vs);
   Release(g_rtv);
   Release(g_swap);
+  g_waitable = nullptr;
   if (g_ctx) g_ctx->ClearState();
   Release(g_ctx);
   Release(g_dev);
@@ -966,8 +980,12 @@ void Resize() {
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
   g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
   Release(g_rtv);
-  g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, g_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+  g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SwapFlags());
   CreateTargets();
+}
+
+void WaitForFrameSlot(unsigned ms) {
+  if (g_waitable) WaitForSingleObjectEx(g_waitable, ms, TRUE);
 }
 
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,

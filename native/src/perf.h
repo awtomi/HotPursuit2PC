@@ -25,6 +25,8 @@ struct Counters {
   std::atomic<std::uint64_t> gpuFrames{0};
   std::atomic<std::uint64_t> texCacheHits{0};  // decoded-texture cache (P3)
   std::atomic<std::uint64_t> texCacheMisses{0};
+  std::atomic<std::uint64_t> verifyChecks{0};      // HP2_VERIFY_CACHES=1: cache answers checked against a fresh decode / palette read
+  std::atomic<std::uint64_t> verifyMismatches{0};  // ... and how many differed (must stay 0)
   std::atomic<std::uint64_t> blockRows{0};     // block rows of image uploads written by the block path (P4)
 };
 inline Counters g;

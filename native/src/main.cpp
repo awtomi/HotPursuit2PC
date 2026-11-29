@@ -421,7 +421,15 @@ void StutterTick() {
              cnt(b.uploads - a.uploads), cnt(b.packUp - a.packUp), cnt(b.clutCalls - a.clutCalls), cnt(b.clutSkips - a.clutSkips),
              cnt(b.xferBytes - a.xferBytes) / 1024.0, cyc(b.fbCycles - a.fbCycles), cnt(b.fbCount - a.fbCount), cyc(b.depthBlk - a.depthBlk),
              static_cast<unsigned long long>(b.starve - a.starve), cyc(b.disc - a.disc));
-    return std::string(text);
+    std::string result(text);
+    if (const std::uint64_t checks = perf::Get(perf::g.verifyChecks)) {  // HP2_VERIFY_CACHES=1 (totals so far)
+      snprintf(text, sizeof text, " | cache checks %llu, mismatches %llu, texture cache hits %llu, misses %llu, block rows %llu",
+               static_cast<unsigned long long>(checks), static_cast<unsigned long long>(perf::Get(perf::g.verifyMismatches)),
+               static_cast<unsigned long long>(perf::Get(perf::g.texCacheHits)), static_cast<unsigned long long>(perf::Get(perf::g.texCacheMisses)),
+               static_cast<unsigned long long>(perf::Get(perf::g.blockRows)));
+      result += text;
+    }
+    return result;
   };
   if (!secondStart) {
     secondStart = g_vblanks;
