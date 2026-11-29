@@ -50,7 +50,7 @@ cbuffer C : register(b0) {
   int4 blend;     // blending on, coefficient of C in the source part, constant of the source part, C (0 As, 1 Ad, 2 FIX)
   float4 blendf;  // FIX / 128, TA0, TA1, AEM
   uint4 misc;     // FBA, 16-bit target, source part is C (reverse subtract), source is a GPU target (alpha stored as a / 128)
-  float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, unused, unused
+  float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, unused, HUD sharp bilinear (1 on)
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -149,6 +149,10 @@ POut PS(VOut i) {
       float2 fl = floor(f);
       int2 p = int2(fl);
       float2 w = floor((f - fl) * 256) / 256;
+      if (hd.w != 0) {  // HUD, sharp bilinear: nearest inside a texel, a blend one output pixel wide at the texel boundaries
+        const float2 fw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);  // texels per output pixel
+        w = saturate((w - 0.5) * max(1.0 / fw, 1.0) + 0.5);
+      }
       t = floor(lerp(lerp(Texel(p), Texel(p + int2(1, 0)), w.x), lerp(Texel(p + int2(0, 1)), Texel(p + int2(1, 1)), w.x), w.y));
     } else {
       t = Texel(int2(floor(st)));
@@ -219,6 +223,7 @@ struct Consts {
   u32 misc[4];
   float hd[4];
 };
+constexpr std::uint64_t kHudSharpBit = 1ull << 15;  // State::scissor's unused bit 15: a HUD primitive (sharp bilinear), set by HudEdges
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
   float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits
@@ -928,6 +933,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
+      c.hd[3] = (st.scissor & kHudSharpBit) ? 1.0f : 0.0f;
     }
   }
   // alpha test and what failing pixels still update (AFAIL)
@@ -1255,7 +1261,8 @@ bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
-  if (!g_hudEdges) return;
+  static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
+  if (!g_hudEdges && !sharp) return;
   float xa = g[0].x, xb = g[0].x;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x);
@@ -1279,6 +1286,8 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // either (smoke, skid marks, glass) has the depth of its place in the scene (measured: <= 0.004 of the range).
   for (int i = 0; i < n; ++i)
     if (g[i].z < 0.99f) return;
+  if (sharp) st.scissor |= kHudSharpBit;  // (every HUD primitive, moved or not: sharp bilinear magnification, HP2_HUD_SHARP=0 off)
+  if (!g_hudEdges) return;
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
