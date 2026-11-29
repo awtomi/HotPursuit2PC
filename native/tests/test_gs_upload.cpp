@@ -1,6 +1,7 @@
 // Host-to-local image uploads (P4 of the performance plan): the block path must leave GS local memory byte for byte as the
 // per-pixel path (HP2_UPLOAD_SLOW=1) does, for random rectangles in every transfer format - block aligned ones, ragged
 // ones, wide ones, ones that wrap the 4 MiB - delivered in chunks of random size, over memory full of noise.
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -149,6 +150,34 @@ TEST(a_block_aligned_upload_of_every_format_uses_the_block_path) {
     const u64 before = perf::Get(perf::g.blockRows);
     Run(t);
     CHECK_MSG(perf::Get(perf::g.blockRows) == before + 2, std::string(f.name) + " block rows");
+  }
+  gs::TestSetUploadSlow(-1);
+}
+
+TEST(upload_speed_report) {  // information only: ms for a block aligned 512x512 upload per format, per-pixel path against block path
+  std::mt19937_64 rng(5);
+  for (const Format& f : kFormats) {
+    if (f.psm == 0x01 || f.psm == 0x31 || f.psm == 0x1B || f.psm == 0x24 || f.psm == 0x2C) continue;
+    Trial t;
+    t.psm = f.psm;
+    t.bp = 0;
+    t.bw = 8;
+    t.x0 = t.y0 = 0;
+    t.w = t.h = 256;
+    t.data.resize(static_cast<std::size_t>(t.w) * t.h * f.bits / 8);
+    for (auto& b : t.data) b = static_cast<std::uint8_t>(rng());
+    t.chunks = {t.data.size()};
+    double ms[2] = {0, 0};
+    for (int mode = 0; mode < 2; ++mode) {
+      gs::TestSetUploadSlow(mode);
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int i = 0; i < 20; ++i) {
+        t.data[0] = static_cast<std::uint8_t>(i);  // (a changed byte: the write happens)
+        Run(t);
+      }
+      ms[mode] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20.0;
+    }
+    std::printf("    %-6s 256x256: per-pixel %.3f ms, block %.3f ms\n", f.name, ms[1], ms[0]);
   }
   gs::TestSetUploadSlow(-1);
 }

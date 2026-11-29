@@ -75,6 +75,8 @@ void RequestWindowShot(const char* path);
 // Tests (run with HP2_GS_ASYNC=0: register writes act at once on the calling thread).
 // The 4 MiB of GS local memory.
 const std::uint8_t* TestLocalMemory(std::size_t* size);
+void TestSetClutMemo(int mode);  // palette snapshots: 1 on, 0 off, -1 as the environment says
+std::uint64_t TestClutState(std::uint32_t* clut256, bool* c16);  // the palette buffer and its version
 void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size);  // replaces the local memory's contents
 // Image uploads: 1 per-pixel path (as HP2_UPLOAD_SLOW=1), 0 the block path, -1 as the environment says.
 void TestSetUploadSlow(int mode);

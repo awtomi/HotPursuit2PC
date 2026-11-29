@@ -920,15 +920,16 @@ u32 g_lastCbp[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
 bool IsIndexed(u32 psm) { return psm == T8 || psm == T4 || psm == T8H || psm == T4HL || psm == T4HH; }
 
 // Palette loads that find the same palette in the same unchanged memory (a game sends one with most TEX0 writes: ~2000 per
-// refresh in a race) are answered from a snapshot of what the load read: CSM1 only (a palette block of at most 1 KB at
-// CBP * 256, so two pages), valid while the page versions of those pages are the same. The result (g_clut, g_clut16 and the
-// palette version) is what a full load would have made.
+// refresh in a race) are answered from a snapshot of what the load read: CSM1 only, valid while the bytes the load reads
+// (at most 2560 from CBP * 256) are the same. The result (g_clut, g_clut16 and the palette version) is what a full load
+// would have made.
 struct ClutMemo {
   u64 key = ~0ull;  // CBP, CPSM, CSA (4-bit only) and entry count of the load
-  u64 ver = 0;      // sum of the two pages' versions when it was read
+  u8 bytes[2560];   // the memory the load read
   u32 entries[256];
 };
 ClutMemo g_clutMemo[128];
+int g_clutMemoOverride = -1;  // tests: 1 snapshots on, 0 off, -1 HP2_NO_CLUT_MEMO decides
 void ForgetClutMemos() { for (ClutMemo& m : g_clutMemo) m.key = ~0ull; }
 
 // Entry `e` of the palette TEX0 describes, read from local memory through `src` (the palette's buffer).
@@ -959,21 +960,24 @@ void LoadClut(u64 tex0) {
   const bool c16 = cpsm == CT16 || cpsm == CT16S;
   const u32 entries = is4 ? 16 : 256;
   FlushTransferPages();
-  static const bool noMemo = std::getenv("HP2_NO_CLUT_MEMO") != nullptr;  // diagnostic: always read the palette
+  static const bool envNoMemo = std::getenv("HP2_NO_CLUT_MEMO") != nullptr;  // diagnostic: always read the palette
+  const bool noMemo = g_clutMemoOverride >= 0 ? g_clutMemoOverride == 0 : envNoMemo;
   ClutMemo* memo = nullptr;
-  u64 pageVer = 0;
   if (csm2) DrawBarrier();               // (a line anywhere in a buffer)
   else {
     const u32 firstPage = cbp * 256 / 8192;
-    if (!noMemo) {
+    SyncPages(firstPage, 2, kWaitPalette);   // the palette block may have just been drawn
+    // The bytes the load reads (what the palette's formats lay out in blocks from CBP * 256): compared, not page versions -
+    // an upload's version bump names the pages from its own start, so bytes that spill into the next page went unnoticed.
+    const u32 base0 = (cbp * 256) & (kRamSize - 1);
+    const u32 span = !c16 ? 1024 : !is4 ? 512 : cpsm == CT16S ? 2560 : 1536;
+    if (!noMemo && base0 + span <= kRamSize) {
       const u64 key = static_cast<u64>(cbp) | (static_cast<u64>(cpsm) << 14) | (static_cast<u64>(is4 ? csa + 1 : 0) << 18) | (static_cast<u64>(is4) << 24);
       memo = &g_clutMemo[(key * 0x9E3779B97F4A7C15ull) >> 57];
-      pageVer = g_pageVersion[firstPage & 511] + g_pageVersion[(firstPage + 1) & 511];
-      if (memo->key == key && memo->ver == pageVer) {  // nothing wrote or drew there since: the same palette
+      if (memo->key == key && std::memcmp(memo->bytes, &g_mem[base0], span) == 0) {  // the same bytes: the same palette
         const u32 base = is4 ? csa * 16 : 0;
         static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;  // development: read the palette again and compare
         if (verify) {
-          SyncPages(firstPage, 2, kWaitPalette);
           const Surf vs = MakeSurf(cpsm == CT16S ? CT16S : (c16 ? CT16 : CT32), cbp, 1);
           bool equal = true;
           for (u32 e = 0; e < entries; ++e) equal = equal && ReadClutEntry(vs, e, tex0) == memo->entries[e];
@@ -993,9 +997,8 @@ void LoadClut(u64 tex0) {
         return;
       }
       memo->key = key;
-      memo->ver = pageVer;
+      std::memcpy(memo->bytes, &g_mem[base0], span);
     }
-    SyncPages(firstPage, 2, kWaitPalette);   // the palette block may have just been drawn
   }
   g_clut16 = c16;
   const u32 fmt = cpsm == CT16S ? CT16S : (c16 ? CT16 : CT32);
@@ -1198,7 +1201,16 @@ const TexCache& GetTexture(const Ctx& c) {
     found = g_texCache.emplace(cacheKey, TexCache{}).first;
   }
   SyncPageList(list);  // texels still being drawn (render to texture): wait for the band workers
-  const u64 raw = RawHash(list) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
+  // The stored bytes: a texture that does not start on a page boundary also reads the start of the page after each of its pages.
+  static PageList hashPages;
+  hashPages = list;
+  if ((tbp * 256) & 8191) {
+    bool seen[512] = {};
+    for (u16 p : list) seen[p & 511] = true;
+    for (u16 p : list)
+      if (!seen[(p + 1) & 511]) { seen[(p + 1) & 511] = true; hashPages.push_back(static_cast<u16>((p + 1) & 511)); }
+  }
+  const u64 raw = RawHash(hashPages) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
   if (!fresh) {
     // Stale (its pages or palette changed): games upload the same texels again every frame. If the stored bytes and the
     // palette are what the cached copy was decoded from, it only takes the new version.
@@ -2433,9 +2445,13 @@ void DoStQ(std::uint32_t s, std::uint32_t t, std::uint32_t q) {
 
 void DoImageData(const std::uint8_t* data, std::size_t bytes) {
   if (!g_xfer.active) return;
+  const u32 bits = BitsOf(g_xfer.psm == T8H ? T8 : g_xfer.psm == T4HL || g_xfer.psm == T4HH ? T4 : g_xfer.psm);
+  if (bits == 24 && bytes > 16) {  // 24-bit pixels never continued across quadwords here (the runtime used to hand over one quadword at a time): same now
+    for (std::size_t off = 0; off < bytes && g_xfer.active; off += 16) DoImageData(data + off, std::min<std::size_t>(16, bytes - off));
+    return;
+  }
   Ticks timer(g_stats.transferTicks);
   if (g_mem.empty()) DoReset();
-  const u32 bits = BitsOf(g_xfer.psm == T8H ? T8 : g_xfer.psm == T4HL || g_xfer.psm == T4HH ? T4 : g_xfer.psm);
   g_stats.transferBytes += bytes;
   static const bool envSlow = [] { const char* e = getenv("HP2_UPLOAD_SLOW"); return e && *e == '1'; }();
   const bool slow = g_uploadSlowOverride >= 0 ? g_uploadSlowOverride != 0 : envSlow;
@@ -3111,6 +3127,12 @@ const std::uint8_t* TestLocalMemory(std::size_t* size) {
   return g_mem.data();
 }
 void TestSetUploadSlow(int mode) { g_uploadSlowOverride = mode; }
+void TestSetClutMemo(int mode) { g_clutMemoOverride = mode; ForgetClutMemos(); }
+std::uint64_t TestClutState(std::uint32_t* clut256, bool* c16) {
+  std::memcpy(clut256, g_clut, sizeof g_clut);
+  *c16 = g_clut16;
+  return g_clutVersion;
+}
 void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size) {
   if (g_mem.empty()) DoReset();
   std::memcpy(g_mem.data(), data, std::min(size, g_mem.size()));

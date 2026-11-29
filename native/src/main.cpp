@@ -540,7 +540,14 @@ void GifFeed(int path, const std::uint8_t* d, std::size_t bytes) {
     std::uint64_t lo, hi;
     memcpy(&lo, d + pos, 8);
     memcpy(&hi, d + pos + 8, 8);
-    if (g.imageLeft) { --g.imageLeft; g_gifImageBytes += 16; gs::ImageData(d + pos, 16); continue; }
+    if (g.imageLeft) {  // image data: all the quadwords of this call's piece go to the GS in one chunk (one per quadword cost a queue entry each)
+      const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(g.imageLeft, (bytes - pos) / 16));
+      g.imageLeft -= n;
+      g_gifImageBytes += n * 16;
+      gs::ImageData(d + pos, n * 16);
+      pos += (n - 1) * 16;
+      continue;
+    }
     if (g.nloop == 0) {  // a new tag
       g.nloop = lo & 0x7FFF;
       g.eop = ((lo >> 15) & 1) != 0;

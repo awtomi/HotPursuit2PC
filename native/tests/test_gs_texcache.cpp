@@ -3,6 +3,8 @@
 // texture pack replacement), whatever address it is at; a changed palette decodes again.
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <random>
 #include <vector>
 
 #include "gs.h"
@@ -125,6 +127,75 @@ TEST(texa_is_part_of_the_content) {
   CHECK(b != nullptr);
   // (CT32 palette entries ignore TEXA: the texels are equal, the buffers need not be shared, but a hit must not give wrong texels)
   for (u32 i = 0; i < 256; ++i) CHECK_EQ(a[i], b[i]);
+}
+
+TEST(a_texture_that_starts_inside_a_page_sees_changes_in_the_page_after_its_last_one) {
+  // 64x32 CT32 at block 16: 8 KB from byte 4096, so its bytes lie in pages 0 and 1 although only page 0 is named by its rectangle
+  const u64 tex0 = 16ull | (1ull << 14) | (6ull << 26) | (5ull << 30) | (1ull << 34);
+  std::mt19937_64 rng(99);
+  std::vector<std::uint8_t> a(4u << 20), b;
+  for (auto& v : a) v = static_cast<std::uint8_t>(rng());
+  b = a;
+  for (std::size_t i = 8192; i < 12288; ++i) b[i] = static_cast<std::uint8_t>(rng());
+  gs::TestLoadLocalMemory(a.data(), a.size());
+  const auto first = gs::TestDecodeTexture(tex0, 0);
+  gs::TestLoadLocalMemory(b.data(), b.size());
+  const auto changed = gs::TestDecodeTexture(tex0, 0);
+  REQUIRE(first && changed);
+  CHECK(first != changed);
+  CHECK(std::memcmp(first.get(), changed.get(), 64 * 32 * 4) != 0);
+  gs::TestLoadLocalMemory(a.data(), a.size());
+  CHECK(gs::TestDecodeTexture(tex0, 0) == first);  // the old bytes again: found by content
+}
+
+namespace {
+// A random run of palette uploads and loads over a few overlapping places (some off a page boundary); the palette buffer
+// after every load, as hashes.
+std::vector<u64> PaletteTrace(int memo, u64 seed) {
+  gs::TestSetClutMemo(memo);
+  gs::Reset();
+  const auto tex0 = [](u32 psm, u32 cbp, u32 cpsm, u32 csa) {
+    return static_cast<u64>(psm) << 20 | (static_cast<u64>(cbp) << 37) | (static_cast<u64>(cpsm) << 51) | (static_cast<u64>(csa) << 56) | (1ull << 61);
+  };
+  gs::RegWrite(0x06, tex0(0x13, 0x200, 0, 0));  // a known start: all 256 entries from empty memory
+  std::mt19937_64 rng(seed);
+  const u32 cbps[] = {0x100, 0x101, 0x11F, 0x120, 0x13F, 0x140, 0x141, 0x15F};
+  std::vector<u64> trace;
+  for (int step = 0; step < 900; ++step) {
+    if (rng() % 3 == 0) {  // an upload: a few fixed contents, so the same palette comes back often
+      const u32 psms[] = {0x00, 0x02, 0x0A};
+      const u32 psm = psms[rng() % 3], bp = cbps[rng() % 8] + static_cast<u32>(rng() % 3);
+      const u32 w = 8u << (rng() % 3), h = 8u << (rng() % 3);
+      std::mt19937_64 content(static_cast<u64>(rng() % 3) * 977 + w + h);
+      std::vector<std::uint8_t> d(static_cast<std::size_t>(w) * h * (psm == 0 ? 4 : 2));
+      for (auto& v : d) v = static_cast<std::uint8_t>(content());
+      Upload(bp, 1, psm, w, h, d);
+    } else {
+      const u32 cpsms[] = {0, 2, 0xA};
+      gs::RegWrite(0x06, tex0(rng() % 2 ? 0x13 : 0x14, cbps[rng() % 8], cpsms[rng() % 3], static_cast<u32>(rng() % 32)));
+      u32 clut[256];
+      bool c16 = false;
+      const u64 version = gs::TestClutState(clut, &c16);
+      u64 h = version * 31 + (c16 ? 1 : 0);
+      for (u32 v : clut) h = (h ^ v) * 1099511628211ull;
+      trace.push_back(h);
+    }
+  }
+  return trace;
+}
+}  // namespace
+
+TEST(palette_snapshots_give_the_palette_a_full_load_gives) {
+  for (u64 seed = 1; seed <= 4; ++seed) {
+    const std::vector<u64> with = PaletteTrace(1, seed);
+    const u64 skipsBefore = perf::Get(perf::g.clutSkips);
+    (void)skipsBefore;
+    const std::vector<u64> without = PaletteTrace(0, seed);
+    CHECK_EQ(with.size(), without.size());
+    CHECK(with == without);
+  }
+  gs::TestSetClutMemo(-1);
+  CHECK(perf::Get(perf::g.clutSkips) > 0);  // (and the snapshots were used)
 }
 
 MINITEST_MAIN()
