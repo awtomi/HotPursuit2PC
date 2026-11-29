@@ -223,6 +223,14 @@ TEST(kept_runs_persist_and_widen) {
   CHECK(s.n == 1 && s.box[0].x0 == 70.f);
 }
 
+TEST(fe_mirror_layer_needs_grid_or_background_phase) {
+  CHECK(gpuscale::FeMirrorLayer(true, false, false, 512, 512));   // the clamped grid
+  CHECK(gpuscale::FeMirrorLayer(false, true, true, 128, 128));    // a front-end background layer
+  CHECK(!gpuscale::FeMirrorLayer(false, true, false, 128, 128));  // drawn after another primitive
+  CHECK(!gpuscale::FeMirrorLayer(false, false, true, 128, 128));  // not a front-end screen
+  CHECK(!gpuscale::FeMirrorLayer(true, true, true, 32, 512));     // too small
+}
+
 TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(gpuscale::IsRightSlideIn(200.f, 452.f, 100.f, 130.f));   // a row bar just past 448: no clip pop
   CHECK(gpuscale::IsRightSlideIn(300.f, 520.f, 100.f, 130.f));   // mid slide

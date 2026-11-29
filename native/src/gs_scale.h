@@ -199,6 +199,12 @@ inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
   return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f;
 }
 
+// A full-height band layer of the front end is mirrored onto the sides when it is the blueprint grid, or any picture of 64x64 or
+// more drawn in the frame's background phase (before any other primitive) of a screen known to be a front-end one.
+inline bool FeMirrorLayer(bool grid, bool feActive, bool bgPhase, unsigned tw, unsigned th) {
+  return tw >= 64 && th >= 64 && (grid || (feActive && bgPhase));
+}
+
 // Kept runs remembered across frames: a string whose width changes from frame to frame ("+150" growing to "+1500") or that is
 // missing from one frame keeps its decision (stay put) for `hold` frames, instead of flipping between kept and shifted. A fresh run
 // that joins a remembered one (RunsJoin) widens it to the union and refreshes it; unseen ones expire.

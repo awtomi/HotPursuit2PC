@@ -1329,7 +1329,8 @@ int g_feCur = 0, g_fePrev = 0;  // front-end quads (scissor from the band, not a
 std::uint64_t g_feSeen = 0;      // the drawn frame that last had 10 or more
 bool FeActive();
 std::atomic<bool> g_feShown{false};
-std::uint64_t g_gridSeen = 0;  // the drawn frame the front end's blueprint grid was last drawn out to the frame's edges
+bool g_feBgPhase = true;  // no other primitive was drawn before this frame's background layers: later full-height layers are not mirrored
+std::uint64_t g_gridSeen = 0; // the drawn frame the front end's blueprint grid was last drawn out to the frame's edges
 std::atomic<bool> g_gridShown{false};
 bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presents (pause, its pages, Starting Grid), or a front-end screen is up
   return g_screenPause || (g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive();  // (the game's own pause screen is authoritative)
@@ -1339,6 +1340,7 @@ void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
   ++g_frames;
+  g_feBgPhase = true;
   {  // the game changed screen: nothing of the old one (corner groups, menu clocks, front-end memory) may place the new one's elements
     static std::uint32_t lastScreen = 0;
     static bool lastPause = false;
@@ -1504,15 +1506,20 @@ bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n,
 // HP2_UI_NOGRID=1 turns it off (the side bars cover the sides, as before).
 bool FeGrid(State& st, const Texture& tex, GpuVertex* g, int n) {
   static const bool off = std::getenv("HP2_UI_NOGRID") != nullptr;
-  if (off || !g_hudEdges || tex.target || !tex.pix || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8 || !((st.zbuf >> 32) & 1) || n > 6) return false;
+  if (off || !g_hudEdges || tex.target || !tex.pix || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8 || !((st.zbuf >> 32) & 1) || n > 6) {
+    g_feBgPhase = false;
+    return false;
+  }
   float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y, zlo = g[0].z;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
     ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
     zlo = std::min(zlo, g[i].z);
   }
-  if (xa < 62.f || xa > 66.f || xb < 440.f || xb > 456.f || ya > 2.f || yb < 446.f || zlo > 0.05f) return false;
-  if ((st.scissor & 0x7FF) > 66) return false;
+  if (xa < 62.f || xa > 66.f || xb < 440.f || xb > 456.f || ya > 2.f || yb < 446.f || zlo > 0.05f || (st.scissor & 0x7FF) > 66) {
+    g_feBgPhase = false;
+    return false;
+  }
   if (tex.w <= 32 && tex.h <= 32) {  // the flat tint: one colour, so it simply runs to both edges
     g_gridSeen = g_frames + 1;
     ExtendToEdges(st, g, n);
@@ -1522,7 +1529,10 @@ bool FeGrid(State& st, const Texture& tex, GpuVertex* g, int n) {
   // band layers with other sizes and wrapping: any picture of 64x64 or more is mirrored the same way, but only on a screen already
   // known to be a front-end one (FeActive: its anchored elements were seen), never to a stray full-height quad.
   const bool grid = tex.w >= 256 && tex.h >= 256 && (st.clamp & 0xF) == 5;
-  if (tex.w < 64 || tex.h < 64 || (!grid && !FeActive())) return false;
+  if (!gpuscale::FeMirrorLayer(grid, FeActive(), g_feBgPhase, tex.w, tex.h)) {
+    g_feBgPhase = false;
+    return false;
+  }
   g_gridSeen = g_frames + 1;  // (set only when the sides are really covered: the side bars stay otherwise)
   for (int side = 0; side < 2; ++side) {
     Strip c;
