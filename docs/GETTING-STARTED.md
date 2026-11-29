@@ -22,7 +22,7 @@ things, so feel free to grab a snack. After that, starting the game is just a do
 Since version 0.2.0 there's a ready-to-run download, so you can skip installing the tools and building (steps 1, 3
 and 4):
 
-1. Download **`HotPursuit2PC-v0.2.0-win64.zip`** from the [latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest).
+1. Download **`HotPursuit2PC-v0.3.0-win64.zip`** from the [latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest).
 2. Right-click it → **Extract All…** and pick a folder you like (for example `C:\Games\HotPursuit2PC`).
 3. Open the folder and double-click **`HotPursuit2Launcher.exe`**. Windows may say it protected your PC (the programs
    aren't signed): click **More info**, then **Run anyway**.

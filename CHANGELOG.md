@@ -6,9 +6,20 @@ there are no promises about compatibility between them yet.
 Downloads are on the [Releases page](https://github.com/awtomi/HotPursuit2PC/releases). No game files are ever included:
 you need your own disc of the North American PS2 release (SLUS-20362).
 
-## [Unreleased]
+## [0.3.0] — 2026-11-28 — HD textures and 16x
 
 ### Added
+
+- **HD texture packs.** The game's textures are dumped as you play, then upscaled on your PC with Real-ESRGAN (not
+  included; you install it) or with Lanczos, by `hp2-texup`. The launcher has a new *HD Textures* page with Make and
+  Cancel buttons and progress. Flat menu and HUD art stays on Lanczos.
+- **Live 16x internal resolution** (Extreme), with automatic fallback to the largest scale that fits or allocates, and a
+  video-memory gate in the launcher (greyed out under 6 GB of dedicated video memory, with the reason shown).
+- **Controls legend with the detected device's glyphs** (pad buttons or key caps) in the F1 menu and the launcher.
+- **Modern controls** layout (A stops driving the car during races; menus keep A as accept).
+- **Test mode**: runs on another display, without focus, real input or sound; 8x by default.
+- **Six languages** for the new pages and notices (i18n).
+- Real-ESRGAN, realesrgan-ncnn-vulkan and ncnn notices (not bundled; downloaded by the user).
 
 - **Side bars match the picture.** Menus, loading screens and the EA logo are 4:3 pictures in a 16:9 screen: the bars
   beside them now continue the picture's edges (white beside the EA logo) instead of staying black. Races are not
@@ -20,6 +31,10 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ### Fixed
 
+- **GPU allocation check.** Render target and depth allocation read the view pointer before the Create call, so every
+  allocation looked failed; the calls are now sequenced and the HRESULT is logged.
+- **HUD letters and the mirror's edge no longer bleed at high resolutions**: bilinear samples of flat 2D quads are
+  clamped to the 1x edge range.
 - **HD textures no longer flash in races.** Road and tree textures from a texture pack switched between the HD and the
   original look while racing. A replaced texture is now always drawn HD, from the moment it is loaded.
 - **Side bars: the EA logo is centred, and menu bars stay put.** The game draws its front end a few pixels off-centre,

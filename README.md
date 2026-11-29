@@ -69,7 +69,7 @@ between.
 
 **Download and play**, no build tools needed:
 
-1. Get **`HotPursuit2PC-v0.2.0-win64.zip`** from the **[latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** and unzip it anywhere.
+1. Get **`HotPursuit2PC-v0.3.0-win64.zip`** from the **[latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** and unzip it anywhere.
 2. Start **`HotPursuit2Launcher.exe`**. The programs aren't signed, so Windows may ask first: *More info* → *Run anyway*.
 3. Put **your own disc** in the drive (or mount your `.iso` of it). The launcher copies and checks it and translates the
    game **from your copy, on your PC** (about a minute). Then hit **Play**.
@@ -253,7 +253,7 @@ on it:
 pwsh tools/build.ps1 -Preset dev                  # build (optimised, with debug info) + run the tests
 pwsh tools/build.ps1 -Preset release -NoTest      # release build only
 pwsh tools/native-test.ps1 -Until 60 -FastBoot -ShotAt "40"   # scripted run with screenshots (needs a dump in ROM\)
-pwsh tools/package-release.ps1 -Version 0.2.0     # the download: programs, licenses, changelog (no game files)
+pwsh tools/package-release.ps1 -Version 0.3.0     # the download: programs, licenses, changelog (no game files)
 ```
 
 The recompiler needs LLVM (`tools/fetch-llvm.ps1` + `tools/build-llvm.ps1`; Apache 2.0 with LLVM Exceptions); without

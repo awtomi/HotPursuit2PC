@@ -22,7 +22,7 @@ compilar, então pode pegar um lanche. Depois disso, abrir o jogo é só um cliq
 Desde a versão 0.2.0 existe um download pronto para jogar, então você pode pular a instalação das ferramentas e a
 compilação (passos 1, 3 e 4):
 
-1. Baixe o **`HotPursuit2PC-v0.2.0-win64.zip`** na [versão mais recente](https://github.com/awtomi/HotPursuit2PC/releases/latest).
+1. Baixe o **`HotPursuit2PC-v0.3.0-win64.zip`** na [versão mais recente](https://github.com/awtomi/HotPursuit2PC/releases/latest).
 2. Clique com o botão direito nele → **Extrair tudo…** e escolha a pasta que quiser (por exemplo
    `C:\Jogos\HotPursuit2PC`).
 3. Abra a pasta e dê um clique duplo em **`HotPursuit2Launcher.exe`**. O Windows pode dizer que protegeu o seu PC (os
