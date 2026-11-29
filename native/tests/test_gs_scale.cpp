@@ -51,4 +51,32 @@ TEST(only_a_success_with_an_object_is_an_allocation) {
   CHECK(!gpuscale::Allocated(static_cast<long>(0x887A0005), true));   // DXGI_ERROR_DEVICE_REMOVED
 }
 
+TEST(axis_limit_whole_pixel_edges_sit_half_a_pixel_in) {
+  float lo = 0, hi = 0;
+  gpuscale::AxisLimit(101.f, 107.f, 69.5f, 10.f / 6.f, 0.f, lo, hi);
+  CHECK(std::fabs(lo - (69.5f + 0.5f * 10.f / 6.f)) < 1e-4f);
+  CHECK(std::fabs(hi - (79.5f - 0.5f * 10.f / 6.f)) < 1e-4f);
+}
+
+TEST(axis_limit_fractional_edge_follows_the_last_pixel_centre) {
+  float lo = 0, hi = 0;
+  gpuscale::AxisLimit(10.f, 20.3f, 0.f, 1.f, 0.f, lo, hi);  // centres 10.5 .. 19.5; 20.5 is outside
+  CHECK(std::fabs(lo - 0.5f) < 1e-4f);
+  CHECK(std::fabs(hi - 9.5f) < 1e-4f);
+  gpuscale::AxisLimit(10.f, 20.9f, 0.f, 1.f, 0.f, lo, hi);  // 20.5 is inside
+  CHECK(std::fabs(hi - 10.5f) < 1e-4f);
+}
+
+TEST(axis_limit_mirrored_quad_and_render_target_inset) {
+  float lo = 0, hi = 0;
+  gpuscale::AxisLimit(0.f, 8.f, 8.f, -1.f, 0.f, lo, hi);  // u runs 8 -> 0
+  CHECK(std::fabs(lo - 0.5f) < 1e-4f);
+  CHECK(std::fabs(hi - 7.5f) < 1e-4f);
+  gpuscale::AxisLimit(0.f, 8.f, 0.f, 1.f, 0.5f, lo, hi);  // a render target: a whole pixel in
+  CHECK(std::fabs(lo - 1.f) < 1e-4f);
+  CHECK(std::fabs(hi - 7.f) < 1e-4f);
+  gpuscale::AxisLimit(0.f, 1.f, 0.f, 4.f, 0.5f, lo, hi);  // narrower than the inset: the middle
+  CHECK(std::fabs(lo - 2.f) < 1e-4f && std::fabs(hi - 2.f) < 1e-4f);
+}
+
 MINITEST_MAIN()

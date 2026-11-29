@@ -3,6 +3,8 @@
 // renderer asks; a test checks it).
 #pragma once
 
+#include <cmath>
+
 namespace gpuscale {
 
 constexpr int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices, ascending
@@ -35,5 +37,19 @@ inline int Lower(int scale) {
 // An allocation counts as done only with a success HRESULT (>= 0) and an object: E_OUTOFMEMORY, device removal and every other
 // failure take the step-down path.
 inline bool Allocated(long hr, bool haveObject) { return hr >= 0 && haveObject; }
+
+// Sample limits along one axis of a flat 2D quad covering [a0, a1] (GS pixels) whose texture coordinate runs from `ua` at a0 with
+// slope `s` (texels per pixel, signed). The 1x GS draws only the pixels whose centres (k + 0.5) fall inside the quad, so its
+// edge pixels sample at the first and last such centres, which are NOT always half a pixel inside (a fractional edge puts the
+// last centre closer to it). Samples at N x stay between those two centres: nothing past what 1x samples, nothing less. `inset`
+// (pixels, 0 for textures) pulls both further in (a render target's border texels hold leftovers). Narrower than the inset
+// allows: both limits sit at the middle. lo <= hi on return.
+inline void AxisLimit(float a0, float a1, float ua, float s, float inset, float& lo, float& hi) {
+  float c0 = std::ceil(a0 - 0.5f) + 0.5f + inset, c1 = std::ceil(a1 - 0.5f) - 0.5f - inset;
+  if (c0 > c1) c0 = c1 = 0.5f * (a0 + a1);
+  const float p = ua + (c0 - a0) * s, q = ua + (c1 - a0) * s;
+  lo = p < q ? p : q;
+  hi = p < q ? q : p;
+}
 
 }  // namespace gpuscale

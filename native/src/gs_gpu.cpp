@@ -1047,18 +1047,25 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
   if (sameX != 1 || sameY != 1) return;  // not the right-angled half of an axis-aligned rectangle
   const float x0 = std::min({t[0].x, t[1].x, t[2].x}), x1 = std::max({t[0].x, t[1].x, t[2].x});
   const float y0 = std::min({t[0].y, t[1].y, t[2].y}), y1 = std::max({t[0].y, t[1].y, t[2].y});
-  const float u0 = std::min({U[0], U[1], U[2]}), u1 = std::max({U[0], U[1], U[2]});
-  const float v0 = std::min({V[0], V[1], V[2]}), v1 = std::max({V[0], V[1], V[2]});
-  // Textures: half a 1x pixel, as the GS's edge pixels. A render target's own border texels hold leftovers of the edge
-  // coverage of the passes that drew it (at N x a dark line along the rear-view mirror's edge): a whole pixel.
-  const float M = tex.target ? 1.0f : 0.5f;
-  const float hu = std::min(M * (u1 - u0) / (x1 - x0), 0.5f * (u1 - u0)), hv = std::min(M * (v1 - v0) / (y1 - y0), 0.5f * (v1 - v0));
-  for (int i = 0; i < n; ++i) {
-    g[i].lim[0] = u0 + hu;
-    g[i].lim[1] = v0 + hv;
-    g[i].lim[2] = u1 - hu;
-    g[i].lim[3] = v1 - hv;
+  // The texture coordinate at the quad's low edge and its slope per pixel (signed: a mirrored quad runs backwards).
+  int ix0 = 0, ix1 = 0, iy0 = 0, iy1 = 0;
+  for (int i = 1; i < 3; ++i) {
+    if (t[i].x < t[ix0].x) ix0 = i;
+    if (t[i].x > t[ix1].x) ix1 = i;
+    if (t[i].y < t[iy0].y) iy0 = i;
+    if (t[i].y > t[iy1].y) iy1 = i;
   }
+  const float su = (U[ix1] - U[ix0]) / (x1 - x0), sv = (V[iy1] - V[iy0]) / (y1 - y0);
+  // Samples stay between the 1x GS's first and last edge-pixel centres (not always half a pixel inside: a fractional edge
+  // puts the last centre closer to it; a fixed half pixel cut the outline of the HUD's position glyphs). A render target's
+  // own border texels hold leftovers of the edge coverage of the passes that drew it (at N x a dark line along the rear-view
+  // mirror's edge): one more half pixel in.
+  const float inset = tex.target ? 0.5f : 0.0f;
+  float lim[4];
+  gpuscale::AxisLimit(x0, x1, U[ix0], su, inset, lim[0], lim[2]);
+  gpuscale::AxisLimit(y0, y1, V[iy0], sv, inset, lim[1], lim[3]);
+  for (int i = 0; i < n; ++i)
+    for (int k = 0; k < 4; ++k) g[i].lim[k] = lim[k];
 }
 
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
