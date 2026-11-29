@@ -171,7 +171,7 @@ float4 PSOverlay(V i) : SV_Target {
       b = b * b * (3.0 - 2.0 * b);
       const float lum = dot(c.rgb, float3(0.299, 0.587, 0.114));
       const float mask = max(smoothstep(0.58, 0.70, lum), smoothstep(0.35, 0.55, c.r - c.b));
-      c.rgb = lerp(c.rgb, float3(1.0, 0.97, 0.88), b * mask * 0.8);
+      c.rgb = lerp(c.rgb, float3(1.0, 0.90, 0.62), b * mask * 0.9);
     }
   }
   return c;

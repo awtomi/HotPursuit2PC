@@ -314,7 +314,11 @@ bool GlintNow(int w, int h, Glint& out) {
     put(1, row.X + 8, row.Y, row.X + 16 + len, row.Y + row.Height, since, 4.0, 0.7);
     if (since < 0) out.phase[1] = -1;
   }
-  out.halfWidth = std::max(6.0f, 22.0f * k);
+  if (const char* e = std::getenv("HP2_GLINT_FREEZE")) {  // tests / screenshots: the sweep stopped at this progress (0..1)
+    out.phase[0] = std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f);
+    if (g_mode == Mode::List) out.phase[1] = out.phase[0];
+  }
+  out.halfWidth = std::max(8.0f, 30.0f * k);
   out.slant = 0.3f;
   return true;
 }

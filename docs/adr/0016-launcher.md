@@ -92,3 +92,4 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
   one transparent layer that is rebuilt only when something changed, so a frame costs one photo draw and one blend (30 Hz timer,
   no frames while minimised or while the game runs; double buffered through the existing memory DC, so no flicker). Without
   screenshots, with only unreadable ones, or with the option set to Classic, the previous opaque background is used.
+  Cost: GDI+ scales a window-sized picture in about 10 ms (25 ms with its "Bilinear" mode) but copies 1:1 in under 1 ms, so the slow zoom is rendered into a layer slightly larger than the window only about 4 times a second and every frame pans that layer with whole-pixel 1:1 copies (Ken Burns drift and parallax). Measured at 1280x720 with the layer approach: about 13% of one core (the first, per-frame scaled version took about 70%).

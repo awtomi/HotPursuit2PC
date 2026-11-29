@@ -128,6 +128,7 @@ struct App {
   int hoverTitle = 0;  // 1 minimise, 2 close
   Thumbs thumbs;
   std::unique_ptr<Bitmap> bg;  // cached background (grid, strips) of the current size
+  std::unique_ptr<Bitmap> comp;  // slideshow: the composed frame
   std::unique_ptr<Bitmap> top;  // slideshow: darkening, grid, strips and the whole interface in one transparent layer (repainted when dirty)
   bool overSlides = false;      // the interface is being drawn over the slideshow (it gets a darker plate under the page)
   std::unique_ptr<Bitmap> viewerBmp;  // the screenshot shown full size
@@ -536,6 +537,7 @@ void PaintToast(Graphics& gr) {
 
 // ----------------------------------------------------------------------------------------------------- pages ----
 void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the panel, like the game's video panel
+  if (g.overSlides) return;  // (the slideshow behind the window already shows the screenshots)
   std::lock_guard l(g.thumbs.m);
   if (!g.thumbs.hero) return;
   const RectF r(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY);
@@ -1162,7 +1164,7 @@ void PaintUi(Graphics& gr) {
   } else {
     PaintPageTitle(gr, kPageTitles[static_cast<int>(g.page)]);
     if (g.overSlides) {  // over the photos the page needs a darker plate to stay readable
-      SolidBrush plate(Color(105, 4, 7, 11));
+      SolidBrush plate(Color(150, 4, 7, 11));
       gr.FillRectangle(&plate, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
     }
     st::Panel(gr, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
@@ -1222,6 +1224,12 @@ void PaintAll(Graphics& gr) {
 // `g.top` (darkening, grid, strips, interface: repainted when something changed), so a frame of the slideshow costs one photo
 // draw and one blend of that layer.
 constexpr double kHold = 8.0, kFade = 1.2;
+// A photo's zoom layer (see DrawSlide).
+struct Layer {
+  std::unique_ptr<Bitmap> bmp;
+  double at = -100, cost = 0.01;  // when it was drawn, how long that took (seconds)
+  int margin = 0;
+};
 struct Slides {
   std::mutex m;
   std::condition_variable cv;
@@ -1230,9 +1238,11 @@ struct Slides {
   std::unique_ptr<Bitmap> ready;    // (under m) its result; null with done = it could not be read
   int readyIdx = -1;
   bool done = false, stop = false;
+  int winW = 1280, winH = 720;      // (under m) the window's size the next image is prepared for
   std::thread worker;
   // window thread only
   std::unique_ptr<Bitmap> cur, prev, pending;
+  Layer curL, prevL;
   int curIdx = -1, pendingIdx = -1, nextIdx = 0, failures = 0;
   double curStart = 0, prevStart = 0, fadeStart = -100;
   unsigned curSeed = 0, prevSeed = 0, seedCounter = 0;
@@ -1241,11 +1251,12 @@ struct Slides {
   double lastFrame = 0;
 } sl;
 
-std::unique_ptr<Bitmap> LoadSlide(const fs::path& p) {
+std::unique_ptr<Bitmap> LoadSlide(const fs::path& p, int winW, int winH) {
   Bitmap src(p.c_str());
   if (src.GetLastStatus() != Ok || src.GetWidth() < 16 || src.GetHeight() < 16) return nullptr;
   const float sw = static_cast<float>(src.GetWidth()), sh = static_cast<float>(src.GetHeight());
-  const float k = std::min(1.0f, std::min(1920.0f / sw, 1080.0f / sh));
+  // scaled once so the picture just covers the window with the zoom's headroom: the per-frame draw is then close to 1:1 (fast)
+  const float k = std::min(1.0f, std::max(winW * 1.2f / sw, winH * 1.2f / sh));
   const int w = std::max(16, static_cast<int>(sw * k)), h = std::max(16, static_cast<int>(sh * k));
   auto b = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);  // premultiplied: the format the screen blends fastest
   Graphics tg(b.get());
@@ -1264,7 +1275,7 @@ void SlideWorker() {
     sl.want = -1;
     const fs::path p = idx < static_cast<int>(sl.list.size()) ? sl.list[idx] : fs::path();
     lk.unlock();
-    auto bmp = p.empty() ? nullptr : LoadSlide(p);
+    auto bmp = p.empty() ? nullptr : LoadSlide(p, sl.winW, sl.winH);
     lk.lock();
     sl.ready = std::move(bmp);
     sl.readyIdx = idx;
@@ -1289,8 +1300,11 @@ void StopSlides() {
   sl.cur.reset();
   sl.prev.reset();
   sl.pending.reset();
+  sl.curL = Layer{};
+  sl.prevL = Layer{};
   sl.ready.reset();
   g.top.reset();
+  g.comp.reset();
 }
 
 bool SlidesOn() { return !g.cfg.classicBackground && sl.cur != nullptr && !sl.dead; }
@@ -1304,6 +1318,8 @@ bool SlideStep(double now) {
       sl.cur.reset();
       sl.prev.reset();
       sl.pending.reset();
+      sl.curL = Layer{};
+      sl.prevL = Layer{};
       sl.curIdx = sl.pendingIdx = -1;
       sl.asked = false;
     }
@@ -1315,6 +1331,11 @@ bool SlideStep(double now) {
     if (sl.list != g.shots) sl.list = g.shots;  // new screenshots show up in the rotation
   }
   const int n = static_cast<int>(g.shots.size());
+  {
+    std::lock_guard l(sl.m);
+    sl.winW = std::max(640, g.cw);
+    sl.winH = std::max(360, g.ch);
+  }
   if (!sl.asked) {
     sl.nextIdx = 0;
     AskSlide(0);
@@ -1339,6 +1360,7 @@ bool SlideStep(double now) {
       sl.failures = 0;
       if (!sl.cur) {  // the first one: fades in from the dark
         sl.cur = std::move(got);
+        sl.curL = Layer{};
         sl.curIdx = gotIdx;
         sl.curStart = sl.fadeStart = now;
         sl.curSeed = sl.seedCounter++;
@@ -1351,6 +1373,8 @@ bool SlideStep(double now) {
   }
   if (sl.cur && sl.pending && now - sl.curStart >= kHold) {
     sl.prev = std::move(sl.cur);
+    sl.prevL = std::move(sl.curL);
+    sl.curL = Layer{};
     sl.prevStart = sl.curStart;
     sl.prevSeed = sl.curSeed;
     sl.cur = std::move(sl.pending);
@@ -1363,25 +1387,45 @@ bool SlideStep(double now) {
   return wasOn != SlidesOn();
 }
 
-// One photo: covers the window, slowly zooming in and panning (direction by `seed`), shifted against the mouse (parallax).
-void DrawSlide(Graphics& gr, Bitmap* img, double age, unsigned seed, float alpha) {
-  const float cw = static_cast<float>(g.cw), ch = static_cast<float>(g.ch);
+// One photo. GDI+ scales slowly (about 10 ms for a window-sized picture) and copies 1:1 very fast (under 1 ms), so the slow zoom is
+// rendered into a layer a little larger than the window only a few times a second, and every frame pans that layer with whole-pixel
+// 1:1 copies: the Ken Burns drift and the parallax (against the mouse) stay smooth at 30 Hz at a fraction of the cost.
+void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, float alpha, double now) {
+  const int cw = g.cw, ch = g.ch;
+  const int m = std::max(24, cw * 6 / 100), lw = cw + 2 * m, lh = ch + 2 * m;
   const float sw = static_cast<float>(img->GetWidth()), sh = static_cast<float>(img->GetHeight());
-  const float s = std::max(cw / sw, ch / sh);
+  const float s = std::max(static_cast<float>(lw) / sw, static_cast<float>(lh) / sh);  // the layer is covered by the photo at zoom 1
   const float u = static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0));
-  const float zoom = 1.12f + 0.08f * u;
-  const float vw = cw / (s * zoom), vh = ch / (s * zoom);
-  const float roomX = (sw - vw) / 2, roomY = (sh - vh) / 2;
+  const bool wrong = !ly.bmp || static_cast<int>(ly.bmp->GetWidth()) != lw || static_cast<int>(ly.bmp->GetHeight()) != lh;
+  if (wrong || now - ly.at >= std::max(0.2, ly.cost * 12)) {  // the zoom step: 1.00 -> 1.08 over the photo's time on screen
+    LARGE_INTEGER t0, t1, fq;
+    QueryPerformanceCounter(&t0);
+    if (wrong) ly.bmp = std::make_unique<Bitmap>(lw, lh, PixelFormat32bppPARGB);
+    const float zoom = 1.0f + 0.08f * u;
+    const float vw = std::min(sw, static_cast<float>(lw) / (s * zoom)), vh = std::min(sh, static_cast<float>(lh) / (s * zoom));
+    Graphics lg(ly.bmp.get());
+    lg.SetInterpolationMode(InterpolationModeHighQualityBilinear);  // (GDI+'s "Bilinear" is 2.5 times slower than this one)
+    lg.SetPixelOffsetMode(PixelOffsetModeHalf);
+    lg.SetCompositingMode(CompositingModeSourceCopy);
+    lg.DrawImage(img, Rect(0, 0, lw, lh), static_cast<int>((sw - vw) / 2), static_cast<int>((sh - vh) / 2), static_cast<int>(vw),
+                 static_cast<int>(vh), UnitPixel);
+    QueryPerformanceCounter(&t1);
+    QueryPerformanceFrequency(&fq);
+    ly.cost = static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(fq.QuadPart);
+    ly.at = now;
+    ly.margin = m;
+  }
   const float dx = (seed & 1) ? 1.0f : -1.0f, dy = (seed & 2) ? 1.0f : -1.0f;
-  const float cx = std::clamp(sw / 2 + dx * (u - 0.5f) * 0.8f * roomX - sl.parX * 0.5f * roomX, vw / 2, sw - vw / 2);
-  const float cy = std::clamp(sh / 2 + dy * (u - 0.5f) * 0.6f * roomY - sl.parY * 0.5f * roomY, vh / 2, sh - vh / 2);
-  ImageAttributes ia;
-  ia.SetWrapMode(WrapModeTileFlipXY);  // (no seam at the borders)
-  if (alpha < 0.999f) {
+  const int ox = std::clamp(static_cast<int>(std::lround(m + dx * (u - 0.5f) * m * 0.9f - sl.parX * m * 0.45f)), 0, 2 * m);
+  const int oy = std::clamp(static_cast<int>(std::lround(m + dy * (u - 0.5f) * m * 0.7f - sl.parY * m * 0.45f)), 0, 2 * m);
+  if (alpha < 0.999f) {  // (only during the crossfade)
+    ImageAttributes ia;
     ColorMatrix cm = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha, 0, 0, 0, 0, 0, 1};
     ia.SetColorMatrix(&cm);
+    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), ox, oy, cw, ch, UnitPixel, &ia);
+  } else {
+    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), ox, oy, cw, ch, UnitPixel);
   }
-  gr.DrawImage(img, RectF(0, 0, cw, ch), cx - vw / 2, cy - vh / 2, vw, vh, UnitPixel, &ia);
 }
 
 void BuildTop() {
@@ -1390,7 +1434,7 @@ void BuildTop() {
   tg.Clear(Color(0, 0, 0, 0));
   tg.SetSmoothingMode(SmoothingModeAntiAlias);
   tg.SetPixelOffsetMode(PixelOffsetModeHalf);
-  SolidBrush dark(Color(75, 3, 6, 10));  // darkening so the interface stays readable over any photo
+  SolidBrush dark(Color(110, 3, 6, 10));  // darkening so the interface stays readable over any photo
   tg.FillRectangle(&dark, 0, 0, g.cw, g.ch);
   tg.ScaleTransform(g.scale, g.scale);
   PaintBackground(tg, 0.5f);  // the blueprint grid and the vignette of the game's backdrop, translucent, and the steel strips
@@ -1419,8 +1463,8 @@ void ComposeSlideshow(Graphics& gr, bool uiStale) {
   SolidBrush ink(Color(0xFF05080B));
   gr.FillRectangle(&ink, 0, 0, g.cw, g.ch);
   auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return static_cast<float>(t * t * (3 - 2 * t)); };
-  if (sl.prev) DrawSlide(gr, sl.prev.get(), now - sl.prevStart, sl.prevSeed, 1.0f);
-  DrawSlide(gr, sl.cur.get(), now - sl.curStart, sl.curSeed, ease((now - sl.fadeStart) / kFade));
+  if (sl.prev) DrawSlide(gr, sl.prev.get(), sl.prevL, now - sl.prevStart, sl.prevSeed, 1.0f, now);
+  DrawSlide(gr, sl.cur.get(), sl.curL, now - sl.curStart, sl.curSeed, ease((now - sl.fadeStart) / kFade), now);
   gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
   gr.DrawImage(g.top.get(), Rect(0, 0, g.cw, g.ch));
 }
@@ -1438,8 +1482,19 @@ void Render(HDC target, bool uiStale) {
   }
   {
     Graphics gr(g.memDc);
-    if (SlidesOn()) ComposeSlideshow(gr, uiStale);
-    else PaintAll(gr);
+    if (SlidesOn()) {  // composed in a bitmap of our own (GDI+ scales much faster into memory than into the window's DC), then copied
+      if (!g.comp || static_cast<int>(g.comp->GetWidth()) != g.cw || static_cast<int>(g.comp->GetHeight()) != g.ch)
+        g.comp = std::make_unique<Bitmap>(g.cw, g.ch, PixelFormat32bppPARGB);
+      {
+        Graphics cg(g.comp.get());
+        ComposeSlideshow(cg, uiStale);
+      }
+      gr.SetCompositingMode(CompositingModeSourceCopy);
+      gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
+      gr.DrawImage(g.comp.get(), Rect(0, 0, g.cw, g.ch));
+    } else {
+      PaintAll(gr);
+    }
   }
   BitBlt(target, 0, 0, g.cw, g.ch, g.memDc, 0, 0, SRCCOPY);
 }

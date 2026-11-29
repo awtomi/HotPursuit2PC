@@ -97,3 +97,4 @@ settings page; the page keeps the game's look so the flow reads as part of the g
   `ui::GlintNow`): inside two text boxes it brightens only bright lettering (luminance or orange), never the panels, strips or
   outlines. Being per pixel on the GPU it is crisp at 4K and costs no GDI+ redraw; the window loop only presents at about 60 Hz
   while the menu is open.
+  `HP2_GLINT_FREEZE=<0..1>` (development) stops the sweep at that progress, for screenshots.
