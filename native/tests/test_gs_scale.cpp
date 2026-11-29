@@ -239,6 +239,14 @@ TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(!gpuscale::IsRightSlideIn(50.f, 520.f, 100.f, 130.f));   // starts left of 100
 }
 
+TEST(edge_strip_is_not_allowed_for_big_pictures) {
+  CHECK(gpuscale::EdgeStripAllowed(128, 512));  // a narrow rule
+  CHECK(gpuscale::EdgeStripAllowed(512, 64));   // a header bar
+  CHECK(gpuscale::EdgeStripAllowed(255, 255));
+  CHECK(!gpuscale::EdgeStripAllowed(256, 256));
+  CHECK(!gpuscale::EdgeStripAllowed(256, 512));  // the main menu's preview
+}
+
 TEST(anisotropic_plan_follows_the_short_axis) {
   const gpuscale::Aniso round = gpuscale::AnisoPlan(4.f, 4.f, 16.f, 5.f);  // magnified or round: one tap, the isotropic level
   CHECK(round.taps == 1.f);

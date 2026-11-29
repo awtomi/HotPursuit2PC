@@ -199,6 +199,10 @@ inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
   return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f;
 }
 
+// Whether a quad's edge may be extended into the side bars with a strip: a picture of 256x256 or more (the main menu's changing
+// preview) is never repeated; its edge strip would toggle on and off with the image.
+inline bool EdgeStripAllowed(unsigned tw, unsigned th) { return !(tw >= 256 && th >= 256); }
+
 // A full-height band layer of the front end is mirrored onto the sides when it is the blueprint grid, or any picture of 64x64 or
 // more drawn in the frame's background phase (before any other primitive) of a screen known to be a front-end one.
 inline bool FeMirrorLayer(bool grid, bool feActive, bool bgPhase, unsigned tw, unsigned th) {

@@ -1602,6 +1602,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     return true;
   }
   int col = -1;
+  if (tex.pix && !gpuscale::EdgeStripAllowed(tex.w, tex.h)) return false;  // (a big picture: no strip, whatever its edge looks like)
   if (m == UiMode::Stretch || m == UiMode::ExtendLeft)
     if (EdgeUniform(st, tex, g, n, false, &col)) QueueStrip(st, g, n, xa, xb, false, col);
   if (m == UiMode::Stretch || m == UiMode::ExtendRight)
