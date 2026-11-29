@@ -5,6 +5,7 @@
 
 #include "gfx_device.h"
 #include "gs_gpu.h"
+#include "movie_fit.h"
 #include "side_bars.h"
 
 #include <windows.h>
@@ -52,6 +53,7 @@ ID3D11Buffer* g_glintCb = nullptr;  // the overlay's lettering glint (ui::Glint)
 // of staging buffers read without waiting. The part only grows while the movie plays (dark scenes do not shrink it).
 ID3D11ComputeShader* g_boundsCs = nullptr;
 ID3D11Buffer* g_boundsBuf = nullptr;
+ID3D11Buffer* g_slotCb = nullptr;  // CSBounds' columns and black level
 ID3D11UnorderedAccessView* g_boundsUav = nullptr;
 ID3D11Buffer* g_boundsStaging[3] = {};
 bool g_boundsQueued[3] = {};
@@ -227,15 +229,16 @@ float4 PSFxaa(V i) : SV_Target {
 // scene's dim pixels count as content), as min x, min y, ~max x, ~max y (all minimums: a buffer clear writes one value to
 // every element). Each group reduces in group memory first: one global atomic per group instead of one per pixel.
 RWBuffer<uint> bounds : register(u0);
+cbuffer Slot : register(b3) { uint4 slot; };  // the columns that count (x0, x1 exclusive), the smallest channel value (0..255) that is not black
 groupshared uint groupBounds[4];
 [numthreads(16, 16, 1)] void CSBounds(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
   if (gi == 0) groupBounds[0] = groupBounds[1] = groupBounds[2] = groupBounds[3] = 0xFFFFFFFFu;
   GroupMemoryBarrierWithGroupSync();
   uint w, h;
   src.GetDimensions(w, h);
-  if (id.x < w && id.y < h) {
+  if (id.x < w && id.y < h && id.x >= slot.x && id.x < slot.y) {
     const float3 c = src.Load(int3(id.xy, 0)).rgb;
-    if (max(c.r, max(c.g, c.b)) >= 0.012) {
+    if (max(c.r, max(c.g, c.b)) * 255.0 >= (float)slot.z - 0.5) {
       InterlockedMin(groupBounds[0], id.x);
       InterlockedMin(groupBounds[1], id.y);
       InterlockedMin(groupBounds[2], ~id.x);
@@ -800,6 +803,11 @@ bool Init(HWND__* window) {
       bd.Usage = D3D11_USAGE_STAGING;
       bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
       for (ID3D11Buffer*& b : g_boundsStaging) made = made && SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &b));
+      bd.ByteWidth = 16;
+      bd.Usage = D3D11_USAGE_DYNAMIC;
+      bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      made = made && SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &g_slotCb));
       if (!made) Release(g_boundsCs);
     }
     Release(cs);
@@ -931,6 +939,7 @@ void Shutdown() {
   for (ID3D11Buffer*& b : g_boundsStaging) Release(b);
   Release(g_boundsUav);
   Release(g_boundsBuf);
+  Release(g_slotCb);
   Release(g_boundsCs);
   Release(g_raster);
   Release(g_premul);
@@ -956,7 +965,7 @@ void Resize() {
 }
 
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
-          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie) {
+          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
   if (!g_swap || !g_rtv) return;
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
   RECT rc = {};
@@ -982,7 +991,15 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   const int pw = gpuFrame ? gpuW : g_frame.w, ph = gpuFrame ? gpuH : g_frame.h;
   const float* fit = nullptr;  // the picture's part that fills the window (full-screen movies)
   static int boundsMovie = 0;
-  if (picture && pw > 0 && ph > 0 && movie && g_boundsCs) {
+  // The game's two movies are known by their AVI's sector (movie_fit.h): their place in the frame is exact from the first
+  // frame on, with nothing to measure and nothing that settles later (ADR 0022). Only in the 16:9 picture (the 4:3 area).
+  const moviefit::Movie* known = movie && s.aspect == 0 && picture && pw > 0 && ph > 0 ? moviefit::Find(movieSector) : nullptr;
+  float knownBox[4] = {};
+  if (known) {
+    moviefit::Fractions(known->area, knownBox);
+    if (known->kind == moviefit::Kind::Letterbox) fit = knownBox;
+  }
+  if (picture && pw > 0 && ph > 0 && movie && g_boundsCs && !known) {
     if (pw != g_boundsW || ph != g_boundsH || movie != boundsMovie) {  // another movie or picture size: start over
       boundsMovie = movie;
       for (bool& q : g_boundsQueued) q = false;  // (results of the previous movie are dropped)
@@ -1019,6 +1036,15 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     if (!g_boundsQueued[k]) {  // this frame's bounds (read in a later frame)
       const UINT reset[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
       g_ctx->ClearUnorderedAccessViewUint(g_boundsUav, reset);
+      D3D11_MAPPED_SUBRESOURCE sm = {};
+      if (SUCCEEDED(g_ctx->Map(g_slotCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &sm))) {
+        constexpr std::uint32_t level = 3;  // (3/255: a dark scene's dim pixels count as picture)
+        const std::uint32_t v[4] = {s.aspect == 0 ? static_cast<std::uint32_t>(pw / 8) : 0u,
+                                    s.aspect == 0 ? static_cast<std::uint32_t>(pw - pw / 8) : static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(level), 0};
+        std::memcpy(sm.pData, v, sizeof v);
+        g_ctx->Unmap(g_slotCb, 0);
+      }
+      g_ctx->CSSetConstantBuffers(3, 1, &g_slotCb);
       g_ctx->CSSetShader(g_boundsCs, nullptr, 0);
       g_ctx->CSSetShaderResources(0, 1, &picture);
       g_ctx->CSSetUnorderedAccessViews(0, 1, &g_boundsUav, nullptr);
@@ -1067,24 +1093,44 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     D3D11_VIEWPORT vp = {std::floor((static_cast<float>(cw) - vw) / 2), std::floor((static_cast<float>(ch) - vh) / 2), vw, vh, 0, 1};
     if (fit && (s.aspect == 0 || s.aspect == 1)) {  // the rectangle at its own shape, as large as the window allows, centred
       const float shape = s.aspect == 0 ? 16.0f / 9.0f : 4.0f / 3.0f;  // the whole picture's
-      const float bw = (fit[2] - fit[0]) * shape, bh = fit[3] - fit[1];  // the rectangle in picture heights
-      const float k = std::min(static_cast<float>(cw) / bw, static_cast<float>(ch) / bh);  // window pixels per picture height
-      vw = k * shape;
-      vh = k;
       // (no rounding: the box's centre lands on the window's centre exactly; the picture is sampled at the pixel centres anyway)
-      vp = {static_cast<float>(cw) / 2 - (fit[0] + fit[2]) / 2 * vw, static_cast<float>(ch) / 2 - (fit[1] + fit[3]) / 2 * vh, vw, vh, 0, 1};
+      const moviefit::Viewport fv = moviefit::FitBox(fit, shape, static_cast<float>(cw), static_cast<float>(ch));
+      vw = fv.w;
+      vh = fv.h;
+      vp = {fv.x, fv.y, vw, vh, 0, 1};
     }
     // Side bars (Matched edges): the 4:3 content of a 16:9 picture (the front end, which the game squeezes into the middle
     // of the frame, ADR 0015: its columns 1/8..7/8) or of a full-screen movie; filled only while the picture has black bars
     // at its sides. Content the game drew a few columns off-centre is moved to the middle (side_bars.h).
-    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0);
+    const bool knownFull = known && known->kind == moviefit::Kind::Fullscreen;
+    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull);  // (a known letterbox movie fills the width)
+    static bool forcedBars = false;
     if (bars) {
       const int cols = static_cast<int>(BarsColumns(pw));
-      ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
+      if (knownFull) {  // the EA logo: its columns and the shift that puts it where the game meant it are known, flat bars at once
+        const int x0 = static_cast<int>(std::lround(knownBox[0] * static_cast<float>(cols))), x1 = static_cast<int>(std::lround(knownBox[2] * static_cast<float>(cols)));
+        if (!forcedBars || !g_bars.on || g_bars.cols != cols) {
+          g_bars = {};
+          g_bars.fresh = true;
+        }
+        g_bars.on = true;
+        g_bars.cols = cols;
+        g_bars.x0 = x0;
+        g_bars.x1 = x1;
+        g_bars.shift = (cols - cols / 8) - x1;  // (the game drew it that many columns left of its area)
+        forcedBars = true;
+      } else {
+        if (forcedBars) {  // (the movie is over: the next picture is measured from scratch)
+          ForgetBars();
+          forcedBars = false;
+        }
+        ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
+      }
       if (g_bars.on && g_bars.shift)
         vp.TopLeftX += std::round(static_cast<float>(g_bars.shift) * static_cast<float>(BarsStep(pw)) * vp.Width / static_cast<float>(pw));
     } else if (g_bars.on || g_bars.cols) {
       ForgetBars();
+      forcedBars = false;
     }
     g_ctx->RSSetViewports(1, &vp);
     D3D11_MAPPED_SUBRESOURCE m = {};

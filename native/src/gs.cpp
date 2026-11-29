@@ -534,6 +534,7 @@ std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
+std::atomic<std::uint32_t> g_movieSector{0};  // the AVI's first sector of that movie (movie_fit.h)
 void PublishRendererSettings(const ui::Settings& s) {
   static const int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices (gpuscale::kScales)
   g_wantScale = kScales[std::clamp(s.resolution, 0, 6)];
@@ -881,7 +882,7 @@ void WindowThread() {
       else if (shown.aspect == 0) shown.aspect = 1;
       present::Draw(gpuFrame || frame.empty() ? nullptr : frame.data(), fw, fh, changed && !gpuFrame,
                     menu && !g_overlayPixels.empty() ? g_overlayPixels.data() : nullptr, g_overlayW, g_overlayH, menuChanged, shown, gpuFrame,
-                    gw, gh, shownMovie);  // (a full-screen movie: its picture fills the window)
+                    gw, gh, shownMovie, g_movieSector);  // (a full-screen movie: its picture fills the window)
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
     }
@@ -2593,7 +2594,8 @@ void SetWidePicture(bool wide) {
   if (g_widePicture.exchange(wide) != wide) SetEvent(g_frameEvent);  // the window thread redraws in the new shape
 }
 
-void SetFullScreenMovie(int movie) {
+void SetFullScreenMovie(int movie, std::uint32_t sector) {
+  g_movieSector = sector;
   if (g_movie.exchange(movie) != movie) SetEvent(g_frameEvent);
   texpack::SetSuspended(movie != 0);  // (a movie's frames are textures that change every frame: ADR 0018)
 }

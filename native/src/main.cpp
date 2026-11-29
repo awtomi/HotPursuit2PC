@@ -1429,7 +1429,15 @@ std::mutex g_movieMutex;
 std::vector<std::pair<std::uint64_t, std::uint32_t>> g_movieChunks;  // disc offset and size of each sound chunk, in order
 std::vector<std::uint64_t> g_movieStarts;                            // offset of each chunk in the joined sound
 void NoteDiscRead(std::uint32_t lsn, const std::uint8_t* data) {
-  if (std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "AVI ", 4) == 0) g_aviLsn = lsn;
+  if (std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "AVI ", 4) == 0) {
+    g_aviLsn = lsn;
+    std::uint32_t w = 0, h = 0;
+    if (std::memcmp(data + 12, "LIST", 4) == 0 && std::memcmp(data + 20, "hdrl", 4) == 0 && std::memcmp(data + 24, "avih", 4) == 0) {
+      std::memcpy(&w, data + 64, 4);
+      std::memcpy(&h, data + 68, 4);
+    }
+    Log("avi: sector %u video %ux%u", lsn, w, h);
+  }
 }
 // Reads the joined sound of the current movie (the mixer's reader: its feeder thread).
 bool MovieRead(std::uint64_t offset, void* out, std::uint64_t count) {
@@ -1752,7 +1760,7 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
     }
     i += 2u + na;
   }
-  gs::SetFullScreenMovie(g_music.active && g_musicIsMovie ? g_movieCount : 0);  // (the window fills the screen with it)
+  gs::SetFullScreenMovie(g_music.active && g_musicIsMovie ? g_movieCount : 0, g_aviLsn);  // (the window fills the screen with it)
   std::uint32_t* w = reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv));
   std::uint32_t entries = 0;
   const auto entry = [&](std::uint32_t slot, std::uint32_t voice, std::uint32_t pos, std::uint32_t wraps, std::uint32_t base,

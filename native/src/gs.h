@@ -65,7 +65,7 @@ bool FrameRate60();
 void SetWidePicture(bool wide);
 // A full-screen movie plays (its sound started): at 16:9 the window enlarges the picture 4/3 so the movie, drawn by the
 // game at 3/4 width like its menus, fills the screen's width at its own shape.
-void SetFullScreenMovie(int movie);  // the movie's number (each new movie another), 0 none
+void SetFullScreenMovie(int movie, std::uint32_t sector = 0);  // the movie's number (each new movie another), 0 none; sector: its AVI's first sector on the disc (movie_fit.h)
 // Development: writes the last presented frame as a BMP file (kept out of git: .cache).
 bool DumpFrame(const char* path);
 // Development: the next picture the window shows (post-processing and settings menu included) as a BMP file.
