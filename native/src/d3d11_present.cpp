@@ -271,7 +271,7 @@ groupshared uint groupBounds[4];
 // measurement); read back by the CPU.
 cbuffer Bars : register(b1) {
   float4 view;    // the picture's viewport in the window: x, y, w, h (window pixels)
-  float4 barPrm;  // window width, picture width, picture height, unused
+  float4 barPrm;  // window width, picture width, picture height, 1 on a front-end screen (the bars continue the picture: no dimming)
   uint4 grid;     // picture pixels per GS pixel, columns, rows, 1: colours start over
   uint4 band;     // rows that count (picture pixels): y0, y1 (exclusive; a movie's rectangle); content columns x0, x1
 };
@@ -378,7 +378,8 @@ float4 PSBars(V i) : SV_Target {
   const bool left = uv.x < r.x;
   const float4 uni = EdgeColour(left);
   float3 over = pic.SampleLevel(linearS, uv, 0).rgb;  // what the picture itself shows here: anchored menu elements drawn past the band
-  const float keep = saturate(max(over.r, max(over.g, over.b)) * 6.0);  // (black: the bar; any element: the element, soft at its edges)
+  const bool fe = barPrm.w != 0;  // front end: the bar is the picture's own colour (a seam without a step), any visible element stays
+  const float keep = saturate(max(over.r, max(over.g, over.b)) * (fe ? 127.5 : 6.0));  // (black: the bar; any element: the element, soft at its edges)
   if (uni.w > 0.5) return float4(lerp(uni.rgb, over, keep), 1);
   const float width = r.z - r.x;
   const float d = (left ? r.x - uv.x : uv.x - r.z) / width;  // the distance from the seam, in content widths
@@ -390,8 +391,10 @@ float4 PSBars(V i) : SV_Target {
   const float edgeX = view.x + (left ? r.x : r.z) * view.z;
   const float t = left ? saturate((edgeX - i.pos.x) / max(edgeX, 1)) : saturate((i.pos.x - edgeX) / max(barPrm.x - edgeX, 1));
   const float luma = dot(c, float3(0.299, 0.587, 0.114));
-  c = lerp(luma.xxx, c, 0.75);
-  c *= lerp(0.75, 0.40, smoothstep(0.0, 0.35, t));
+  if (!fe) {
+    c = lerp(luma.xxx, c, 0.75);
+    c *= lerp(0.75, 0.40, smoothstep(0.0, 0.35, t));
+  }
   c += (frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255;
   return float4(lerp(saturate(c), over, keep), 1);
 }
@@ -640,7 +643,7 @@ void DrawBars(ID3D11ShaderResourceView* picture, int pw, int ph, float bandY0, f
     float view[4], prm[4];
     UINT grid[4], band[4];
   } c = {{vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height},
-         {static_cast<float>(cw), static_cast<float>(pw), static_cast<float>(ph), 0},
+         {static_cast<float>(cw), static_cast<float>(pw), static_cast<float>(ph), gpu::FrontEndAnchored() ? 1.0f : 0.0f},
          {step, cols, rows, g_bars.fresh ? 1u : 0u},
          {at(bandY0), at(bandY1), static_cast<UINT>(g_bars.x0), static_cast<UINT>(g_bars.x1)}};
   static_assert(sizeof c == 64, "Bars constant buffer");

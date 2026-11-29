@@ -1513,12 +1513,17 @@ bool FeGrid(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   if (xa < 62.f || xa > 66.f || xb < 440.f || xb > 456.f || ya > 2.f || yb < 446.f || zlo > 0.05f) return false;
   if ((st.scissor & 0x7FF) > 66) return false;
-  g_gridSeen = g_frames + 1;
   if (tex.w <= 32 && tex.h <= 32) {  // the flat tint: one colour, so it simply runs to both edges
+    g_gridSeen = g_frames + 1;
     ExtendToEdges(st, g, n);
     return true;
   }
-  if (tex.w < 256 || tex.h < 256 || (st.clamp & 0xF) != 5) return false;  // (the grid pictures: 512x512, clamped)
+  // The grid pictures are 512x512 and clamped; the other front-end screens (loading, Memory Card, submenus) draw their full-height
+  // band layers with other sizes and wrapping: any picture of 64x64 or more is mirrored the same way, but only on a screen already
+  // known to be a front-end one (FeActive: its anchored elements were seen), never to a stray full-height quad.
+  const bool grid = tex.w >= 256 && tex.h >= 256 && (st.clamp & 0xF) == 5;
+  if (tex.w < 64 || tex.h < 64 || (!grid && !FeActive())) return false;
+  g_gridSeen = g_frames + 1;  // (set only when the sides are really covered: the side bars stay otherwise)
   for (int side = 0; side < 2; ++side) {
     Strip c;
     c.st = st;
