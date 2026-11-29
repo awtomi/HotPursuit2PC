@@ -167,7 +167,7 @@ float4 PSOverlay(V i) : SV_Target {
     const float ph = k == 0 ? gPrm.x : gPrm.y;
     const float4 r = gRect[k];
     const float2 p = i.pos.xy;
-    if (ph >= 0 && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w && c.a > 0.95) {
+    if (ph >= 0 && gPrm.z > 0.001 && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w && c.a > 0.95) {
       const float pos = p.x + (p.y - (r.y + r.w) * 0.5) * gPrm.w;
       const float center = lerp(r.x - gPrm.z, r.z + gPrm.z, ph);
       float b = saturate(1.0 - abs(pos - center) / gPrm.z);
@@ -1168,15 +1168,22 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->OMSetBlendState(g_premul, nullptr, 0xFFFFFFFF);
     g_ctx->PSSetShader(g_psOverlay, nullptr, 0);
+    // The glint buffer is rewritten every frame: when there is nothing to animate both phases are idle (-1), so a band from an
+    // earlier frame never stays frozen on the lettering. If the buffer cannot be written, b2 is unbound (zeros: band width 0,
+    // which the shader treats as idle).
     ui::Glint gl = {};
+    const bool glintOn = ui::GlintNow(cw, ch, gl);
     D3D11_MAPPED_SUBRESOURCE gm = {};
-    if (g_glintCb && ui::GlintNow(cw, ch, gl) && SUCCEEDED(g_ctx->Map(g_glintCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &gm))) {
+    ID3D11Buffer* glintCb = nullptr;
+    if (g_glintCb && SUCCEEDED(g_ctx->Map(g_glintCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &gm))) {
       const float p[12] = {gl.rect[0][0], gl.rect[0][1], gl.rect[0][2], gl.rect[0][3], gl.rect[1][0], gl.rect[1][1],
-                           gl.rect[1][2], gl.rect[1][3], gl.phase[0], gl.phase[1], gl.halfWidth, gl.slant};
+                           gl.rect[1][2], gl.rect[1][3], glintOn ? gl.phase[0] : -1.0f, glintOn ? gl.phase[1] : -1.0f,
+                           gl.halfWidth, gl.slant};
       std::memcpy(gm.pData, p, sizeof p);
       g_ctx->Unmap(g_glintCb, 0);
-      g_ctx->PSSetConstantBuffers(2, 1, &g_glintCb);
+      glintCb = g_glintCb;
     }
+    g_ctx->PSSetConstantBuffers(2, 1, &glintCb);
     g_ctx->PSSetShaderResources(0, 1, &g_overlay.srv);
     g_ctx->Draw(3, 0);
   }

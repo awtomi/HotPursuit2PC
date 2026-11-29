@@ -114,6 +114,7 @@ void Toggle() {
   g_visible = !g_visible;
   g_mode = Mode::List;
   g_selected = 0;
+  g_splitRow = -1;  // the value text's middle is measured again by the next Render
   g_fromGame = false;
   g_sync = true;  // the pending values start equal to the current ones (Sync)
 }
@@ -277,7 +278,8 @@ bool MouseWheel(int delta, int px, int py, int w, int h, Settings& s) {
     g_selected = r;
     return Navigate(delta > 0 ? Input::Left : Input::Right, s);
   }
-  return Navigate(delta > 0 ? Input::Up : Input::Down, s);
+  Navigate(delta > 0 ? Input::Up : Input::Down, s);  // moving the selection applies nothing (no SettingsChanged for the caller)
+  return false;
 }
 
 bool GlintNow(int w, int h, Glint& out) {
