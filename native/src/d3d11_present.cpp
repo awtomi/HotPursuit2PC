@@ -607,6 +607,7 @@ void ReleaseBars() {
 // Side bars of 4:3 content: the GS-pixel grid a picture of pw x ph is measured on (picture pixels per GS pixel, columns).
 UINT BarsStep(int pw) { return static_cast<UINT>(std::max(1, (pw + 320) / 640)); }
 UINT BarsColumns(int pw) { return (static_cast<UINT>(pw) + BarsStep(pw) - 1) / BarsStep(pw); }
+bool g_ignoreGrid = false;  // the front end's grid flag is not trusted (during and just after a full-screen movie)
 // The measurements that reached the CPU, oldest first, into g_bars. `area0`..`area1`: the columns the content is meant to fill
 // (`clamp`: content past them is covered).
 void ReadBars(int cols, int area0, int area1, bool clamp) {
@@ -618,7 +619,7 @@ void ReadBars(int cols, int area0, int area1, bool clamp) {
     if (g_ctx->Map(g_barsStaging[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;  // (in order)
     const UINT* r = static_cast<const UINT*>(m.pData);
     const bool full = r[13] > 0 && r[11] * 10 >= r[13] * 3 && r[12] * 10 >= r[13] * 3;  // both sides on 30 % of the rows or more
-    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, gpu::FrontEndGridFull(), cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
+    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, gpu::FrontEndGridFull() && !g_ignoreGrid, cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
     else sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
     fresh = fresh || g_bars.fresh;
     g_ctx->Unmap(g_barsStaging[k], 0);
@@ -1106,10 +1107,12 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     // of the frame, ADR 0015: its columns 1/8..7/8) or of a full-screen movie; filled only while the picture has black bars
     // at its sides. Content the game drew a few columns off-centre is moved to the middle (side_bars.h).
     const bool knownFull = known && known->kind == moviefit::Kind::Fullscreen;
-    // (a known letterbox movie fills the width; the front end's grid drawn out to the edges covers them: no bars, nothing to forget)
-    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull) && (knownFull || !gpu::FrontEndGridFull());
     static bool forcedBars = false;
     static int holdForced = 0;  // presents left after a known full-screen movie in which its bars must be confirmed by the picture
+    // (a known letterbox movie fills the width; the front end's grid drawn out to the edges covers them: no bars, nothing to forget.
+    // During and just after a full-screen movie the grid flag is not trusted: the movie's own full-height layers set it.)
+    g_ignoreGrid = forcedBars || holdForced > 0;
+    const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull) && (knownFull || g_ignoreGrid || !gpu::FrontEndGridFull());
     if (bars) {
       const int cols = static_cast<int>(BarsColumns(pw));
       if (knownFull) {  // the EA logo: its columns and the shift that puts it where the game meant it are known, flat bars at once
@@ -1146,6 +1149,13 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       forcedBars = false;
       holdForced = 0;
     }
+    if (static const bool barsLog = std::getenv("HP2_BARS_LOG") != nullptr; barsLog)  // development: the side bars' state per present
+      if (FILE* f = std::fopen(".cache/native/bars_log.txt", "a")) {
+        std::fprintf(f, "bars=%d known=%d full=%d on=%d x0=%d x1=%d shift=%d seen=%d full=%d forced=%d hold=%d grid=%d fit=%d\n", bars ? 1 : 0, known ? (knownFull ? 2 : 1) : 0,
+                     knownFull ? 1 : 0, g_bars.on ? 1 : 0, g_bars.x0, g_bars.x1, g_bars.shift, g_bars.seen, g_bars.full, forcedBars ? 1 : 0, holdForced,
+                     gpu::FrontEndGridFull() ? 1 : 0, fit ? 1 : 0);
+        std::fclose(f);
+      }
     g_ctx->RSSetViewports(1, &vp);
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
