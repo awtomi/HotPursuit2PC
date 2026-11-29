@@ -52,4 +52,42 @@ inline void AxisLimit(float a0, float a1, float ua, float s, float inset, float&
   hi = p < q ? q : p;
 }
 
+// Soft outlines cut by a sprite's texture rectangle (the HUD's glyphs: the rectangle ends in the middle of the outline's fade,
+// the texels just outside it are empty). Per side: how many texels (0..2) the rectangle may grow. Only when the rectangle's
+// own edge texel row/column has some alpha (`edgeHasAlpha`) and the next texel(s) outside it, inside the texture, are fully
+// transparent along the whole side (`next1Clear`, `next2Clear`: false when out of the texture or not empty). Never grows into
+// a visible texel.
+inline int ExtraTexels(bool edgeHasAlpha, bool next1Clear, bool next2Clear) {
+  if (!edgeHasAlpha || !next1Clear) return 0;
+  return next2Clear ? 2 : 1;
+}
+
+// The mirror image: a rectangle whose outermost texel row/column holds some alpha but is separated from the rest by a fully
+// transparent one (`innerClear`) is a sliver of the neighbouring glyph in the atlas: 1 texel to drop from that side.
+inline int StrayTexels(bool edgeHasAlpha, bool innerClear, bool roomToSpare) {
+  return edgeHasAlpha && innerClear && roomToSpare ? 1 : 0;
+}
+
+// The first and last texel a texture-coordinate range [umin, umax] covers (a coordinate on a texel's centre covers it; one on
+// a boundary covers the texel it runs into).
+inline int FirstTexel(float umin) { return static_cast<int>(std::floor(umin)); }
+inline int LastTexel(float umax) { return static_cast<int>(std::ceil(umax)) - 1; }
+
+// Grows one axis of a flat quad: it covers [a0, a1] (pixels) with texture coordinate ua at a0 and ub at a1 (either order);
+// `eMin` texels are added at the lower texture coordinate's end and `eMax` at the higher one's. The texture coordinates move by
+// that many texels and the edges by the matching number of pixels (the quad's own texels-per-pixel slope), so the texture keeps
+// its scale. A zero slope or no growth: unchanged.
+inline void ExtendAxis(float& a0, float& a1, float& ua, float& ub, int eMin, int eMax) {
+  const float w = a1 - a0, d = ub - ua;
+  if ((eMin == 0 && eMax == 0) || w <= 0.f || d == 0.f) return;
+  const float s = std::fabs(d / w);
+  if (d > 0.f) {
+    a0 -= static_cast<float>(eMin) / s; ua -= static_cast<float>(eMin);
+    a1 += static_cast<float>(eMax) / s; ub += static_cast<float>(eMax);
+  } else {
+    a0 -= static_cast<float>(eMax) / s; ua += static_cast<float>(eMax);
+    a1 += static_cast<float>(eMin) / s; ub -= static_cast<float>(eMin);
+  }
+}
+
 }  // namespace gpuscale

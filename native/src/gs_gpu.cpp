@@ -1018,7 +1018,7 @@ GpuVertex Gv(const Vertex& v) {
 // shrunk by half a 1x pixel (texel units; no change at 1x; a whole pixel for render targets). `t` is one axis-aligned right triangle of the quad (a sprite's
 // corners, or half of a quad drawn as two triangles); the result goes to all the `n` vertices.
 void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuVertex t[3]) {
-  if (g_scale <= 1 || !((st.prim >> 4) & 1) || !((st.tex1 >> 5) & 1)) return;
+  if (!((st.prim >> 4) & 1)) return;
   const bool fst = ((st.prim >> 8) & 1) != 0;
   const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), th = static_cast<float>(1u << ((st.tex0 >> 30) & 15));
   float U[3], V[3];
@@ -1045,8 +1045,8 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
       }
     }
   if (sameX != 1 || sameY != 1) return;  // not the right-angled half of an axis-aligned rectangle
-  const float x0 = std::min({t[0].x, t[1].x, t[2].x}), x1 = std::max({t[0].x, t[1].x, t[2].x});
-  const float y0 = std::min({t[0].y, t[1].y, t[2].y}), y1 = std::max({t[0].y, t[1].y, t[2].y});
+  float x0 = std::min({t[0].x, t[1].x, t[2].x}), x1 = std::max({t[0].x, t[1].x, t[2].x});
+  float y0 = std::min({t[0].y, t[1].y, t[2].y}), y1 = std::max({t[0].y, t[1].y, t[2].y});
   // The texture coordinate at the quad's low edge and its slope per pixel (signed: a mirrored quad runs backwards).
   int ix0 = 0, ix1 = 0, iy0 = 0, iy1 = 0;
   for (int i = 1; i < 3; ++i) {
@@ -1055,6 +1055,55 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
     if (t[i].y < t[iy0].y) iy0 = i;
     if (t[i].y > t[iy1].y) iy1 = i;
   }
+  // Soft outlines cut by the texture rectangle (HUD glyphs): the rectangle grows into fully transparent texels beyond its edge
+  // (XY by the same amount at the quad's own scale), at every internal resolution. Alpha-blended textures only, never a render
+  // target (a mirror's picture) and never into a visible texel.
+  if (!tex.target && tex.pix && tex.w > 0 && tex.h > 0 && ((st.prim >> 6) & 1) && std::getenv("HP2_NO_GLYPH_GROW") == nullptr) {
+    const int iw = static_cast<int>(tex.w), ih = static_cast<int>(tex.h);
+    const float ua0 = U[ix0], ub0 = U[ix1], va0 = V[iy0], vb0 = V[iy1];
+    const float umin = std::min(ua0, ub0), umax = std::max(ua0, ub0), vmin = std::min(va0, vb0), vmax = std::max(va0, vb0);
+    const int fu = gpuscale::FirstTexel(umin), lu = gpuscale::LastTexel(umax), fv = gpuscale::FirstTexel(vmin), lv = gpuscale::LastTexel(vmax);
+    if (fu >= 0 && fv >= 0 && lu < iw && lv < ih && lu >= fu && lv >= fv && (lu - fu) < 1024 && (lv - fv) < 1024) {
+      auto col = [&](int x) {  // some alpha in the texel column x (rows fv..lv)? -1: outside the texture
+        if (x < 0 || x >= iw) return -1;
+        for (int y = fv; y <= lv; ++y)
+          if (tex.pix[static_cast<std::size_t>(y) * tex.w + x] >> 24) return 1;
+        return 0;
+      };
+      auto row = [&](int y) {
+        if (y < 0 || y >= ih) return -1;
+        for (int x = fu; x <= lu; ++x)
+          if (tex.pix[static_cast<std::size_t>(y) * tex.w + x] >> 24) return 1;
+        return 0;
+      };
+      // First drop slivers of a neighbouring glyph (an edge column/row with alpha, cut off from the body by an empty one), then
+      // grow into empty texels beyond what is left.
+      const bool wideU = lu - fu >= 3, wideV = lv - fv >= 3;
+      const int sU0 = gpuscale::StrayTexels(col(fu) == 1, col(fu + 1) == 0, wideU), sU1 = gpuscale::StrayTexels(col(lu) == 1, col(lu - 1) == 0, wideU);
+      const int sV0 = gpuscale::StrayTexels(row(fv) == 1, row(fv + 1) == 0, wideV), sV1 = gpuscale::StrayTexels(row(lv) == 1, row(lv - 1) == 0, wideV);
+      const int gu = fu + sU0, hu = lu - sU1, gv = fv + sV0, hv = lv - sV1;
+      const int eU0 = sU0 ? -sU0 : gpuscale::ExtraTexels(col(gu) == 1, col(gu - 1) == 0, col(gu - 2) == 0);
+      const int eU1 = sU1 ? -sU1 : gpuscale::ExtraTexels(col(hu) == 1, col(hu + 1) == 0, col(hu + 2) == 0);
+      const int eV0 = sV0 ? -sV0 : gpuscale::ExtraTexels(row(gv) == 1, row(gv - 1) == 0, row(gv - 2) == 0);
+      const int eV1 = sV1 ? -sV1 : gpuscale::ExtraTexels(row(hv) == 1, row(hv + 1) == 0, row(hv + 2) == 0);
+      if (eU0 || eU1 || eV0 || eV1) {
+        float nx0 = x0, nx1 = x1, nua = ua0, nub = ub0, ny0 = y0, ny1 = y1, nva = va0, nvb = vb0;
+        gpuscale::ExtendAxis(nx0, nx1, nua, nub, eU0, eU1);
+        gpuscale::ExtendAxis(ny0, ny1, nva, nvb, eV0, eV1);
+        const float ox0 = x0, ox1 = x1, oy0 = y0, oy1 = y1;
+        for (int i = 0; i < n; ++i) {
+          GpuVertex& v = g[i];
+          float dU = 0, dV = 0;
+          if (std::fabs(v.x - ox0) < 1e-3f) { v.x = nx0; dU = nua - ua0; } else if (std::fabs(v.x - ox1) < 1e-3f) { v.x = nx1; dU = nub - ub0; }
+          if (std::fabs(v.y - oy0) < 1e-3f) { v.y = ny0; dV = nva - va0; } else if (std::fabs(v.y - oy1) < 1e-3f) { v.y = ny1; dV = nvb - vb0; }
+          if (fst) { v.u += dU; v.v += dV; } else { v.s += dU / tw * v.q; v.t += dV / th * v.q; }
+        }
+        x0 = nx0; x1 = nx1; y0 = ny0; y1 = ny1;
+        U[ix0] = nua; U[ix1] = nub; V[iy0] = nva; V[iy1] = nvb;
+      }
+    }
+  }
+  if (g_scale <= 1 || !((st.tex1 >> 5) & 1)) return;
   const float su = (U[ix1] - U[ix0]) / (x1 - x0), sv = (V[iy1] - V[iy0]) / (y1 - y0);
   // Samples stay between the 1x GS's first and last edge-pixel centres (not always half a pixel inside: a fractional edge
   // puts the last centre closer to it; a fixed half pixel cut the outline of the HUD's position glyphs). A render target's

@@ -79,4 +79,37 @@ TEST(axis_limit_mirrored_quad_and_render_target_inset) {
   CHECK(std::fabs(lo - 2.f) < 1e-4f && std::fabs(hi - 2.f) < 1e-4f);
 }
 
+TEST(extra_texels_only_into_empty_texels) {
+  CHECK(gpuscale::ExtraTexels(true, true, true) == 2);
+  CHECK(gpuscale::ExtraTexels(true, true, false) == 1);
+  CHECK(gpuscale::ExtraTexels(true, false, true) == 0);  // a visible texel next to the rectangle: never
+  CHECK(gpuscale::ExtraTexels(false, true, true) == 0);  // the edge texel is already empty: nothing is cut
+}
+
+TEST(stray_texels_are_disconnected_slivers_only) {
+  CHECK(gpuscale::StrayTexels(true, true, true) == 1);
+  CHECK(gpuscale::StrayTexels(true, false, true) == 0);  // joined to the glyph body: kept
+  CHECK(gpuscale::StrayTexels(false, true, true) == 0);
+  CHECK(gpuscale::StrayTexels(true, true, false) == 0);  // too narrow to drop anything
+  float a0 = 0.f, a1 = 10.f, ua = 5.5f, ub = 15.5f;
+  gpuscale::ExtendAxis(a0, a1, ua, ub, -1, 0);  // dropping one texel at the low end: 1 pixel at this scale
+  CHECK(std::fabs(a0 - 1.f) < 1e-4f && std::fabs(ua - 6.5f) < 1e-4f && std::fabs(ub - 15.5f) < 1e-4f);
+}
+
+TEST(texel_span_of_a_coordinate_range) {
+  CHECK(gpuscale::FirstTexel(216.5f) == 216 && gpuscale::LastTexel(254.5f) == 254);
+  CHECK(gpuscale::FirstTexel(0.f) == 0 && gpuscale::LastTexel(128.f) == 127);
+}
+
+TEST(extend_axis_grows_by_texels_at_the_texture_scale) {
+  float a0 = 176.f, a1 = 199.f, ua = 216.5f, ub = 254.5f;  // 38 texels over 23 pixels
+  gpuscale::ExtendAxis(a0, a1, ua, ub, 0, 1);
+  CHECK(std::fabs(ub - 255.5f) < 1e-4f && std::fabs(ua - 216.5f) < 1e-4f && std::fabs(a0 - 176.f) < 1e-4f);
+  CHECK(std::fabs(a1 - (199.f + 23.f / 38.f)) < 1e-4f);
+  a0 = 10.f; a1 = 20.f; ua = 8.f; ub = 0.f;  // mirrored: u runs down, so the higher end is at a0
+  gpuscale::ExtendAxis(a0, a1, ua, ub, 1, 2);
+  CHECK(std::fabs(ua - 10.f) < 1e-4f && std::fabs(ub + 1.f) < 1e-4f);
+  CHECK(std::fabs(a0 - (10.f - 2.f / 0.8f)) < 1e-4f && std::fabs(a1 - (20.f + 1.f / 0.8f)) < 1e-4f);
+}
+
 MINITEST_MAIN()
