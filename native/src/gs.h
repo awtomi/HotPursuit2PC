@@ -75,6 +75,7 @@ void RequestWindowShot(const char* path);
 // Tests (run with HP2_GS_ASYNC=0: register writes act at once on the calling thread).
 // The 4 MiB of GS local memory.
 const std::uint8_t* TestLocalMemory(std::size_t* size);
+void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size);  // replaces the local memory's contents
 // Image uploads: 1 per-pixel path (as HP2_UPLOAD_SLOW=1), 0 the block path, -1 as the environment says.
 void TestSetUploadSlow(int mode);
 // The decoded texels of a texture as the game would set it up (TEX0 with CLD, TEXA); the buffer is shared with the cache.

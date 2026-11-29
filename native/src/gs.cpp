@@ -2249,6 +2249,80 @@ inline void PutPixelStream(u32 value) {  // one pixel (already extracted) of the
   }
 }
 
+// Block upload (P4): a GS block is 256 bytes (8x8 pixels of 32 bits, 16x8 of 16, 16x16 of 8, 32x16 of 4). When a transfer
+// is block aligned (starts on a block, whole blocks wide) and the data holds a whole block row (block height rows), each block
+// is put together in a small buffer through the per-block offset table (pixel position -> offset in the block) and compared
+// with and written over memory as one piece, instead of a read-compare-write per pixel. Anything else (a ragged edge, the
+// high-bit formats with their masks, 24-bit, a rectangle wider than its buffer, a block that would wrap the 4 MiB) takes the
+// per-pixel run below, so the memory is the same as HP2_UPLOAD_SLOW=1 makes.
+constexpr u32 BlockW(Kind k) { return k == Kind::C32 || k == Kind::Z32 ? 8 : k == Kind::I8 ? 16 : k == Kind::I4 ? 32 : 16; }
+constexpr u32 BlockH(Kind k) { return k == Kind::I8 || k == Kind::I4 ? 16 : 8; }
+std::vector<u32> g_blockInner[8];  // [kind][row * BlockW + column] = offset inside its block (bytes; nibbles for 4-bit)
+const u32* BlockInner(Kind k) {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    for (int i = 0; i < 8; ++i) {
+      const Kind kind = static_cast<Kind>(i);
+      BuildOffsets(kind);
+      const std::vector<u32>& tab = g_pageOffset[i];
+      const PageGeometry pg = PageOf(kind);
+      std::vector<u32>& inner = g_blockInner[i];
+      inner.resize(static_cast<std::size_t>(BlockW(kind)) * BlockH(kind));
+      for (u32 r = 0; r < BlockH(kind); ++r)
+        for (u32 c = 0; c < BlockW(kind); ++c) inner[r * BlockW(kind) + c] = tab[r * pg.w + c] - tab[0];
+    }
+  });
+  return g_blockInner[static_cast<int>(k)].data();
+}
+
+template <Kind K, class Get>
+bool PutBlockRows(const Get& get, std::size_t count, std::size_t& done) {
+  constexpr u32 bw = BlockW(K), bh = BlockH(K);
+  const Surf& s = g_xferSurf;
+  const u32 x = g_xfer.x, y = g_xfer.y, w = g_xfer.w;
+  if (g_xfer.mask != ~0u || g_xfer.shift != 0) return false;
+  if (x != g_xfer.x0 || (x & (bw - 1)) || (y & (bh - 1)) || (w & (bw - 1)) || y + bh > g_xfer.y0 + g_xfer.h) return false;
+  if (count - done < static_cast<std::size_t>(bh) * w) return false;
+  if (x + w > s.perRow * s.pw) return false;  // (wider than the buffer: its rows would overlap)
+  const u32 blocks = w / bw;
+  const u32 rowBase = s.base + (y >> s.phShift) * s.perRow * 8192u;
+  const u32* rowTab = s.table + ((y & (s.ph - 1)) << s.pwShift);
+  u32 at[1024 / bw * 4];  // memory address of each block (a transfer is at most 2047 pixels wide, buffers 1024)
+  if (blocks > sizeof at / sizeof at[0]) return false;
+  for (u32 b = 0; b < blocks; ++b) {
+    const u32 xx = x + b * bw;
+    const u32 page = (rowBase + (xx >> s.pwShift) * 8192u) & (kRamSize - 1);
+    const u32 start = rowTab[xx & (s.pw - 1)];
+    const u32 a = K == Kind::I4 ? page + start / 2 : page + start;
+    if (a + 256 > kRamSize) return false;
+    at[b] = a;
+  }
+  const u32* inner = BlockInner(K);
+  bool written = false;
+  alignas(16) u8 blk[256];
+  for (u32 b = 0; b < blocks; ++b) {
+    if constexpr (K == Kind::I4) std::memset(blk, 0, sizeof blk);
+    const std::size_t from = done + static_cast<std::size_t>(b) * bw;
+    for (u32 r = 0; r < bh; ++r)
+      for (u32 c = 0; c < bw; ++c) {
+        const u32 value = get(from + static_cast<std::size_t>(r) * w + c);
+        const u32 off = inner[r * bw + c];
+        if constexpr (K == Kind::C32 || K == Kind::Z32) std::memcpy(blk + off, &value, 4);
+        else if constexpr (K == Kind::I8) blk[off] = static_cast<u8>(value);
+        else if constexpr (K == Kind::I4) blk[off >> 1] = static_cast<u8>(blk[off >> 1] | ((value & 15) << ((off & 1) * 4)));
+        else { const u16 v = static_cast<u16>(value); std::memcpy(blk + off, &v, 2); }
+      }
+    u8* dst = &g_mem[at[b]];
+    if (std::memcmp(dst, blk, 256) != 0) { std::memcpy(dst, blk, 256); written = true; }
+  }
+  if (written) g_xfer.written = true;
+  perf::Add(perf::g.blockRows, 1);
+  done += static_cast<std::size_t>(bh) * w;
+  g_xfer.y = y + bh;
+  if (g_xfer.y == g_xfer.y0 + g_xfer.h) g_xfer.active = false;
+  return true;
+}
+
 // Run-based upload: per row segment the page row base and the offset-table row are worked out once; Kind and the source
 // reader are compile-time. Same memory results as PutPixelStream (HP2_UPLOAD_SLOW=1 keeps the per-pixel path).
 template <Kind K, class Get>
@@ -2257,6 +2331,7 @@ void PutRun(const Get& get, std::size_t count) {
   const u32 mask = g_xfer.mask, shift = g_xfer.shift;
   std::size_t done = 0;
   while (done < count && g_xfer.active) {
+    if (PutBlockRows<K>(get, count, done)) continue;
     const u32 x = g_xfer.x, y = g_xfer.y;
     const u32 rowLeft = g_xfer.x0 + g_xfer.w - x;
     const u32 seg = static_cast<u32>(std::min<std::size_t>(rowLeft, count - done));
@@ -3010,6 +3085,11 @@ const std::uint8_t* TestLocalMemory(std::size_t* size) {
   return g_mem.data();
 }
 void TestSetUploadSlow(int mode) { g_uploadSlowOverride = mode; }
+void TestLoadLocalMemory(const std::uint8_t* data, std::size_t size) {
+  if (g_mem.empty()) DoReset();
+  std::memcpy(g_mem.data(), data, std::min(size, g_mem.size()));
+  for (u64& v : g_pageVersion) ++v;  // (as if every page was written)
+}
 std::shared_ptr<const std::uint32_t[]> TestDecodeTexture(std::uint64_t tex0, std::uint64_t texa) {
   RegWrite(0x3B, texa);
   RegWrite(0x06, tex0);

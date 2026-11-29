@@ -25,6 +25,7 @@ struct Counters {
   std::atomic<std::uint64_t> gpuFrames{0};
   std::atomic<std::uint64_t> texCacheHits{0};  // decoded-texture cache (P3)
   std::atomic<std::uint64_t> texCacheMisses{0};
+  std::atomic<std::uint64_t> blockRows{0};     // block rows of image uploads written by the block path (P4)
 };
 inline Counters g;
 inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
