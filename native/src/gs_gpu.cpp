@@ -149,9 +149,9 @@ POut PS(VOut i) {
       float2 fl = floor(f);
       int2 p = int2(fl);
       float2 w = floor((f - fl) * 256) / 256;
-      if (hd.w != 0) {  // HUD, sharp bilinear: nearest inside a texel, a blend one output pixel wide at the texel boundaries
+      if (hd.w != 0) {  // HUD, sharp bilinear: nearest inside a texel, a blend hd.w output pixels wide at the texel boundaries
         const float2 fw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);  // texels per output pixel
-        w = saturate((w - 0.5) * max(1.0 / fw, 1.0) + 0.5);
+        w = saturate((w - 0.5) * max(1.0 / (fw * hd.w), 1.0) + 0.5);  // (hd.w output pixels wide: 1 is nearest-like blocky, larger rounds text smoothly)
       }
       t = floor(lerp(lerp(Texel(p), Texel(p + int2(1, 0)), w.x), lerp(Texel(p + int2(0, 1)), Texel(p + int2(1, 1)), w.x), w.y));
     } else {
@@ -286,7 +286,7 @@ bool SameKey(const Key& a, const Key& b) {
 }
 
 std::atomic<bool> g_hudEdges{false};  // SetHudEdges
-std::atomic<bool> g_noLetterbox{false};  // SetNoLetterbox
+std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
@@ -934,7 +934,8 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
-      c.hd[3] = (st.scissor & kHudSharpBit) ? 1.0f : 0.0f;
+      static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
+      c.hd[3] = (st.scissor & kHudSharpBit) ? soft : 0.0f;
     }
   }
   // alpha test and what failing pixels still update (AFAIL)
@@ -1227,7 +1228,7 @@ void SetScale(int n) {
 }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }
-void SetNoLetterbox(bool on) { g_noLetterbox = on; }
+void SetLetterboxWide(bool on) { g_letterboxWide = on; }
 
 namespace {
 // The race HUD at the screen's edges (ADR 0021): the flat, depth-mask quads of the squeezed HUD band (the HUD does not write
@@ -1264,9 +1265,10 @@ bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
 
 // The game's own letterbox (pre-race camera, countdown): black 64x64-texture quads over the top 84 and bottom 84 rows of the
 // squeezed 4:3 band (x 64..467) plus an 8-row edge strip at each, all at the far end of the depth range with the depth mask on.
-// The 3D picture is complete underneath (full frame), so in a 16:9 picture they are simply not drawn (ADR 0021).
+// In a 16:9 picture they are drawn out to both screen edges (full-width cinematic bars; ADR 0021 addendum): the quad's
+// squeezed-band edges move to the frame's, and its scissor with them.
 bool Letterbox(const State& st, const Texture& tex, const GpuVertex* g, int n) {
-  if (!g_noLetterbox || tex.target || !((st.zbuf >> 32) & 1) || ((st.frame >> 16) & 63) != 8) return false;
+  if (!g_letterboxWide || tex.target || !((st.zbuf >> 32) & 1) || ((st.frame >> 16) & 63) != 8) return false;
   float xa = g[0].x, xb = xa, ya = g[0].y, yb = ya;
   for (int i = 0; i < n; ++i) {
     if (g[i].z < 0.99f) return false;
@@ -1282,6 +1284,24 @@ bool Letterbox(const State& st, const Texture& tex, const GpuVertex* g, int n) {
   return top || bottom || strip;
 }
 
+void ExtendToEdges(State& st, GpuVertex* g, int n) {  // (the scissor x range becomes the whole 512-column frame)
+  for (int i = 0; i < n; ++i) g[i].x = g[i].x <= 70.f ? gpuscale::ExtendLeft(g[i].x, 512.f) : gpuscale::ExtendRight(g[i].x, 512.f);
+  st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+}
+
+// Menu screens (pause, Starting Grid, ...) draw a full-height panel over the squeezed band; the race HUD never does. While one
+// was drawn in the last few presents, nothing is moved to the edges: the menus' text sits in the band, as the game laid it out.
+// Strings of centred text in a race (HudRuns*) are told from the previous frame's primitives.
+std::uint64_t g_menuPanelClock = 0;
+std::vector<gpuscale::HudBox> g_hudBoxes;
+std::vector<gpuscale::HudBox> g_keptRuns;
+void HudFrameEnd() {
+  gpuscale::HudBox runs[16];
+  const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
+  g_keptRuns.assign(runs, runs + k);
+  g_hudBoxes.clear();
+}
+
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
   if (!g_hudEdges && !sharp) return;
@@ -1289,6 +1309,15 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x);
     xb = std::max(xb, g[i].x);
+  }
+  static std::FILE* const hudLog = std::getenv("HP2_HUD_LOG") ? std::fopen(std::getenv("HP2_HUD_LOG"), "w") : nullptr;
+  if (hudLog && xb - xa >= 250.f) {
+    float ya = g[0].y, yb = g[0].y, zlo = g[0].z;
+    for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); zlo = std::min(zlo, g[i].z); }
+    std::fprintf(hudLog, "hud: clock %llu wide fbw %d x %.1f..%.1f y %.1f..%.1f z %.4f zmsk %d target %d scissor %llu..%llu\n", static_cast<unsigned long long>(g_clock),
+                 static_cast<int>((st.frame >> 16) & 63), xa, xb, ya, yb, zlo, static_cast<int>((st.zbuf >> 32) & 1), tex.target ? 1 : 0, static_cast<unsigned long long>(st.scissor & 0x7FF),
+                 static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF));
+    std::fflush(hudLog);
   }
   if (((st.frame >> 16) & 63) != 8) return;
   // (no race signal: the discriminator below - depth mask, a 512-column frame, not a render target, every vertex at the far end
@@ -1310,6 +1339,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     if (g[i].z < 0.99f) return;
   if (sharp) st.scissor |= kHudSharpBit;  // (every HUD primitive, moved or not: sharp bilinear magnification, HP2_HUD_SHARP=0 off)
   if (!g_hudEdges) return;
+  float ya2 = g[0].y, yb2 = g[0].y;
+  for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
+  if (gpuscale::IsBandPanel(xa, xb, ya2, yb2, 512.f)) {
+    g_menuPanelClock = g_clock + 1;  // (a menu screen: until a few presents after the last panel)
+    ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
+    return;
+  }
+  if (g_menuPanelClock != 0 && g_clock <= g_menuPanelClock + 3) return;
+  const gpuscale::HudBox box = {xa, xb, ya2, yb2};
+  if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
+  if (gpuscale::InKeptRun(box, g_keptRuns.data(), static_cast<int>(g_keptRuns.size()))) return;  // (part of a centred string)
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
@@ -1334,9 +1374,9 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
-  if (Letterbox(st, tex, g, 3)) return;
   State s2 = st;
-  HudEdges(s2, tex, g, 3);
+  if (Letterbox(st, tex, g, 3)) ExtendToEdges(s2, g, 3);
+  else HudEdges(s2, tex, g, 3);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
 }
@@ -1351,9 +1391,9 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   c2.y = p.y; c2.t = p.t; c2.v = p.v;
   c1.q = c2.q = q.q;  // (STQ sprites: Q is the same at the corners in practice)
   GpuVertex g[6] = {q, c1, c2, c1, p, c2};
-  if (Letterbox(st, tex, g, 6)) return;
   State s2 = st;
-  HudEdges(s2, tex, g, 6);
+  if (Letterbox(st, tex, g, 6)) ExtendToEdges(s2, g, 6);
+  else HudEdges(s2, tex, g, 6);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
 }
@@ -1405,6 +1445,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   if (!t || w <= 0 || h <= 0) return false;
   Flush();
   ++g_clock;
+  HudFrameEnd();
   ++g_count.presents;
   texpack::FrameEnd();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());

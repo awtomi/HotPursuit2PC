@@ -107,4 +107,79 @@ inline float HudEdgeShift(float x0, float x1, float frameW) {
   return 0.f;
 }
 
+// Strings of centred text in a race (ADR 0021 addendum). A message such as "You took 7th place" is wider than the dead zone, so
+// the per-glyph rule above would send its outer glyphs to the edges and split it. The HUD primitives of a frame (pre-shift
+// boxes) are joined into runs (same row, small gaps); a run whose box as a whole stays put keeps all its glyphs where they are
+// in the next frame. Only small primitives (glyph-sized) take part: the mirror's frame and the HUD's bars never join a string.
+struct HudBox {
+  float x0, x1, y0, y1;
+};
+constexpr float kRunGap = 10.f;      // GS columns between neighbouring glyphs/words of one string
+constexpr float kGlyphMax = 40.f;    // largest glyph-sized primitive side
+inline bool GlyphSized(const HudBox& b) { return b.x1 - b.x0 <= kGlyphMax && b.y1 - b.y0 <= kGlyphMax; }
+
+inline bool RunsJoin(const HudBox& a, const HudBox& b) {
+  if (b.x0 - a.x1 > kRunGap || a.x0 - b.x1 > kRunGap) return false;
+  const float ha = a.y1 - a.y0 > 1.f ? a.y1 - a.y0 : 1.f, hb = b.y1 - b.y0 > 1.f ? b.y1 - b.y0 : 1.f;
+  const float lo = a.y0 > b.y0 ? a.y0 : b.y0, hi = a.y1 < b.y1 ? a.y1 : b.y1;
+  const float m = (ha < hb ? ha : hb) * 0.5f;
+  return hi - lo >= m;
+}
+
+// The runs of `n` boxes (glyph-sized ones only) with at least `minMembers` members whose box as a whole does not move
+// (HudEdgeShift 0) although one of its members alone would. Written to `out` (at most `maxOut`); returns the count.
+inline int KeepRuns(const HudBox* boxes, int n, HudBox* out, int maxOut, float frameW, int minMembers = 3) {
+  constexpr int kMax = 512;
+  if (n > kMax) n = kMax;
+  int parent[kMax];
+  for (int i = 0; i < n; ++i) parent[i] = i;
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  for (int i = 0; i < n; ++i) {
+    if (!GlyphSized(boxes[i])) continue;
+    for (int j = i + 1; j < n; ++j)
+      if (GlyphSized(boxes[j]) && RunsJoin(boxes[i], boxes[j])) parent[find(j)] = find(i);
+  }
+  int count = 0;
+  for (int r = 0; r < n && count < maxOut; ++r) {
+    if (!GlyphSized(boxes[r]) || find(r) != r) continue;
+    HudBox u = boxes[r];
+    int members = 0;
+    bool anyMoves = false;
+    for (int i = 0; i < n; ++i) {
+      if (!GlyphSized(boxes[i]) || find(i) != r) continue;
+      ++members;
+      if (boxes[i].x0 < u.x0) u.x0 = boxes[i].x0;
+      if (boxes[i].x1 > u.x1) u.x1 = boxes[i].x1;
+      if (boxes[i].y0 < u.y0) u.y0 = boxes[i].y0;
+      if (boxes[i].y1 > u.y1) u.y1 = boxes[i].y1;
+      if (HudEdgeShift(boxes[i].x0, boxes[i].x1, frameW) != 0.f) anyMoves = true;
+    }
+    if (members >= minMembers && anyMoves && HudEdgeShift(u.x0, u.x1, frameW) == 0.f && u.x0 >= frameW * 0.125f - 2.f &&
+        u.x1 <= frameW * 0.875f + 2.f)
+      out[count++] = u;
+  }
+  return count;
+}
+
+// A glyph-sized box lies inside one of the kept runs (1 column of slack).
+inline bool InKeptRun(const HudBox& b, const HudBox* runs, int n) {
+  if (!GlyphSized(b)) return false;
+  for (int i = 0; i < n; ++i)
+    if (b.x0 >= runs[i].x0 - 1.f && b.x1 <= runs[i].x1 + 1.f && b.y0 >= runs[i].y0 - 1.f && b.y1 <= runs[i].y1 + 1.f) return true;
+  return false;
+}
+
+// The 4:3 band's full-height panel (the pause menu's dim, the Starting Grid's panel: a flat quad over the squeezed band, not
+// as wide as the frame). Its presence marks a menu screen: the race HUD rule does not apply to it.
+inline bool IsBandPanel(float x0, float x1, float y0, float y1, float frameW) {
+  const float w = x1 - x0;
+  return x0 <= frameW * (70.f / 512.f) && x1 >= frameW * (442.f / 512.f) && w >= frameW * (370.f / 512.f) &&
+         w <= frameW * (460.f / 512.f) && y1 - y0 >= 150.f;
+}
+
+// Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it
+// touches: used for the game's letterbox bars and the menu panels in a 16:9 picture.
+inline float ExtendLeft(float x, float frameW) { return x <= frameW * (70.f / 512.f) ? 0.f : x; }
+inline float ExtendRight(float x, float frameW) { return x >= frameW * (440.f / 512.f) ? frameW : x; }
+
 }  // namespace gpuscale

@@ -124,4 +124,44 @@ TEST(hud_edge_shift_moves_left_and_right_quads_and_keeps_the_middle) {
   CHECK(gpuscale::HudEdgeShift(32.f, 85.f, 256.f) == -32.f);    // scales with the frame width
 }
 
+TEST(centred_message_glyphs_form_a_kept_run) {
+  using gpuscale::HudBox;
+  HudBox boxes[40];
+  int n = 0;
+  for (int i = 0; i < 18; ++i) boxes[n++] = {110.f + i * 15.f, 122.f + i * 15.f, 150.f, 175.f};  // 110..377: outer glyphs would shift
+  HudBox runs[4];
+  CHECK(gpuscale::KeepRuns(boxes, n, runs, 4, 512.f) == 1);
+  CHECK(gpuscale::InKeptRun(boxes[0], runs, 1) && gpuscale::InKeptRun(boxes[17], runs, 1));
+  CHECK(!gpuscale::InKeptRun(HudBox{70.f, 90.f, 20.f, 40.f}, runs, 1));  // another row's glyph
+}
+
+TEST(edge_text_is_not_a_kept_run) {
+  using gpuscale::HudBox;
+  HudBox boxes[20];
+  int n = 0;
+  for (int i = 0; i < 6; ++i) boxes[n++] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};   // left standings text
+  for (int i = 0; i < 6; ++i) boxes[n++] = {345.f + i * 11.f, 355.f + i * 11.f, 30.f, 50.f};   // right lap text
+  HudBox runs[4];
+  CHECK(gpuscale::KeepRuns(boxes, n, runs, 4, 512.f) == 0);
+}
+
+TEST(bars_and_the_mirror_never_join_a_string) {
+  using gpuscale::HudBox;
+  HudBox boxes[8] = {{185.f, 325.f, 27.f, 70.f}, {331.f, 436.f, 25.f, 40.f}, {340.f, 350.f, 28.f, 38.f}, {352.f, 362.f, 28.f, 38.f}};
+  HudBox runs[4];
+  CHECK(gpuscale::KeepRuns(boxes, 4, runs, 4, 512.f) == 0);
+}
+
+TEST(band_panel_is_the_menu_signal) {
+  CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
+  CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short
+  CHECK(!gpuscale::IsBandPanel(0.f, 512.f, 0.f, 448.f, 512.f));     // whole frame (a fade)
+  CHECK(!gpuscale::IsBandPanel(64.f, 170.f, 150.f, 300.f, 512.f));  // a HUD block
+}
+
+TEST(extend_moves_only_the_band_edges) {
+  CHECK(gpuscale::ExtendLeft(64.f, 512.f) == 0.f && gpuscale::ExtendLeft(256.f, 512.f) == 256.f);
+  CHECK(gpuscale::ExtendRight(467.f, 512.f) == 512.f && gpuscale::ExtendRight(256.f, 512.f) == 256.f);
+}
+
 MINITEST_MAIN()

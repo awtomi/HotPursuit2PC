@@ -36,8 +36,8 @@ void SetActive(bool on);
 void SetScale(int n);
 // 16:9 race HUD at the screen's edges (gpuscale::HudEdgeShift); `on` only for a 16:9 picture with the setting on.
 void SetHudEdges(bool on);
-// 16:9 pictures: the game's own black letterbox bars (pre-race camera, countdown) are not drawn (ADR 0021).
-void SetNoLetterbox(bool on);
+// 16:9 pictures: the game's own black letterbox bars (pre-race camera, countdown) are drawn out to both screen edges (ADR 0021).
+void SetLetterboxWide(bool on);
 void DropAll();
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]);
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b);
