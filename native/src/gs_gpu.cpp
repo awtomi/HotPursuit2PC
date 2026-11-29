@@ -117,11 +117,25 @@ float4 HdBilinear(float2 st, int level) {
               lerp(HdTexel(p + int2(0, 1), k, level), HdTexel(p + int2(1, 1), k, level), w.x), w.y);
 }
 float4 HdSample(float2 st, float2 dx, float2 dy) {
-  const float lod = clamp(log2(max(max(length(dx), length(dy)) * hd.x, 1e-6)), 0, hd.y);  // fine texels per pixel
+  // Anisotropic: the pixel's footprint is an ellipse (ground at a grazing angle is long and thin). The level follows the SHORT
+  // axis (an isotropic filter takes the long one and blurs the road into the distance), and up to hd.z taps along the long axis
+  // cover the rest (ADR 0023).
+  const float2 gx = dx * hd.x, gy = dy * hd.x;  // fine texels per pixel
+  const float lx = length(gx), ly = length(gy);
+  const float lmaj = max(lx, ly), lmin = max(min(lx, ly), 1e-6);
+  const float taps = clamp(ceil(lmaj / lmin - 0.01), 1.0, max(hd.z, 1.0));
+  const float lod = clamp(log2(max(lmaj / taps, 1e-6)), 0, hd.y);
+  const float2 major = lx >= ly ? dx : dy;
   const int l0 = int(lod);
-  float4 t = HdBilinear(st, l0);
-  if (l0 < int(hd.y) && lod > l0) t = lerp(t, HdBilinear(st, l0 + 1), lod - l0);
-  return floor(t * 255.0 + 0.5);
+  const float mixLevel = (l0 < int(hd.y) && lod > l0) ? lod - l0 : 0.0;
+  float4 sum = 0;
+  [loop] for (int i = 0; i < int(taps); ++i) {
+    const float2 p = st + major * ((i + 0.5) / taps - 0.5);
+    float4 t = HdBilinear(p, l0);
+    if (mixLevel > 0) t = lerp(t, HdBilinear(p, l0 + 1), mixLevel);
+    sum += t;
+  }
+  return floor(sum / taps * 255.0 + 0.5);
 }
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
@@ -159,8 +173,9 @@ POut PS(VOut i) {
     }
     // Smoke and dust sheets put each puff in a haze of texture alpha 4/128 that ends in a hard square at the quad's edge.
     // One layer is invisible; dozens of overlapping particles stack it into visible boxes (on the PS2's soft 480i picture
-    // it did not show). Texture alpha up to 4 counts as transparent when blending (texs.w: 1 yes, 0 no, 2 right half).
-    if (blend.x != 0 && texi.w != 0 && t.a <= 4 && (texs.w == 1 || (texs.w == 2 && i.pos.x > target.x * 0.5))) t.a = 0;
+    // it did not show). Texture alpha up to 4 counts as transparent when blending (4..12 ramps in) (texs.w: 1 yes, 0 no, 2 right half).
+    // The haze ends in a ramp (4..12 of 128) instead of a step, so the particle's edge has no hard contour at high resolution.
+    if (blend.x != 0 && texi.w != 0 && t.a <= 12 && (texs.w == 1 || (texs.w == 2 && i.pos.x > target.x * 0.5))) t.a = floor(t.a * saturate((t.a - 4) / 8.0));
     float4 r;
     if (texi.z == 0) {
       r.rgb = min(floor(t.rgb * c.rgb / 128), 255);
@@ -286,6 +301,7 @@ bool SameKey(const Key& a, const Key& b) {
 }
 
 std::atomic<bool> g_hudEdges{false};  // SetHudEdges
+std::atomic<int> g_aniso{16};         // SetAnisotropy
 std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
@@ -934,6 +950,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
+      c.hd[2] = static_cast<float>(g_aniso.load());
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       c.hd[3] = (st.scissor & kHudSharpBit) ? soft : 0.0f;
     }
@@ -1228,6 +1245,7 @@ void SetScale(int n) {
 }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }
+void SetAnisotropy(int taps) { g_aniso = std::clamp(taps, 1, 16); }
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }
 
 namespace {

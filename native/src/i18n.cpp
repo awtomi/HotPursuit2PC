@@ -202,6 +202,18 @@ const Row kRows[] = {
      L"Ajoute du contraste aux contours. Désactivé ou Faible convient à la plupart des écrans ; plus haut peut faire scintiller les bords.",
      L"Verstärkt den Kontrast an Kanten. Aus oder Niedrig passt zu den meisten Bildschirmen; höhere Werte können Kanten flimmern lassen.",
      L"Aggiunge contrasto ai bordi. Disattivo o Basso va bene per quasi tutti gli schermi; valori più alti possono far tremolare i bordi."},
+    {L"Keeps textures on the road and other surfaces at a slant sharp into the distance instead of smearing them (texture packs "
+     L"only). Off is the old smoother look; higher costs a little speed.",
+     L"Mantiene nítidas hacia la distancia las texturas de la carretera y de otras superficies vistas de lado, en vez de difuminarlas "
+     L"(solo con paquetes de texturas). Desactivado es el aspecto suave de antes; más alto cuesta algo de velocidad.",
+     L"Mantém nítidas até a distância as texturas da pista e de outras superfícies vistas de lado, em vez de borrá-las (somente com "
+     L"pacotes de texturas). Desligado é o visual mais suave de antes; valores maiores custam um pouco de desempenho.",
+     L"Garde nettes au loin les textures de la route et des autres surfaces vues de biais, au lieu de les étaler (packs de textures "
+     L"uniquement). Désactivé donne l'ancien rendu plus doux ; une valeur plus haute coûte un peu de vitesse.",
+     L"Hält Texturen von Straße und anderen schräg gesehenen Flächen bis in die Ferne scharf, statt sie zu verschmieren (nur mit "
+     L"Texturpaketen). Aus ist die alte, weichere Optik; höhere Werte kosten etwas Geschwindigkeit.",
+     L"Mantiene nitide fino in lontananza le texture della strada e delle altre superfici viste di sbieco, invece di sfocarle (solo con "
+     L"pacchetti di texture). Disattivo è l'aspetto più morbido di prima; valori più alti costano un po' di velocità."},
     {L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
      L"smooth, so the difference is small.",
      L"Suaviza los bordes dentados (FXAA). Funciona con cualquier resolución interna; en las más altas la imagen ya se ve "
@@ -281,6 +293,7 @@ const Row kRows[] = {
     {L"HUD at screen edges", L"HUD en los bordes de la pantalla", L"HUD nas bordas da tela", L"ATH aux bords de l'écran", L"HUD am Bildschirmrand", L"HUD ai bordi dello schermo"},
     {L"Letterbox to screen edges (16:9)", L"Barras negras hasta los bordes (16:9)", L"Barras pretas até às bordas (16:9)", L"Bandes noires jusqu'aux bords (16:9)", L"Letterbox bis zu den Bildschirmrändern (16:9)", L"Bande nere fino ai bordi (16:9)"},
     {L"Anti-aliasing", L"Antialiasing", L"Antisserrilhado", L"Anticrénelage", L"Kantenglättung", L"Antialiasing"},
+    {L"Anisotropic filtering", L"Filtrado anisotrópico", L"Filtragem anisotrópica", L"Filtrage anisotrope", L"Anisotroper Filter", L"Filtro anisotropico"},
     {L"Sharpening", L"Nitidez", L"Nitidez", L"Netteté", L"Schärfe", L"Nitidezza"},
     {L"Scanlines", L"Líneas de barrido", L"Scanlines", L"Lignes de balayage", L"Scanlines", L"Scanline"},
     {L"Controller layout", L"Esquema del mando", L"Layout do controle", L"Disposition manette", L"Controller-Belegung", L"Configurazione controller"},

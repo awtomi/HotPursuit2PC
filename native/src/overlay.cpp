@@ -39,6 +39,7 @@ const Item kItems[] = {
     {L"side_bars", L"Side bars", &Settings::sideBars, 2, {L"Black", L"Matched edges"}},
     {L"hud_edges", L"HUD at screen edges", &Settings::hudEdges, 2, {L"Off", L"On"}},
     {L"letterbox_wide", L"Letterbox to screen edges (16:9)", &Settings::letterboxWide, 2, {L"Off", L"On"}},
+    {L"anisotropic", L"Anisotropic filtering", &Settings::aniso, 5, {L"Off", L"2x", L"4x", L"8x", L"16x"}},
     {L"sharpen", L"Sharpening", &Settings::sharpen, 4, {L"Off", L"Low", L"Medium", L"High"}},
     {L"scanlines", L"Scanlines", &Settings::scanlines, 3, {L"Off", L"Light", L"Strong"}},
     {L"antialiasing", L"Anti-aliasing", &Settings::antialias, 2, {L"Off", L"FXAA"}},
@@ -51,7 +52,7 @@ constexpr int kRowApply = kItemCount, kRowBack = kItemCount + 1, kRowQuit = kIte
 Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 // The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
-constexpr float kX0 = 290, kX1 = 990, kY0 = 40, kRowH = 30, kGap = 10;
+constexpr float kX0 = 290, kX1 = 990, kY0 = 40, kRowH = 28, kGap = 10;
 constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kItemCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
 constexpr float kFootY = kQuitY + 34 + 14, kY1 = kFootY + 30 + 8;
 constexpr float kDlgW = 540, kDlgH = 200;
@@ -94,6 +95,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_SIDEBARS")) s.sideBars = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HUD_EDGES")) s.hudEdges = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_LETTERBOX_WIDE")) s.letterboxWide = std::atoi(e) ? 1 : 0;
+  if (const char* e = std::getenv("HP2_ANISO")) s.aniso = std::clamp(std::atoi(e), 0, 4);
   if (const char* e = std::getenv("HP2_AA")) s.antialias = std::clamp(std::atoi(e), 0, 2);  // 2: right half only
   if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 6);  // 0 1x ... 5 8x, 6 16x
   if (const char* e = std::getenv("HP2_VSYNC")) s.vsync = std::atoi(e) ? 1 : 0;

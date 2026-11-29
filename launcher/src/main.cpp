@@ -626,11 +626,14 @@ const SettingRow kRows[] = {
     {3, L"fullscreen", 0, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
     {4, L"vsync", 0, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
     {5, L"filter", 1, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
-    {10, L"sharpen", 1, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
-    {11, L"scanlines", 1, L"Darkens alternate lines like a CRT television."},
-    {12, L"antialiasing", 1,
+    {11, L"sharpen", 1, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
+    {12, L"scanlines", 1, L"Darkens alternate lines like a CRT television."},
+    {13, L"antialiasing", 1,
      L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
      L"smooth, so the difference is small."},
+    {10, L"anisotropic", 1,
+     L"Keeps textures on the road and other surfaces at a slant sharp into the distance instead of smearing them (texture packs "
+     L"only). Off is the old smoother look; higher costs a little speed."},
     {7, L"side_bars", 2,
      L"In 16:9, the menus and movies keep their 4:3 shape. Matched edges continues the picture's own edge colours into the side "
      L"bars; Black leaves them plain."},
@@ -643,7 +646,7 @@ const SettingRow kRows[] = {
     {0, L"renderer", 3,
      L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
      L"kept for comparison."},
-    {14, L"language", 3, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
+    {15, L"language", 3, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
     {-1, L"", 3, L"What happens when you quit the game: come back to this launcher, or close it too."},
     {-2, L"", 3, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
 };
@@ -670,7 +673,7 @@ std::wstring RowLabel(int r) {
 void PaintSettings(Graphics& gr) {
   // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
   // the general options at the right; the explanation of the focused row on a plate along the bottom.
-  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 34;
+  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 31;
   float colY[2] = {150, 150};
   const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General"};
   int focusedRow = -1, lastGroup = -1;

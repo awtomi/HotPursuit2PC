@@ -1,4 +1,6 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
+#include <cmath>
+
 #include "minitest.h"
 #include "gs_scale.h"
 
@@ -191,6 +193,22 @@ TEST(corner_groups_move_whole) {
   int dir[4];
   CHECK(gpuscale::UiCornerGroups(boxes, n, out, dir, 4, 512.f, 448.f) == 1 && dir[0] == -1);
   CHECK(out[0].x0 <= 70.f && out[0].x1 >= 188.f);
+}
+
+TEST(anisotropic_plan_follows_the_short_axis) {
+  const gpuscale::Aniso round = gpuscale::AnisoPlan(4.f, 4.f, 16.f, 5.f);  // magnified or round: one tap, the isotropic level
+  CHECK(round.taps == 1.f);
+  CHECK(std::fabs(round.lod - 2.f) < 1e-4f);
+  const gpuscale::Aniso road = gpuscale::AnisoPlan(16.f, 2.f, 16.f, 5.f);  // grazing ground: 8 taps, level 1 instead of 4
+  CHECK(road.taps == 8.f);
+  CHECK(std::fabs(road.lod - 1.f) < 1e-4f);
+  const gpuscale::Aniso capped = gpuscale::AnisoPlan(64.f, 1.f, 4.f, 5.f);  // more stretch than taps: the level takes the rest
+  CHECK(capped.taps == 4.f);
+  CHECK(std::fabs(capped.lod - 4.f) < 1e-4f);
+  const gpuscale::Aniso off = gpuscale::AnisoPlan(16.f, 2.f, 1.f, 5.f);  // setting Off: the old isotropic filter
+  CHECK(off.taps == 1.f);
+  CHECK(std::fabs(off.lod - 4.f) < 1e-4f);
+  CHECK(gpuscale::AnisoPlan(0.25f, 0.25f, 16.f, 5.f).lod == 0.f);  // magnified: level 0
 }
 
 MINITEST_MAIN()

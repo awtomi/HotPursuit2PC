@@ -259,4 +259,18 @@ inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int
 inline float ExtendLeft(float x, float frameW) { return x <= frameW * (70.f / 512.f) ? 0.f : x; }
 inline float ExtendRight(float x, float frameW) { return x >= frameW * (440.f / 512.f) ? frameW : x; }
 
+// Anisotropic filtering (ADR 0023; HdSample in gs_gpu.cpp does the same per pixel): a pixel covers an ellipse of `major` x `minor`
+// texels; taps along the long axis (at most `maxTaps`) and the mip level of what is left of it.
+struct Aniso {
+  float taps, lod;
+};
+inline Aniso AnisoPlan(float major, float minor, float maxTaps, float lastLevel) {
+  if (minor < 1e-6f) minor = 1e-6f;
+  float taps = std::ceil(major / minor - 0.01f);
+  taps = taps < 1.f ? 1.f : (taps > maxTaps ? (maxTaps < 1.f ? 1.f : maxTaps) : taps);
+  float lod = std::log2(std::fmax(major / taps, 1e-6f));
+  lod = lod < 0.f ? 0.f : (lod > lastLevel ? lastLevel : lod);
+  return {taps, lod};
+}
+
 }  // namespace gpuscale

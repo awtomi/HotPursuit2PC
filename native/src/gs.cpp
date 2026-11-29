@@ -532,6 +532,7 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
 std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1};
 std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
+std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
 std::atomic<std::uint32_t> g_movieSector{0};  // the AVI's first sector of that movie (movie_fit.h)
@@ -543,6 +544,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantRenderer = s.renderer;
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
+  g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
 }
 
@@ -2510,6 +2512,7 @@ void DoPresent() {
     gpu::SetScale(scale ? std::atoi(scale) : g_wantScale.load());
     gpu::SetHudEdges(g_wantHudEdges && g_widePicture);  // (16:9 pictures only)
     gpu::SetLetterboxWide(g_wantLetterboxWide && g_widePicture);
+    gpu::SetAnisotropy(g_wantAniso);
   }
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)
     const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h));
