@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 namespace gpuscale {
 
@@ -189,6 +190,37 @@ inline bool InKeptRun(const HudBox& b, const HudBox* runs, int n) {
   for (int i = 0; i < n; ++i)
     if (b.x0 >= runs[i].x0 - 1.f && b.x1 <= runs[i].x1 + 1.f && b.y0 >= runs[i].y0 - 1.f && b.y1 <= runs[i].y1 + 1.f) return true;
   return false;
+}
+
+// Kept runs remembered across frames: a string whose width changes from frame to frame ("+150" growing to "+1500") or that is
+// missing from one frame keeps its decision (stay put) for `hold` frames, instead of flipping between kept and shifted. A fresh run
+// that joins a remembered one (RunsJoin) widens it to the union and refreshes it; unseen ones expire.
+struct KeptRunSet {
+  static constexpr int kMax = 16;
+  HudBox box[kMax];
+  std::uint64_t seen[kMax];
+  int n = 0;
+};
+inline void KeptRunsUpdate(KeptRunSet& s, const HudBox* fresh, int k, std::uint64_t frame, std::uint64_t hold = 30) {
+  for (int i = 0; i < k; ++i) {
+    bool merged = false;
+    for (int j = 0; j < s.n && !merged; ++j)
+      if (RunsJoin(s.box[j], fresh[i])) {
+        s.box[j] = RunUnion(s.box[j], fresh[i]);
+        s.seen[j] = frame;
+        merged = true;
+      }
+    if (!merged && s.n < KeptRunSet::kMax) {
+      s.box[s.n] = fresh[i];
+      s.seen[s.n] = frame;
+      ++s.n;
+    }
+  }
+  for (int j = s.n; j-- > 0;)
+    if (s.seen[j] + hold < frame) {
+      for (int m = j + 1; m < s.n; ++m) s.box[m - 1] = s.box[m], s.seen[m - 1] = s.seen[m];
+      --s.n;
+    }
 }
 
 // The 4:3 band's full-height panel (the pause menu's dim, the Starting Grid's panel: a flat quad over the squeezed band, not

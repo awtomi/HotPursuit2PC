@@ -205,6 +205,24 @@ TEST(group_union_keeps_the_largest_extent) {
   CHECK(gpuscale::RunsJoin(u, half));  // the shrunk frame still matches the remembered group
 }
 
+TEST(kept_runs_persist_and_widen) {
+  using gpuscale::HudBox;
+  gpuscale::KeptRunSet s;
+  const HudBox a = {200.f, 260.f, 150.f, 170.f}, wider = {200.f, 290.f, 150.f, 170.f};
+  gpuscale::KeptRunsUpdate(s, &a, 1, 100);
+  CHECK(s.n == 1);
+  gpuscale::KeptRunsUpdate(s, nullptr, 0, 105);  // a frame without the string: still remembered
+  CHECK(s.n == 1 && gpuscale::InKeptRun(HudBox{210.f, 220.f, 152.f, 168.f}, s.box, s.n));
+  gpuscale::KeptRunsUpdate(s, &wider, 1, 110);   // the string grew: one run, the union
+  CHECK(s.n == 1 && s.box[0].x1 == 290.f && gpuscale::InKeptRun(HudBox{270.f, 285.f, 152.f, 168.f}, s.box, s.n));
+  CHECK(gpuscale::InKeptRun(HudBox{210.f, 220.f, 152.f, 168.f}, s.box, s.n));  // and the narrow frame's glyphs are still in it
+  const HudBox other = {70.f, 130.f, 30.f, 50.f};
+  gpuscale::KeptRunsUpdate(s, &other, 1, 120);   // a different string: its own run
+  CHECK(s.n == 2);
+  gpuscale::KeptRunsUpdate(s, nullptr, 0, 141);  // the first expired (last seen 110), the second not (120)
+  CHECK(s.n == 1 && s.box[0].x0 == 70.f);
+}
+
 TEST(anisotropic_plan_follows_the_short_axis) {
   const gpuscale::Aniso round = gpuscale::AnisoPlan(4.f, 4.f, 16.f, 5.f);  // magnified or round: one tap, the isotropic level
   CHECK(round.taps == 1.f);

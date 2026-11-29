@@ -1320,7 +1320,7 @@ std::uint64_t g_menuPanelClock = 0;  // (in drawn frames: g_frames)
 std::uint64_t g_frames = 0;       // presents that followed some drawing
 int g_primsNow = 0;               // primitives since the last present
 std::vector<gpuscale::HudBox> g_hudBoxes;
-std::vector<gpuscale::HudBox> g_keptRuns;
+gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
 std::vector<std::uint64_t> g_uiGroupSeen;  // the drawn frame each corner group was last found in (kept 8 frames: the game draws some elements every other frame)
@@ -1395,7 +1395,7 @@ void HudFrameEnd() {
   g_feCur = 0;
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
-  g_keptRuns.assign(runs, runs + k);
+  gpuscale::KeptRunsUpdate(g_keptRuns, runs, k, g_frames);
   g_hudBoxes.clear();
 }
 
@@ -1676,7 +1676,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   if (UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
   if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
-  if (gpuscale::InKeptRun(box, g_keptRuns.data(), static_cast<int>(g_keptRuns.size()))) return;  // (part of a centred string)
+  if (gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
