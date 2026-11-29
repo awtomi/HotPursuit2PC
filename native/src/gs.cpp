@@ -802,6 +802,7 @@ void WindowThread() {
     GetMonitorInfoW(testMonitor, &mi);
     const int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
     r.bottom = wh * 8 / 10;
+    if (const char* e = std::getenv("HP2_WINDOW_H"); e && std::atoi(e) >= 240) r.bottom = std::min(std::atoi(e), wh);  // (captures at a fixed size, e.g. 1080)
     r.right = r.bottom * (wide ? 16 : 4) / (wide ? 9 : 3);
     if (r.right > ww * 9 / 10) {
       r.right = ww * 9 / 10;
