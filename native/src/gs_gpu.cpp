@@ -1292,13 +1292,62 @@ void ExtendToEdges(State& st, GpuVertex* g, int n) {  // (the scissor x range be
 // Menu screens (pause, Starting Grid, ...) draw a full-height panel over the squeezed band; the race HUD never does. While one
 // was drawn in the last few presents, nothing is moved to the edges: the menus' text sits in the band, as the game laid it out.
 // Strings of centred text in a race (HudRuns*) are told from the previous frame's primitives.
-std::uint64_t g_menuPanelClock = 0;
+std::uint64_t g_menuPanelClock = 0;  // (in drawn frames: g_frames)
+std::uint64_t g_frames = 0;       // presents that followed some drawing
+int g_primsNow = 0;               // primitives since the last present
 std::vector<gpuscale::HudBox> g_hudBoxes;
 std::vector<gpuscale::HudBox> g_keptRuns;
-bool UiFrameNow() {  // a menu screen over the 3D picture (pause, its pages, Starting Grid): a band panel was drawn in the last presents
-  return g_menuPanelClock != 0 && g_clock <= g_menuPanelClock + 3;
+std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
+std::vector<int> g_uiGroupDir;
+std::vector<std::uint64_t> g_uiGroupSeen;  // the drawn frame each corner group was last found in (kept 8 frames: the game draws some elements every other frame)
+std::FILE* HudLogFile();
+int g_feCur = 0, g_fePrev = 0;  // front-end quads (scissor from the band, not at the far end of depth) of this / the last frame
+std::uint64_t g_feSeen = 0;      // the drawn frame that last had 10 or more
+bool FeActive();
+std::atomic<bool> g_feShown{false};
+bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presents (pause, its pages, Starting Grid), or a front-end screen is up
+  return (g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive();
 }
+bool FeActive() { return g_feCur >= 10 || (g_feSeen != 0 && g_frames <= g_feSeen + 3); }
 void HudFrameEnd() {
+  if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
+  g_primsNow = 0;
+  ++g_frames;
+  {
+    gpuscale::HudBox gb[24];
+    int gd[24];
+    const int k = gpuscale::UiCornerGroups(g_uiBoxes.data(), static_cast<int>(g_uiBoxes.size()), gb, gd, 24, 512.f, 448.f);
+    for (int i = 0; i < k; ++i) {
+      bool merged = false;
+      for (std::size_t j = 0; j < g_uiGroupBoxes.size() && !merged; ++j)
+        if (g_uiGroupDir[j] == gd[i] && gpuscale::RunsJoin(g_uiGroupBoxes[j], gb[i])) {
+          g_uiGroupBoxes[j] = gb[i];
+          g_uiGroupSeen[j] = g_frames;
+          merged = true;
+        }
+      if (!merged) {
+        g_uiGroupBoxes.push_back(gb[i]);
+        g_uiGroupDir.push_back(gd[i]);
+        g_uiGroupSeen.push_back(g_frames);
+      }
+    }
+    for (std::size_t j = g_uiGroupBoxes.size(); j-- > 0;)
+      if (g_uiGroupSeen[j] + 8 < g_frames) {
+        g_uiGroupBoxes.erase(g_uiGroupBoxes.begin() + static_cast<std::ptrdiff_t>(j));
+        g_uiGroupDir.erase(g_uiGroupDir.begin() + static_cast<std::ptrdiff_t>(j));
+        g_uiGroupSeen.erase(g_uiGroupSeen.begin() + static_cast<std::ptrdiff_t>(j));
+      }
+    if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {
+      std::fprintf(lf, "groups: clock %llu boxes %d groups %d\n", static_cast<unsigned long long>(g_clock), static_cast<int>(g_uiBoxes.size()), k);
+      for (int i = 0; i < k; ++i) std::fprintf(lf, "group: x %.1f..%.1f y %.1f..%.1f dir %d\n", gb[i].x0, gb[i].x1, gb[i].y0, gb[i].y1, gd[i]);
+      std::fflush(lf);
+    }
+    g_uiBoxes.clear();
+  }
+  g_fePrev = g_feCur;
+  if (g_feCur >= 10) g_feSeen = g_frames;
+  g_feShown = FeActive();
+  g_feCur = 0;
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
   g_keptRuns.assign(runs, runs + k);
@@ -1322,39 +1371,157 @@ std::FILE* HudLogFile() {  // HP2_HUD_LOG=<file>: diagnostics of the HUD / menu 
   return f;
 }
 
+// A flat quad that touches the band's edge gets a strip beside it, out to the frame's edge (queued; drawn after the quad):
+// the quad's own geometry mapped onto [xb, 512] (or [0, xa]) with the texture coordinate held on the edge column, so the edge
+// colour repeats (a texture's neighbours in its atlas never show).
+struct Strip {
+  State st;
+  GpuVertex v[6];
+  int n;
+};
+std::vector<Strip> g_strips;
+void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, bool right, int col) {
+  if (n > 6 || xb - xa < 0.01f) return;
+  Strip s;
+  s.st = st;
+  s.n = n;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15));
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  for (int i = 0; i < n; ++i) {
+    s.v[i] = g[i];
+    const float t = (g[i].x - xa) / (xb - xa);
+    s.v[i].x = right ? xb + t * (512.f - xb) : t * xa;
+    if (col >= 0) {
+      if (fst) s.v[i].u = static_cast<float>(col) + 0.5f;
+      else s.v[i].s = (static_cast<float>(col) + 0.5f) / tw * s.v[i].q;
+    }
+  }
+  s.st.scissor = (s.st.scissor & ~0x07FF07FFull) | (511ull << 16);
+  g_strips.push_back(s);
+}
+
+// Whether the edge a quad is extended from is flat across x: the texture column at that edge (over the rows the quad shows) is one
+// colour, so repeating it looks like more of the same (panels, rules, header bars); a picture's edge would smear. An untextured
+// quad, or one whose texture coordinate does not change along x, is always flat.
+bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n, bool right, int* colOut) {
+  if (colOut) *colOut = -1;
+  if (!((st.prim >> 4) & 1) || !tex.pix || tex.w == 0 || tex.h == 0) return true;
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), th = static_cast<float>(1u << ((st.tex0 >> 30) & 15));
+  float U[6], V[6], xmin = g[0].x, xmax = g[0].x;
+  if (n > 6) return false;
+  for (int i = 0; i < n; ++i) {
+    if (fst) { U[i] = g[i].u; V[i] = g[i].v; }
+    else {
+      if (g[i].q == 0) return false;
+      U[i] = g[i].s / g[i].q * tw;
+      V[i] = g[i].t / g[i].q * th;
+    }
+    xmin = std::min(xmin, g[i].x);
+    xmax = std::max(xmax, g[i].x);
+  }
+  int lo = 0, hi = 0;
+  for (int i = 1; i < n; ++i) { if (g[i].x < g[lo].x) lo = i; if (g[i].x > g[hi].x) hi = i; }
+  if (xmax - xmin < 0.01f) return false;
+  const float du = (U[hi] - U[lo]) / (xmax - xmin);
+  if (std::fabs(du) < 1e-6f) return true;
+  const float uEdge = right ? U[hi] : U[lo];
+  const bool upward = right == (du > 0.f);  // the edge's texel column is the one below uEdge
+  int col = upward ? static_cast<int>(std::ceil(uEdge)) - 1 : static_cast<int>(std::floor(uEdge));
+  col = std::clamp(col, 0, static_cast<int>(tex.w) - 1);
+  if (colOut) *colOut = col;
+  float vmin = V[0], vmax = V[0];
+  for (int i = 1; i < n; ++i) { vmin = std::min(vmin, V[i]); vmax = std::max(vmax, V[i]); }
+  const int r0 = std::clamp(static_cast<int>(std::floor(vmin)), 0, static_cast<int>(tex.h) - 1);
+  const int r1 = std::clamp(static_cast<int>(std::ceil(vmax)) - 1, r0, static_cast<int>(tex.h) - 1);
+  // the edge column equals the one a few texels inside it, row by row: the texture is flat across x here (a vertical gradient,
+  // a fill), so repeating the column continues it; a picture or a logo's outline does not pass
+  const int inner = std::clamp(upward ? col - 6 : col + 6, 0, static_cast<int>(tex.w) - 1);
+  for (int y = r0; y <= r1; ++y) {
+    const std::uint32_t p = tex.pix[static_cast<std::size_t>(y) * tex.w + col], q = tex.pix[static_cast<std::size_t>(y) * tex.w + inner];
+    for (int sh = 0; sh < 32; sh += 8)
+      if (std::abs(static_cast<int>((p >> sh) & 255) - static_cast<int>((q >> sh) & 255)) > (tex.w <= 128 ? 64 : 40)) {
+        if (std::FILE* lf = HudLogFile()) { std::fprintf(lf, "edge: not flat tex %ux%u col %d inner %d row %d ch %d %02x vs %02x\n", tex.w, tex.h, col, inner, y, sh, (p >> sh) & 255, (q >> sh) & 255); std::fflush(lf); }
+        return false;
+      }
+  }
+  return true;
+}
+
 // Menu screens in a 16:9 picture: per flat element, anchored to the frame's edges or corners (gpuscale::UiAnchorMode).
 // Sprites only (flat 2D); the decision comes from the element's own box, so every frame gives the same answer.
 bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
-  if (!g_hudEdges || ((st.frame >> 16) & 63) != 8 || tex.target) return false;
+  if (!g_hudEdges || ((st.frame >> 16) & 63) != 8) return false;
   float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y, zlo = g[0].z;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
     ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
     zlo = std::min(zlo, g[i].z);
   }
-  if (zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f)) g_menuPanelClock = g_clock + 1;
-  if (!UiFrameNow() || (st.scissor & 0x7FF) > 66) return false;
+  if (static const bool all = std::getenv("HP2_HUD_LOG_ALL") != nullptr; all && HudLogFile()) {
+    float umin = g[0].u, umax = g[0].u, vmin = g[0].v, vmax = g[0].v;
+    for (int i = 1; i < n; ++i) { umin = std::min(umin, g[i].u); umax = std::max(umax, g[i].u); vmin = std::min(vmin, g[i].v); vmax = std::max(vmax, g[i].v); }
+    std::fprintf(HudLogFile(), "fe: clock %llu x %.1f..%.1f y %.1f..%.1f z %.4f zmsk %d tex %ux%u tgt %d u %.1f..%.1f v %.1f..%.1f clamp %llx scis %llu..%llu n %d\n",
+                 static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, zlo, static_cast<int>((st.zbuf >> 32) & 1), tex.w, tex.h, tex.target ? 1 : 0, umin, umax, vmin,
+                 vmax, static_cast<unsigned long long>(st.clamp & 0xF), static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), n);
+    std::fflush(HudLogFile());
+  }
+  if (zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f)) g_menuPanelClock = g_frames + 1;
+  if (!tex.target && zlo < 0.99f && (st.scissor & 0x7FF) >= 62 && (st.scissor & 0x7FF) <= 66 && xb - xa >= 8.f) ++g_feCur;  // a front-end screen
+  if (tex.target || !UiFrameNow() || (st.scissor & 0x7FF) > 66) return false;
   using gpuscale::UiMode;
+  {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves
+    const gpuscale::HudBox box = {xa, xb, ya, yb};
+    if (g_uiBoxes.size() < 768 && xb <= 460.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
+    static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
+    for (std::size_t k = 0; k < g_uiGroupBoxes.size() && !noGroups; ++k) {
+      const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
+      if (xa >= gb.x0 - 32.f && xb <= gb.x1 + 32.f && ya >= gb.y0 - 2.f && yb <= gb.y1 + 2.f && xb - xa <= 150.f && yb - ya <= 100.f) {  // (dilated: a slide-in moves between frames)
+        for (int i = 0; i < n; ++i) g[i].x += 64.f * static_cast<float>(g_uiGroupDir[k]);
+        st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+        return true;
+      }
+    }
+  }
   const bool panel = zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f);
-  const UiMode m = panel ? UiMode::Stretch : gpuscale::UiAnchorMode(xa, xb, ya, yb, 512.f, 448.f);
+  static const bool noExtend = std::getenv("HP2_UI_NOEXTEND") != nullptr;
+  const UiMode m = panel ? UiMode::Stretch : noExtend ? UiMode::None : gpuscale::UiAnchorMode(xa, xb, ya, yb, 512.f, 448.f);
   if (std::FILE* f = HudLogFile()) {
     std::fprintf(f, "ui: clock %llu mode %d x %.1f..%.1f y %.1f..%.1f z %.4f tex %d\n", static_cast<unsigned long long>(g_clock), static_cast<int>(m), xa, xb, ya, yb, zlo, tex.pix ? 1 : 0);
     std::fflush(f);
   }
   if (m == UiMode::None) return false;
-  for (int i = 0; i < n; ++i) {
-    const bool atL = g[i].x <= xa + 0.01f, atR = g[i].x >= xb - 0.01f;
-    switch (m) {
-      case UiMode::Stretch: if (atL) g[i].x = 0.f; else if (atR) g[i].x = 512.f; break;
-      case UiMode::ExtendLeft: if (atL) g[i].x = 0.f; break;
-      case UiMode::ExtendRight: if (atR) g[i].x = 512.f; break;
-      case UiMode::ShiftLeft: g[i].x -= 64.f; break;
-      case UiMode::ShiftRight: g[i].x += 64.f; break;
-      default: break;
-    }
+  if (m == UiMode::ShiftLeft || m == UiMode::ShiftRight) {
+    for (int i = 0; i < n; ++i) g[i].x += m == UiMode::ShiftLeft ? -64.f : 64.f;
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    return true;
   }
-  st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
-  return true;
+  int col = -1;
+  if (m == UiMode::Stretch || m == UiMode::ExtendLeft)
+    if (EdgeUniform(st, tex, g, n, false, &col)) QueueStrip(st, g, n, xa, xb, false, col);
+  if (m == UiMode::Stretch || m == UiMode::ExtendRight)
+    if (EdgeUniform(st, tex, g, n, true, &col)) QueueStrip(st, g, n, xa, xb, true, col);
+  return false;  // (the quad itself is drawn as it is)
+}
+
+// On a front-end screen what the game draws past the band (loading leftovers, glow copies of the selected line, slide-ins) was
+// always hidden by the side bars; with the bars no longer covering the picture there, everything that is not an anchored
+// element is clipped to the band instead.
+void FrontEndClip(State& st, const Texture& tex) {
+  static const bool noClip = std::getenv("HP2_UI_NOCLIP") != nullptr;
+  if (noClip || !g_hudEdges || !FeActive() || tex.target || ((st.frame >> 16) & 63) != 8) return;
+  const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
+  if (sx0 < 62 || sx0 > 66 || sx1 < 448) return;
+  st.scissor = (st.scissor & ~0x07FF0000ull) | (447ull << 16);
+}
+
+// The strips queued for the primitive just added.
+void FlushStrips(const Texture& tex) {
+  for (Strip& s : g_strips) {
+    Limits(s.st, tex, s.v, s.n, s.v);
+    Add(s.st, tex, s.v, s.n);
+  }
+  g_strips.clear();
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
@@ -1366,6 +1533,10 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     xb = std::max(xb, g[i].x);
   }
   std::FILE* const hudLog = HudLogFile();
+  if (hudLog && std::getenv("HP2_HUD_LOG_ALL") && xa >= 400.f && xb >= 449.f && xb - xa < 250.f) {
+    std::fprintf(hudLog, "off: clock %llu x %.1f..%.1f scis %llu..%llu tgt %d fbw %d\n", static_cast<unsigned long long>(g_clock), xa, xb, static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), tex.target ? 1 : 0, static_cast<int>((st.frame >> 16) & 63));
+    std::fflush(hudLog);
+  }
   if (hudLog && xb - xa >= 250.f) {
     float ya = g[0].y, yb = g[0].y, zlo = g[0].z;
     for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); zlo = std::min(zlo, g[i].z); }
@@ -1397,7 +1568,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   float ya2 = g[0].y, yb2 = g[0].y;
   for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
   if (gpuscale::IsBandPanel(xa, xb, ya2, yb2, 512.f)) {
-    g_menuPanelClock = g_clock + 1;  // (a menu screen: until a few presents after the last panel)
+    g_menuPanelClock = g_frames + 1;  // (a menu screen: until a few presents after the last panel)
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
     return;
   }
@@ -1427,14 +1598,21 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 }
 }  // namespace
 
+bool FrontEndAnchored() { return g_feShown.load() && g_hudEdges.load(); }
+
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
+  ++g_primsNow;
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
   State s2 = st;
   if (Letterbox(st, tex, g, 3)) ExtendToEdges(s2, g, 3);
-  else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) {}
-  else HudEdges(s2, tex, g, 3);
+  else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) {
+  } else {
+    HudEdges(s2, tex, g, 3);
+    FrontEndClip(s2, tex);
+  }
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
+  FlushStrips(tex);
 }
 
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b) {
@@ -1446,13 +1624,18 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   c1.x = p.x; c1.s = p.s; c1.u = p.u;
   c2.y = p.y; c2.t = p.t; c2.v = p.v;
   c1.q = c2.q = q.q;  // (STQ sprites: Q is the same at the corners in practice)
+  ++g_primsNow;
   GpuVertex g[6] = {q, c1, c2, c1, p, c2};
   State s2 = st;
   if (Letterbox(st, tex, g, 6)) ExtendToEdges(s2, g, 6);
-  else if (UiAnchor(s2, tex, g, 6)) {}
-  else HudEdges(s2, tex, g, 6);
+  else if (UiAnchor(s2, tex, g, 6)) {
+  } else {
+    HudEdges(s2, tex, g, 6);
+    FrontEndClip(s2, tex);
+  }
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
+  FlushStrips(tex);
 }
 
 bool IsTarget(std::uint64_t tex0) {

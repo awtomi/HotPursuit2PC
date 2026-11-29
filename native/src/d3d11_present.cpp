@@ -4,6 +4,7 @@
 #include "present.h"
 
 #include "gfx_device.h"
+#include "gs_gpu.h"
 #include "side_bars.h"
 
 #include <windows.h>
@@ -346,6 +347,8 @@ float4 PSBarMix(V i) : SV_Target {
   const float a = grid.w != 0 ? 1.0 : lerp(0.10, 1.0, smoothstep(0.30, 0.55, d));
   return float4(lerp(old, now, a), 1);
 }
+)"
+R"(
 Texture2D pic : register(t4);  // the picture itself (PSBars: the content's edge columns)
 // The mean colour of the content's edge column on one side (a GS pixel and a half inside, the outermost one is often half
 // blended) and whether it is (near-)uniform along the whole height: a flat colour (the EA screen's white, a black movie
@@ -371,7 +374,9 @@ float4 PSBars(V i) : SV_Target {
   if (uv.y * barPrm.z < (float)band.x || uv.y * barPrm.z > (float)band.y) discard;
   const bool left = uv.x < r.x;
   const float4 uni = EdgeColour(left);
-  if (uni.w > 0.5) return float4(uni.rgb, 1);
+  float3 over = pic.SampleLevel(linearS, uv, 0).rgb;  // what the picture itself shows here: anchored menu elements drawn past the band
+  const float keep = saturate(max(over.r, max(over.g, over.b)) * 6.0);  // (black: the bar; any element: the element, soft at its edges)
+  if (uni.w > 0.5) return float4(lerp(uni.rgb, over, keep), 1);
   const float width = r.z - r.x;
   const float d = (left ? r.x - uv.x : uv.x - r.z) / width;  // the distance from the seam, in content widths
   float x = frac(d * 0.5) * 2;                                 // mirrored about the edge (folded again past the far edge)
@@ -385,7 +390,7 @@ float4 PSBars(V i) : SV_Target {
   c = lerp(luma.xxx, c, 0.75);
   c *= lerp(0.75, 0.40, smoothstep(0.0, 0.35, t));
   c += (frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255;
-  return float4(saturate(c), 1);
+  return float4(lerp(saturate(c), over, keep), 1);
 }
 )";
 
@@ -607,7 +612,8 @@ void ReadBars(int cols, int area0, int area1, bool clamp) {
     if (g_ctx->Map(g_barsStaging[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;  // (in order)
     const UINT* r = static_cast<const UINT*>(m.pData);
     const bool full = r[13] > 0 && r[11] * 10 >= r[13] * 3 && r[12] * 10 >= r[13] * 3;  // both sides on 30 % of the rows or more
-    sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
+    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, false, cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
+    else sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
     fresh = fresh || g_bars.fresh;
     g_ctx->Unmap(g_barsStaging[k], 0);
     g_barsQueued[k] = false;

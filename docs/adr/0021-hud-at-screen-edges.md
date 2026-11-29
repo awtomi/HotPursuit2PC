@@ -71,3 +71,35 @@ artwork inside the band with the matched side bars of ADR 0019, whose content me
 (a first try that moved their corner texts and logo cut them off at the band edge). Anchoring those needs the side-bar
 logic to follow the moved elements: open. `HP2_HUD_LOG=<file>` also logs every anchored element (`ui:` lines, mode 1 stretch,
 2 extend left, 3 extend right, 4 shift left, 5 shift right).
+
+## Addendum 3 (2026-11-29): the front end (blueprint screens) anchored too
+`UiAnchor` now also runs on front-end screens (told by 10 or more band-clipped, non-HUD quads in a drawn frame, kept for 3 drawn
+frames: `FeActive`; a "drawn frame" is a present that followed drawing, the display's repeated presents do not count). What
+changed against addendum 2:
+- **Side bars follow.** With the front end anchored the content *is* the band by construction, so `ReadBars` feeds the side-bar
+  state the area (columns 1/8..7/8) instead of the measurement (`gpu::FrontEndAnchored`), which the anchored strips reaching the
+  frame's edge would have turned into "full picture, no bars". `PSBars` keeps the picture where it shows something past the band
+  (`over`, softly keyed on its brightness) so a logo or text moved into the bar area is not painted over; the matched-edge bars
+  and the flat-edge colour (ADR 0019) fill the rest. A front-end element the game draws past the band that was not anchored
+  (loading leftovers, the glow copy of the selected line, slide-ins from the right) is clipped to the band (`FrontEndClip`),
+  which is what the old bar clamp did.
+- **Corner groups.** Logo, now-playing banner ("Fever for the Flava / Hot Action Cop / EA GAMES TRAX"), Help / next prompts: the
+  small elements of a frame are joined into groups (`gpuscale::UiCornerGroups`, same row, gaps <= 10 columns); a group in a corner
+  of the band moves out by 64 columns as a whole (previously per element: a text line split in two). Groups come from the
+  previous drawn frames and stay 8 drawn frames (the game draws some elements every other frame); a group is matched with a
+  dilated box (32 columns) so a slide-in, which moves between frames, keeps its decision; an element wholly left of the band in a
+  corner row counts too, so the banner slides in from the real screen edge on the same path as before, shifted by 64.
+- **Strips instead of stretching.** An element touching the band's edge (header bar, rule, row stripe, panel) is kept as it is
+  and a strip is added beside it out to the frame's edge, mapped from its own geometry with the texture coordinate held on the
+  edge texel column (`QueueStrip`): a first version that continued the coordinates showed the neighbouring atlas texels (the
+  NFS logo grew a garbled copy of itself). A strip is made only where the texture is flat across x there (`EdgeUniform`: the edge
+  column equals the one 6 texels inside it, row by row, tolerance 64 for textures up to 128 wide, 40 above): vertical gradients and
+  fills extend, pictures, logos and art with a bevel at the edge stay as the game drew them (the "Main Menu" header bar, the
+  track photo, the logo). Pause and options pages extend to the screen edge; most blueprint headers do not.
+- Diagnostics: `HP2_HUD_LOG_ALL=1` with `HP2_HUD_LOG=<file>` (`fe:`, `ui:`, `group:`, `off:`, `edge:` lines), and
+  `HP2_UI_NOEXTEND`, `HP2_UI_NOGROUPS`, `HP2_UI_NOCLIP` switch the three parts off one by one.
+Evidence (16:9 unless noted, `.cache/native/test/`): main menu / World Racing / loading `2026-11-29 112855`; banner slide-in sequence
+`2026-11-29 112519` (shots 0.30..1.95); options `2026-11-29 114035` (4:3 baseline `2026-11-29 114044`); title screen with the
+banner and PRESS START strip `2026-11-29 113959`; pause, options page, Starting Grid, countdown and race `2026-11-29 114102`.
+Not verified: car select / garage and results screens (no scripted path reached them), a position-change message, the main-menu
+items' slide from the right (they are clipped at the band edge, not from the frame's edge).

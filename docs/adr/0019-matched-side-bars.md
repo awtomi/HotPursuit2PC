@@ -92,3 +92,9 @@ exactly the sampled mean colour of the picture itself (`EdgeColour`, picture bou
 dimming, no noise, and since it reads the current picture rather than the eased tiny one, no fade or ramp (the EA screen's
 white is solid white from the first frame it is on screen). Any other edge keeps the blended bars above. The decision is
 per side and per frame.
+
+## Addendum 2 (2026-11-29): front-end anchoring (ADR 0021 addendum 3)
+While the GPU renderer has front-end elements anchored to the frame (`gpu::FrontEndAnchored`), the content columns are the band
+(1/8..7/8) by definition: the measurement is not used, so anchored strips reaching the frame's edge do not read as a full
+picture and turn the bars off. `PSBars` leaves pixels alone where the picture shows something (key: the picture's brightest
+channel x 6, saturated) so anchored elements in the bar area stay visible over the bars.

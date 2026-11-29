@@ -192,16 +192,66 @@ inline UiMode UiAnchorMode(float x0, float x1, float y0, float y1, float frameW,
   if (x0 < lo - 8.f * s || x1 > hi + 8.f * s) return UiMode::None;  // (the game's menu panels reach column 454, a few past the band)  // outside the band: not a squeezed 2D element
   const float w = x1 - x0, h = y1 - y0;
   const bool l = x0 <= lo + 3.f * s, r = x1 >= hi - 3.f * s;
-  const bool cornerY = y1 <= frameH * (100.f / 448.f) || y0 >= frameH * (348.f / 448.f);
-  const float c = 0.5f * (x0 + x1);
-  if (w <= 110.f * s && h <= 70.f * s && cornerY) {  // (a logo's box may start at the band's edge: it moves, it does not stretch)
-    if (c < lo + 80.f * s) return UiMode::ShiftLeft;
-    if (c > hi - 80.f * s) return UiMode::ShiftRight;
-  }
+  const bool cornerY = y1 <= frameH * (100.f / 448.f) || y0 >= frameH * (335.f / 448.f);
+  if (w <= 170.f * s && h <= 110.f * s && cornerY) return UiMode::None;  // (a corner group: UiCornerMode, decided for the whole group)
   if (l && r) return h < frameH * (380.f / 448.f) && h > 0.f ? UiMode::Stretch : UiMode::None;
   if (l && w > 24.f * s && h < frameH * (380.f / 448.f)) return UiMode::ExtendLeft;
   if (r && w > 24.f * s && h < frameH * (380.f / 448.f)) return UiMode::ExtendRight;
   return UiMode::None;
+}
+
+// A group of small elements (a logo's sprites, a line of credits text, a button prompt: joined as in KeepRuns, any size of
+// member up to a panel's) in a corner of the band moves to the same corner of the frame as a whole. Returns ShiftLeft,
+// ShiftRight or None for the group's box; the decision belongs to the group, so no piece is left behind.
+inline UiMode UiCornerMode(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, lo = frameW * 0.125f, hi = frameW - lo;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (x1 > hi + 8.f * s) return UiMode::None;  // (past the right edge of the band: leftovers the bars always hid; past the left edge: a slide-in on its way)
+  const bool cornerY = y1 <= frameH * (100.f / 448.f) || y0 >= frameH * (335.f / 448.f);
+  const float w = x1 - x0, h = y1 - y0, c = 0.5f * (x0 + x1);
+  if (cornerY && x1 < lo - 8.f * s && w <= 170.f * s) return UiMode::ShiftLeft;  // (wholly left of the band: a slide-in on its way)
+  if (!cornerY || w > 170.f * s || h > 110.f * s) return UiMode::None;
+  if (c < lo + 80.f * s) return UiMode::ShiftLeft;
+  if (c > hi - 80.f * s) return UiMode::ShiftRight;
+  return UiMode::None;
+}
+
+// The corner groups among `n` boxes (boxes up to 150 x 100 columns take part): the group's box and direction (-1 left, +1 right)
+// for those that shift. At most `maxOut`; returns the count.
+inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int maxOut, float frameW, float frameH) {
+  constexpr int kMax = 768;
+  if (n > kMax) n = kMax;
+  int parent[kMax];
+  bool in[kMax];
+  for (int i = 0; i < n; ++i) {
+    parent[i] = i;
+    in[i] = boxes[i].x1 - boxes[i].x0 <= 150.f && boxes[i].y1 - boxes[i].y0 <= 100.f;
+  }
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  for (int i = 0; i < n; ++i) {
+    if (!in[i]) continue;
+    for (int j = i + 1; j < n; ++j)
+      if (in[j] && RunsJoin(boxes[i], boxes[j])) parent[find(j)] = find(i);
+  }
+  int count = 0;
+  for (int r = 0; r < n && count < maxOut; ++r) {
+    if (!in[r] || find(r) != r) continue;
+    HudBox u = boxes[r];
+    for (int i = 0; i < n; ++i) {
+      if (!in[i] || find(i) != r) continue;
+      u.x0 = boxes[i].x0 < u.x0 ? boxes[i].x0 : u.x0;
+      u.x1 = boxes[i].x1 > u.x1 ? boxes[i].x1 : u.x1;
+      u.y0 = boxes[i].y0 < u.y0 ? boxes[i].y0 : u.y0;
+      u.y1 = boxes[i].y1 > u.y1 ? boxes[i].y1 : u.y1;
+    }
+    const UiMode m = UiCornerMode(u.x0, u.x1, u.y0, u.y1, frameW, frameH);
+    if (m == UiMode::ShiftLeft || m == UiMode::ShiftRight) {
+      out[count] = u;
+      dir[count++] = m == UiMode::ShiftLeft ? -1 : 1;
+    }
+  }
+  return count;
 }
 
 // Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it

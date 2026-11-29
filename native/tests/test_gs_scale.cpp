@@ -171,12 +171,26 @@ TEST(ui_anchor_modes) {
   CHECK(m(64.f, 180.f, 90.f, 300.f) == UiMode::ExtendLeft);      // a left panel
   CHECK(m(64.f, 448.f, 84.f, 364.f) == UiMode::Stretch);         // full panel
   CHECK(m(64.f, 448.f, 0.f, 448.f) == UiMode::None);             // a picture as tall as the screen: the side bars' business
-  CHECK(m(80.f, 165.f, 25.f, 45.f) == UiMode::ShiftLeft);        // logo, top left
-  CHECK(m(70.f, 110.f, 400.f, 420.f) == UiMode::ShiftLeft);      // "Help" bottom left
-  CHECK(m(400.f, 440.f, 400.f, 420.f) == UiMode::ShiftRight);    // a bottom-right prompt
   CHECK(m(180.f, 330.f, 60.f, 90.f) == UiMode::None);            // centred title
   CHECK(m(80.f, 120.f, 200.f, 215.f) == UiMode::None);           // a list entry: not a corner
   CHECK(m(0.f, 100.f, 10.f, 20.f) == UiMode::None);              // outside the band
+}
+
+TEST(corner_groups_move_whole) {
+  using gpuscale::HudBox;
+  using gpuscale::UiMode;
+  CHECK(gpuscale::UiCornerMode(64.f, 170.f, 25.f, 45.f, 512.f, 448.f) == UiMode::ShiftLeft);    // logo, top left
+  CHECK(gpuscale::UiCornerMode(380.f, 448.f, 380.f, 420.f, 512.f, 448.f) == UiMode::ShiftRight);  // bottom right
+  CHECK(gpuscale::UiCornerMode(190.f, 380.f, 20.f, 50.f, 512.f, 448.f) == UiMode::None);        // a title
+  CHECK(gpuscale::UiCornerMode(80.f, 120.f, 200.f, 215.f, 512.f, 448.f) == UiMode::None);       // a list entry
+  // a credits line: glyphs on both sides of column 144 form one group, so all of them go left
+  HudBox boxes[12];
+  int n = 0;
+  for (int i = 0; i < 12; ++i) boxes[n++] = {70.f + i * 10.f, 78.f + i * 10.f, 400.f, 412.f};
+  HudBox out[4];
+  int dir[4];
+  CHECK(gpuscale::UiCornerGroups(boxes, n, out, dir, 4, 512.f, 448.f) == 1 && dir[0] == -1);
+  CHECK(out[0].x0 <= 70.f && out[0].x1 >= 188.f);
 }
 
 MINITEST_MAIN()
