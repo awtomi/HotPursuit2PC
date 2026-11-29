@@ -1230,23 +1230,32 @@ struct Layer {
   double at = -100, cost = 0.01;  // when it was drawn, how long that took (seconds)
   int margin = 0;
 };
+// Request/result protocol: the window thread asks for one picture at a time by path, tagged with a request id; the worker always
+// loads the newest request (an older one still queued is superseded) and returns its result with the same id. The window takes
+// only the result of the request it is waiting for (askedId) and drops any other, so a late result of a superseded request is
+// never taken for the wanted one; a request found neither queued, in flight nor answered is asked again.
 struct Slides {
   std::mutex m;
   std::condition_variable cv;
-  std::vector<fs::path> list;       // (under m) the screenshots, newest first
-  int want = -1;                    // (under m) index the worker should load next
-  std::unique_ptr<Bitmap> ready;    // (under m) its result; null with done = it could not be read
-  int readyIdx = -1;
+  fs::path wantPath;                // (under m) the picture of the newest request
+  unsigned wantId = 0;              // (under m) its id; 0: nothing queued
+  unsigned busyId = 0;              // (under m) the request the worker is loading; 0: idle
+  std::unique_ptr<Bitmap> ready;    // (under m) a result; null with done = it could not be read
+  unsigned readyId = 0;
   bool done = false, stop = false;
   int winW = 1280, winH = 720;      // (under m) the window's size the next image is prepared for
   std::thread worker;
   // window thread only
+  std::vector<fs::path> list;       // the screenshots (newest first) the indices below refer to
+  unsigned lastId = 0, askedId = 0; // the last request id given out; the request whose result is awaited (0: none)
+  int askedIdx = -1;
   std::unique_ptr<Bitmap> cur, prev, pending;
+  fs::path curPath, pendingPath;
   Layer curL, prevL;
-  int curIdx = -1, pendingIdx = -1, nextIdx = 0, failures = 0;
+  int curIdx = -1, pendingIdx = -1, failures = 0;
   double curStart = 0, prevStart = 0, fadeStart = -100;
   unsigned curSeed = 0, prevSeed = 0, seedCounter = 0;
-  bool asked = false, dead = false;
+  bool dead = false;                // none of the screenshots could be read (reset when the list changes)
   float parX = 0, parY = 0;
   double lastFrame = 0;
 } sl;
@@ -1269,24 +1278,32 @@ std::unique_ptr<Bitmap> LoadSlide(const fs::path& p, int winW, int winH) {
 void SlideWorker() {
   std::unique_lock lk(sl.m);
   for (;;) {
-    sl.cv.wait(lk, [] { return sl.stop || sl.want >= 0; });
+    sl.cv.wait(lk, [] { return sl.stop || sl.wantId != 0; });
     if (sl.stop) return;
-    const int idx = sl.want;
-    sl.want = -1;
-    const fs::path p = idx < static_cast<int>(sl.list.size()) ? sl.list[idx] : fs::path();
+    const unsigned id = sl.wantId;
+    const fs::path p = std::move(sl.wantPath);
+    const int w = sl.winW, h = sl.winH;  // (copied under the lock: the window thread updates them)
+    sl.wantId = 0;
+    sl.wantPath.clear();
+    sl.busyId = id;
     lk.unlock();
-    auto bmp = p.empty() ? nullptr : LoadSlide(p, sl.winW, sl.winH);
+    auto bmp = p.empty() ? nullptr : LoadSlide(p, w, h);
     lk.lock();
-    sl.ready = std::move(bmp);
-    sl.readyIdx = idx;
+    sl.busyId = 0;
+    sl.ready = std::move(bmp);  // (a result not taken yet belongs to an older request: superseded)
+    sl.readyId = id;
     sl.done = true;
   }
 }
 
+// Window thread: asks for picture idx of sl.list; supersedes any request still awaited.
 void AskSlide(int idx) {
+  if (++sl.lastId == 0) sl.lastId = 1;  // (0 means "none")
+  sl.askedId = sl.lastId;
+  sl.askedIdx = idx;
   std::lock_guard l(sl.m);
-  sl.want = idx;
-  sl.asked = true;
+  sl.wantPath = idx >= 0 && idx < static_cast<int>(sl.list.size()) ? sl.list[idx] : fs::path();
+  sl.wantId = sl.askedId;
   sl.cv.notify_one();
 }
 
@@ -1313,61 +1330,88 @@ bool SlidesOn() { return !g.cfg.classicBackground && sl.cur != nullptr && !sl.de
 // in a way the interface layer must be rebuilt for (the slideshow appeared or went away).
 bool SlideStep(double now) {
   const bool wasOn = SlidesOn();
-  if (g.cfg.classicBackground || g.shots.empty() || sl.dead) {
-    if (sl.cur && (g.cfg.classicBackground || g.shots.empty())) {  // switched off, or nothing to show: back to the classic look
+  if (g.cfg.classicBackground || g.shots.empty()) {  // switched off, or nothing to show: back to the classic look
+    if (sl.cur || sl.pending || sl.askedId || !sl.list.empty() || sl.dead) {
       sl.cur.reset();
       sl.prev.reset();
       sl.pending.reset();
       sl.curL = Layer{};
       sl.prevL = Layer{};
-      sl.curIdx = sl.pendingIdx = -1;
-      sl.asked = false;
+      sl.curPath.clear();
+      sl.pendingPath.clear();
+      sl.curIdx = sl.pendingIdx = sl.askedIdx = -1;
+      sl.askedId = 0;  // (a result still on its way is dropped)
+      sl.list.clear();
+      sl.failures = 0;
+      sl.dead = false;
     }
     return wasOn != SlidesOn();
   }
   if (!sl.worker.joinable()) sl.worker = std::thread(SlideWorker);
   {
     std::lock_guard l(sl.m);
-    if (sl.list != g.shots) sl.list = g.shots;  // new screenshots show up in the rotation
-  }
-  const int n = static_cast<int>(g.shots.size());
-  {
-    std::lock_guard l(sl.m);
     sl.winW = std::max(640, g.cw);
     sl.winH = std::max(360, g.ch);
   }
-  if (!sl.asked) {
-    sl.nextIdx = 0;
-    AskSlide(0);
+  const int n = static_cast<int>(g.shots.size());
+  if (sl.list != g.shots) {  // new or removed screenshots: indices re-found by path, the next request follows the new list
+    sl.list = g.shots;
+    sl.failures = 0;
+    sl.dead = false;
+    const auto find = [](const fs::path& p) {
+      const auto it = std::find(sl.list.begin(), sl.list.end(), p);
+      return p.empty() || it == sl.list.end() ? -1 : static_cast<int>(it - sl.list.begin());
+    };
+    sl.curIdx = sl.cur ? find(sl.curPath) : -1;
+    sl.pendingIdx = sl.pending ? find(sl.pendingPath) : -1;
+    if (sl.pending && sl.pendingIdx < 0) {  // the waiting picture was deleted
+      sl.pending.reset();
+      sl.pendingPath.clear();
+    }
+    if (!sl.pending) {
+      if (!sl.cur) AskSlide(0);
+      else if (n > 1) AskSlide((sl.curIdx + 1) % n);
+      else sl.askedId = 0;
+    }
   }
+  if (sl.dead) return wasOn != SlidesOn();
+  if (!sl.cur && !sl.pending && sl.askedId == 0) AskSlide(0);
   std::unique_ptr<Bitmap> got;
-  int gotIdx = -1;
-  bool have = false;
+  bool have = false, lost = false;
   {
     std::lock_guard l(sl.m);
     if (sl.done) {
       sl.done = false;
-      have = true;
-      got = std::move(sl.ready);
-      gotIdx = sl.readyIdx;
+      if (sl.askedId != 0 && sl.readyId == sl.askedId) {
+        have = true;
+        got = std::move(sl.ready);
+      } else {
+        sl.ready.reset();  // the result of a superseded request
+      }
     }
+    lost = !have && sl.askedId != 0 && sl.wantId != sl.askedId && sl.busyId != sl.askedId;
   }
+  if (lost) AskSlide(sl.askedIdx);  // (not expected: the awaited request is neither queued, in flight nor answered)
   if (have) {
+    const int gotIdx = sl.askedIdx;
+    sl.askedId = 0;
     if (!got) {  // this one could not be read: the next one; when none can be, the classic look stays
       if (++sl.failures >= n) sl.dead = true;
-      else AskSlide(sl.nextIdx = (gotIdx + 1) % n);
+      else AskSlide((gotIdx + 1) % n);
     } else {
       sl.failures = 0;
       if (!sl.cur) {  // the first one: fades in from the dark
         sl.cur = std::move(got);
         sl.curL = Layer{};
         sl.curIdx = gotIdx;
+        sl.curPath = sl.list[gotIdx];
         sl.curStart = sl.fadeStart = now;
         sl.curSeed = sl.seedCounter++;
-        if (n > 1) AskSlide(sl.nextIdx = (gotIdx + 1) % n);
+        if (n > 1) AskSlide((gotIdx + 1) % n);
       } else {
         sl.pending = std::move(got);
         sl.pendingIdx = gotIdx;
+        sl.pendingPath = sl.list[gotIdx];
       }
     }
   }
@@ -1379,9 +1423,11 @@ bool SlideStep(double now) {
     sl.prevSeed = sl.curSeed;
     sl.cur = std::move(sl.pending);
     sl.curIdx = sl.pendingIdx;
+    sl.curPath = std::move(sl.pendingPath);
+    sl.pendingPath.clear();
     sl.curStart = sl.fadeStart = now;
     sl.curSeed = sl.seedCounter++;
-    if (n > 1) AskSlide(sl.nextIdx = (sl.curIdx + 1) % n);
+    if (n > 1) AskSlide((sl.curIdx + 1) % n);
   }
   if (sl.prev && now - sl.fadeStart >= kFade) sl.prev.reset();
   return wasOn != SlidesOn();
