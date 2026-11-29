@@ -11,8 +11,12 @@ The GPU renderer moves the HUD's quads out horizontally by the squeeze's margin 
 hp2native.ini, `HP2_HUD_EDGES=0/1`), 16:9 pictures only; 4:3 modes are untouched.
 
 - **Which prims:** frame FBW 8, depth mask set (ZBUF.ZMSK = 1: the HUD does not write depth, the 3D world does; the HUD is
-  still depth-tested, so "no Z test" does not tell), not a render target, a sprite or the right-angled half of an
-  axis-aligned rectangle (the HUD arrives as two triangles).
+  still depth-tested, so "no Z test" does not tell), not a render target, and every vertex at the far end of the depth
+  range (Z >= 0.99 of 2^32; the HUD is drawn at Z = 0xFFFFFFFF-ish, GEQUAL). This holds for any shape: rectangles, the
+  minimap's rotated track and rival markers, the tachometer's needle. The 3D world that does not write depth either (smoke,
+  skid marks, glass) has the Z of its place in the scene (measured <= 0.004). Q, prim type and alpha registers do not tell
+  (3D billboards have constant Q too). An earlier version only moved sprites and right-angled rectangle halves, so rotated
+  pieces stayed behind.
 - **Which side:** the quad's centre. Left of column 180: -D. Right of column 330: +D. In between (the rear-view mirror, its
   frame and rev bar; 187..325) and quads spanning the zone or lying outside the squeezed band [64, 448]: no move, so the mirror
   and strings are never split. Only vertex X changes (UVs and glyph growth, ADR notes of 763b303, are unaffected); the
@@ -20,7 +24,8 @@ hp2native.ini, `HP2_HUD_EDGES=0/1`), 16:9 pictures only; 4:3 modes are untouched
 - **Race signal (no guest variable needed):** within the last 250-500 ms the frame had 20+ depth-writing, depth-tested (GEQUAL),
   textured prims with a scissor starting at column < 8 reaching outside the band (the 3D world; the front end's backdrop is
   scissored from column 64), a mirror blit, and no quad covering the whole band (the pause menu's dimming, which keeps the 3D
-  picture and shows the logo at the top left).
+  picture and shows the logo at the top left). The signal holds for 600 ms after it last held (the sun filling the view
+  must not make the HUD jump back into the squeezed band).
 
 ## Consequences
 Heuristic: a new HUD element placed inside 180..330 does not move. Elements centred in the dead zone stay squeezed.

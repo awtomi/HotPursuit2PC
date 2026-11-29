@@ -1247,7 +1247,11 @@ bool RaceFrame(const State& st, const Texture& tex, float xa, float xb) {
   if (!((st.zbuf >> 32) & 1) && ((st.test >> 16) & 1) && ((st.test >> 17) & 3) == 2 && ((st.prim >> 4) & 1) && (st.scissor & 0x7FF) < 8 &&
       (xa < 62.f || xb > 450.f))
     ++cur;
-  return (cur >= 20 || prev >= 20) && (mirror > 0 || prevMirror > 0) && dim == 0 && prevDim == 0;
+  // (a race frame without the 3D signal for a moment, e.g. the sun filling the view, keeps the HUD where it is for 0.6 s:
+  // the HUD never jumps back to the squeezed band and out again)
+  static Clock::time_point lastRace = start - std::chrono::hours(1);
+  if ((cur >= 20 || prev >= 20) && (mirror > 0 || prevMirror > 0)) lastRace = now;
+  return now - lastRace < std::chrono::milliseconds(600) && dim == 0 && prevDim == 0;
 }
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
@@ -1259,15 +1263,11 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   }
   const bool race = RaceFrame(st, tex, xa, xb);
   if (!race || !((st.zbuf >> 32) & 1) || tex.target) return;
-  if (n == 3) {  // the right-angled half of an axis-aligned rectangle: two vertices share x, two share y
-    int sameX = 0, sameY = 0;
-    for (int i = 0; i < 3; ++i)
-      for (int j = i + 1; j < 3; ++j) {
-        if (std::fabs(g[i].x - g[j].x) < 1e-3f) ++sameX;
-        if (std::fabs(g[i].y - g[j].y) < 1e-3f) ++sameY;
-      }
-    if (sameX != 1 || sameY != 1) return;
-  }
+  // The HUD is drawn at the far end of the depth range (Z = 0xFFFFFFFF-ish, GEQUAL: in front of everything), whatever its
+  // shape (rectangles, the minimap's rotated track and markers, the tachometer's needle); the 3D world that does not write depth
+  // either (smoke, skid marks, glass) has the depth of its place in the scene (measured: <= 0.004 of the range).
+  for (int i = 0; i < n; ++i)
+    if (g[i].z < 0.99f) return;
   const float d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   if (d == 0.f) return;
   for (int i = 0; i < n; ++i) g[i].x += d;
