@@ -549,11 +549,19 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
     d.SampleDesc.Count = 1;
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     t->tex = nullptr;
-    const HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, &t->tex);
-    if (gpuscale::Allocated(hr, t->tex != nullptr) &&
-        gpuscale::Allocated(g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv), t->rtv != nullptr) &&
-        gpuscale::Allocated(g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv), t->srv != nullptr))
-      break;
+    // (sequenced: argument evaluation order is unspecified, the object test must see the call's result)
+    HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, &t->tex);
+    bool ok = gpuscale::Allocated(hr, t->tex != nullptr);
+    if (ok) {
+      hr = g_dev->CreateRenderTargetView(t->tex, nullptr, &t->rtv);
+      ok = gpuscale::Allocated(hr, t->rtv != nullptr);
+    }
+    if (ok) {
+      hr = g_dev->CreateShaderResourceView(t->tex, nullptr, &t->srv);
+      ok = gpuscale::Allocated(hr, t->srv != nullptr);
+    }
+    if (ok) break;
+    std::fprintf(stderr, "gpu: target %dx%d allocation failed (hr=0x%08lX)\n", static_cast<int>(d.Width), static_cast<int>(d.Height), static_cast<unsigned long>(hr));
     Release(t->srv);
     Release(t->rtv);
     Release(t->tex);
@@ -591,8 +599,17 @@ Depth* GetDepth(u32 page, int w, int h) {
   sv.Format = DXGI_FORMAT_R32_FLOAT;
   sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
   sv.Texture2D.MipLevels = 1;
-  if (z->tex && (!gpuscale::Allocated(g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv), z->dsv != nullptr) ||
-                 !gpuscale::Allocated(g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv), z->srv != nullptr))) {  // (a failed view: as a failed texture)
+  bool zok = z->tex != nullptr;
+  if (zok) {  // (sequenced, see GetTarget; a failed view: as a failed texture)
+    HRESULT hr = g_dev->CreateDepthStencilView(z->tex, &dv, &z->dsv);
+    zok = gpuscale::Allocated(hr, z->dsv != nullptr);
+    if (zok) {
+      hr = g_dev->CreateShaderResourceView(z->tex, &sv, &z->srv);
+      zok = gpuscale::Allocated(hr, z->srv != nullptr);
+    }
+    if (!zok) std::fprintf(stderr, "gpu: depth view failed (hr=0x%08lX)\n", static_cast<unsigned long>(hr));
+  }
+  if (z->tex && !zok) {
     Release(z->srv);
     Release(z->dsv);
     Release(z->tex);
