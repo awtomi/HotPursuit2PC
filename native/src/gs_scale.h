@@ -126,6 +126,11 @@ inline bool RunsJoin(const HudBox& a, const HudBox& b) {
   return hi - lo >= m;
 }
 
+// The box that holds both (a remembered element group whose pieces are drawn only every other frame keeps its largest extent).
+inline HudBox RunUnion(const HudBox& a, const HudBox& b) {
+  return {a.x0 < b.x0 ? a.x0 : b.x0, a.x1 > b.x1 ? a.x1 : b.x1, a.y0 < b.y0 ? a.y0 : b.y0, a.y1 > b.y1 ? a.y1 : b.y1};
+}
+
 // Joins the boxes of `n` (those with ok[i]) that RunsJoin into one set each (union-find over `parent`). Swept by x (boxes sorted by
 // left edge, the inner loop stops at the first one past the gap), not all pairs: the menus draw up to hundreds of glyphs.
 template <class Ok>

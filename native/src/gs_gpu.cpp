@@ -1341,12 +1341,17 @@ void HudFrameEnd() {
   ++g_frames;
   {  // the game changed screen: nothing of the old one (corner groups, menu clocks, front-end memory) may place the new one's elements
     static std::uint32_t lastScreen = 0;
+    static bool lastPause = false;
     const std::uint32_t now = g_screenHash;
     if (now != lastScreen) {
       lastScreen = now;
-      g_uiGroupBoxes.clear();
-      g_uiGroupDir.clear();
-      g_uiGroupSeen.clear();
+      const bool pause = g_screenPause;
+      if (!(pause && lastPause)) {  // (the pause menu's pages share its logo and prompts: their groups carry over)
+        g_uiGroupBoxes.clear();
+        g_uiGroupDir.clear();
+        g_uiGroupSeen.clear();
+      }
+      lastPause = pause;
       g_menuPanelClock = 0;
       g_feSeen = 0;
       // (g_gridSeen stays: the grid the front end drew out to its edges keeps covering them through a page change, ADR 0019)
@@ -1360,7 +1365,7 @@ void HudFrameEnd() {
       bool merged = false;
       for (std::size_t j = 0; j < g_uiGroupBoxes.size() && !merged; ++j)
         if (g_uiGroupDir[j] == gd[i] && gpuscale::RunsJoin(g_uiGroupBoxes[j], gb[i])) {
-          g_uiGroupBoxes[j] = gb[i];
+          g_uiGroupBoxes[j] = gpuscale::RunUnion(g_uiGroupBoxes[j], gb[i]);  // (a frame with half the pieces must not shrink it)
           g_uiGroupSeen[j] = g_frames;
           merged = true;
         }
@@ -1371,7 +1376,7 @@ void HudFrameEnd() {
       }
     }
     for (std::size_t j = g_uiGroupBoxes.size(); j-- > 0;)
-      if (g_uiGroupSeen[j] + 8 < g_frames) {
+      if (g_uiGroupSeen[j] + 30 < g_frames) {
         g_uiGroupBoxes.erase(g_uiGroupBoxes.begin() + static_cast<std::ptrdiff_t>(j));
         g_uiGroupDir.erase(g_uiGroupDir.begin() + static_cast<std::ptrdiff_t>(j));
         g_uiGroupSeen.erase(g_uiGroupSeen.begin() + static_cast<std::ptrdiff_t>(j));

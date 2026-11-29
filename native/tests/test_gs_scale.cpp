@@ -195,6 +195,16 @@ TEST(corner_groups_move_whole) {
   CHECK(out[0].x0 <= 70.f && out[0].x1 >= 188.f);
 }
 
+TEST(group_union_keeps_the_largest_extent) {
+  using gpuscale::HudBox;
+  const HudBox full = {64.f, 170.f, 25.f, 45.f}, half = {64.f, 120.f, 25.f, 45.f};  // a logo drawn with all pieces, then with half of them
+  const HudBox u = gpuscale::RunUnion(full, half);
+  CHECK(u.x0 == 64.f && u.x1 == 170.f && u.y0 == 25.f && u.y1 == 45.f);
+  const HudBox w = gpuscale::RunUnion(half, HudBox{100.f, 200.f, 20.f, 40.f});
+  CHECK(w.x0 == 64.f && w.x1 == 200.f && w.y0 == 20.f && w.y1 == 45.f);
+  CHECK(gpuscale::RunsJoin(u, half));  // the shrunk frame still matches the remembered group
+}
+
 TEST(anisotropic_plan_follows_the_short_axis) {
   const gpuscale::Aniso round = gpuscale::AnisoPlan(4.f, 4.f, 16.f, 5.f);  // magnified or round: one tap, the isotropic level
   CHECK(round.taps == 1.f);
