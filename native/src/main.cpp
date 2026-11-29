@@ -11,6 +11,7 @@
 //   - the system libraries' RPC calls to the I/O processor (ADR 0011) - host
 //     services at the library's entry functions.
 // Development build: it reports how far the game gets and why it stops.
+#include <cmath>
 #include <windows.h>
 #include <intrin.h>
 
@@ -326,6 +327,8 @@ std::uint64_t g_vblanks = 0, g_steps = 0, g_syscalls = 0, g_rpcCalls = 0;
 std::unordered_map<std::uint32_t, std::uint64_t> g_funcCount;  // function -> entries (traced packages)
 std::vector<std::uint32_t> g_funcOrder;                        // functions in order of their first entry
 LARGE_INTEGER g_qpf, g_nextVblank;
+std::uint64_t g_ivN = 0, g_ivSlow = 0, g_ivFast = 0;  // real time between refreshes (ms): count, over 20 ms, under 12 ms, sum, sum of squares, longest
+double g_ivSum = 0, g_ivSq = 0, g_ivMax = 0;
 // A cheap clock in QPC units for the hot paths (refresh due checks, the game's timer and Count reads): the CPU's cycle
 // counter, anchored to QueryPerformanceCounter once per refresh (a QPC read per check cost ~7 % of the game's thread).
 double g_qpcPerTsc = 0.0;
@@ -1090,6 +1093,19 @@ void DeliverInterrupts() {
   now.QuadPart = NowQpc();
   if (now.QuadPart >= g_nextVblank.QuadPart) {
     AnchorClock();
+    {  // the real time between refreshes (ms): the pacing the player sees, logged with the perf lines
+      static LONGLONG lastRefresh = 0;
+      if (lastRefresh && !g_turboMax) {
+        const double dt = static_cast<double>(g_anchorQpc - lastRefresh) * 1000.0 / static_cast<double>(g_qpf.QuadPart) * g_turbo;
+        ++g_ivN;
+        g_ivSum += dt;
+        g_ivSq += dt * dt;
+        g_ivMax = std::max(g_ivMax, dt);
+        if (dt > 20.0) ++g_ivSlow;
+        if (dt < 12.0) ++g_ivFast;
+      }
+      lastRefresh = g_anchorQpc;
+    }
     g_nextVblank.QuadPart += static_cast<LONGLONG>(static_cast<double>(g_qpf.QuadPart) * 1001.0 / 60000.0 / g_turbo);
     if (now.QuadPart > g_nextVblank.QuadPart) g_nextVblank.QuadPart = now.QuadPart;
     ++g_vblanks;
@@ -2093,6 +2109,13 @@ void PadPoll() {
           static_cast<double>(st.presentTicks - prev.presentTicks) * ms, static_cast<double>(st.transferTicks - prev.transferTicks) * ms,
           static_cast<double>(st.waitTicks - prev.waitTicks) * ms, static_cast<unsigned long long>((st.triangles - prev.triangles) / 600), static_cast<unsigned long long>((st.sprites - prev.sprites) / 600));
     prev = st;
+    if (g_ivN) {
+      const double mean = g_ivSum / static_cast<double>(g_ivN), sd = std::sqrt(std::max(0.0, g_ivSq / static_cast<double>(g_ivN) - mean * mean));
+      Log("perf:   refresh interval (real ms): mean %.2f, sd %.2f, longest %.1f, over 20 ms %llu, under 12 ms %llu of %llu", mean, sd, g_ivMax,
+          static_cast<unsigned long long>(g_ivSlow), static_cast<unsigned long long>(g_ivFast), static_cast<unsigned long long>(g_ivN));
+      g_ivN = g_ivSlow = g_ivFast = 0;
+      g_ivSum = g_ivSq = g_ivMax = 0;
+    }
     const double seconds = last.QuadPart ? static_cast<double>(now.QuadPart - last.QuadPart) / static_cast<double>(g_qpf.QuadPart) : 0.0;
     last = now;
     std::string threads;  // what each game thread is doing (status 1 run, 2 ready, 4 wait, 8 suspended, 16 dormant)
