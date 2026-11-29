@@ -1164,6 +1164,39 @@ u64 RawHash(const PageList& list) {  // the stored bytes of the pages (64-bit wo
 }
 
 
+// The 256-byte blocks a texture's texels are read from (exact: the decode reads nothing else, so what lies in the rest of the pages
+// it touches, or in the page after an unaligned texture's last one, does not matter). A block is 8x8 texels of 32 bits,
+// 16x8 of 16 bits, 16x16 of 8 bits, 32x16 of 4 bits; the first texel of each tile names its block.
+using BlockList = std::vector<u32>;
+void TextureBlocks(const Surf& s, u32 tw, u32 th, BlockList& out) {
+  out.clear();
+  u32 bw = 8, bh = 8;
+  switch (s.kind) {
+    case Kind::C16: case Kind::C16S: case Kind::Z16: case Kind::Z16S: bw = 16; bh = 8; break;
+    case Kind::I8: bw = 16; bh = 16; break;
+    case Kind::I4: bw = 32; bh = 16; break;
+    default: break;
+  }
+  for (u32 y = 0; y < th; y += bh)
+    for (u32 x = 0; x < tw; x += bw) {
+      const u32 off = s.kind == Kind::I4 ? SurfOffset(s, x, y) >> 1 : SurfOffset(s, x, y);
+      out.push_back((SurfPage(s, x, y) + (off & ~255u)) & (kRamSize - 1));
+    }
+}
+u64 BlockHash(const BlockList& list) {  // RawHash's mix over 256-byte blocks
+  u64 h[4] = {0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull};
+  for (u32 base : list) {
+    const u8* p = &g_mem[base];
+    for (u32 o = 0; o < 256; o += 32)
+      for (int l = 0; l < 4; ++l) {
+        u64 w;
+        memcpy(&w, p + o + l * 8, 8);
+        h[l] = (h[l] ^ w) * 0x100000001B3ull + (h[l] >> 29);
+      }
+  }
+  return (h[0] * 31 + h[1]) * 31 + h[2] * 7 + h[3];
+}
+
 u64 PaletteHash(const Ctx& c, u32 psm) {  // the entries this texture can index (16 or 256), as they are now
   const u32 entries = psm == T8 || psm == T8H ? 256 : 16;
   u64 h = 1469598103934665603ull;
@@ -1202,36 +1235,26 @@ const TexCache& GetTexture(const Ctx& c) {
   }
   SyncPageList(list);  // texels still being drawn (render to texture): wait for the band workers
   // The stored bytes: a texture that does not start on a page boundary also reads the start of the page after each of its pages.
-  static PageList hashPages;
-  hashPages = list;
-  if ((tbp * 256) & 8191) {
-    bool seen[512] = {};
-    for (u16 p : list) seen[p & 511] = true;
-    for (u16 p : list)
-      if (!seen[(p + 1) & 511]) { seen[(p + 1) & 511] = true; hashPages.push_back(static_cast<u16>((p + 1) & 511)); }
-  }
-  const u64 raw = RawHash(hashPages) ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
-  if (!fresh) {
-    // Stale (its pages or palette changed): games upload the same texels again every frame. If the stored bytes and the
-    // palette are what the cached copy was decoded from, it only takes the new version.
-    ++g_stats.textureStale;
-    if (raw == found->second.rawHash && !noCache) {
-      ++g_stats.textureSame;
-      found->second.version = ver;
-      found->second.used = ++g_texClock;
-      return found->second;
+  // HP2_PAGE_HASH=1: the old way, whole pages (and the page after an unaligned texture's pages). Otherwise only the blocks it reads.
+  static const bool pageHash = std::getenv("HP2_PAGE_HASH") != nullptr;
+  u64 rawBytes;
+  if (pageHash) {
+    static PageList hashPages;
+    hashPages = list;
+    if ((tbp * 256) & 8191) {
+      bool seen[512] = {};
+      for (u16 p : list) seen[p & 511] = true;
+      for (u16 p : list)
+        if (!seen[(p + 1) & 511]) { seen[(p + 1) & 511] = true; hashPages.push_back(static_cast<u16>((p + 1) & 511)); }
     }
-    g_texBytes -= found->second.count * 4;  // decoded again (into a new buffer)
+    rawBytes = RawHash(hashPages);
+  } else {
+    static BlockList blocks;
+    TextureBlocks(src, tw, th, blocks);
+    rawBytes = BlockHash(blocks);
   }
-  g_texBytes += bytes;
-  TexCache* slot = &found->second;
-  slot->tex0 = key; slot->texa = g_texa; slot->version = ver; slot->used = ++g_texClock;
-  slot->w = tw; slot->h = th; slot->pageList = list; slot->clutPage = clutPage;
-  slot->rawHash = raw;
+  const u64 raw = rawBytes ^ (indexed ? PaletteHash(c, psm) : 0);  // (the texture's own palette entries: another palette of the CLUT changing leaves it as it was)
   const std::size_t count = static_cast<std::size_t>(tw) * th;
-  slot->count = count;
-  // The same texels decoded before (by content, whatever address they were at): share that buffer.
-  const TexContentKey contentKey{TexContentShape(c.tex0), g_texa, raw};
   const auto decodeInto = [&](u32* out) {
     // Indexed textures: the palette packed once, then one table look-up per texel (per texel it was a CLUT unpack and repack).
     u32 pal[256];
@@ -1250,9 +1273,37 @@ const TexCache& GetTexture(const Ctx& c) {
     if (count >= 65536) Pool().Run(0, static_cast<int>(th) - 1, row);
     else for (u32 y = 0; y < th; ++y) row(static_cast<int>(y));
   };
+  static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;  // development: decode again and compare
+  if (!fresh) {
+    // Stale (its pages or palette changed): games upload the same texels again every frame. If the stored bytes and the
+    // palette are what the cached copy was decoded from, it only takes the new version.
+    ++g_stats.textureStale;
+    if (raw == found->second.rawHash && !noCache) {
+      ++g_stats.textureSame;
+      if (verify && found->second.pix && found->second.count == count) {
+        std::vector<u32> again(count);
+        decodeInto(again.data());
+        perf::Add(perf::g.verifyChecks, 1);
+        if (std::memcmp(again.data(), found->second.pix.get(), count * 4) != 0) perf::Add(perf::g.verifyMismatches, 1);
+      }
+      found->second.version = ver;
+      found->second.used = ++g_texClock;
+      return found->second;
+    }
+    g_texBytes -= found->second.count * 4;  // decoded again (into a new buffer)
+  }
+  g_texBytes += bytes;
+  TexCache* slot = &found->second;
+  slot->tex0 = key; slot->texa = g_texa; slot->version = ver; slot->used = ++g_texClock;
+  slot->w = tw; slot->h = th; slot->pageList = list; slot->clutPage = clutPage;
+  slot->rawHash = raw;
+  slot->count = count;
+  // The same texels decoded before (by content, whatever address they were at): share that buffer. TEXA only matters to texels that
+  // are not 32-bit colours (16/24-bit textures, or a 16-bit palette), so the others share one buffer whatever TEXA is.
+  const bool texaFree = !pageHash && (psm == CT32 || (indexed && !g_clut16));
+  const TexContentKey contentKey{TexContentShape(c.tex0), texaFree ? 0 : g_texa, raw};
   if (!noCache) {
     if (auto hit = g_contentCache.Find(contentKey)) {
-      static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;  // development: decode again and compare
       if (verify) {
         std::vector<u32> again(count);
         decodeInto(again.data());

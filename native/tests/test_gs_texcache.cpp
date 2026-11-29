@@ -149,6 +149,68 @@ TEST(a_texture_that_starts_inside_a_page_sees_changes_in_the_page_after_its_last
 }
 
 namespace {
+// Texture of `psm` (T8 0x13, T4 0x14, T8H 0x1B) of 2^lw x 2^lh at block `tbp`, buffer width 1, palette at `cbp`
+u64 Tex0Of(u32 tbp, u32 psm, u32 lw, u32 lh, u32 cbp) {
+  return static_cast<u64>(tbp) | (1ull << 14) | (static_cast<u64>(psm) << 20) | (static_cast<u64>(lw) << 26) | (static_cast<u64>(lh) << 30) |
+         (1ull << 34) | (static_cast<u64>(cbp) << 37) | (1ull << 61);
+}
+std::vector<std::uint8_t> Ramp(std::size_t n, u32 mul) {
+  std::vector<std::uint8_t> d(n);
+  for (std::size_t i = 0; i < n; ++i) d[i] = static_cast<std::uint8_t>(i * mul + 3);
+  return d;
+}
+}  // namespace
+
+TEST(a_neighbour_in_the_same_page_does_not_decode_a_texture_again_but_its_own_texels_do) {
+  UploadPalette(0x100, 0x10203040u);
+  // two 16x16 T8 textures one block (256 bytes) apart in the same page, and two 32x16 T4 textures in the page after
+  for (int t4 = 0; t4 < 2; ++t4) {
+    const u32 psm = t4 ? 0x14 : 0x13, w = t4 ? 32 : 16, base = t4 ? 96 : 32, n = w * 16 / (t4 ? 2 : 1), lw = t4 ? 5 : 4;
+    const std::vector<std::uint8_t> own = Ramp(n, 1), other = Ramp(n, 5);
+    Upload(base, 1, psm, w, 16, own);
+    Upload(base + 1, 1, psm, w, 16, other);
+    const u64 tex0 = Tex0Of(base, psm, lw, 4, 0x100);
+    const auto first = gs::TestDecodeTexture(tex0, 0);
+    REQUIRE(first);
+    const u64 decodes = gs::GetStats().textureDecodes, misses = Misses();
+    Upload(base + 1, 1, psm, w, 16, Ramp(n, 9));  // (a) the neighbour is rewritten: same page, other bytes
+    const auto again = gs::TestDecodeTexture(tex0, 0);
+    CHECK(again == first);
+    CHECK_EQ(gs::GetStats().textureDecodes, decodes);
+    CHECK_EQ(Misses(), misses);
+    std::vector<std::uint8_t> changed = own;  // (b) its last texel (the far corner of its block) changes
+    changed[n - 1] = static_cast<std::uint8_t>(changed[n - 1] ^ 0xF0);
+    Upload(base, 1, psm, w, 16, changed);
+    const auto after = gs::TestDecodeTexture(tex0, 0);
+    REQUIRE(after);
+    CHECK(after != first);
+    CHECK_EQ(Misses(), misses + 1);
+    CHECK(after[w * 16 - 1] != first[w * 16 - 1]);
+    CHECK_EQ(after[0], first[0]);
+  }
+}
+
+TEST(a_high_byte_texture_over_32_bit_data_sees_a_change_in_the_far_block) {
+  UploadPalette(0x100, 0x10203040u);
+  std::vector<std::uint8_t> d(16 * 16 * 4);  // 16x16 CT32 = four 8x8 blocks; T8H reads the top byte of each word
+  for (std::size_t i = 0; i < d.size(); ++i) d[i] = static_cast<std::uint8_t>(i * 7 + 1);
+  Upload(64, 1, 0x00, 16, 16, d);
+  const u64 tex0 = Tex0Of(64, 0x1B, 4, 4, 0x100);
+  const auto first = gs::TestDecodeTexture(tex0, 0);
+  REQUIRE(first);
+  std::vector<std::uint8_t> changed = d;
+  changed[d.size() - 1] = static_cast<std::uint8_t>(changed[d.size() - 1] + 1);  // texel (15,15), top byte
+  Upload(64, 1, 0x00, 16, 16, changed);
+  const auto after = gs::TestDecodeTexture(tex0, 0);
+  REQUIRE(after);
+  CHECK(after != first);
+  CHECK(after[255] != first[255]);
+  CHECK_EQ(after[254], first[254]);
+  Upload(64, 1, 0x00, 16, 16, d);  // and back: found by content
+  CHECK(gs::TestDecodeTexture(tex0, 0) == first);
+}
+
+namespace {
 // A random run of palette uploads and loads over a few overlapping places (some off a page boundary); the palette buffer
 // after every load, as hashes.
 std::vector<u64> PaletteTrace(int memo, u64 seed) {
