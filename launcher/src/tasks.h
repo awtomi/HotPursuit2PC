@@ -57,7 +57,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, Textures };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, Textures, TextureCache };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -92,6 +92,9 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder = {},
                       const fs::path& replaceFolder = {});
 void CleanTexturePackTemp(const fs::path& replace);
+// Prepare Textures (ADR 0024): `hp2-texup --prebuild` makes the prepared texture cache from textures\replace (status from
+// texcache::Check). Cancel leaves an earlier cache as it was. `texturesFolder` defaults to p.textures (tests pass their own).
+bool StartTextureCache(Progress& pr, const Paths& p, void* window, unsigned done, const fs::path& texturesFolder = {});
 void JoinWorker();  // at exit
 
 // ---- the game ----

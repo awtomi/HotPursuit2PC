@@ -8,6 +8,7 @@
 //   --screenshot <dir>    draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
+//   --texcache-test <textures folder> [--cancel-after-ms N | --cancel-at-progress N]   (Prepare Textures without a window)
 #include <windows.h>
 #include <dxgi.h>
 #include <d3d11.h>
@@ -40,6 +41,7 @@
 #include "i18n.h"
 #include "overlay.h"
 #include "tasks.h"
+#include "tex_cache.h"
 
 using namespace Gdiplus;
 using namespace launcher;
@@ -71,7 +73,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen,
+  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen, kTexPrepare,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizDrive = 300,  // + drive
 };
@@ -145,6 +147,9 @@ struct App {
   int texDumped = 0, texMade = 0;
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
+  texcache::Status texCache;  // the prepared textures (ADR 0024)
+  std::wstring prepResult;    // how the last Prepare Textures run ended
+  bool prepBad = false;
   ctl::Config ctl;   // the controls (controls.h)
   struct Capture {   // "press a key / button" for one binding
     int action = -1, slot = 0;
@@ -359,6 +364,7 @@ void RefreshTextures() {
   g.collect = CollectTextures(g.paths);
   g.texDumped = CountTextures(g.paths.textures / L"dump");
   g.texMade = CountTextures(g.paths.textures / L"replace");
+  g.texCache = texcache::Check(g.paths.textures);
 }
 
 void CheckPackage() {
@@ -1076,21 +1082,42 @@ void PaintTextures(Graphics& gr) {
                             : L"Upscaler: Real-ESRGAN for photographic textures (sharper; uses your graphics card), the built-in filter for flat menu and HUD art.",
        RectF(x, 290, w, 48), hc::text, 15);
   Section(gr, L"HD Textures", x, 346, 300);
-  st::Plain(gr, F(L"{0} collected  ·  {1} HD textures made", {std::to_wstring(g.texDumped), std::to_wstring(g.texMade)}),
-            RectF(x, 372, w, 26), 16, hc::text);
+  // The prepared textures (ADR 0024): the pack decoded, checked and compressed once, after the game has been prepared.
+  const texcache::Status& tc = g.texCache;
+  std::wstring counts = F(L"{0} collected  ·  {1} HD textures made", {std::to_wstring(g.texDumped), std::to_wstring(g.texMade)});
+  if (tc.sources > 0)
+    counts += L"  ·  " + (tc.valid && tc.upToDate ? F(L"prepared ({0})", {FormatBytes(tc.bytes)})
+                          : tc.valid               ? F(L"{0} of {1} prepared", {std::to_wstring(tc.current), std::to_wstring(tc.sources)})
+                          : tc.exists              ? std::wstring(T(L"prepared textures need preparing again"))
+                                                   : std::wstring(T(L"not prepared")));
+  st::Plain(gr, counts, RectF(x, 372, kIn1 - x, 26), 16, hc::text);
+  const bool prepBusy = JobIs(Job::TextureCache);
+  const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canMake = !busy && !otherJob && !g.game && !g.paths.texup.empty() && g.texDumped > 0;
-  if (busy) {
+  const bool canPrepare = !anyJob && !g.game && !g.paths.texup.empty() && tc.sources > 0;
+  if (busy || prepBusy) {
     PaintJob(gr, x, 408, 640);
     Button(gr, kJobCancel, RectF(x + 680, 400, 180, 40), L"Cancel", 2, 0, 21);
   } else {
     Button(gr, kTexMake, RectF(x, 408, 290, 42), L"Make HD Textures", 2, 0, 21, canMake);
     Button(gr, kTexOpen, RectF(x + 306, 408, 290, 42), L"Open Textures Folder", 2, 1, 21);
+    if (g.pkg == Pkg::Ok)  // (shown once the game is prepared: the step after it, like preparing the disc)
+      Button(gr, kTexPrepare, RectF(x + 612, 408, 290, 42), L"Prepare Textures", 2, 2, 21, canPrepare);
   }
   std::wstring note;
   ARGB colour = hc::text;
-  if (!g.texResult.empty()) {
+  if (!g.prepResult.empty()) {
+    note = g.prepResult;
+    if (g.prepBad) colour = hc::bad;
+  } else if (!g.texResult.empty()) {
     note = g.texResult;
     if (g.texBad) colour = hc::bad;
+    if (!g.texBad && tc.sources > 0 && !tc.upToDate && g.pkg == Pkg::Ok)
+      note += L"  " + std::wstring(T(L"Prepare Textures again so the game loads the new ones without stutter."));
+  } else if (g.pkg == Pkg::Ok && tc.sources > 0 && !tc.upToDate) {
+    note = L"Prepare Textures decodes, checks and compresses the HD textures once (a minute or two), so the game loads them "
+           L"at once instead of while you race. Run it again after making more.";
+    colour = hc::dim;
   } else if (g.paths.texup.empty()) {
     note = L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).";
   } else if (g.texDumped == 0) {
@@ -1101,7 +1128,7 @@ void PaintTextures(Graphics& gr) {
            L"finished textures are kept.";
     colour = hc::dim;
   }
-  if (!busy) Body(gr, note, RectF(x, 468, 900, 56), colour, 15);
+  if (!busy && !prepBusy) Body(gr, note, RectF(x, 468, 900, 56), colour, 15);
   Body(gr, L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is downloaded "
            L"or sent anywhere.", RectF(x, 548, 900, 60), hc::faint, 14);
 }
@@ -1794,7 +1821,13 @@ void Activate(int id) {
     }
     case kTexMake:
       g.texResult.clear();
+      g.prepResult.clear();
       StartTexturePack(g.job, g.paths, g.esrgan, g.wnd, kJobDone);
+      return;
+    case kTexPrepare:
+      g.texResult.clear();
+      g.prepResult.clear();
+      StartTextureCache(g.job, g.paths, g.wnd, kJobDone);
       return;
     case kAboutProject: return OpenUrl(kRepoUrl);
     case kAboutGuide: return OpenUrl(kGuideUrl);
@@ -2058,6 +2091,13 @@ void JobDone(Job job) {
       else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; run it again to continue.";
       else g.texResult = error, g.texBad = true;
       return Toast(g.texResult);
+    case Job::TextureCache:
+      RefreshTextures();
+      g.prepBad = false;
+      if (error.empty()) g.prepResult = F(L"Done: {0}", {g.job.Status()});
+      else if (g.job.cancel) g.prepResult = L"Cancelled. Nothing was changed: the game uses the textures as before.";
+      else g.prepResult = error, g.prepBad = true;
+      return Toast(g.prepResult);
     case Job::Prepare:
       if (!error.empty()) {
         g.pkg = Pkg::Stale;
@@ -2286,6 +2326,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"settings-oldgpu", false, Step::Welcome, Page::Settings, 0, 8, -1, 2},
       {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
       {L"textures-running", false, Step::Welcome, Page::Textures, 2},
+      {L"textures-preparing", false, Step::Welcome, Page::Textures, 3}, {L"textures-prepared", false, Step::Welcome, Page::Textures, 4},
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -2297,7 +2338,9 @@ int DrawScreens(const fs::path* outDir) {
   CLSID png{};
   if (outDir && !EncoderClsid(L"image/png", &png)) return 1;
   int failures = 0;
+  const Pkg pkg0 = g.pkg;
   for (const Screen& s : screens) {
+    g.pkg = pkg0;
     g.controller = s.pad >= 0 ? s.pad != 0 : defaultPad;
     g.wizard = s.wizard;
     g.step = s.step;
@@ -2335,12 +2378,24 @@ int DrawScreens(const fs::path* outDir) {
     g.texDumped = s.tex ? 412 : 0;  // the HD texture page's states: nothing collected / ready / running (no files are read)
     g.texMade = s.tex == 1 ? 120 : 0;
     g.esrgan = s.tex == 2 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
-    g.texResult = s.tex == 1 ? L"Done: 292 made, 120 kept, 0 failed" : L"";
-    if (s.tex == 2) {
+    g.texResult = s.tex == 1 ? F(L"Done: {0}", {F(L"{0} made, {1} kept, {2} failed", {L"292", L"120", L"0"})}) : L"";
+    g.prepResult.clear();
+    g.texCache = texcache::Status{};  // prepared textures: 1 out of date (game prepared), 3 being prepared, 4 up to date
+    if (s.tex == 1 || s.tex >= 3) {
+      g.pkg = Pkg::Ok;
+      g.texMade = s.tex == 1 ? 120 : 412;
+      g.texCache.exists = g.texCache.valid = true;
+      g.texCache.sources = static_cast<std::uint32_t>(g.texMade);
+      g.texCache.entries = g.texCache.current = s.tex == 1 ? 80 : 412;
+      g.texCache.upToDate = s.tex == 4;
+      g.texCache.bytes = s.tex == 1 ? 260ull << 20 : 905ull << 20;
+    }
+    if (s.tex == 4) g.prepResult = F(L"Done: {0}", {F(L"{0} textures prepared ({1}) in {2} s", {L"412", FormatBytes(905ull << 20), L"21"})});
+    if (s.tex == 2 || s.tex == 3) {
       g.job.running = true;
-      g.job.job = Job::Textures;
+      g.job.job = s.tex == 2 ? Job::Textures : Job::TextureCache;
       g.job.fraction = 0.4;
-      g.job.SetStatus(L"Making HD textures: 165 of 412");
+      g.job.SetStatus(s.tex == 2 ? F(L"Making HD textures: {0} of {1}", {L"165", L"412"}) : F(L"Preparing textures: {0} of {1}", {L"165", L"412"}));
     }
     for (int pass = 0; pass < 2; ++pass) {  // the second pass draws the focus chosen by the first
       Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
@@ -2401,11 +2456,12 @@ void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the proce
 // --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]: the Make HD Textures
 // job (the same StartTexturePack the button runs, its ticker and Cancel) without a window; prints the outcome, exit 0 done,
 // 1 failed, 3 cancelled. Manual test hook.
-int TexpackTest(int argc, wchar_t** argv) {
+// --texcache-test <textures folder> [--cancel-after-ms N | --cancel-at-progress N]: the same for Prepare Textures (ADR 0024).
+int TexpackTest(int argc, wchar_t** argv, bool cache) {
   const Paths paths = FindPaths();
   fs::path esrgan;
   long long afterMs = -1, atProgress = -1;
-  for (int i = 4; i < argc; ++i) {
+  for (int i = cache ? 3 : 4; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--esrgan" && i + 1 < argc) {
       Config c;
@@ -2416,7 +2472,7 @@ int TexpackTest(int argc, wchar_t** argv) {
     else if (a == L"--cancel-at-progress" && i + 1 < argc) atProgress = _wtoi64(argv[++i]);
   }
   Progress pr;
-  if (!StartTexturePack(pr, paths, esrgan, nullptr, 0, argv[2], argv[3])) return 2;
+  if (cache ? !StartTextureCache(pr, paths, nullptr, 0, argv[2]) : !StartTexturePack(pr, paths, esrgan, nullptr, 0, argv[2], argv[3])) return 2;
   const double t0 = Clock();
   bool cancelled = false;
   while (pr.running) {
@@ -2441,7 +2497,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
-  if (argc >= 4 && std::wstring(argv[1]) == L"--texpack-test") return TexpackTest(argc, argv);
+  if (argc >= 4 && std::wstring(argv[1]) == L"--texpack-test") return TexpackTest(argc, argv, false);
+  if (argc >= 3 && std::wstring(argv[1]) == L"--texcache-test") return TexpackTest(argc, argv, true);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front
     single = CreateMutexW(nullptr, TRUE, L"HotPursuit2PC.Launcher");
