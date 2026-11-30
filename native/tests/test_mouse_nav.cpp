@@ -305,6 +305,49 @@ TEST(options_rows_with_a_label_and_a_value_stay_vertical) {
   CHECK_EQ(l.rows[2].runs, 2);
 }
 
+TEST(slider_knobs_do_not_select_every_row) {
+  std::vector<Glyph> v;
+  for (int i = 0; i < 6; ++i) {
+    const float y = 68.f + 34.f * static_cast<float>(i);
+    Text(v, 155, y, 10, i == 0);
+    v.push_back({391.f, 392.5f, y + 5.f, y + 20.f, kOrange[0], kOrange[1], kOrange[2]});  // the knob: 2 glyphs, 3 px wide
+    v.push_back({392.5f, 394.f, y + 5.f, y + 20.f, kOrange[0], kOrange[1], kOrange[2]});
+  }
+  const Layout l = Build(v);
+  CHECK(l.orient == Orient::Vertical);
+  CHECK_EQ(l.n, 6);
+  CHECK_EQ(l.selected, 0);
+  for (int i = 0; i < l.n; ++i) CHECK_EQ(l.rows[i].runs, 1);
+}
+
+TEST(value_arrows_of_the_selected_line_keep_the_list_vertical) {
+  std::vector<Glyph> v;
+  for (int i = 0; i < 5; ++i) {
+    const float y = 70.f + 40.f * static_cast<float>(i);
+    Text(v, 155, y, 8, i == 0);
+    Text(v, 330, y, 6, false);
+  }
+  const float y = 70.f;
+  for (const float x : {297.f, 490.f}) {  // the arrows: 2 glyphs, 10 px wide, grey
+    v.push_back({x, x + 5.f, y + 4.f, y + 20.f, kGrey[0], kGrey[1], kGrey[2]});
+    v.push_back({x + 5.f, x + 10.f, y + 4.f, y + 20.f, kGrey[0], kGrey[1], kGrey[2]});
+  }
+  const Layout l = Build(v);
+  CHECK(l.orient == Orient::Vertical);
+  CHECK_EQ(l.n, 5);
+  CHECK_EQ(l.selected, 0);
+}
+
+TEST(hold_ignores_a_help_line_under_the_list) {
+  const Layout good = Build(List(5, 2));
+  std::vector<Glyph> v = List(4, -1);
+  Text(v, 155, 320, 12, false, 20.f);
+  Layout dim = Build(v);
+  CHECK(mousenav::HoldSelection(good, dim));
+  CHECK_EQ(dim.selected, 2);
+  CHECK_EQ(dim.n, 5);
+}
+
 TEST(a_single_run_is_nothing_to_navigate) {
   std::vector<Glyph> v;
   Text(v, 150, 200, 8, true);

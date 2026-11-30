@@ -25,6 +25,7 @@ constexpr float kHoverPadX = 8.f, kHoverPadY = 4.f;
 constexpr float kHeaderBottom = 66.f;  // the screen title's banner ends here (list items start below it)
 constexpr float kAlignTol = 6.f;    // columns: how far a row's left edge (or centre) may be from the list's to be an item of it
 constexpr float kSelectedAlignTol = 16.f;  // ... for the selected row, drawn larger and a little off the others' edge
+constexpr float kMinTextRunW = 14.f;  // narrower 1-2 glyph runs are decorations
 
 // One text glyph: its box in the 512x448 frame (as drawn, after any 16:9 shift) and its vertex colour (0..255, 128 = neutral).
 struct Glyph {
@@ -92,6 +93,9 @@ inline void AddTo(Row& row, const Run& r) {
 // The now-playing box of the main menu ("Fever for the Flava", "EA GAMES TRAX") sits in the bottom-left corner and has an orange
 // line of its own: its runs are no list items.
 inline bool CornerRun(const Run& r) { return r.box.x0 < 40.f && r.box.y0 >= 300.f; }
+// A slider's orange knob (2 glyphs, 3 px: Audio Options) and the arrows around the selected line's value (2 glyphs, 10 px:
+// Display Options) are no text: they made every slider row "selected" and the selected line a horizontal choice.
+inline bool DecorationRun(const Run& r) { return r.glyphs <= 2 && r.box.x1 - r.box.x0 < kMinTextRunW; }
 inline void Finish(Row& row) {
   if (row.glyphs > 0) {
     const float k = 1.f / static_cast<float>(row.glyphs);
@@ -153,6 +157,7 @@ inline void BuildLayoutImpl(const Glyph* allGlyphs, int nAll, Layout& out, bool 
     runs[i].selected = runs[i].orange * 10 >= runs[i].glyphs * 4;
     runs[i].warmSel = runs[i].warm * 10 >= runs[i].glyphs * 4;
   }
+  { int k = 0; for (int i = 0; i < nr; ++i) if (!detail::DecorationRun(runs[i])) runs[k++] = runs[i]; nr = k; if (nr == 0) return; }
   for (int i = 0; i < nr; ++i)
     if (detail::CornerRun(runs[i])) hadCorner = true;
   if (hadCorner && dropCorner) {  // the corner's now-playing box
@@ -310,16 +315,23 @@ inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
 }
 
 // A frame whose highlight is too dim to tell the selected row (selected -1) keeps the last frame's selection while the rows are
-// the same ones (each row of `cur` is a row of `prev`, within a few pixels): `cur` becomes `prev`. False: `cur` is left alone.
+// the same ones (each row of `cur` is a row of `prev`, within a few pixels): `cur` becomes `prev`. Rows under the held list (the
+// help line) do not count. False: `cur` is left alone.
 inline bool HoldSelection(const Layout& prev, Layout& cur) {
-  if (cur.selected != -1 || cur.excluded || cur.n <= 0 || prev.selected < 0 || prev.excluded || prev.orient != cur.orient || cur.n > prev.n) return false;
+  if (cur.selected != -1 || cur.excluded || cur.n <= 0 || prev.selected < 0 || prev.excluded || prev.orient != cur.orient) return false;
+  float prevBottom = -1e9f;
+  for (int j = 0; j < prev.n; ++j) prevBottom = std::max(prevBottom, prev.rows[j].y1);
+  int matched = 0, below = 0;
   for (int i = 0; i < cur.n; ++i) {
     bool found = false;
     for (int j = 0; j < prev.n && !found; ++j)
       found = std::fabs(prev.rows[j].Cy() - cur.rows[i].Cy()) <= 3.f && std::fabs(prev.rows[j].x0 - cur.rows[i].x0) <= kSelectedAlignTol &&
               std::fabs(prev.rows[j].x1 - cur.rows[i].x1) <= 2.f * kSelectedAlignTol;
-    if (!found) return false;
+    if (found) ++matched;
+    else if (cur.rows[i].y0 > prevBottom) ++below;
+    else return false;
   }
+  if (matched < 2 || below > 1) return false;
   cur = prev;
   return true;
 }

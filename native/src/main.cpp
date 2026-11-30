@@ -35,6 +35,7 @@
 
 #include "virtual_disc.h"
 #include "audio.h"
+#include "escape_key.h"
 #include "gs.h"
 #include "gs_gpu.h"
 #include "hw_budget.h"
@@ -2418,6 +2419,25 @@ void PadPoll() {
       Log("screen: vblank %llu (game second %.1f) \"%s\" (list %08X cur %08X)", static_cast<unsigned long long>(g_vblanks),
           static_cast<double>(g_vblanks) * 1001.0 / 60000.0, name, list, cur);
     lastName = name;
+  }
+  {  // Esc: the game's Back in menus, Start in the race / on the pause menu (escape_key.h); HP2_ESC_AT="s,s" for scripts
+    static esckey::Pulse esc;
+    bool fire = gs::TakeEscape() && !gs::OverlayVisible();
+    static const std::vector<double> at = [] {
+      std::vector<double> list;
+      for (const char* e = getenv("HP2_ESC_AT"); e && *e;) {
+        list.push_back(atof(e));
+        e = strchr(e, ',');
+        if (e) ++e;
+      }
+      return list;
+    }();
+    static std::size_t next = 0;
+    std::uint64_t st = 0;
+    if (next < at.size() && ScriptTime(st) && static_cast<double>(st) / 59.94 >= at[next]) { ++next; fire = true; }
+    const std::uint16_t bit = esc.Tick(fire, esckey::BitFor(screenName, racing));
+    if (fire && bit) Log("esc: \"%s\" racing %d -> %s", screenName, racing ? 1 : 0, bit == esckey::kStart ? "Start" : "Triangle");
+    pressed = static_cast<decltype(pressed)>(pressed | bit);  // (pressure: unset entries already read as 0xFF)
   }
   gs::OverlayPad(static_cast<std::uint16_t>(pressed));  // settings overlay (Select+Start opens it); the game gets no input while it is open
   {

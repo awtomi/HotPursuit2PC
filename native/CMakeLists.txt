@@ -42,6 +42,8 @@ if(BUILD_TESTING)
   target_include_directories(test_perf_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_mouse_nav SOURCES tests/test_mouse_nav.cpp)  # row grouping, orange test, orientation, window <-> GS mapping (header only)
   target_include_directories(test_mouse_nav PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_escape_key SOURCES tests/test_escape_key.cpp)  # contextual Esc: pad bit per screen, one press per key (header only)
+  target_include_directories(test_escape_key PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

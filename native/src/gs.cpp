@@ -591,6 +591,7 @@ void MenuInput(HWND h, ui::Input in) {
 }
 // Mouse pointer: hidden after 3 s without moving (it comes back on the next move); the F1 menu keeps it visible (it is clickable).
 bool g_cursorHidden = false;
+std::atomic<int> g_escape{0};  // an Esc press waiting for the game's pad poll
 POINT g_lastMouse = {-1, -1};
 ULONGLONG g_lastMouseMove = 0;
 constexpr ULONGLONG kCursorHideMs = 3000;
@@ -632,6 +633,7 @@ void MouseMenu(HWND h, LPARAM l, int kind, int wheel = 0) {  // kind: 0 move, 1 
 void ToggleMenu() {
   if (!g_d3dActive) return;  // the menu needs the D3D11 presenter
   ui::Toggle();
+  g_escape.store(0);  // nothing queued crosses the menu
   g_overlayDirty = g_redraw = true;
 }
 
@@ -677,6 +679,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           case VK_ESCAPE: case VK_BACK: MenuInput(h, ui::Input::Back); return 0;
           default: break;
         }
+      }
+      if (w == VK_ESCAPE) {  // the game's Back / Start (main.cpp PadPoll); bit 30 = auto-repeat
+        if (!(l & (1 << 30))) g_escape.store(1);
+        return 0;
       }
       break;
     case WM_SETCURSOR:
@@ -3039,6 +3045,7 @@ void Shutdown() {  // closes the window and waits for its thread (a running std:
 const char* TakeDisplayLine() { return g_displayReady.exchange(false) ? g_displayLine : nullptr; }
 bool WindowFocused() { return g_hwnd && GetForegroundWindow() == g_hwnd; }
 bool OverlayVisible() { return ui::Visible(); }
+bool TakeEscape() { return g_escape.exchange(0) != 0; }
 void RequestWindowShot(const char* path) {
   std::lock_guard<std::mutex> lock(g_frameMutex);
   g_windowShot.push_back(path);
