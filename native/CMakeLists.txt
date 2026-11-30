@@ -38,6 +38,8 @@ if(BUILD_TESTING)
   target_include_directories(test_perf_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_mouse_nav SOURCES tests/test_mouse_nav.cpp)  # row grouping, orange test, orientation, window <-> GS mapping (header only)
   target_include_directories(test_mouse_nav PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
+  target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)

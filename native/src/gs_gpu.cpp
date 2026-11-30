@@ -898,6 +898,28 @@ void BindHdSamplers() {
   g_ctx->PSSetSamplers(0, 4, g_hdSamplers.s);
 }
 
+// Development (HP2_CTX_CHECK=1): just before each batch's Draw, the pixel shader, texture and render target bound on the shared
+// immediate context are compared with what this batch bound; a difference means another user of the context (a Present hook such
+// as an overlay, run while the presenter did not hold the graphics lock) changed it in between. Counted in the perf gpu line.
+bool CtxCheckOn() {
+  static const bool on = std::getenv("HP2_CTX_CHECK") != nullptr;
+  return on;
+}
+std::uint64_t g_ctxChecks = 0, g_ctxForeign = 0;
+void CheckCtx(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv) {
+  ++g_ctxChecks;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ShaderResourceView* t0 = nullptr;
+  ID3D11RenderTargetView* rt = nullptr;
+  g_ctx->PSGetShader(&ps, nullptr, nullptr);
+  g_ctx->PSGetShaderResources(0, 1, &t0);
+  g_ctx->OMGetRenderTargets(1, &rt, nullptr);
+  if (ps != g_ps || (srv && t0 != srv) || rt != rtv) ++g_ctxForeign;
+  Release(ps);
+  Release(t0);
+  Release(rt);
+}
+
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
@@ -1000,6 +1022,7 @@ void Flush() {
     }
     g_ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
     g_ctx->OMSetDepthStencilState(dss, 0);
+    if (CtxCheckOn()) CheckCtx(srv, k.rt->rtv);
     g_ctx->Draw(static_cast<UINT>(nVerts), static_cast<UINT>(vbStart));
   };
   const bool blendOn = k.c.blend[0] != 0;
@@ -2523,6 +2546,8 @@ std::string StatsText() {
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
+  if (CtxCheckOn()) out += "; context check: " + std::to_string(g_ctxForeign) + " foreign of " + std::to_string(g_ctxChecks) +
+                         (GetModuleHandleW(L"RTSSHooks64.dll") ? " (RTSS hooks loaded)" : "");
   out += "; scale " + std::to_string(g_scale) + "x; " + shadercache::Summary();
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB of " +

@@ -7,6 +7,7 @@
 #include "gs_gpu.h"
 #include "movie_fit.h"
 #include "perf.h"
+#include "present_hooks.h"
 #include "shader_cache.h"
 #include "side_bars.h"
 
@@ -1104,6 +1105,42 @@ void PassTimerEnd() {  // (gfx lock held; only after a PassTimerBegin that retur
 
 namespace {
 std::atomic<float> g_pictureRect[4];  // PictureRect: x, y, w, h of the picture in the client area (w 0: none yet)
+
+// A Present hook (present_hooks.h: an overlay that draws from inside Present on the immediate context). Looked for at the first
+// present and every 120 after (overlays hook late): a known overlay module, IDXGISwapChain::Present (vtable slot 8) living
+// outside the system's dxgi.dll (a vtable hook or a proxy dxgi.dll), or its first instruction patched to jump elsewhere. Once
+// seen it stays seen; noted once in the log.
+bool PresentHookSeen() {
+  static bool seen = false;
+  static unsigned calls = 0;
+  if (seen || (calls++ % 120) != 0 || !g_swap) return seen;
+  char why[200] = {};
+  for (const wchar_t* m : presenthook::kOverlayModules)
+    if (GetModuleHandleW(m)) {
+      std::snprintf(why, sizeof why, "overlay module %ls", m);
+      break;
+    }
+  if (!why[0]) {
+    void* const* vt = *reinterpret_cast<void* const* const*>(g_swap);
+    void* present = vt[8];
+    HMODULE mod = nullptr;
+    wchar_t path[MAX_PATH] = {}, sys[MAX_PATH] = {};
+    const bool inModule = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                             static_cast<LPCWSTR>(present), &mod) != 0;
+    if (inModule) GetModuleFileNameW(mod, path, MAX_PATH);
+    const UINT sysLen = GetSystemDirectoryW(sys, MAX_PATH);
+    if (!inModule) std::snprintf(why, sizeof why, "Present outside any module");
+    else if (sysLen == 0 || _wcsnicmp(path, sys, sysLen) != 0) std::snprintf(why, sizeof why, "Present in %ls", path);
+    else if (presenthook::LooksPatched(static_cast<const std::uint8_t*>(present))) std::snprintf(why, sizeof why, "Present patched (inline hook)");
+  }
+  if (why[0]) {
+    seen = true;
+    char note[260];
+    std::snprintf(note, sizeof note, "a Present hook (%s): the swap chain presents inside the graphics lock", why);
+    AddNote(note);
+  }
+  return seen;
+}
 }
 bool PictureRect(float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = g_pictureRect[i].load();
@@ -1376,8 +1413,11 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   }
   if (passTimed) PassTimerEnd();
   // The swap chain's Present (it can block on the GPU or the compositor) runs outside the graphics lock, so the GS thread's batches are
-  // not held up behind it; the device is multithread-protected and only this thread presents or resizes. HP2_PRESENT_IN_LOCK=1 = old.
-  static const bool inLock = std::getenv("HP2_PRESENT_IN_LOCK") != nullptr;
+  // not held up behind it; the device is multithread-protected and only this thread presents or resizes. Not with a Present hook
+  // (an overlay drawing on the immediate context from inside Present, present_hooks.h): the lock is then kept across Present.
+  // HP2_PRESENT_IN_LOCK=1 always inside, =0 always outside (development: the race the hook check prevents).
+  static const int forced = [] { const char* e = std::getenv("HP2_PRESENT_IN_LOCK"); return e ? (std::atoi(e) != 0 ? 1 : 0) : -1; }();
+  const bool inLock = presenthook::KeepLock(forced, PresentHookSeen());
   if (!inLock) {
     g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
     heldTimer.Stop();
