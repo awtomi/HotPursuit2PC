@@ -89,6 +89,10 @@ Settings Load() {
     s.*kItems[i].field = std::clamp(v, 0, kItems[i].count - 1);
   }
   if (GetPrivateProfileIntW(L"graphics", L"language", -1, ini.c_str()) == static_cast<UINT>(-1)) s.language = i18n::Detect();
+  s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
+  s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
+  if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
+  if (const char* e = std::getenv("HP2_DYNRES")) s.autoResolution = std::atoi(e) ? 1 : 0;
   i18n::Set(s.language);
   if (const char* e = std::getenv("HP2_ASPECT")) s.aspect = std::clamp(std::atoi(e), 0, 3);  // tests: without touching the file
   if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 60 ? 1 : 0;

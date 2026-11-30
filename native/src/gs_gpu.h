@@ -34,6 +34,13 @@ bool Enabled();  // active (SetActive) and a Direct3D 11 device
 // Either change drops the GPU targets; the game redraws them in the next frames.
 void SetActive(bool on);
 void SetScale(int n);
+// Dynamic resolution guard (perf round 3, L12; GS thread, between frames): the next lower scale from now on (until the
+// Internal resolution setting changes), with `why` in the scale notes. Scale(): the scale drawn at.
+void StepDown(const char* why);
+int Scale();
+// HD texture filter (perf round 3, L10): false the shader's own filter (ADR 0023: anisotropic taps, trilinear), true the
+// GPU's sampler (mipmapped anisotropic filtering, cheaper on weak GPUs; REPEAT/CLAMP wraps only, others keep the shader's).
+void SetHdHardwareFilter(bool on);
 // 16:9 race HUD at the screen's edges (gpuscale::HudEdgeShift); `on` only for a 16:9 picture with the setting on.
 void SetHudEdges(bool on);
 // 16:9 pictures: the game's own black letterbox bars (pre-race camera, countdown) are drawn out to both screen edges (ADR 0021).

@@ -55,7 +55,7 @@ cbuffer C : register(b0) {
   int4 blend;     // blending on, coefficient of C in the source part, constant of the source part, C (0 As, 1 Ad, 2 FIX)
   float4 blendf;  // FIX / 128, TA0, TA1, AEM
   uint4 misc;     // FBA, 16-bit target, source part is C (reverse subtract), source is a GPU target (alpha stored as a / 128)
-  float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, unused, HUD sharp bilinear (1 on)
+  float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, anisotropic taps (negative: the GPU's sampler, L10), HUD sharp bilinear (1 on)
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -107,8 +107,10 @@ float4 TargetTexel(int2 p) {
 int HdWrap(int p, int k, int size, uint mode, int mn, int mx) {
   if (mode == 1) return clamp(p, 0, size * k - 1);
   if (mode == 2) return clamp(p, mn * k, mx * k + k - 1);
-  const int g = p >= 0 ? int(uint(p) / uint(k)) : -int(uint(k - 1 - p) / uint(k));  // (floor division)
-  return (WrapC(g, size, mode, mn, mx) & (size - 1)) * k + (p - g * k);
+  // k is a power of two (ReplacementScale: 1, 2, 4, 8 or 16, then halved per level), so the GS texel's floor division by k is an
+  // arithmetic shift and the rest a mask: the same texel as the integer division before (perf round 3; test_perf_guard checks it)
+  const int sh = int(firstbitlow(uint(k)));
+  return (WrapC(p >> sh, size, mode, mn, mx) & (size - 1)) << sh | (p & (k - 1));
 }
 float4 HdTexel(int2 p, int k, int level) {
   return T.Load(int3(HdWrap(p.x, k, int(texs.x), wrap.x, int(region.x), int(region.y)),
@@ -121,6 +123,19 @@ float4 HdBilinear(float2 st, int level) {
   return lerp(lerp(HdTexel(p, k, level), HdTexel(p + int2(1, 0), k, level), w.x),
               lerp(HdTexel(p + int2(0, 1), k, level), HdTexel(p + int2(1, 1), k, level), w.x), w.y);
 }
+SamplerState HdRR : register(s0);  // the GPU's own filter (hd.z < 0, perf round 3 L10): u/v wrap, clamp
+SamplerState HdRC : register(s1);
+SamplerState HdCR : register(s2);
+SamplerState HdCC : register(s3);
+float4 HdHardware(float2 st, float2 dx, float2 dy) {  // mipmapped (anisotropic) sampling of the replacement; REPEAT/CLAMP only
+  const float2 n = 1.0 / texs.xy;
+  float4 h;
+  if (wrap.x == 0 && wrap.y == 0) h = T.SampleGrad(HdRR, st * n, dx * n, dy * n);
+  else if (wrap.x == 0) h = T.SampleGrad(HdRC, st * n, dx * n, dy * n);
+  else if (wrap.y == 0) h = T.SampleGrad(HdCR, st * n, dx * n, dy * n);
+  else h = T.SampleGrad(HdCC, st * n, dx * n, dy * n);
+  return floor(h * 255.0 + 0.5);
+}
 float4 HdSample(float2 st, float2 dx, float2 dy) {
   // Anisotropic: the pixel's footprint is an ellipse (ground at a grazing angle is long and thin). The level follows the SHORT
   // axis (an isotropic filter takes the long one and blurs the road into the distance), and up to hd.z taps along the long axis
@@ -128,7 +143,7 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   const float2 gx = dx * hd.x, gy = dy * hd.x;  // fine texels per pixel
   const float lx = length(gx), ly = length(gy);
   const float lmaj = max(lx, ly), lmin = max(min(lx, ly), 1e-6);
-  const float taps = clamp(ceil(lmaj / lmin - 0.01), 1.0, max(hd.z, 1.0));
+  const float taps = clamp(ceil(lmaj / lmin - 0.01), 1.0, max(abs(hd.z), 1.0));
   const float lod = clamp(log2(max(lmaj / taps, 1e-6)), 0, hd.y);
   const float2 major = lx >= ly ? dx : dy;
   const int l0 = int(lod);
@@ -162,7 +177,8 @@ POut PS(VOut i) {
         t = TargetTexel(int2(floor(U)));
       }
     } else if (hd.x > 0) {
-      t = HdSample(st, dx, dy);
+      if (hd.z < 0 && wrap.x <= 1 && wrap.y <= 1) t = HdHardware(st, dx, dy);  // (L10; region wraps keep the shader's filter)
+      else t = HdSample(st, dx, dy);
     } else if (wrap.z != 0) {
       float2 f = st - 0.5;
       float2 fl = floor(f);
@@ -306,6 +322,12 @@ bool SameKey(const Key& a, const Key& b) {
 
 std::atomic<bool> g_hudEdges{false};  // SetHudEdges
 std::atomic<int> g_aniso{16};         // SetAnisotropy
+bool g_hdHardware = false;            // SetHdHardwareFilter (GS thread)
+// L10: the four wrap combinations (s0 u/v repeat, s1 repeat/clamp, s2 clamp/repeat, s3 clamp/clamp) for one anisotropy, made on first use
+struct HdSamplerSet {
+  int aniso = 0;
+  ID3D11SamplerState* s[4] = {};
+} g_hdSamplers;
 std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
 std::atomic<std::uint32_t> g_screenHash{0};  // SetScreenName: the game's own current screen (0: none known)
 std::atomic<bool> g_screenPause{false};
@@ -781,6 +803,32 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   return e.hdSrv ? e.hdSrv : e.srv;
 }
 
+// The HD anisotropic taps: capped by the internal scale (G1; HP2_ANISO_FULL=1 = the setting as it is). The shader's taps, or the
+// GPU sampler's MaxAnisotropy with the hardware filter (L10).
+int HdTaps() {
+  static const bool anisoFull = std::getenv("HP2_ANISO_FULL") != nullptr;
+  return anisoFull ? g_aniso.load() : std::max(1, g_aniso.load() / std::max(1, g_scale));
+}
+void BindHdSamplers() {
+  const int a = HdTaps();
+  if (g_hdSamplers.aniso != a) {
+    for (ID3D11SamplerState*& s : g_hdSamplers.s) Release(s);
+    for (int i = 0; i < 4; ++i) {
+      D3D11_SAMPLER_DESC d = {};
+      d.Filter = a > 1 ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+      d.AddressU = (i & 2) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+      d.AddressV = (i & 1) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+      d.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      d.MaxAnisotropy = static_cast<UINT>(std::clamp(a, 1, 16));
+      d.ComparisonFunc = D3D11_COMPARISON_NEVER;
+      d.MaxLOD = D3D11_FLOAT32_MAX;
+      g_dev->CreateSamplerState(&d, &g_hdSamplers.s[i]);
+    }
+    g_hdSamplers.aniso = a;
+  }
+  g_ctx->PSSetSamplers(0, 4, g_hdSamplers.s);
+}
+
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
@@ -843,6 +891,7 @@ void Flush() {
     g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
+  if (k.c.hd[2] < 0) BindHdSamplers();  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
       UINT slot;
@@ -971,8 +1020,10 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       k.srv = GetTexture(tex, c.hd);
       // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
       // (8x: 2 taps, 4x: 4, 1x: 16); HP2_ANISO_FULL=1 keeps the setting as it is.
-      static const bool anisoFull = std::getenv("HP2_ANISO_FULL") != nullptr;
-      c.hd[2] = static_cast<float>(anisoFull ? g_aniso.load() : std::max(1, g_aniso.load() / std::max(1, g_scale)));
+      c.hd[2] = static_cast<float>(HdTaps());
+      if (c.hd[0] > 0) {
+        if (g_hdHardware) c.hd[2] = -c.hd[2];  // L10: the GPU's sampler (its anisotropy: BindHdSamplers)
+      }
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       c.hd[3] = (st.scissor & kHudSharpBit) ? soft : 0.0f;
     }
@@ -1327,8 +1378,20 @@ void SetScale(int n) {
   g_scale = n;
 }
 
+void StepDown(const char* why) {
+  if (g_scale <= 1) return;
+  LowerScale(gpuscale::Lower(g_scale), why);
+}
+int Scale() { return g_scale; }
+
 void SetHudEdges(bool on) { g_hudEdges = on; }
 void SetAnisotropy(int taps) { g_aniso = std::clamp(taps, 1, 16); }
+void SetHdHardwareFilter(bool on) {
+  if (on == g_hdHardware) return;
+  Flush();
+  g_hdHardware = on;
+  ++g_texturesEpoch;  // (the batch-key memo knows the hd sign through this epoch)
+}
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }
 void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);

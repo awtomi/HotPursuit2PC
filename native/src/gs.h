@@ -62,6 +62,11 @@ std::uint64_t GameWaitCycles();
 bool Widescreen();
 // The Frame rate setting is 60: the runtime keeps the game's 60 fps patch written (ADR 0015). Any thread; applies at once.
 bool FrameRate60();
+// Dynamic resolution guard (perf round 3, L12; main.cpp decides once per second): the GPU renderer steps its internal resolution
+// down at its next frame. DrawScale: the scale it draws at (0: not on the GPU). AutoResolution: the setting (auto_resolution).
+void RequestResolutionStepDown();
+int DrawScale();
+bool AutoResolution();
 // The game draws its picture for 16:9 (the widescreen patches are in place, decided at start): the window shows it at 16:9.
 void SetWidePicture(bool wide);
 // A full-screen movie plays (its sound started): at 16:9 the window enlarges the picture 4/3 so the movie, drawn by the
