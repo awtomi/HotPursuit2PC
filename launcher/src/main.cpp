@@ -20,6 +20,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <xinput.h>
+#include <emmintrin.h>
 
 #include "input_glyphs.h"
 
@@ -27,6 +28,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -139,8 +142,8 @@ struct App {
   int hoverTitle = 0;  // 1 minimise, 2 close
   Thumbs thumbs;
   std::unique_ptr<Bitmap> bg;  // cached background (grid, strips) of the current size
-  std::unique_ptr<Bitmap> comp;  // slideshow: the composed frame
   std::unique_ptr<Bitmap> top;  // slideshow: darkening, grid, strips and the whole interface in one transparent layer (repainted when dirty)
+  std::vector<std::uint32_t> topPx;  // its pixels (premultiplied BGRA, read by the slideshow compositor)
   bool overSlides = false;      // the interface is being drawn over the slideshow (it gets a darker plate under the page)
   std::unique_ptr<Bitmap> viewerBmp;  // the screenshot shown full size
   std::wstring viewerPath;
@@ -163,7 +166,8 @@ struct App {
   } capture;              // of cfg.disc (the quick check reads 3 MB: not at every frame)
   int bgKey = -1;
   HDC memDc = nullptr;
-  HBITMAP memBmp = nullptr;
+  HBITMAP memBmp = nullptr;  // a top-down 32-bit DIB section
+  void* memBits = nullptr;   // its pixels
   int memW = 0, memH = 0;
 };
 App g;
@@ -1650,12 +1654,15 @@ void PaintAll(Graphics& gr) {
 // The launcher's background (ADR 0016 addendum): the player's screenshots, one after another, each with a slow zoom and pan, the
 // picture also following the mouse a little (parallax), crossfading every kHold seconds. Images are decoded and scaled on a
 // thread of their own (a 4K PNG takes a moment); the window thread only draws two ready bitmaps. The interface is drawn once into
-// `g.top` (darkening, grid, strips, interface: repainted when something changed), so a frame of the slideshow costs one photo
-// draw and one blend of that layer.
+// `g.top` (darkening, grid, strips, interface: repainted when something changed), so a frame of the slideshow costs one bilinear photo
+// sample and one blend of that layer (ComposeSlideshow, about 1 ms at 1280x720: 33 ms ticks for the drift alone, 15 ms while
+// the parallax trails the pointer).
 constexpr double kHold = 8.0, kFade = 1.2;
-// A photo's zoom layer (see DrawSlide).
+// A photo's zoom layer (see PrepareSlide).
 struct Layer {
+  std::vector<std::uint32_t> px;  // w x h premultiplied BGRA (+4 pixels of slack), drawn into through bmp
   std::unique_ptr<Bitmap> bmp;
+  int w = 0, h = 0;
   double at = -100, cost = 0.01;  // when it was drawn, how long that took (seconds)
   int margin = 0;
   float zoom = 1.0f;              // the zoom the layer was rendered at (the per-frame copy scales by zoomNow / zoom)
@@ -1688,8 +1695,9 @@ struct Slides {
   bool dead = false;                // none of the screenshots could be read (reset when the list changes)
   float parX = 0, parY = 0;
   double lastFrame = 0;
-  double frameCost = 0;             // a slideshow frame's composition time (seconds, smoothed)
+  double frameCost = 0;             // a slideshow frame's time, composition and copy to the window (seconds, smoothed)
   bool fast = true;                 // frames are cheap enough for the 15 ms timer (hysteresis on frameCost)
+  bool settled = true;              // the parallax has caught up with the pointer (the drift alone runs at the slower rate)
   UINT timerMs = 33;                // the interval kTimer currently runs at
 } sl;
 
@@ -1754,7 +1762,7 @@ void StopSlides() {
   sl.prevL = Layer{};
   sl.ready.reset();
   g.top.reset();
-  g.comp.reset();
+  g.topPx.clear();
 }
 
 bool SlidesOn() { return !g.cfg.classicBackground && sl.cur != nullptr && !sl.dead; }
@@ -1866,13 +1874,18 @@ bool SlideStep(double now) {
   return wasOn != SlidesOn();
 }
 
-// One photo. GDI+ scales slowly (about 10 ms for a window-sized picture), so the slow zoom is rendered into a layer a little
-// larger than the window only a few times a second; every frame copies a window-sized part of that layer at a sub-pixel offset
-// (Ken Burns drift + parallax against the mouse) with the small zoom gained since the layer was rendered applied about the
-// layer's centre, so neither the pan nor the zoom moves in whole-pixel or per-render steps. The overscan m bounds the largest
-// offset: |drift| + |parallax| <= (kDriftX + kPar) * m = 0.9 m < m (x) and 0.8 m (y), so the window is always covered.
-// A copy that is exactly 1:1 at a whole pixel takes the crisp fast path.
-void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, float alpha, double now) {
+// One photo's view this frame. GDI+ scales slowly (about 10 ms for a window-sized picture), so the slow zoom is rendered into a
+// layer a little larger than the window about once a second; every frame the compositor (ComposeSlideshow) samples a
+// window-sized part of that layer bilinearly at a sub-pixel offset (Ken Burns drift + parallax against the mouse), with the small
+// zoom gained since the layer was rendered applied about the layer's centre, so neither the pan nor the zoom moves in
+// whole-pixel or per-render steps (the residual zoom stays under 1 %). The overscan m bounds the largest offset:
+// |drift| + |parallax| <= (kDriftX + kPar) * m = 0.9 m < m (x) and 0.8 m (y), so the window is always covered.
+struct SlideView {
+  const Layer* ly = nullptr;
+  float srcX = 0, srcY = 0, srcW = 1, srcH = 1;  // the part of the layer the window shows (layer pixels)
+};
+
+SlideView PrepareSlide(Bitmap* img, Layer& ly, double age, unsigned seed, double now) {
   constexpr float kDriftX = 0.45f, kDriftY = 0.35f, kPar = 0.45f, kZoom = 0.08f;
   const int cw = g.cw, ch = g.ch;
   const int m = std::max(24, cw * 6 / 100), lw = cw + 2 * m, lh = ch + 2 * m;
@@ -1880,18 +1893,26 @@ void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, 
   const float s = std::max(static_cast<float>(lw) / sw, static_cast<float>(lh) / sh);  // the layer is covered by the photo at zoom 1
   const float u = static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0));
   const float zoomNow = 1.0f + kZoom * u;  // 1.00 -> 1.08 over the photo's time on screen
-  const bool wrong = !ly.bmp || static_cast<int>(ly.bmp->GetWidth()) != lw || static_cast<int>(ly.bmp->GetHeight()) != lh;
-  if (wrong || now - ly.at >= std::max(0.2, ly.cost * 12)) {  // the zoom step
+  const bool wrong = !ly.bmp || ly.w != lw || ly.h != lh;
+  if (wrong || now - ly.at >= std::max(1.0, ly.cost * 12)) {  // the zoom step
     LARGE_INTEGER t0, t1, fq;
     QueryPerformanceCounter(&t0);
-    if (wrong) ly.bmp = std::make_unique<Bitmap>(lw, lh, PixelFormat32bppPARGB);
+    if (wrong) {  // (4 pixels of slack: the compositor reads whole qwords)
+      ly.bmp.reset();
+      ly.px.assign(static_cast<size_t>(lw) * static_cast<size_t>(lh) + 4, 0u);
+      ly.w = lw;
+      ly.h = lh;
+      ly.bmp = std::make_unique<Bitmap>(lw, lh, lw * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(ly.px.data()));
+    }
     const float vw = std::min(sw, static_cast<float>(lw) / (s * zoomNow)), vh = std::min(sh, static_cast<float>(lh) / (s * zoomNow));
-    Graphics lg(ly.bmp.get());
-    lg.SetInterpolationMode(InterpolationModeHighQualityBilinear);  // (GDI+'s "Bilinear" is 2.5 times slower than this one)
-    lg.SetPixelOffsetMode(PixelOffsetModeHalf);
-    lg.SetCompositingMode(CompositingModeSourceCopy);
-    lg.DrawImage(img, RectF(0.0f, 0.0f, static_cast<float>(lw), static_cast<float>(lh)), (sw - vw) * 0.5f, (sh - vh) * 0.5f, vw,
-                 vh, UnitPixel);
+    {
+      Graphics lg(ly.bmp.get());
+      lg.SetInterpolationMode(InterpolationModeHighQualityBilinear);  // (GDI+'s "Bilinear" is 2.5 times slower than this one)
+      lg.SetPixelOffsetMode(PixelOffsetModeHalf);
+      lg.SetCompositingMode(CompositingModeSourceCopy);
+      lg.DrawImage(img, RectF(0.0f, 0.0f, static_cast<float>(lw), static_cast<float>(lh)), (sw - vw) * 0.5f, (sh - vh) * 0.5f, vw,
+                   vh, UnitPixel);
+    }
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&fq);
     ly.cost = static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(fq.QuadPart);
@@ -1907,28 +1928,22 @@ void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, 
   // [cx + (ox - cx) / r, ... + cw / r] of the layer as rendered; equal to the next render's view, and inside [0.1 m, lw - 0.1 m].
   const float r = std::max(1.0f, zoomNow / ly.zoom);
   const float cx = static_cast<float>(lw) * 0.5f, cy = static_cast<float>(lh) * 0.5f;
-  const float srcW = static_cast<float>(cw) / r, srcH = static_cast<float>(ch) / r;
-  const float srcX = std::clamp(cx + (ox - cx) / r, 0.0f, static_cast<float>(lw) - srcW);
-  const float srcY = std::clamp(cy + (oy - cy) / r, 0.0f, static_cast<float>(lh) - srcH);
-  const float ix = std::round(srcX), iy = std::round(srcY);
-  if (r - 1.0f < 1e-4f && std::fabs(srcX - ix) < 0.02f && std::fabs(srcY - iy) < 0.02f && alpha >= 0.999f) {
-    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), static_cast<int>(ix), static_cast<int>(iy), cw, ch, UnitPixel);  // 1:1, crisp
-    return;
-  }
-  ImageAttributes ia;
-  ia.SetWrapMode(WrapModeTileFlipXY);  // (else GDI+ fades the source rect's outer pixel: a dark line at the window's edges)
-  if (alpha < 0.999f) {  // (only during the crossfade)
-    ColorMatrix cm = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha, 0, 0, 0, 0, 0, 1};
-    ia.SetColorMatrix(&cm);
-  }
-  gr.DrawImage(ly.bmp.get(), RectF(0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(ch)), srcX, srcY, srcW, srcH, UnitPixel,
-               &ia);
+  SlideView v;
+  v.ly = &ly;
+  v.srcW = static_cast<float>(cw) / r;
+  v.srcH = static_cast<float>(ch) / r;
+  v.srcX = std::clamp(cx + (ox - cx) / r, 0.0f, static_cast<float>(lw) - v.srcW);
+  v.srcY = std::clamp(cy + (oy - cy) / r, 0.0f, static_cast<float>(lh) - v.srcH);
+  return v;
 }
 
 void BuildTop() {
   const int tw = std::max(1, g.cw), th = std::max(1, g.ch);
-  if (!g.top || static_cast<int>(g.top->GetWidth()) != tw || static_cast<int>(g.top->GetHeight()) != th)
-    g.top = std::make_unique<Bitmap>(tw, th, PixelFormat32bppPARGB);  // (reused: a focus zoom rebuilds the layer every tick)
+  if (!g.top || static_cast<int>(g.top->GetWidth()) != tw || static_cast<int>(g.top->GetHeight()) != th) {
+    g.top.reset();  // (reused: a focus zoom rebuilds the layer every tick; its pixels are read by the compositor)
+    g.topPx.assign(static_cast<size_t>(tw) * static_cast<size_t>(th) + 4, 0u);
+    g.top = std::make_unique<Bitmap>(tw, th, tw * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(g.topPx.data()));
+  }
   Graphics tg(g.top.get());
   tg.Clear(Color(0, 0, 0, 0));
   tg.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -1943,7 +1958,95 @@ void BuildTop() {
   g.overSlides = false;
 }
 
-void ComposeSlideshow(Graphics& gr, bool uiStale) {
+// The slideshow compositor: premultiplied BGRA, 16-bit SSE2 lanes, weights 0..256 (x * w + 128 >> 8 stays under 65536). A frame is
+// one pass per row: each photo sampled bilinearly (a vertical blend of two layer rows, then a horizontal blend of neighbours with
+// weights from a per-column table), the photos and the interface layer laid over the backdrop ink, then copied into the window's
+// DIB. Far cheaper than GDI+ resampling and blending, so the sub-pixel motion costs little CPU.
+namespace slc {
+inline __m128i Over16(__m128i s16, __m128i d16) {  // s over d, 2 pixels in 16-bit lanes
+  const __m128i half = _mm_set1_epi16(128), full = _mm_set1_epi16(256);
+  const __m128i a = _mm_shufflehi_epi16(_mm_shufflelo_epi16(s16, 0xFF), 0xFF);
+  const __m128i w = _mm_sub_epi16(full, _mm_add_epi16(a, _mm_srli_epi16(a, 7)));  // 256 * (255 - a) / 255
+  return _mm_add_epi16(s16, _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(d16, w), half), 8));
+}
+inline __m128i Over4(__m128i s, __m128i d) {  // s over d, 4 pixels
+  const __m128i z = _mm_setzero_si128();
+  return _mm_packus_epi16(Over16(_mm_unpacklo_epi8(s, z), _mm_unpacklo_epi8(d, z)),
+                          Over16(_mm_unpackhi_epi8(s, z), _mm_unpackhi_epi8(d, z)));
+}
+inline __m128i Scale4(__m128i s, __m128i w) {  // s * w / 256 (w in all 16-bit lanes)
+  const __m128i z = _mm_setzero_si128(), half = _mm_set1_epi16(128);
+  const __m128i lo = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(s, z), w), half), 8);
+  const __m128i hi = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(s, z), w), half), 8);
+  return _mm_packus_epi16(lo, hi);
+}
+inline __m128i Lerp4(__m128i a, __m128i b, __m128i wa, __m128i wb) {  // (a * wa + b * wb) / 256, wa + wb = 256
+  const __m128i z = _mm_setzero_si128(), half = _mm_set1_epi16(128);
+  const __m128i lo = _mm_srli_epi16(
+      _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(a, z), wa), _mm_mullo_epi16(_mm_unpacklo_epi8(b, z), wb)), half), 8);
+  const __m128i hi = _mm_srli_epi16(
+      _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(a, z), wa), _mm_mullo_epi16(_mm_unpackhi_epi8(b, z), wb)), half), 8);
+  return _mm_packus_epi16(lo, hi);
+}
+
+// A photo's sampling tables for the current frame: per window column the left source pixel and the weights of it and of its right
+// neighbour.
+struct Sampler {
+  std::vector<int> x0;
+  std::vector<__m128i> wx;
+  int xa = 0, xb = 0;  // the layer columns a row needs: [xa, xb]
+  void Setup(const SlideView& v, int cw) {
+    x0.resize(static_cast<size_t>(cw));
+    wx.resize(static_cast<size_t>(cw));
+    const int lw = v.ly->w;
+    const float step = v.srcW / static_cast<float>(cw);
+    for (int x = 0; x < cw; ++x) {
+      const float sx = v.srcX + (static_cast<float>(x) + 0.5f) * step - 0.5f;
+      int i = static_cast<int>(std::floor(sx));
+      int f = static_cast<int>(std::lround((sx - static_cast<float>(i)) * 256.0f));
+      if (f >= 256) ++i, f = 0;
+      if (i < 0) i = 0, f = 0;
+      if (i > lw - 2) i = lw - 2, f = 256;
+      const short a = static_cast<short>(256 - f), b = static_cast<short>(f);
+      x0[static_cast<size_t>(x)] = i;
+      wx[static_cast<size_t>(x)] = _mm_set_epi16(b, b, b, b, a, a, a, a);
+    }
+    xa = x0.front();
+    xb = x0.back() + 1;
+  }
+  // Row y of the window into out[0, cw); tmp holds at least xb - xa + 5 pixels.
+  void Row(const SlideView& v, int y, int ch, std::uint32_t* out, std::uint32_t* tmp, int cw) const {
+    const Layer& ly = *v.ly;
+    const float sy = v.srcY + (static_cast<float>(y) + 0.5f) * v.srcH / static_cast<float>(ch) - 0.5f;
+    int j = static_cast<int>(std::floor(sy));
+    int f = static_cast<int>(std::lround((sy - static_cast<float>(j)) * 256.0f));
+    if (f >= 256) ++j, f = 0;
+    if (j < 0) j = 0, f = 0;
+    if (j > ly.h - 2) j = ly.h - 2, f = 256;
+    const std::uint32_t* r0 = ly.px.data() + static_cast<size_t>(j) * static_cast<size_t>(ly.w);
+    const std::uint32_t* r1 = r0 + ly.w;  // (the layer has 4 pixels of slack at its end)
+    const __m128i wa = _mm_set1_epi16(static_cast<short>(256 - f)), wb = _mm_set1_epi16(static_cast<short>(f));
+    for (int i = xa; i <= xb; i += 4)
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(tmp + (i - xa)),
+                       Lerp4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(r0 + i)),
+                             _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1 + i)), wa, wb));
+    const __m128i z = _mm_setzero_si128(), half = _mm_set1_epi16(128);
+    for (int x = 0; x < cw; ++x) {
+      const std::uint32_t* q = tmp + (x0[static_cast<size_t>(x)] - xa);
+      __m128i s = _mm_mullo_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(q)), z), wx[static_cast<size_t>(x)]);
+      s = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(s, _mm_srli_si128(s, 8)), half), 8);
+      out[x] = static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(s, s)));
+    }
+  }
+};
+struct Buffers {
+  Sampler s[2];
+  std::vector<std::uint32_t> tmp, row[2];
+} buf;
+}  // namespace slc
+
+// A slideshow frame into dst (the window's top-down 32-bit DIB, cw x ch).
+void ComposeSlideshow(std::uint32_t* dst, bool uiStale) {
   const double now = Clock();
   const double dt = std::clamp(now - sl.lastFrame, 0.0, 0.1);  // real elapsed time; a stall (drag, game, minimised) is no jump
   sl.lastFrame = now;
@@ -1955,48 +2058,79 @@ void ComposeSlideshow(Graphics& gr, bool uiStale) {
   const float k = 1.0f - std::exp(-static_cast<float>(dt) * 3.0f);  // frame-rate independent damping: the picture trails the pointer
   sl.parX += (tx - sl.parX) * k;
   sl.parY += (ty - sl.parY) * k;
+  // Settled: what is left of the trail is under a tenth of a pixel (WM_TIMER drops to the drift's slower rate).
+  sl.settled = std::fabs(tx - sl.parX) < 0.002f && std::fabs(ty - sl.parY) < 0.002f;
   if (uiStale || !g.top || static_cast<int>(g.top->GetWidth()) != g.cw || static_cast<int>(g.top->GetHeight()) != g.ch) BuildTop();
-  gr.SetCompositingQuality(CompositingQualityHighSpeed);
-  gr.SetInterpolationMode(InterpolationModeBilinear);
-  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
-  SolidBrush ink(Color(0xFF05080B));
-  gr.FillRectangle(&ink, 0, 0, g.cw, g.ch);
-  auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return static_cast<float>(t * t * (3 - 2 * t)); };
-  if (sl.prev) DrawSlide(gr, sl.prev.get(), sl.prevL, now - sl.prevStart, sl.prevSeed, 1.0f, now);
-  DrawSlide(gr, sl.cur.get(), sl.curL, now - sl.curStart, sl.curSeed, ease((now - sl.fadeStart) / kFade), now);
-  gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
-  gr.DrawImage(g.top.get(), Rect(0, 0, g.cw, g.ch));
-  sl.frameCost += (Clock() - now - sl.frameCost) * 0.1;  // smoothed; decides the timer rate (WM_TIMER)
-  if (sl.frameCost < 0.005) sl.fast = true;
-  else if (sl.frameCost > 0.009) sl.fast = false;
+  const int cw = g.cw, ch = g.ch;
+  auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return t * t * (3 - 2 * t); };
+  SlideView views[2];
+  int n = 0;
+  if (sl.prev) views[n++] = PrepareSlide(sl.prev.get(), sl.prevL, now - sl.prevStart, sl.prevSeed, now);
+  views[n++] = PrepareSlide(sl.cur.get(), sl.curL, now - sl.curStart, sl.curSeed, now);
+  const int fade = static_cast<int>(std::lround(ease((now - sl.fadeStart) / kFade) * 256.0));  // the newest photo's opacity
+  auto& b = slc::buf;
+  const size_t rowLen = static_cast<size_t>(cw) + 4;
+  size_t tmpLen = 0;
+  for (int i = 0; i < n; ++i) {
+    b.s[i].Setup(views[i], cw);
+    tmpLen = std::max(tmpLen, static_cast<size_t>(b.s[i].xb - b.s[i].xa) + 8);
+    if (b.row[i].size() < rowLen) b.row[i].resize(rowLen);
+  }
+  if (b.tmp.size() < tmpLen) b.tmp.resize(tmpLen);
+  const __m128i ink = _mm_set1_epi32(static_cast<int>(0xFF05080Bu)), fadeW = _mm_set1_epi16(static_cast<short>(fade));
+  const std::uint32_t* top = g.topPx.data();  // (4 pixels of slack at its end)
+  for (int y = 0; y < ch; ++y) {
+    for (int i = 0; i < n; ++i) b.s[i].Row(views[i], y, ch, b.row[i].data(), b.tmp.data(), cw);
+    const std::uint32_t* t = top + static_cast<size_t>(y) * static_cast<size_t>(cw);
+    std::uint32_t* out = b.row[n - 1].data();  // (composed in place, then copied: the DIB's rows have no slack)
+    for (int x = 0; x < cw; x += 4) {
+      __m128i d = ink;
+      if (n == 2) d = slc::Over4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b.row[0].data() + x)), d);
+      __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(out + x));
+      if (fade < 256) c = slc::Scale4(c, fadeW);
+      d = slc::Over4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(t + x)), slc::Over4(c, d));
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(out + x), d);
+    }
+    std::memcpy(dst + static_cast<size_t>(y) * static_cast<size_t>(cw), out, static_cast<size_t>(cw) * 4);
+  }
 }
 
 void Render(HDC target, bool uiStale) {
   if (g.cw <= 0 || g.ch <= 0) return;
-  if (!g.memDc || g.memW != g.cw || g.memH != g.ch) {
+  if (!g.memDc || g.memW != g.cw || g.memH != g.ch) {  // a top-down 32-bit DIB: the slideshow is composed straight into its pixels
     if (g.memDc) DeleteDC(g.memDc);
     if (g.memBmp) DeleteObject(g.memBmp);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = g.cw;
+    bi.bmiHeader.biHeight = -g.ch;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
     g.memDc = CreateCompatibleDC(target);
-    g.memBmp = CreateCompatibleBitmap(target, g.cw, g.ch);
+    g.memBits = nullptr;
+    g.memBmp = CreateDIBSection(target, &bi, DIB_RGB_COLORS, &g.memBits, nullptr, 0);
+    if (!g.memBmp) {
+      g.memBits = nullptr;
+      g.memBmp = CreateCompatibleBitmap(target, g.cw, g.ch);
+    }
     SelectObject(g.memDc, g.memBmp);
     g.memW = g.cw;
     g.memH = g.ch;
   }
+  if (SlidesOn() && g.memBits) {
+    const double t0 = Clock();
+    GdiFlush();  // (GDI is done with the DIB before its pixels are written)
+    ComposeSlideshow(static_cast<std::uint32_t*>(g.memBits), uiStale);
+    BitBlt(target, 0, 0, g.cw, g.ch, g.memDc, 0, 0, SRCCOPY);
+    sl.frameCost += (Clock() - t0 - sl.frameCost) * 0.1;  // the whole frame, smoothed: decides the timer rate (WM_TIMER)
+    if (sl.frameCost < 0.006) sl.fast = true;
+    else if (sl.frameCost > 0.010) sl.fast = false;
+    return;
+  }
   {
     Graphics gr(g.memDc);
-    if (SlidesOn()) {  // composed in a bitmap of our own (GDI+ scales much faster into memory than into the window's DC), then copied
-      if (!g.comp || static_cast<int>(g.comp->GetWidth()) != g.cw || static_cast<int>(g.comp->GetHeight()) != g.ch)
-        g.comp = std::make_unique<Bitmap>(g.cw, g.ch, PixelFormat32bppPARGB);
-      {
-        Graphics cg(g.comp.get());
-        ComposeSlideshow(cg, uiStale);
-      }
-      gr.SetCompositingMode(CompositingModeSourceCopy);
-      gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
-      gr.DrawImage(g.comp.get(), Rect(0, 0, g.cw, g.ch));
-    } else {
-      PaintAll(gr);
-    }
+    PaintAll(gr);
   }
   BitBlt(target, 0, 0, g.cw, g.ch, g.memDc, 0, 0, SRCCOPY);
 }
@@ -2540,9 +2674,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       const bool zooming = visible && ZoomBusy();  // a focus zoom is under way: one interface frame per tick until it settles
       if (zooming) g.dirty = true;
       const bool animate = SlidesOn() && visible && !g.game;
-      // 15 ms (one 15.6 ms system tick) while the slideshow animates with cheap frames or a focus zoom runs; 33 ms otherwise.
-      // Re-armed only when the rate changes.
-      const UINT want = (animate && sl.fast) || zooming ? 15u : 33u;
+      // 15 ms (one 15.6 ms system tick) while a focus zoom runs or the parallax trails the pointer (with cheap frames); the slow
+      // Ken Burns drift alone (a fraction of a pixel per frame, drawn at sub-pixel positions) runs at 33 ms. Re-armed only when
+      // the rate changes.
+      const UINT want = (animate && sl.fast && !sl.settled) || zooming ? 15u : 33u;
       if (want != sl.timerMs) {
         SetTimer(h, kTimer, want, nullptr);
         sl.timerMs = want;
