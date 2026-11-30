@@ -581,7 +581,7 @@ TEST(tpk_indexed_rule_pages_travel_as_ct32_and_small_ones_as_themselves) {
       s = static_cast<std::uint8_t>((i & 1) ? ((s & 0x0F) | (v << 4)) : ((s & 0xF0) | v));
     }
   }
-  SynthTex big{"B", 128, 128, 7, 7, 0x14, pattern(128 * 128 / 2, 9), pal4};  // one page: a CT32 image of 64 x 128
+  SynthTex big{"B", 128, 128, 7, 7, 0x14, pattern(128 * 128 / 2, 9), pal4};  // one page: a CT32 image of 64 x 32
   const Bytes f = make_tpk({small, big}, 0);
   const auto t = parse_tpk(f, 0);
   REQUIRE(t.size() == 2u);
@@ -593,9 +593,9 @@ TEST(tpk_indexed_rule_pages_travel_as_ct32_and_small_ones_as_themselves) {
   }
   REQUIRE(decode_tpk_texture(f, t[1], px));
   CHECK_EQ(px.size(), static_cast<std::size_t>(128 * 128));
-  // the native rule, computed separately: the bytes as CT32 64 x 128 (BW 1), read back as T4 of BW 2
+  // the native rule, computed separately: the bytes as CT32 64 x 32 (BW 1), read back as T4 of BW 2
   std::vector<std::uint8_t> mem(gs::kMemBytes, 0);
-  for (std::uint32_t y = 0; y < 128; ++y)
+  for (std::uint32_t y = 0; y < 32; ++y)
     for (std::uint32_t x = 0; x < 64; ++x)
       std::memcpy(&mem[gs::PixelAddress(gs::Kind::C32, 0, 1, x, y)], &big.data[(static_cast<std::size_t>(y) * 64 + x) * 4], 4);
   for (std::uint32_t y : {0u, 1u, 17u, 100u, 127u})
