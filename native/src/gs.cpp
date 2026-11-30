@@ -1125,8 +1125,14 @@ struct TexKeyHash {
 };
 std::unordered_map<TexKey, TexCache, TexKeyHash> g_texCache;
 u64 g_texClock = 0, g_texBytes = 0;
-constexpr u64 kTexBudget = 512ull << 20;  // decoded texels kept (bytes)
-TexContentCache g_contentCache(256ull << 20);  // decoded textures by content (tex_content_cache.h); shares buffers with g_texCache
+// Budgets of the decoded-texture caches, by installed RAM (L4, hw_budget.h: 512/256 MB from 8.5 GB up, 256/128 up to 8 GB,
+// 128/64 up to 4 GB). HP2_FIXED_CACHES=1: 512/256 MB whatever the PC has (the behaviour before).
+hw::CacheBudgets RamBudgets() {
+  static const hw::CacheBudgets b = std::getenv("HP2_FIXED_CACHES") ? hw::RamCacheBudgets(0) : hw::RamCacheBudgets(hw::InstalledRam());
+  return b;
+}
+const u64 kTexBudget = RamBudgets().texCache;  // decoded texels kept (bytes)
+TexContentCache g_contentCache(RamBudgets().content);  // decoded textures by content (tex_content_cache.h); shares buffers with g_texCache
 
 // The pages a texture's rectangle covers (exactly: a range of whole buffer rows also took in render targets next to the
 // texture, which change every frame, so the texture looked changed every frame).
