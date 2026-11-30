@@ -1,0 +1,309 @@
+// The prepared texture cache (ADR 0024): BC7 blocks, the cache file's round trip, stale detection, the checks and the
+// hidden-colour restore applied ahead of time, damage. Synthetic images only (no game data).
+#include "minitest.h"
+#include "bc7.h"
+#include "tex_cache.h"
+#include "texture_pack.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+
+namespace fs = std::filesystem;
+using u32 = std::uint32_t;
+
+namespace {
+
+u32 Rgba(int r, int g, int b, int a) { return static_cast<u32>(r) | static_cast<u32>(g) << 8 | static_cast<u32>(b) << 16 | static_cast<u32>(a) << 24; }
+int Ch(u32 v, int c) { return static_cast<int>((v >> (c * 8)) & 0xFF); }
+
+// A smooth picture with some detail, opaque (GS alpha 128).
+std::vector<u32> Smooth(u32 w, u32 h, int alpha = 128) {
+  std::vector<u32> v(static_cast<std::size_t>(w) * h);
+  for (u32 y = 0; y < h; ++y)
+    for (u32 x = 0; x < w; ++x)
+      v[y * w + x] = Rgba(static_cast<int>(127 + 120 * std::sin(x * 0.21 + y * 0.05)), static_cast<int>(x * 255 / std::max(1u, w - 1)),
+                          static_cast<int>(64 + 60 * std::cos(y * 0.3)), alpha);
+  return v;
+}
+
+double Psnr(const std::vector<u32>& a, const std::vector<u32>& b, int channels) {
+  double se = 0;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    for (int c = 0; c < channels; ++c) se += (Ch(a[i], c) - Ch(b[i], c)) * (Ch(a[i], c) - Ch(b[i], c));
+  const double mse = se / (static_cast<double>(a.size()) * channels);
+  return mse == 0 ? 99.0 : 10 * std::log10(255.0 * 255.0 / mse);
+}
+
+std::vector<u32> ToFile(const std::vector<u32>& rgba) {  // RGBA (GS alpha) -> BGRA (file alpha)
+  std::vector<u32> o(rgba.size());
+  for (std::size_t i = 0; i < rgba.size(); ++i) {
+    const u32 v = rgba[i];
+    o[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | static_cast<u32>(texpack::AlphaToFile(v >> 24)) << 24;
+  }
+  return o;
+}
+
+// x4 nearest enlargement, optionally with black under alpha 0 (an upscaler that lost the hidden colour)
+std::vector<u32> Enlarge(const std::vector<u32>& src, u32 w, u32 h, bool blackHidden) {
+  std::vector<u32> o(static_cast<std::size_t>(w) * 4 * h * 4);
+  for (u32 y = 0; y < h * 4; ++y)
+    for (u32 x = 0; x < w * 4; ++x) {
+      u32 v = src[(y / 4) * w + x / 4];
+      if (blackHidden && (v >> 24) == 0) v = 0;
+      o[static_cast<std::size_t>(y) * w * 4 + x] = v;
+    }
+  return o;
+}
+
+struct Pack {
+  fs::path root;
+  Pack() {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    root = fs::path(tmp) / L"hp2_texcache_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);  // (this test's own folder from an earlier run)
+    fs::create_directories(root / L"replace" / L"sub", ec);
+    fs::create_directories(root / L"dump", ec);
+  }
+  ~Pack() {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  }
+  // Writes a replacement (and optionally the game's texture as a dump); returns the hash.
+  std::uint64_t Add(const std::vector<u32>& original, u32 w, u32 h, const std::vector<u32>& replacement, bool dump, const wchar_t* sub = L"") {
+    const std::uint64_t hash = texpack::Hash(original.data(), w, h);
+    const std::wstring name = texpack::DumpName(hash, w, h);
+    texpack::WritePng((root / L"replace" / sub / name).wstring(), w * 4, h * 4, ToFile(replacement));
+    if (dump) texpack::WritePng((root / L"dump" / name).wstring(), w, h, ToFile(original));
+    return hash;
+  }
+};
+
+texcache::BuildResult BuildIt(const Pack& p, bool bc7 = true) {
+  texcache::BuildOptions o;
+  o.texRoot = p.root;
+  o.bc7 = bc7;
+  o.threads = 3;
+  return texcache::Build(o);
+}
+
+}  // namespace
+
+TEST(bc7_smooth_picture_quality) {
+  const auto img = Smooth(64, 64);
+  std::vector<std::uint8_t> blocks(bc7::ImageBytes(64, 64));
+  bc7::EncodeImage(img.data(), 64, 64, blocks.data());
+  std::vector<u32> back(img.size());
+  bc7::DecodeImage(blocks.data(), 64, 64, back.data());
+  // A hard case for one-subset modes: colour changing one way along x and another along y (a plane, not a line, in each
+  // block). Measured 31.5 dB; the owner's pack (photographic upscales) averages ~46 dB (ADR 0024).
+  const double psnr = Psnr(img, back, 3);
+  std::printf("    BC7 planar picture: %.1f dB\n", psnr);
+  CHECK(psnr > 30.0);
+  for (u32 v : back) CHECK_EQ(v >> 24, 128u);  // (opaque stays exactly opaque)
+  std::vector<u32> line(64 * 64);  // colours along a line in each block (the usual case): near lossless
+  for (u32 i = 0; i < line.size(); ++i) {
+    const int t = static_cast<int>((i % 64) * 3 + (i / 64)) & 255;
+    line[i] = Rgba(t, 255 - t, t / 2 + 20, 128);
+  }
+  bc7::EncodeImage(line.data(), 64, 64, blocks.data());
+  bc7::DecodeImage(blocks.data(), 64, 64, back.data());
+  std::printf("    BC7 gradient: %.1f dB\n", Psnr(line, back, 3));
+  CHECK(Psnr(line, back, 3) > 45.0);
+}
+
+TEST(bc7_cutout_alpha_is_exact) {
+  // Alpha only 0 and 128 with colour varying independently: the game's alpha test must see the same cut-out.
+  u32 t[16], back[16];
+  for (int i = 0; i < 16; ++i) t[i] = Rgba(i * 16, 255 - i * 9, (i * 37) & 0xFF, (i * 7) % 3 ? 128 : 0);
+  std::uint8_t b[16];
+  bc7::EncodeBlock(t, b);
+  CHECK(bc7::DecodeBlock(b, back));
+  for (int i = 0; i < 16; ++i) CHECK_EQ(back[i] >> 24, t[i] >> 24);
+}
+
+TEST(bc7_uniform_and_edges) {
+  u32 t[16], back[16];
+  for (u32& v : t) v = Rgba(201, 13, 77, 128);
+  std::uint8_t b[16];
+  bc7::EncodeBlock(t, b);
+  bc7::DecodeBlock(b, back);
+  for (int i = 0; i < 16; ++i)
+    for (int c = 0; c < 4; ++c) CHECK(std::abs(Ch(back[i], c) - Ch(t[i], c)) <= 1);
+  // a 6x2 level (not whole blocks): the edge texels come back, nothing is written beyond the picture
+  const auto img = Smooth(6, 2);
+  std::vector<std::uint8_t> blocks(bc7::ImageBytes(6, 2));
+  CHECK_EQ(blocks.size(), 32u);
+  bc7::EncodeImage(img.data(), 6, 2, blocks.data());
+  std::vector<u32> out(13, 0xDEADBEEFu);
+  bc7::DecodeImage(blocks.data(), 6, 2, out.data());
+  CHECK_EQ(out[12], 0xDEADBEEFu);
+  out.resize(12);
+  CHECK(Psnr(img, out, 4) > 35.0);
+}
+
+TEST(cache_round_trip_and_mips) {
+  Pack p;
+  const auto orig = Smooth(16, 8);
+  const auto rep = Enlarge(orig, 16, 8, false);
+  const std::uint64_t hash = p.Add(orig, 16, 8, rep, false);
+  const auto r = BuildIt(p);
+  REQUIRE(r.ok);
+  CHECK_EQ(r.entries, 1u);
+  CHECK_EQ(r.bc7, 1u);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  const texcache::IndexEntry* e = reader.Find(hash);
+  REQUIRE(e != nullptr);
+  CHECK_EQ(e->w, 64u);
+  CHECK_EQ(e->h, 32u);
+  CHECK_EQ(e->scale, 4);
+  CHECK_EQ(e->levels, 3);
+  CHECK_EQ(e->format, texcache::kBc7);
+  CHECK(!(e->flags & texcache::kChecked));  // (no dump: the game checks it)
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  REQUIRE(texcache::Load(reader, *e, 16, 8, orig.data(), 0, img, note) == texcache::Use::Image);
+  CHECK_EQ(img->format, 1u);
+  CHECK_EQ(img->levels, 3u);
+  // level 0 64x32 = 128 blocks, level 1 32x16 = 32, level 2 16x8 = 8; 4 words a block
+  CHECK_EQ(img->texels.size(), static_cast<std::size_t>((128 + 32 + 8) * 4));
+  // its last level is close to the original (the mips were built from the replacement)
+  std::vector<u32> last(16 * 8);
+  bc7::DecodeImage(reinterpret_cast<const std::uint8_t*>(img->texels.data() + (128 + 32) * 4), 16, 8, last.data());
+  std::printf("    last level against the original: %.1f dB\n", Psnr(orig, last, 3));
+  CHECK(Psnr(orig, last, 3) > 26.0);  // (the planar picture at its own size: 4 texels per block step, see above)
+  // mip skip: one level off the top (2x), and never below whole BC7 blocks
+  REQUIRE(texcache::Load(reader, *e, 16, 8, orig.data(), 1, img, note) == texcache::Use::Image);
+  CHECK_EQ(img->w, 32u);
+  CHECK_EQ(img->scale, 2u);
+  CHECK_EQ(img->levels, 2u);
+  CHECK_EQ(img->texels.size(), static_cast<std::size_t>((32 + 8) * 4));
+  // made for another size: the PNG path
+  CHECK(texcache::Load(reader, *e, 8, 8, orig.data(), 0, img, note) == texcache::Use::Png);
+  // uncompressed variant
+  reader.Close();
+  const auto r2 = BuildIt(p, false);
+  REQUIRE(r2.ok);
+  CHECK_EQ(r2.rgba8, 1u);
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  REQUIRE(texcache::Load(reader, *reader.Find(hash), 16, 8, orig.data(), 0, img, note) == texcache::Use::Image);
+  CHECK_EQ(img->format, 0u);
+  CHECK(std::equal(rep.begin(), rep.end(), img->texels.begin()));  // (level 0 exactly the replacement)
+}
+
+TEST(stale_detection_and_incremental_rebuild) {
+  Pack p;
+  const auto a = Smooth(8, 8), b = Smooth(16, 4, 100);
+  const std::uint64_t ha = p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  const std::uint64_t hb = p.Add(b, 16, 4, Enlarge(b, 16, 4, false), false, L"sub");
+  texcache::Status s = texcache::Check(p.root);
+  CHECK(!s.exists);
+  CHECK_EQ(s.sources, 2u);
+  REQUIRE(BuildIt(p).ok);
+  s = texcache::Check(p.root);
+  CHECK(s.valid);
+  CHECK(s.upToDate);
+  CHECK_EQ(s.current, 2u);
+  // the pack changes: one replacement edited
+  auto edited = Enlarge(a, 8, 8, false);
+  edited[5] ^= 0x00FF00u;
+  const fs::path fileA = p.root / L"replace" / texpack::DumpName(ha, 8, 8);
+  texpack::WritePng(fileA.wstring(), 32, 32, ToFile(edited));
+  fs::last_write_time(fileA, fs::last_write_time(fileA) + std::chrono::seconds(5));
+  s = texcache::Check(p.root);
+  CHECK(!s.upToDate);
+  CHECK_EQ(s.current, 1u);
+  {  // the game uses the unchanged entry only (the stamps differ for the other)
+    texcache::Reader reader;
+    REQUIRE(reader.Open(texcache::CachePath(p.root)));
+    const auto sources = texcache::ScanReplace(p.root / L"replace");
+    REQUIRE(sources.size() == 2);
+    for (const auto& src : sources) CHECK_EQ(reader.Find(src.hash)->stamp == src.stamp, src.hash == hb);
+  }
+  const auto r = BuildIt(p);
+  REQUIRE(r.ok);
+  CHECK_EQ(r.reused, 1u);
+  CHECK(texcache::Check(p.root).upToDate);
+}
+
+TEST(hidden_colour_restored_ahead_and_alpha_reject) {
+  Pack p;
+  // the forest's dirt shoulder: half the texture has alpha 0 but a dirt colour the game draws
+  std::vector<u32> dirt(8 * 8);
+  for (u32 i = 0; i < dirt.size(); ++i) dirt[i] = (i % 8) < 4 ? Rgba(120, 90, 50, 0) : Rgba(200, 200, 200, 128);
+  const std::uint64_t hd = p.Add(dirt, 8, 8, Enlarge(dirt, 8, 8, true), true);
+  // another texture's picture under a hash: alpha nothing like the original's
+  const auto solid = Smooth(8, 8);
+  std::vector<u32> wrong = Enlarge(solid, 8, 8, false);
+  for (u32& v : wrong) v &= 0x00FFFFFFu;
+  const std::uint64_t hw = p.Add(solid, 8, 8, wrong, true);
+  // the same dirt texture without a dump (the game has to check): another copy under a different hash
+  std::vector<u32> dirt2 = dirt;
+  dirt2[63] = Rgba(201, 200, 200, 128);
+  const std::uint64_t hd2 = p.Add(dirt2, 8, 8, Enlarge(dirt2, 8, 8, true), false);
+  const auto r = BuildIt(p);
+  REQUIRE(r.ok);
+  CHECK_EQ(r.checked, 2u);
+  CHECK_EQ(r.restored, 1u);
+  CHECK_EQ(r.rejected, 1u);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  const texcache::IndexEntry* e = reader.Find(hd);
+  REQUIRE(e != nullptr);
+  CHECK((e->flags & (texcache::kChecked | texcache::kRestored)) == (texcache::kChecked | texcache::kRestored));
+  REQUIRE(texcache::Load(reader, *e, 8, 8, nullptr, 0, img, note) == texcache::Use::Image);
+  std::vector<u32> l0(32 * 32);
+  bc7::DecodeImage(reinterpret_cast<const std::uint8_t*>(img->texels.data()), 32, 32, l0.data());
+  CHECK(std::abs(Ch(l0[33], 0) - 120) <= 6);  // (a hidden texel: dirt again, not black)
+  CHECK(std::abs(Ch(l0[33], 1) - 90) <= 6);
+  CHECK_EQ(l0[33] >> 24, 0u);
+  // rejected ahead of time
+  CHECK(texcache::Load(reader, *reader.Find(hw), 8, 8, solid.data(), 0, img, note) == texcache::Use::Rejected);
+  // unchecked and needing the restore: the game loads the PNG (which restores it at full precision)
+  e = reader.Find(hd2);
+  REQUIRE(e != nullptr);
+  CHECK(!(e->flags & texcache::kChecked));
+  CHECK((e->flags & texcache::kZeroAlpha) != 0);
+  CHECK(texcache::Load(reader, *e, 8, 8, dirt2.data(), 0, img, note) == texcache::Use::Png);
+}
+
+TEST(damage_and_cancel) {
+  Pack p;
+  const auto a = Smooth(8, 8);
+  const std::uint64_t ha = p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  const fs::path file = texcache::CachePath(p.root);
+  std::atomic<bool> cancel{true};
+  texcache::BuildOptions o;
+  o.texRoot = p.root;
+  o.cancel = &cancel;
+  CHECK(!texcache::Build(o).ok);
+  CHECK(!fs::exists(file));
+  CHECK(!fs::exists(file.wstring() + L".part"));
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(file));
+  const texcache::IndexEntry e = *reader.Find(ha);
+  reader.Close();
+  {  // a flipped byte in the data: the checksum sends the load to the PNG
+    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+    f.seekp(static_cast<std::streamoff>(e.offset + 3));
+    f.put('\x5A');
+  }
+  REQUIRE(reader.Open(file));
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  CHECK(texcache::Load(reader, *reader.Find(ha), 8, 8, a.data(), 0, img, note) == texcache::Use::Png);
+  reader.Close();
+  fs::resize_file(file, fs::file_size(file) - 10);  // truncated: not opened at all
+  CHECK(!reader.Open(file));
+}
+
+MINITEST_MAIN()

@@ -3,6 +3,7 @@
 
 #include "hw_budget.h"
 #include "hwinfo.h"
+#include "tex_cache.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -32,6 +33,7 @@ using u64 = std::uint64_t;
 // ---- settings and state ------------------------------------------------------------------------------------------------
 struct Entry {
   std::wstring path;
+  u64 stamp = 0;  // of the file (texcache::Stamp): the prepared cache's entry is used only when it was made from this file
   enum State { Known, Queued, Loaded, Taken, Failed } state = Known;
   u32 w = 0, h = 0;  // the texture it is meant for (set when first asked for)
   std::unique_ptr<Image> image;
@@ -54,7 +56,9 @@ constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change
 struct Counters {
   u64 hashed = 0, hashBytes = 0, hashNs = 0, frameNs = 0, maxFrameNs = 0, frames = 0;
   u64 dumped = 0, replaced = 0, rejected = 0, loadNs = 0;
+  u64 fromCache = 0, cacheMiss = 0;  // loads from the prepared cache; cache entries that sent the load to the PNG
 } g_count;
+texcache::Reader g_cache;  // the prepared cache (ADR 0024); empty when there is none, it is off, or it is damaged
 std::mutex g_countMutex;  // (the worker counts loads and dumps)
 std::string g_notes;      // set-up and rejected files, for the next StatsText (g_countMutex)
 
@@ -91,6 +95,21 @@ void Worker() {
   if (SUCCEEDED(co)) CoUninitialize();
 }
 
+// The prepared cache next to the pack (HP2_TEX_CACHE=0: not used). Entries made from other files than the ones found now
+// are simply not used (their PNGs load as before).
+void OpenCache(const std::filesystem::path& root) {
+  const char* use = std::getenv("HP2_TEX_CACHE");
+  if (use && *use == '0') return Note(L"prepared textures off (HP2_TEX_CACHE=0)");
+  const std::filesystem::path file = texcache::CachePath(root);
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec)) return Note(L"no prepared textures (" + file.wstring() + L"): the PNGs are decoded while playing");
+  if (!g_cache.Open(file)) return Note(file.wstring() + L" is damaged or from another version: the PNGs are decoded while playing");
+  std::size_t current = 0;
+  for (const auto& kv : g_entries)
+    if (const texcache::IndexEntry* c = g_cache.Find(kv.first); c && c->stamp == kv.second.stamp && !(c->flags & texcache::kNoData)) ++current;
+  Note(L"prepared textures: " + std::to_wstring(current) + L" of " + std::to_wstring(g_entries.size()) + L" replacement(s) from " + file.wstring());
+}
+
 void Init() {
   const char* dir = std::getenv("HP2_TEX_DIR");
   std::filesystem::path root = dir ? std::filesystem::path(dir) : std::filesystem::path(ExeFolder()) / L"textures";
@@ -108,15 +127,12 @@ void Init() {
   if (off && *off) replace = *off != '0';
   std::error_code ec;
   if (replace) {
-    const std::filesystem::path rep = root / L"replace";
-    if (std::filesystem::is_directory(rep, ec))
-      for (auto it = std::filesystem::recursive_directory_iterator(rep, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-        if (!it->is_regular_file(ec)) continue;
-        std::wstring ext = it->path().extension().wstring();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-        u64 hash = 0;
-        if (ext == L".png" && ParseName(it->path().filename().wstring(), hash)) g_entries[hash].path = it->path().wstring();
-      }
+    for (texcache::Source& s : texcache::ScanReplace(root / L"replace")) {  // (the same choice of file per hash as the cache's builder)
+      Entry& e = g_entries[s.hash];
+      e.path = std::move(s.path);
+      e.stamp = s.stamp;
+    }
+    OpenCache(root);
   }
   if (g_dump) {
     g_dumpDir = (root / L"dump").wstring();
@@ -144,7 +160,21 @@ void Queue(std::function<void()> job) {
 }
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
-std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h, const u32* original) {
+// From the prepared cache instead when it holds this file (ADR 0024).
+std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
+  if (const texcache::IndexEntry* c = g_cache.Find(hash); c && c->stamp == stamp) {
+    std::unique_ptr<Image> img;
+    std::wstring why;
+    const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, hw::EffectiveMipSkip(g_mipSkip, c->scale), img, why);
+    if (!why.empty()) Note(path + L": " + why);
+    std::lock_guard<std::mutex> lock(g_countMutex);
+    if (use == texcache::Use::Image) {
+      ++g_count.fromCache;
+      return img;
+    }
+    if (use == texcache::Use::Rejected) return nullptr;
+    ++g_count.cacheMiss;
+  }
   u32 iw = 0, ih = 0;
   std::vector<u32> bgra;
   if (!ReadPng(path, iw, ih, bgra)) {
@@ -293,6 +323,7 @@ bool Has(std::uint64_t hash) {
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
            std::unique_ptr<Image>& out) {
   std::wstring path;
+  u64 stamp = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto it = g_entries.find(hash);
@@ -314,13 +345,14 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
         e.w = w;
         e.h = h;
         path = e.path;
+        stamp = e.stamp;
         break;
       default: return Found::None;
     }
   }
-  const auto load = [hash, path, w, h, original] {
+  const auto load = [hash, stamp, path, w, h, original] {
     const auto t0 = std::chrono::steady_clock::now();
-    std::unique_ptr<Image> img = Load(path, w, h, original.get());
+    std::unique_ptr<Image> img = Load(hash, stamp, path, w, h, original.get());
     const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     std::lock_guard<std::mutex> lock(g_mutex);
     Entry& e = g_entries[hash];
@@ -351,14 +383,14 @@ std::string StatsText() {
     g_count = Counters{};
     notes.swap(g_notes);
   }
-  char line[320];
+  char line[400];
   std::snprintf(line, sizeof line,
                 "texture pack: %llu hashed (%.1f MB, %.2f ms; %.3f ms per refresh, at most %.2f ms in one), %llu dumped, %llu replaced, "
-                "%llu rejected, loading %.1f ms",
+                "%llu rejected, loading %.1f ms (%llu prepared, %llu prepared sent to the PNG)",
                 static_cast<unsigned long long>(c.hashed), static_cast<double>(c.hashBytes) / 1048576.0, static_cast<double>(c.hashNs) / 1e6,
                 c.frames ? static_cast<double>(c.hashNs) / 1e6 / static_cast<double>(c.frames) : 0.0, static_cast<double>(c.maxFrameNs) / 1e6,
                 static_cast<unsigned long long>(c.dumped), static_cast<unsigned long long>(c.replaced), static_cast<unsigned long long>(c.rejected),
-                static_cast<double>(c.loadNs) / 1e6);
+                static_cast<double>(c.loadNs) / 1e6, static_cast<unsigned long long>(c.fromCache), static_cast<unsigned long long>(c.cacheMiss));
   return notes + line;
 }
 

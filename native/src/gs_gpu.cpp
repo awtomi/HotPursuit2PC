@@ -701,7 +701,8 @@ void Replace(GpuTexture& e) {
     d.Height = img->h;
     d.MipLevels = img->levels;
     d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    const bool bc7 = img->format == 1;  // (the prepared cache's BC7 blocks, ADR 0024; sampled like RGBA8)
+    d.Format = bc7 ? DXGI_FORMAT_BC7_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_IMMUTABLE;
     d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -709,8 +710,8 @@ void Replace(GpuTexture& e) {
     std::size_t at = 0;
     for (u32 l = 0; l < img->levels && l < 16; ++l) {
       const u32 lw = std::max(1u, img->w >> l), lh = std::max(1u, img->h >> l);
-      data[l] = {img->texels.data() + at, lw * 4, 0};
-      at += static_cast<std::size_t>(lw) * lh;
+      data[l] = {img->texels.data() + at, bc7 ? (lw + 3) / 4 * 16 : lw * 4, 0};
+      at += bc7 ? static_cast<std::size_t>((lw + 3) / 4) * ((lh + 3) / 4) * 4 : static_cast<std::size_t>(lw) * lh;
     }
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
     hd.hd[0] = static_cast<float>(img->scale);

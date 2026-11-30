@@ -19,6 +19,7 @@ struct Image {
   std::uint32_t w = 0, h = 0;  // level 0
   std::uint32_t scale = 1;     // level 0 is the texture's size times this (a power of two)
   std::uint32_t levels = 1;    // level n is (w >> n) x (h >> n); the last one has the texture's own size
+  std::uint32_t format = 0;    // 0: RGBA texels; 1: BC7 blocks (4 words per 4x4 block, rows of blocks; the prepared cache, ADR 0024)
   std::vector<std::uint32_t> texels;
 };
 
