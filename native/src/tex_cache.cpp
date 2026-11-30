@@ -173,6 +173,9 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
          std::unique_ptr<texpack::Image>& out, std::wstring& note) {
   if (e.flags & kRejected) return Use::Rejected;
   if (e.flags & kNoData) return Use::Png;
+  // (prepared before kWrapRule2, restored, no transparent texels: that restore was the old wrap rule, which also blended the
+  // edges of pictures - the PNG path applies the current rule until the textures are prepared again)
+  if ((e.flags & (kChecked | kRestored | kZeroAlpha | kWrapRule2)) == (kChecked | kRestored)) return Use::Png;
   if (!e.scale || e.w != w * e.scale || e.h != h * e.scale) return Use::Png;  // (made for another size: the PNG path explains)
   std::vector<u32> words;
   if (!r.Read(e, words)) {

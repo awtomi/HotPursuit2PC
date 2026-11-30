@@ -35,6 +35,9 @@ enum Flag : std::uint8_t {
   kRestored = 4,   // the colour under transparent texels was restored from the texture (RestoreHiddenColour)
   kZeroAlpha = 8,  // level 0 has fully transparent texels (an unchecked entry may then need the restore: the game loads the PNG)
   kNoData = 16,    // not prepared (its name gives no original size, or it could not be read): the game loads the PNG
+  kWrapRule2 = 32, // checked with SeamlessWrap's picture test (2026-11-30): a kChecked | kRestored entry without it may have had
+                   // a picture's edges blended by the old rule: prebuild makes it again, and the game loads its PNG meanwhile
+                   // when it has no transparent texels (the restore can then only have been the wrap)
 };
 enum Settings : std::uint32_t { kSettingRgba8 = 1 };  // header settings: kSettingRgba8 = uncompressed (no BC7)
 

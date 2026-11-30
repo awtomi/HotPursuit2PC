@@ -81,7 +81,7 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
     if (texpack::ReadPng(dump, dw, dh, d) && dw == ow && dh == oh) {
       const std::vector<u32> original = FromFile(d);
       if (texpack::Hash(original.data(), ow, oh) == s.hash) {
-        flags |= kChecked;
+        flags |= kChecked | kWrapRule2;
         const texpack::ReplacementCheck c = texpack::CheckReplacement(img, original.data());
         if (c.alphaDiff > texpack::kAlphaDiffLimit) {
           m.e.flags = kChecked | kRejected;
@@ -205,7 +205,9 @@ BuildResult Build(const BuildOptions& o) {
         const auto d = dumps.find(s.hash);
         const IndexEntry* prev = old.Find(s.hash);
         // (an unchecked entry is made again once the game's texture has been dumped: it can then be checked here)
-        if (prev && prev->stamp == s.stamp && ((prev->flags & kChecked) || d == dumps.end()) && old.Read(*prev, m.data)) {
+        // (a checked, restored entry from before kWrapRule2 is made again: the old wrap rule may have blended a picture's edges)
+        const bool oldWrap = prev && (prev->flags & (kChecked | kRestored | kWrapRule2)) == (kChecked | kRestored) && d != dumps.end();
+        if (prev && !oldWrap && prev->stamp == s.stamp && ((prev->flags & kChecked) || d == dumps.end()) && old.Read(*prev, m.data)) {
           m.e = *prev;
           m.reused = true;
         } else {

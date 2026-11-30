@@ -814,13 +814,32 @@ void WrapStats(const u32* p, u32 w, u32 h, bool xAxis, double& wrap, double& inn
   inner /= lines;
 }
 
+// Mean RGB-sum step between texels half the size apart along the axis (every texel): how unlike two unrelated lines are.
+double HalfStep(const u32* p, u32 w, u32 h, bool xAxis) {
+  const u32 n = xAxis ? w : h, lines = xAxis ? h : w;
+  double s = 0;
+  for (u32 j = 0; j < lines; ++j)
+    for (u32 i = 0; i < n; ++i) {
+      const auto at = [&](u32 q) { return p[xAxis ? static_cast<std::size_t>(j) * w + q : static_cast<std::size_t>(q) * w + j]; };
+      const u32 a = at(i), b = at((i + n / 2) % n);
+      for (int c = 0; c < 3; ++c) s += std::fabs(static_cast<double>((a >> (c * 8)) & 0xFF) - static_cast<double>((b >> (c * 8)) & 0xFF));
+    }
+  return s / (static_cast<double>(n) * lines);
+}
+
 bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
   const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
   if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
   double w0, i0, wh, ih;
   WrapStats(original, w, h, xAxis, w0, i0);
+  if (w0 > 1.5 * i0 + 4.0) return false;
+  // A picture's noisy rows can step as much between neighbours as across its edges (a loading-screen photo: sky row vs road
+  // row, 112 vs 78): it tiles only when its two edges are also much closer than lines half the picture apart (the sky that
+  // wraps around the track 0.29, that photo 0.58, a sunset sky's top vs bottom 0.48). Measured on 191 disc textures 512x256.
+  if (w0 > 0.4 * HalfStep(original, w, h, xAxis) + 2.0) return false;
+  // (the copy's steps per fine texel: a clamped upscaler leaves the whole wrap step in one fine texel, the interior's spread)
   WrapStats(img.texels.data(), img.w, img.h, xAxis, wh, ih);
-  return w0 <= 1.5 * i0 + 4.0 && wh > 2.0 * ih + 4.0;
+  return wh > 2.0 * ih + 4.0;
 }
 }  // namespace
 

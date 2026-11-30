@@ -222,6 +222,44 @@ TEST(seamless_wrap_makes_a_tiling_copy_tile_again) {
   CHECK(ri.texels == same);
 }
 
+TEST(seamless_wrap_leaves_a_noisy_picture_alone) {
+  // A loading-screen-like picture: sky on top, road below, texel noise larger than the sky/road difference, so that its top
+  // and bottom rows differ about as much as neighbouring rows (the per-texel test alone took it for a texture tiling in y).
+  constexpr int W = 64, H = 16;
+  std::uint32_t seed = 12345;
+  const auto noise = [&] { seed = seed * 1664525u + 1013904223u; return static_cast<int>((seed >> 16) % 121) - 60; };
+  std::vector<std::uint32_t> orig(W * H);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      const int base[3] = {y < H / 2 ? 150 : 110, y < H / 2 ? 110 : 120, y < H / 2 ? 100 : 130};  // (B, G, R)
+      std::uint32_t v = 0x7F000000u;
+      for (int c = 0; c < 3; ++c) v |= static_cast<std::uint32_t>(std::clamp(base[c] + x + noise(), 0, 255)) << (c * 8);  // (+ x: brighter to the right)
+      orig[y * W + x] = v;
+    }
+  double wrap = 0, inner = 0;  // (the per-texel wrap test alone: passes)
+  const auto d = [](std::uint32_t a, std::uint32_t b) {
+    double s = 0;
+    for (int c = 0; c < 3; ++c) s += std::abs(static_cast<int>((a >> (c * 8)) & 0xFF) - static_cast<int>((b >> (c * 8)) & 0xFF));
+    return s;
+  };
+  for (int x = 0; x < W; ++x) {
+    wrap += d(orig[x], orig[(H - 1) * W + x]);
+    inner += (d(orig[x], orig[W + x]) + d(orig[(H - 2) * W + x], orig[(H - 1) * W + x])) * 0.5;
+  }
+  CHECK(wrap / W <= 1.5 * inner / W + 4.0);
+  texpack::Image img;  // a 4x nearest copy: every edge texel's step lands within one fine texel
+  img.w = W * 4;
+  img.h = H * 4;
+  img.scale = 4;
+  img.texels.resize(static_cast<std::size_t>(img.w) * img.h);
+  for (std::uint32_t y = 0; y < img.h; ++y)
+    for (std::uint32_t x = 0; x < img.w; ++x) img.texels[y * img.w + x] = orig[(y / 4) * W + x / 4];
+  const auto same = img.texels;
+  CHECK(!texpack::WrapBroken(img, orig.data()));
+  CHECK(!texpack::SeamlessWrap(img, orig.data()));
+  CHECK(img.texels == same);
+}
+
 TEST(half_averages) {
   const std::vector<std::uint32_t> img = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};
   const auto h = texup::Half(img, 2, 2);
