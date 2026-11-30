@@ -508,6 +508,7 @@ void StutterTick() {
       ResolutionGuard(sec);
     }
     fprintf(g_stutter, "%8s CPU per thread (%% of one core): %s\n", "", hw::ThreadCpuReport().c_str());
+    if (const std::string vram = gpu::VideoMemoryText(); !vram.empty()) fprintf(g_stutter, "%8s %s\n", "", vram.c_str());
     fflush(g_stutter);
     secondStart = g_vblanks;
     second = now;
@@ -522,7 +523,12 @@ std::uint64_t g_untilVblank = 0;  // --until <game seconds>: stop at this refres
 // L12 (perf round 3): once per second from the stutter recorder; dynres::Guard decides, the GS thread steps down at its next frame.
 // Only in real time, with the GPU renderer above 1x, the setting on (auto_resolution, HP2_DYNRES) and the settings menu closed.
 void ResolutionGuard(dynres::Second sec) {
-  static dynres::Guard guard;
+  static dynres::Guard guard = [] {
+    dynres::Guard g;
+    const char* e = std::getenv("HP2_DYNRES_FAST");  // 0: only the 8-of-10-seconds window (the severe-stall rule off)
+    g.fast = !(e && std::atoi(e) == 0);
+    return g;
+  }();
   const int scale = gs::DrawScale();
   sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
   {  // tests: HP2_DYNRES_FORCE_SLOW=<from>-<to> (game seconds) reports those seconds as slow and render-bound (step down), then the real ones follow
@@ -545,9 +551,18 @@ void ResolutionGuard(dynres::Second sec) {
     return;
   }
   gs::RequestResolutionStepDown();
-  Log("Auto resolution: %d of the last %d seconds below %.0f fps with the renderer saturated: %dx -> next lower scale", dynres::Guard::kBad,
-      dynres::Guard::kWindow, sec.targetFps * 0.9, scale);
-  if (g_stutter) fprintf(g_stutter, "%8.2fs auto resolution: step down from %dx\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, scale);
+  static int fastSeen = 0;
+  const bool fastStep = guard.FastSteps() != fastSeen;
+  fastSeen = guard.FastSteps();
+  if (fastStep)
+    Log("Auto resolution: %d of the last %d seconds below %.0f fps with the renderer saturated (severe stalls): %dx -> next lower scale",
+        dynres::Guard::kFastBad, dynres::Guard::kFastWindow, sec.targetFps * 0.75, scale);
+  else
+    Log("Auto resolution: %d of the last %d seconds below %.0f fps with the renderer saturated: %dx -> next lower scale", dynres::Guard::kBad,
+        dynres::Guard::kWindow, sec.targetFps * 0.9, scale);
+  if (g_stutter)
+    fprintf(g_stutter, "%8.2fs auto resolution: step down from %dx%s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, scale,
+            fastStep ? " (severe stalls)" : "");
 }
 std::uint64_t g_turboUntil = 0;   // HP2_TURBO_UNTIL=<game seconds>: back to real time there (menus animate on real-time timers)
 std::uint32_t g_lastEntry = 0, g_sinceCheck = 0;

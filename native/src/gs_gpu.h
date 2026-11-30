@@ -67,6 +67,8 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
 // The refresh's picture: copies the displayed rectangle of the target at DISPFB's base for the window thread. False: no
 // GPU target there (the caller shows GS memory the software way).
 bool Present(std::uint64_t dispfb, int x, int y, int w, int h);
+// The renderer's video memory, as measured at the latest presents (stutter.log, any thread; "" before the first measurement).
+std::string VideoMemoryText();
 // Window thread: the last picture (ID3D11ShaderResourceView*, AddRef'd; release with ReleaseFrame) or nullptr.
 void* AcquireFrame(int* w, int* h);
 void ReleaseFrame(void* srv);

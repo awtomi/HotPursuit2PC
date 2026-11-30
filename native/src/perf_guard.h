@@ -92,9 +92,16 @@ struct Second {
 // >= 95 %, GPU frame >= 95 % of a frame's time, or the presenter blocked >= 4 ms per refresh in Present). A slow second that is
 // not render-bound (disc loading, the game's own code) does not count. After a step the history starts again and
 // `kCooldown` seconds pass before the next decision (the new scale's first seconds recreate targets).
+// Severe stalls (stutter-cache round): at 16x the race's pre-start camera and countdown ran at 15-45 fps for 10-20 s, render-bound,
+// before the 8-of-10 window stepped down. A second below 75 % of the target and render-bound is severe; `kFastBad` severe seconds
+// among the last `kFastWindow` step down at once (the 2-second dips of the race start at 8x stay below it). `fast` false: only
+// the 10-second window (HP2_DYNRES_FAST=0).
 class Guard {
  public:
   static constexpr int kWindow = 10, kBad = 8, kCooldown = 20, kUpHold = 20;
+  static constexpr int kFastWindow = 5, kFastBad = 3;
+  static bool Severe(const Second& s) { return s.frames < s.targetFps * 0.75 && RenderBound(s); }
+  bool fast = true;
   static constexpr double kUpBusy = 75.0;  // % of the second (GS) or of a frame (GPU) under which a step up is considered
   static bool Slow(const Second& s) { return s.frames < s.targetFps * 0.9; }
   static bool RenderBound(const Second& s) {
@@ -109,6 +116,7 @@ class Guard {
     }
     if (!s.eligible) {  // (a pause, a movie at its own rate, turbo: the window starts again)
       n_ = bad_ = 0;
+      sevBits_ = 0;
       return false;
     }
     const bool b = s.canStepDown && Slow(s) && RenderBound(s);
@@ -117,9 +125,15 @@ class Guard {
     if (n_ < kWindow) ++n_;
     bad_ = 0;
     for (int i = 0; i < n_; ++i) bad_ += hist_[i] ? 1 : 0;
-    if (n_ < kWindow || bad_ < kBad) return false;
+    sevBits_ = ((sevBits_ << 1) | (s.canStepDown && Severe(s) ? 1u : 0u)) & ((1u << kFastWindow) - 1);
+    int severe = 0;
+    for (unsigned v = sevBits_; v; v &= v - 1) ++severe;
+    const bool fastStep = fast && severe >= kFastBad;
+    if (!fastStep && (n_ < kWindow || bad_ < kBad)) return false;
+    if (fastStep) ++fastSteps_;
     for (bool& h : hist_) h = false;
     n_ = bad_ = pos_ = 0;
+    sevBits_ = 0;
     cooldown_ = kCooldown;
     ++steps_;
     ++lowered_;
@@ -144,17 +158,20 @@ class Guard {
     cooldown_ = kCooldown;
     for (bool& h : hist_) h = false;
     n_ = bad_ = pos_ = 0;
+    sevBits_ = 0;
     ++ups_;
     return true;
   }
   int Steps() const { return steps_; }
+  int FastSteps() const { return fastSteps_; }  // of Steps(), decided by the severe-stall rule
   int Ups() const { return ups_; }
   int Lowered() const { return lowered_; }
   int BadSeconds() const { return bad_; }
 
  private:
   bool hist_[kWindow] = {};
-  int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0, ups_ = 0, lowered_ = 0, upStreak_ = 0;
+  int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0, ups_ = 0, lowered_ = 0, upStreak_ = 0, fastSteps_ = 0;
+  unsigned sevBits_ = 0;  // severe seconds, newest in bit 0 (kFastWindow bits)
 };
 
 }  // namespace dynres
