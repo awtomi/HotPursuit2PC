@@ -30,6 +30,8 @@ if(BUILD_TESTING)
   target_include_directories(test_movie_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
   target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_perf_guard SOURCES tests/test_perf_guard.cpp)  # idle-loop detector, dynamic resolution guard, HD wrap shift (perf round 3)
+  target_include_directories(test_perf_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)

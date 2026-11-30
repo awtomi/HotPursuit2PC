@@ -539,6 +539,10 @@ std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1
 std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
+std::atomic<bool> g_wantHdHardware{false};  // Settings::hdFilter (L10)
+std::atomic<bool> g_wantAutoRes{true};      // Settings::autoResolution (L12)
+std::atomic<bool> g_stepDownAsked{false};   // RequestResolutionStepDown: for the GS thread's next frame
+std::atomic<int> g_drawScale{1};            // the GPU renderer's scale (0: not drawing on the GPU), for DrawScale
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
 std::atomic<std::uint32_t> g_movieSector{0};  // the AVI's first sector of that movie (movie_fit.h)
@@ -551,6 +555,8 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
   g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
+  g_wantHdHardware = s.hdFilter != 0;
+  g_wantAutoRes = s.autoResolution != 0;
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
 }
 
@@ -2840,6 +2846,9 @@ std::uint64_t PrivRead(std::uint32_t address, std::uint32_t field) {
 
 void VBlankStart() { g_csr |= 8; }
 void SetInterruptCallback(void (*callback)()) { g_irqCallback = callback; }
+void RequestResolutionStepDown() { g_stepDownAsked = true; }
+int DrawScale() { return g_drawScale; }
+bool AutoResolution() { return g_wantAutoRes; }
 
 void DoPresent() {
   if (g_mem.empty()) return;
@@ -2874,6 +2883,9 @@ void DoPresent() {
     gpu::SetHudEdges(g_wantHudEdges && g_widePicture);  // (16:9 pictures only)
     gpu::SetLetterboxWide(g_wantLetterboxWide && g_widePicture);
     gpu::SetAnisotropy(g_wantAniso);
+    gpu::SetHdHardwareFilter(g_wantHdHardware);
+    if (g_stepDownAsked.exchange(false) && gpu::Enabled()) gpu::StepDown("kept the game below its frame rate for 10 s (auto resolution)");
+    g_drawScale = gpu::Enabled() ? gpu::Scale() : 0;
   }
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)
     const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h));
