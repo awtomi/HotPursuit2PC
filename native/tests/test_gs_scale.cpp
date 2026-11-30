@@ -189,6 +189,11 @@ TEST(corner_groups_move_whole) {
   CHECK(gpuscale::UiCornerMode(380.f, 448.f, 380.f, 420.f, 512.f, 448.f) == UiMode::ShiftRight);  // bottom right
   CHECK(gpuscale::UiCornerMode(190.f, 380.f, 20.f, 50.f, 512.f, 448.f) == UiMode::None);        // a title
   CHECK(gpuscale::UiCornerMode(80.f, 120.f, 200.f, 215.f, 512.f, 448.f) == UiMode::None);       // a list entry
+  // the now-playing banner with a long song title over Help (owner 2026-11-30: 79..221, centre 150): still the left corner
+  CHECK(gpuscale::UiCornerMode(79.f, 221.f, 347.f, 431.f, 512.f, 448.f) == UiMode::ShiftLeft);
+  CHECK(gpuscale::UiCornerMode(100.f, 221.f, 347.f, 431.f, 512.f, 448.f) == UiMode::None);       // (not resting on the edge)
+  CHECK(gpuscale::UiCornerMode(79.f, 300.f, 347.f, 431.f, 512.f, 448.f) == UiMode::None);        // (reaching the middle)
+  CHECK(gpuscale::UiCornerMode(291.f, 433.f, 347.f, 431.f, 512.f, 448.f) == UiMode::ShiftRight); // (mirror)
   // a credits line: glyphs on both sides of column 144 form one group, so all of them go left
   HudBox boxes[12];
   int n = 0;

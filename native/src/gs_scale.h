@@ -373,6 +373,10 @@ inline UiMode UiCornerMode(float x0, float x1, float y0, float y1, float frameW,
   if (!cornerY || w > 170.f * s || h > 110.f * s) return UiMode::None;
   if (c < lo + 80.f * s) return UiMode::ShiftLeft;
   if (c > hi - 80.f * s) return UiMode::ShiftRight;
+  // (resting on the band's edge, not reaching its middle: the main menu's now-playing banner over the Help prompt, 79..221 for
+  // a long song title - its centre 150 is past the rule above, and the whole corner stayed in the band, banner over Help)
+  if (x0 <= lo + 20.f * s && x1 <= 0.5f * frameW) return UiMode::ShiftLeft;
+  if (x1 >= hi - 20.f * s && x0 >= 0.5f * frameW) return UiMode::ShiftRight;
   return UiMode::None;
 }
 
