@@ -525,8 +525,16 @@ void ResolutionGuard(dynres::Second sec) {
   static dynres::Guard guard;
   const int scale = gs::DrawScale();
   sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
-  sec.eligible = gs::AutoResolution() && scale > 1 && g_turbo == 1.0 && !g_turboMax && !gs::OverlayVisible();
-  if (!guard.Tick(sec)) return;
+  sec.eligible = gs::AutoResolution() && scale >= 1 && g_turbo == 1.0 && !g_turboMax && !gs::OverlayVisible();
+  sec.canStepDown = scale > 1;
+  if (!guard.Tick(sec)) {
+    if (guard.TickUp(sec)) {
+      gs::RequestResolutionStepUp();
+      Log("Auto resolution: 20 s at >= 98%% of %.0f fps with the renderer below 75%%: %dx -> next higher scale (up to the chosen one)", sec.targetFps, scale);
+      if (g_stutter) fprintf(g_stutter, "%8.2fs auto resolution: step up from %dx\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, scale);
+    }
+    return;
+  }
   gs::RequestResolutionStepDown();
   Log("Auto resolution: %d of the last %d seconds below %.0f fps with the renderer saturated: %dx -> next lower scale", dynres::Guard::kBad,
       dynres::Guard::kWindow, sec.targetFps * 0.9, scale);

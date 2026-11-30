@@ -65,6 +65,7 @@ bool FrameRate60();
 // Dynamic resolution guard (perf round 3, L12; main.cpp decides once per second): the GPU renderer steps its internal resolution
 // down at its next frame. DrawScale: the scale it draws at (0: not on the GPU). AutoResolution: the setting (auto_resolution).
 void RequestResolutionStepDown();
+void RequestResolutionStepUp();  // one level back up (never above the chosen one)
 int DrawScale();
 bool AutoResolution();
 // The game draws its picture for 16:9 (the widescreen patches are in place, decided at start): the window shows it at 16:9.

@@ -37,6 +37,7 @@ void SetScale(int n);
 // Dynamic resolution guard (perf round 3, L12; GS thread, between frames): the next lower scale from now on (until the
 // Internal resolution setting changes), with `why` in the scale notes. Scale(): the scale drawn at.
 void StepDown(const char* why);
+void StepUp(const char* why);  // one level up, never above the requested scale
 int Scale();
 // HD texture filter (perf round 3, L10): false the shader's own filter (ADR 0023: anisotropic taps, trilinear), true the
 // GPU's sampler (mipmapped anisotropic filtering, cheaper on weak GPUs; REPEAT/CLAMP wraps only, others keep the shader's).

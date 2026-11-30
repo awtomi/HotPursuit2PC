@@ -557,7 +557,8 @@ std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
 std::atomic<bool> g_wantHdHardware{false};  // Settings::hdFilter (L10)
 std::atomic<bool> g_wantAutoRes{true};      // Settings::autoResolution (L12)
-std::atomic<bool> g_stepDownAsked{false};   // RequestResolutionStepDown: for the GS thread's next frame
+std::atomic<bool> g_stepUpAsked{false};     // RequestResolutionStepUp
+std::atomic<bool> g_stepDownAsked{false};  // RequestResolutionStepDown: for the GS thread's next frame
 std::atomic<int> g_drawScale{1};            // the GPU renderer's scale (0: not drawing on the GPU), for DrawScale
 std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePicture, once at start)
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
@@ -2921,6 +2922,7 @@ std::uint64_t PrivRead(std::uint32_t address, std::uint32_t field) {
 void VBlankStart() { g_csr |= 8; }
 void SetInterruptCallback(void (*callback)()) { g_irqCallback = callback; }
 void RequestResolutionStepDown() { g_stepDownAsked = true; }
+void RequestResolutionStepUp() { g_stepUpAsked = true; }
 int DrawScale() { return g_drawScale; }
 bool AutoResolution() { return g_wantAutoRes; }
 
@@ -2959,6 +2961,7 @@ void DoPresent() {
     gpu::SetAnisotropy(g_wantAniso);
     gpu::SetHdHardwareFilter(g_wantHdHardware);
     if (g_stepDownAsked.exchange(false) && gpu::Enabled()) gpu::StepDown("kept the game below its frame rate for 10 s (auto resolution)");
+    if (g_stepUpAsked.exchange(false) && gpu::Enabled()) gpu::StepUp("calm for 20 s (auto resolution)");
     g_drawScale = gpu::Enabled() ? gpu::Scale() : 0;
   }
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)

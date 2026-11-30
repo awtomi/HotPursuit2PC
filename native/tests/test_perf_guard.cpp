@@ -123,4 +123,47 @@ TEST(guard_uses_the_frame_rate_setting) {
   CHECK(g.Tick(s));
 }
 
+TEST(guard_steps_back_up_after_20_calm_seconds_and_only_after_a_step_down) {
+  dynres::Guard g;
+  for (int i = 0; i < 100; ++i) CHECK(!g.TickUp(Sec(60, 40, 8, 0.1)));  // never lowered: nothing to restore
+  for (int i = 0; i < 9; ++i) g.Tick(Sec(40, 99, 20, 10));
+  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(g.Ups() == 1 && g.Lowered() == 0);
+  for (int i = 0; i < 60; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));  // one step per lowering
+}
+
+TEST(guard_step_up_needs_every_second_clearly_calm) {
+  dynres::Guard g;
+  for (int i = 0; i < 10; ++i) g.Tick(Sec(40, 99, 20, 10));
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(!g.TickUp(Sec(60, 80, 9, 0.1)));    // GS busy 80 %: not clearly below
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(!g.TickUp(Sec(58, 50, 9, 0.1)));    // 58 of 60 = 96.7 %: under 98 %
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(!g.TickUp(Sec(60, 50, 9, 2.0)));    // Present blocked
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(!g.TickUp(Sec(60, 50, 14, 0.1)));   // GPU 14 ms of 16.7 (84 %)
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(!g.TickUp(Sec(60, 50, 9, 0.1, false)));  // menu open: starts again
+  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
+  CHECK(g.TickUp(Sec(60, 50, 9, 0.1)));
+}
+
+TEST(guard_two_steps_down_give_two_steps_up_20_seconds_apart) {
+  dynres::Guard g;
+  for (int i = 0; i < 10; ++i) g.Tick(Sec(40, 99, 20, 10));
+  for (int i = 0; i < dynres::Guard::kCooldown + dynres::Guard::kWindow - 1; ++i) g.Tick(Sec(40, 99, 20, 10));
+  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  CHECK(g.Lowered() == 2);
+  int ups = 0, first = -1, second = -1;
+  for (int i = 0; i < 80; ++i)
+    if (g.TickUp(Sec(60, 50, 9, 0.1))) {
+      ++ups;
+      (first < 0 ? first : second) = i;
+    }
+  CHECK(ups == 2 && second - first == dynres::Guard::kUpHold);
+}
+
 MINITEST_MAIN()

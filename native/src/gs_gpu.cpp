@@ -1451,6 +1451,23 @@ void StepDown(const char* why) {
   if (g_scale <= 1) return;
   LowerScale(gpuscale::Lower(g_scale), why);
 }
+// One level up after an auto-resolution step down: the next scale of kScales, never above the one the user asked for.
+void StepUp(const char* why) {
+  if (g_scale >= g_wanted) return;
+  int up = g_wanted;
+  for (int s : gpuscale::kScales)
+    if (s > g_scale) {
+      up = std::min(s, g_wanted);
+      break;
+    }
+  char line[200];
+  std::snprintf(line, sizeof line, "gpu: %dx %s, back up to %dx", g_scale, why, up);
+  AddScaleNote(line);
+  Flush();
+  DropAll();
+  g_scale = up;
+  g_cap = up >= g_wanted ? 1 << 20 : up;
+}
 int Scale() { return g_scale; }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }

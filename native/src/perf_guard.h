@@ -83,7 +83,8 @@ struct Second {
   double gsBusy = 0;      // % of the second the GS thread worked
   double gpuFrameMs = 0;  // GPU time per frame (timestamp queries; 0 unknown)
   double swapMs = 0;      // presenter time in IDXGISwapChain::Present per refresh (GPU queue full: back-pressure)
-  bool eligible = true;   // real time, the GPU renderer above 1x, not paused in the settings menu
+  bool eligible = true;   // real time, the GPU renderer on, not paused in the settings menu
+  bool canStepDown = true;  // the scale is above 1x
 };
 
 // The internal resolution is stepped down (never up) when rendering keeps the game below its frame rate: `kWindow` seconds in
@@ -93,7 +94,8 @@ struct Second {
 // `kCooldown` seconds pass before the next decision (the new scale's first seconds recreate targets).
 class Guard {
  public:
-  static constexpr int kWindow = 10, kBad = 8, kCooldown = 20;
+  static constexpr int kWindow = 10, kBad = 8, kCooldown = 20, kUpHold = 20;
+  static constexpr double kUpBusy = 75.0;  // % of the second (GS) or of a frame (GPU) under which a step up is considered
   static bool Slow(const Second& s) { return s.frames < s.targetFps * 0.9; }
   static bool RenderBound(const Second& s) {
     const double frameMs = 1000.0 / (s.targetFps > 0 ? s.targetFps : 60.0);
@@ -109,7 +111,7 @@ class Guard {
       n_ = bad_ = 0;
       return false;
     }
-    const bool b = Slow(s) && RenderBound(s);
+    const bool b = s.canStepDown && Slow(s) && RenderBound(s);
     hist_[pos_] = b;
     pos_ = (pos_ + 1) % kWindow;
     if (n_ < kWindow) ++n_;
@@ -120,14 +122,39 @@ class Guard {
     n_ = bad_ = pos_ = 0;
     cooldown_ = kCooldown;
     ++steps_;
+    ++lowered_;
+    upStreak_ = 0;
+    return true;
+  }
+  // Step back up (hysteresis): after a step down of this guard, `kUpHold` seconds in a row at >= 98 % of the target frame rate with
+  // the GS thread and the GPU clearly below the step-down threshold (< 75 %) and no blocking in Present. True when one level up is
+  // due; at most one per kUpHold seconds. The caller never goes above the user's level (the renderer caps it). Call every second,
+  // after Tick.
+  bool TickUp(const Second& s) {
+    if (lowered_ == 0 || !s.eligible) {
+      upStreak_ = 0;
+      return false;
+    }
+    const double frameMs = 1000.0 / (s.targetFps > 0 ? s.targetFps : 60.0);
+    const bool good = s.frames >= s.targetFps * 0.98 && s.gsBusy < kUpBusy && s.gpuFrameMs < frameMs * kUpBusy / 100.0 && s.swapMs < 1.0;
+    upStreak_ = good ? upStreak_ + 1 : 0;
+    if (upStreak_ < kUpHold) return false;
+    upStreak_ = 0;
+    --lowered_;
+    cooldown_ = kCooldown;
+    for (bool& h : hist_) h = false;
+    n_ = bad_ = pos_ = 0;
+    ++ups_;
     return true;
   }
   int Steps() const { return steps_; }
+  int Ups() const { return ups_; }
+  int Lowered() const { return lowered_; }
   int BadSeconds() const { return bad_; }
 
  private:
   bool hist_[kWindow] = {};
-  int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0;
+  int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0, ups_ = 0, lowered_ = 0, upStreak_ = 0;
 };
 
 }  // namespace dynres
