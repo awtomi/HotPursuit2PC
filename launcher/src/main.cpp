@@ -979,8 +979,8 @@ void PaintSettings(Graphics& gr) {
     if (kRows[focusedRow].setting == 1) {
       st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, hc::orangeHi,
                 Align::Right);
-      if (ExtremeLocked())  // (greyed out, with its reason)
-        st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(colX[0], colY[0] + 4, colW[0], 24), 15.5f, hc::dim);
+      if (ExtremeLocked())  // (greyed out, with its reason; under Reset in the right column: the left column ends at the plate)
+        st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(colX[1], colY[1] + 50, colW[1], 24), 15.5f, hc::dim);
     }
   } else {
     Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), hc::dim, 17);
@@ -1189,7 +1189,7 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(x, y, w, rh - 3);
     const bool f = Add(id, rc, r, 0, option);
     st::Row(gr, rc, f);
-    st::Item(gr, label, RectF(x + 14, y, 250, rh - 3), 21, f);
+    st::Item(gr, label, RectF(x + 16, y, 250, rh - 3), 21, f);  // (16 px inset, as Settings and the rail)
     if (f && option) value = L"‹  " + std::wstring(T(value.c_str())) + L"  ›";
     st::Item(gr, value, RectF(x + 270, y, w - 286, rh - 3), 21, f, Align::Right);
   };
@@ -1202,8 +1202,8 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(hx, y, hw, 30);
     const bool f = Add(id, rc, r, 1, true);
     st::Row(gr, rc, f);
-    st::Item(gr, label, RectF(hx + 12, y, 130, 30), 18, f);
-    st::Item(gr, f ? L"‹  " + value + L"  ›" : value, RectF(hx + 120, y, hw - 132, 30), 18, f, Align::Right);
+    st::Item(gr, label, RectF(hx + 16, y, 130, 30), 18, f);  // (16 px inset at both ends, as the other rows)
+    st::Item(gr, f ? L"‹  " + value + L"  ›" : value, RectF(hx + 120, y, hw - 136, 30), 18, f, Align::Right);
   };
   sideRow(kTexScale, 1, 180, L"HD Scale", std::to_wstring(HdScaleSetting()) + L"x");
   sideRow(kTexVram, 2, 213, L"Video Memory", VramText(MemoryInt(L"hd_vram_mb")));
