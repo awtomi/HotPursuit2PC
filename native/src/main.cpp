@@ -2390,7 +2390,9 @@ void PadPoll() {
       if (g_calibrateScreen) pendingConfirm = true;
     }
     wasVisible = visible;
-    if (visible) pressed = 0;
+    // Select + Start is the settings menu's chord: the game never gets it (the menu opens a refresh later, on the window thread;
+    // the Start that came with it used to accept the main menu's item or pause the race underneath)
+    if (visible || (pressed & 0x0009u) == 0x0009u) pressed = 0;
     if (swallow) {
       if (pressed == 0) swallow = false;
       pressed = 0;
