@@ -428,6 +428,7 @@ std::vector<Target*> g_targets;
 std::vector<Depth*> g_depthBuffers;
 std::unordered_map<const u32*, GpuTexture> g_textures;
 std::unordered_map<u64, HdTexture> g_hdTextures;
+std::unordered_set<u64> g_hdFailed;  // replacements whose upload failed: not decoded again at every use
 u64 g_hdBytes = 0;
 u64 g_hdUploads = 0, g_hdUploadNs = 0, g_hdUploadMaxNs = 0;  // replacement uploads since the last perf line (GS thread)
 u64 g_clock = 0;
@@ -806,6 +807,7 @@ void Replace(GpuTexture& e) {
   e.pending = false;
   const auto have = g_hdTextures.find(e.hash);
   if (have == g_hdTextures.end()) {
+    if (g_hdFailed.count(e.hash)) return;
     std::unique_ptr<texpack::Image> img;
     const auto found = texpack::Find(e.hash, e.w, e.h, e.keep, img);
     if (found == texpack::Found::Pending) e.pending = true;
@@ -828,6 +830,10 @@ void Replace(GpuTexture& e) {
       data[l] = {img->texels.data() + at, bc7 ? (lw + 3) / 4 * 16 : lw * 4, 0};
       at += bc7 ? static_cast<std::size_t>((lw + 3) / 4) * ((lh + 3) / 4) * 4 : static_cast<std::size_t>(lw) * lh;
     }
+    if (static_cast<int>(img->w) > TextureLimit() || static_cast<int>(img->h) > TextureLimit()) {  // too big for this GPU: rejected once
+      g_hdFailed.insert(e.hash);
+      return;
+    }
     const auto upload0 = std::chrono::steady_clock::now();  // (GS thread time of the upload, ADR 0024 measurements)
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
     const u64 uploadNs = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - upload0).count());
@@ -837,11 +843,12 @@ void Replace(GpuTexture& e) {
     hd.hd[0] = static_cast<float>(img->scale);
     hd.hd[1] = static_cast<float>(img->levels - 1);
     hd.bytes = static_cast<u64>(at) * 4;
-    g_hdBytes += hd.bytes;
     if (!hd.srv) {
       Release(hd.tex);
+      g_hdFailed.insert(e.hash);
       return;
     }
+    g_hdBytes += hd.bytes;
     g_hdTextures.emplace(e.hash, hd);
     e.hdSrv = hd.srv;
     std::memcpy(e.hd, hd.hd, sizeof e.hd);
