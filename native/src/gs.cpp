@@ -3135,6 +3135,16 @@ bool EventPrivWrite(std::uint32_t address, u64 value, std::uint32_t size) {  // 
 
 // Decodes complete GIF path-1 packets (VU1 XGKICK) exactly as main.cpp's GifFeed does, but straight into the GS
 // (runs on the GS thread; the game's thread only queues the raw quadwords).
+// PACKED RGBA: only the colour; Q stays the one the last PACKED ST (or RGBAQ write) latched. Every PACKED decoder must come
+// here: a plain RGBAQ write of the colour alone carries Q = 0, which counts as 1 and dropped the ST's Q (the race minimap,
+// path 2/3 PACKED ST then RGBA with Q != 1, sampled outside its track picture and vanished).
+void DoRgbaPacked(u32 rgba) {
+  if (g_mem.empty()) DoReset();
+  u32 q;
+  memcpy(&q, &g_q, 4);
+  g_rgbaq = rgba | (static_cast<u64>(q) << 32);  // (g_q itself untouched, as the hardware's PACKED RGBA leaves Q)
+}
+
 void DoGifPacket(const u8* d, std::size_t bytes) {
   u32 nloop = 0, nreg = 0, flg = 0, index = 0;
   u64 regs = 0, imageLeft = 0;
@@ -3161,12 +3171,7 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
       const u64 xy = (w[0] & 0xFFFFull) | ((w[1] & 0xFFFFull) << 16);
       switch (reg) {
         case 0: DoRegWrite(0x00, lo & 0x7FF); break;
-        case 1: {  // PACKED RGBA: Q stays the one the last PACKED ST latched
-          u32 q;
-          memcpy(&q, &g_q, 4);
-          DoRegWrite(0x01, (w[0] & 0xFFull) | ((w[1] & 0xFFull) << 8) | ((w[2] & 0xFFull) << 16) | ((w[3] & 0xFFull) << 24) | (static_cast<u64>(q) << 32));
-          break;
-        }
+        case 1: DoRgbaPacked((w[0] & 0xFFu) | ((w[1] & 0xFFu) << 8) | ((w[2] & 0xFFu) << 16) | ((w[3] & 0xFFu) << 24)); break;
         case 2: DoRegWrite(0x02, lo); DoStQ(w[0], w[1], w[2]); break;
         case 3: DoRegWrite(0x03, (w[0] & 0x3FFFull) | ((w[1] & 0x3FFFull) << 16)); break;
         case 4: DoRegWrite((w[3] & 0x8000) ? 0x0C : 0x04, xy | (((w[2] >> 4) & 0xFFFFFFull) << 32) | (((w[3] >> 4) & 0xFFull) << 56)); break;
@@ -3197,7 +3202,7 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
 #pragma warning(disable : 4324)  // padded on purpose: each side's counters on cache lines of their own
 class GsThread {
  public:
-  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset, kGif };
+  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset, kGif, kRgba };
   GsThread() {
     const char* e = std::getenv("HP2_GS_ASYNC");
     m_on = !(e && e[0] == '0');
@@ -3310,6 +3315,7 @@ class GsThread {
         switch (c.type) {
           case kReg: DoRegWrite(c.a, c.v); break;
           case kStQ: DoStQ(c.a, static_cast<u32>(c.v), static_cast<u32>(c.v >> 32)); break;
+          case kRgba: DoRgbaPacked(c.a); break;
           case kImage:
             DoImageData(&m_bytes[c.v % kBytes], static_cast<std::size_t>(c.w));
             m_byteTail.store(c.v + c.w, std::memory_order_release);
@@ -3435,6 +3441,10 @@ void Reset() {
 void StQ(std::uint32_t s, std::uint32_t t, std::uint32_t q) {
   if (Gs().On()) Gs().Push(GsThread::kStQ, s, t | (static_cast<u64>(q) << 32));
   else DoStQ(s, t, q);
+}
+void RgbaPacked(std::uint32_t rgba) {
+  if (Gs().On()) Gs().Push(GsThread::kRgba, rgba, 0);
+  else DoRgbaPacked(rgba);
 }
 void ImageData(const std::uint8_t* data, std::size_t bytes) {
   if (Gs().On()) Gs().PushImage(data, bytes);
