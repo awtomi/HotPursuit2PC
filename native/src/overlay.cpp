@@ -45,6 +45,7 @@ const Item kItems[] = {
     {L"antialiasing", L"Anti-aliasing", &Settings::antialias, 2, {L"Off", L"FXAA"}},
     {L"controller_layout", L"Controller layout", &Settings::padLayout, 3, {L"Classic (PS2)", L"Modern (triggers)", L"Custom"}},
     {L"language", L"Language", &Settings::language, 6, {L"English", L"Español", L"Português (Brasil)", L"Français", L"Deutsch", L"Italiano"}},
+    {L"mouse_menus", L"Mouse in game menus", &Settings::mouseMenus, 2, {L"Off", L"On"}},
 };
 constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
 // the rows: the settings, then Apply changes, Back, and (in a panel of its own) Quit to Windows
@@ -52,7 +53,7 @@ constexpr int kRowApply = kItemCount, kRowBack = kItemCount + 1, kRowQuit = kIte
 Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 // The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
-constexpr float kX0 = 290, kX1 = 990, kY0 = 40, kRowH = 28, kGap = 10;
+constexpr float kX0 = 290, kX1 = 990, kY0 = 20, kRowH = 26, kGap = 10;  // (17 settings: the card still ends near the 720-high design space)
 constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kItemCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
 constexpr float kFootY = kQuitY + 34 + 14, kY1 = kFootY + 30 + 8;
 constexpr float kDlgW = 540, kDlgH = 200;

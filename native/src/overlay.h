@@ -23,6 +23,7 @@ struct Settings {
   int antialias = 1;   // 0 off, 1 FXAA (edge smoothing on the game's picture before it is scaled to the window)
   int language = 0;    // i18n::Lang of the launcher and this menu (first start: Windows' display language)
   int padLayout = 0;   // controller layout (controls.h): 0 Classic (PS2), 1 Modern (triggers), 2 Custom (made in the launcher)
+  int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
 };
 
 // The settings in menu order, with their ini keys (section [graphics]) and value names; shared with the launcher.
