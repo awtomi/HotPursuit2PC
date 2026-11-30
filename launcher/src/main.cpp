@@ -174,6 +174,131 @@ using hp2style::Align;
 namespace st = hp2style;
 namespace hc = hp2style::col;
 
+// ------------------------------------------------------------------------------------------------- focus zoom ----
+// The game's menus zoom the highlighted option's lettering out a little. Launcher only (hp2_style is shared with the in-game menu
+// and stays as it is). Each text has its own animation, keyed by its widget id and started while painting, so the keyboard, the
+// controller and the mouse start it the same way; the text losing the focus shrinks back from wherever it was. Growing is an
+// ease-out-back with a small overshoot, shrinking an ease-out cubic; both end exactly at their scale.
+constexpr float kZoomA = 0.10f;                         // the focused text is 10 % larger
+constexpr double kZoomTime = 0.18;                      // seconds
+constexpr float kBack1 = 1.2f, kBack3 = kBack1 + 1.0f;  // ease-out-back; its overshoot is 4 c1^3 / (27 c3^2) = 5.3 % of the step
+constexpr float kZoomPeak = 1.0f + kZoomA * (1.0f + 4.0f * kBack1 * kBack1 * kBack1 / (27.0f * kBack3 * kBack3));
+struct Zoom {
+  float from = 1, to = 1;
+  double t0 = -100;
+  unsigned frame = 0;  // the interface frame that last drew it
+  bool done = true;    // drawn at its final scale
+};
+struct ZoomState {
+  std::map<int, Zoom> items;
+  unsigned frame = 0;  // interface frames (PaintUi)
+  bool still = false;  // the self-test pictures: every text at its final scale
+} zm;
+
+float ZoomValue(const Zoom& z, double now) {
+  const double t = (now - z.t0) / kZoomTime;
+  if (t >= 1.0) return z.to;
+  const float u = static_cast<float>(std::max(t, 0.0)) - 1.0f;
+  const float e = z.to > z.from ? 1.0f + kBack3 * u * u * u + kBack1 * u * u  // growing: ease-out-back
+                                : 1.0f + u * u * u;                          // shrinking: ease-out cubic
+  return z.from + (z.to - z.from) * e;
+}
+
+// The scale of widget `id`'s text in this frame (f: it has the focus).
+float ZoomScale(int id, bool f) {
+  const float target = f ? 1.0f + kZoomA : 1.0f;
+  if (zm.still) return target;
+  const double now = Clock();
+  auto it = zm.items.find(id);
+  if (it == zm.items.end() || it->second.frame + 1 < zm.frame) {  // new, or not drawn in the last frame (another page): at rest
+    if (!f) {
+      if (it != zm.items.end()) zm.items.erase(it);
+      return 1.0f;
+    }
+    it = zm.items.insert_or_assign(id, Zoom{}).first;
+  }
+  Zoom& z = it->second;
+  if (z.to != target) {  // the focus came or went: from the current scale to the new one
+    z.from = ZoomValue(z, now);
+    z.to = target;
+    z.t0 = now;
+  }
+  z.frame = zm.frame;
+  z.done = now - z.t0 >= kZoomTime;
+  const float v = ZoomValue(z, now);
+  if (z.done && !f) zm.items.erase(it);
+  return v;
+}
+
+// A zoom is under way: a text drawn in the last interface frame is not at its final scale yet (WM_TIMER asks for frames).
+bool ZoomBusy() {
+  for (const auto& [id, z] : zm.items)
+    if (z.frame == zm.frame && !z.done) return true;
+  return false;
+}
+
+// The ink of menu lettering laid out as st::Outlined lays it (the same layout flags as hp2style's Format(a, false)).
+RectF TextInk(const std::wstring& s, const RectF& r, float size, Align a, float lean = 0.0f) {
+  StringFormat fmt(StringFormat::GenericTypographic());
+  fmt.SetAlignment(a == Align::Left ? StringAlignmentNear : a == Align::Center ? StringAlignmentCenter : StringAlignmentFar);
+  fmt.SetLineAlignment(StringAlignmentCenter);
+  fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+  fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+  GraphicsPath path(FillModeWinding);
+  path.AddString(T(s.c_str()), -1, st::ItemFamily(), FontStyleBold, size, r, &fmt);
+  if (lean != 0.0f) {
+    const float cy = r.Y + r.Height / 2;
+    Matrix m(1, 0, -lean, 1, lean * cy, 0);
+    path.Transform(&m);
+  }
+  RectF b;
+  path.GetBounds(&b);
+  return b;
+}
+
+// Menu lettering (st::Outlined, item family, bold) at its focus zoom, scaled about its anchor (the left or right edge, or the
+// centre, at the rect's vertical centre) so nothing else moves. The zoom stops where the ink (with half the outline pen) would
+// leave the text rect sideways, reach the row's orange underline (the rect's bottom 2 px), rise more than 2 px above the rect
+// (into the 3+ px gap between rows) or come within 10 px of `rival` (the row's right-aligned value, laid out in rivalR at the
+// same size).
+void ZoomText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, bool f, ARGB fill, Align a = Align::Left,
+              float lean = 0.0f, const std::wstring* rival = nullptr, RectF rivalR = RectF()) {
+  const float z = s.empty() ? 1.0f : ZoomScale(id, f);
+  if (z == 1.0f) {
+    st::Outlined(gr, s, r, st::ItemFamily(), FontStyleBold, size, fill, a, lean);
+    return;
+  }
+  const float ax = a == Align::Left ? r.X : a == Align::Right ? r.GetRight() : r.X + r.Width / 2, ay = r.Y + r.Height / 2;
+  const float pad = size * 0.065f;  // half of Outlined's pen (size * 0.13)
+  const RectF ink = TextInk(s, r, size, a, lean);
+  RectF ref = TextInk(L"Hgjpqy", r, size, a, lean);  // the font's extent: the same vertical room for every text of a row type
+  RectF::Union(ref, ref, ink);
+  float cap = kZoomPeak;
+  auto fit = [&](float room, float reach) {  // reach: the ink's distance from the anchor on one side
+    if (reach > 0.01f) cap = std::min(cap, room / reach);
+  };
+  float right = r.GetRight();
+  if (rival && !rival->empty() && a == Align::Left) right = std::min(right, TextInk(*rival, rivalR, size, Align::Right).X - 10);
+  if (a != Align::Left) fit(ax - r.X, ax - (ink.X - pad));
+  if (a != Align::Right) fit(right - ax, ink.GetRight() + pad - ax);
+  fit(ay - r.Y + 2, ay - (ref.Y - pad));
+  fit(r.GetBottom() - 2 - ay, ref.GetBottom() + pad - ay);
+  const float k = std::clamp((cap - 1.0f) / (kZoomPeak - 1.0f), 0.0f, 1.0f);  // the peak (overshoot) lands exactly on the cap
+  const float sc = 1.0f + (z - 1.0f) * k;
+  const GraphicsState saved = gr.Save();
+  gr.TranslateTransform(ax, ay);
+  gr.ScaleTransform(sc, sc);
+  gr.TranslateTransform(-ax, -ay);
+  st::Outlined(gr, s, r, st::ItemFamily(), FontStyleBold, size, fill, a, lean);
+  gr.Restore(saved);
+}
+
+// st::Item with the focus zoom: grey, or orange when focused.
+void ZoomItem(Graphics& gr, int id, const std::wstring& s, RectF r, float size, bool f, Align a = Align::Left,
+              const std::wstring* rival = nullptr, RectF rivalR = RectF()) {
+  ZoomText(gr, id, s, r, size, f, f ? hc::orange : hc::text, a, 0.0f, rival, rivalR);
+}
+
 // The project's mark (the window icon): orange chevrons.
 void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float alphaStep) {
   const float w = h * 0.42f, t = h * 0.22f;
@@ -198,7 +323,7 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
   const bool f = enabled && Add(id, r, row, c);  // a disabled button takes no focus
   st::Row(gr, r, f);
   const RectF t(r.X + 16, r.Y, r.Width - 32, r.Height);
-  if (enabled) st::Item(gr, label, t, size, f, a);
+  if (enabled) ZoomItem(gr, id, label, t, size, f, a);
   else st::Outlined(gr, label, t, st::ItemFamily(), FontStyleBold, size, hc::faint, a, 0.0f, 0.0f);
 }
 
@@ -723,8 +848,7 @@ void PaintRail(Graphics& gr) {
     const bool f = Add(kRail + i, r, i, -1);
     st::Row(gr, r, sel || f);  // the page shown keeps its band; only the focus is orange (as in the game, one at a time)
     const RectF t(r.X + 16, r.Y, r.Width - 24, r.Height);
-    if (f) st::Item(gr, names[i], t, 25, true);
-    else st::Outlined(gr, names[i], t, st::ItemFamily(), FontStyleBold, 25, sel ? hc::silver : hc::text, Align::Left);
+    ZoomText(gr, kRail + i, names[i], t, 25, f, f ? hc::orange : sel ? hc::silver : hc::text);
   }
 }
 
@@ -788,8 +912,8 @@ void PaintHome(Graphics& gr) {
     st::Item(gr, L"Preparing...", RectF(play.X + 24, play.Y + 4, 560, 56), 44, true);
     st::Progress(gr, RectF(play.X + 24, play.Y + 64, 540, 16), g.job.fraction);
   } else {
-    st::Outlined(gr, needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height), st::ItemFamily(),
-                 FontStyleBold, needPrep ? 52.0f : 66.0f, f ? hc::orange : hc::text, Align::Left, 0.12f);
+    ZoomText(gr, kPlay, needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height),
+             needPrep ? 52.0f : 66.0f, f, f ? hc::orange : hc::text, Align::Left, 0.12f);
     Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? hc::orange : 0xFF8F959B, 3, 0.3f);
   }
   Button(gr, kHomeSettings, RectF(kIn0, 276, 290, 44), L"Settings", 1, 0, 23, true, Align::Left);
@@ -941,7 +1065,6 @@ void PaintSettings(Graphics& gr) {
       SolidBrush bar{Color(hc::orangeHi)};
       gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
     }
-    st::Item(gr, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 21, f);
     int count = 0;
     const int v = RowValue(r, nullptr, &count);
     std::wstring value = kRows[r].setting == 1    ? kQuality[v]
@@ -950,9 +1073,10 @@ void PaintSettings(Graphics& gr) {
                          : kRows[r].setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                                   : ui::Setting(kRows[r].setting).names[v];
     if (f) value = L"\u2039  " + std::wstring(T(value.c_str())) + L"  \u203A";
+    const RectF valueR(x + w * 0.38f, y, w * 0.62f - 14, rh - 3);
+    ZoomItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 21, f, Align::Left, &value, valueR);
     // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
-    st::Outlined(gr, value, RectF(x + w * 0.38f, y, w * 0.62f - 14, rh - 3), st::ItemFamily(), FontStyleBold, 21,
-                 f ? hc::orangeHi : 0xFFEDEFF1, Align::Right, 0.0f);
+    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 21, f ? hc::orangeHi : 0xFFEDEFF1, Align::Right, 0.0f);
     if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
       const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
       SolidBrush amber{Color(hc::orangeHi)};
@@ -1023,8 +1147,10 @@ void PaintControls(Graphics& gr) {
     const RectF r(ox, 150, ow, 34);
     const bool f = Add(id, r, 0, col, true);
     st::Row(gr, r, f);
-    st::Item(gr, label, RectF(r.X + 14, r.Y, 160, r.Height), 20, f);
-    st::Item(gr, f ? L"‹  " + std::wstring(T(value.c_str())) + L"  ›" : value, RectF(r.X + 170, r.Y, ow - 184, r.Height), 20, f, Align::Right);
+    const std::wstring shown = f ? L"‹  " + std::wstring(T(value.c_str())) + L"  ›" : value;
+    const RectF valueR(r.X + 170, r.Y, ow - 184, r.Height);
+    ZoomItem(gr, id, label, RectF(r.X + 14, r.Y, 160, r.Height), 20, f, Align::Left, &shown, valueR);
+    st::Item(gr, shown, valueR, 20, f, Align::Right);
   };
   option(kCtlPad, x, w / 2 - 10, L"Controller", kPadLayouts[g.ctl.padLayout], 0);
   option(kCtlKeys, x + w / 2 + 10, w / 2 - 10, L"Keyboard", kKeyLayouts[g.ctl.keyLayout], 1);
@@ -1097,7 +1223,7 @@ void PaintSaves(Graphics& gr) {
     const RectF r(bx, y, bw, 38);
     const bool f = Add(id, r, static_cast<int>(i) + 1, 0);
     st::Cell(gr, r, f);
-    st::Item(gr, g.backups[i].name, RectF(bx + 14, y, bw - 250, 38), 18, f);
+    ZoomItem(gr, id, g.backups[i].name, RectF(bx + 14, y, bw - 250, 38), 18, f);
     st::Plain(gr, f ? (g.armed == id ? L"Press again to restore" : L"Restore") : FormatBytes(g.backups[i].bytes),
               RectF(bx + bw - 230, y, 216, 38), 15, f ? (g.armed == id ? hc::orangeHi : hc::text) : hc::dim, Align::Right, false, f);
   }
@@ -1189,9 +1315,10 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(x, y, w, rh - 3);
     const bool f = Add(id, rc, r, 0, option);
     st::Row(gr, rc, f);
-    st::Item(gr, label, RectF(x + 16, y, 250, rh - 3), 21, f);  // (16 px inset, as Settings and the rail)
     if (f && option) value = L"‹  " + std::wstring(T(value.c_str())) + L"  ›";
-    st::Item(gr, value, RectF(x + 270, y, w - 286, rh - 3), 21, f, Align::Right);
+    const RectF valueR(x + 270, y, w - 286, rh - 3);
+    ZoomItem(gr, id, label, RectF(x + 16, y, 250, rh - 3), 21, f, Align::Left, &value, valueR);  // (16 px inset, as Settings and the rail)
+    st::Item(gr, value, valueR, 21, f, Align::Right);
   };
   Section(gr, L"Collect", x, 154, 300);
   row(kTexCollect, 0, 180, L"Collect Textures", g.collect ? L"On" : L"Off", true);
@@ -1202,8 +1329,10 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(hx, y, hw, 30);
     const bool f = Add(id, rc, r, 1, true);
     st::Row(gr, rc, f);
-    st::Item(gr, label, RectF(hx + 16, y, 130, 30), 18, f);  // (16 px inset at both ends, as the other rows)
-    st::Item(gr, f ? L"‹  " + value + L"  ›" : value, RectF(hx + 120, y, hw - 136, 30), 18, f, Align::Right);
+    const std::wstring shown = f ? L"‹  " + value + L"  ›" : value;
+    const RectF valueR(hx + 120, y, hw - 136, 30);
+    ZoomItem(gr, id, label, RectF(hx + 16, y, 130, 30), 18, f, Align::Left, &shown, valueR);  // (16 px inset at both ends, as the other rows)
+    st::Item(gr, shown, valueR, 18, f, Align::Right);
   };
   sideRow(kTexScale, 1, 180, L"HD Scale", std::to_wstring(HdScaleSetting()) + L"x");
   sideRow(kTexVram, 2, 213, L"Video Memory", VramText(MemoryInt(L"hd_vram_mb")));
@@ -1384,7 +1513,8 @@ void PaintWizard(Graphics& gr) {
         const RectF r(x0, y, 760, 64);
         const bool f = Add(kWizDrive + static_cast<int>(i), r, row, 0);
         st::Row(gr, r, f);
-        st::Item(gr, F(L"Copy from {0}", {d.root.substr(0, 2) + (d.label.empty() ? L"" : L"  " + d.label)}), RectF(x0 + 18, y + 2, 720, 34), 26, f);
+        ZoomItem(gr, kWizDrive + static_cast<int>(i), F(L"Copy from {0}", {d.root.substr(0, 2) + (d.label.empty() ? L"" : L"  " + d.label)}),
+                 RectF(x0 + 18, y + 2, 720, 34), 26, f);
         st::Plain(gr, F(L"{0}  ·  copies {1} to the game folder (recommended)",
                         {T(d.optical ? L"Your disc or a mounted .iso" : L"A removable drive"), FormatBytes(DiscBytes())}),
                   RectF(x0 + 20, y + 34, 720, 26), 14.5f, hc::dim);
@@ -1451,6 +1581,7 @@ void PaintWizard(Graphics& gr) {
 // The interface proper: page title, panel, rail, the page, title bar, ticker, hints. Over whatever is already drawn.
 void PaintUi(Graphics& gr) {
   g.widgets.clear();
+  ++zm.frame;  // (the focus zoom: which texts this frame draws)
   gr.SetSmoothingMode(SmoothingModeAntiAlias);
   gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
   gr.SetPixelOffsetMode(PixelOffsetModeHalf);
@@ -1795,7 +1926,9 @@ void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, 
 }
 
 void BuildTop() {
-  g.top = std::make_unique<Bitmap>(std::max(1, g.cw), std::max(1, g.ch), PixelFormat32bppPARGB);
+  const int tw = std::max(1, g.cw), th = std::max(1, g.ch);
+  if (!g.top || static_cast<int>(g.top->GetWidth()) != tw || static_cast<int>(g.top->GetHeight()) != th)
+    g.top = std::make_unique<Bitmap>(tw, th, PixelFormat32bppPARGB);  // (reused: a focus zoom rebuilds the layer every tick)
   Graphics tg(g.top.get());
   tg.Clear(Color(0, 0, 0, 0));
   tg.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -2403,10 +2536,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
       if ((g.job.running && g.job.job != Job::CheckPackage) || Clock() - g.toastAt < 3.6) g.dirty = true;
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
-      const bool animate = SlidesOn() && !IsIconic(h) && !g.game;
-      // 15 ms (one 15.6 ms system tick) while the slideshow animates and its frames are cheap; 33 ms otherwise. Re-armed only
-      // when the rate changes.
-      const UINT want = animate && sl.fast ? 15u : 33u;
+      const bool visible = !IsIconic(h) && IsWindowVisible(h);
+      const bool zooming = visible && ZoomBusy();  // a focus zoom is under way: one interface frame per tick until it settles
+      if (zooming) g.dirty = true;
+      const bool animate = SlidesOn() && visible && !g.game;
+      // 15 ms (one 15.6 ms system tick) while the slideshow animates with cheap frames or a focus zoom runs; 33 ms otherwise.
+      // Re-armed only when the rate changes.
+      const UINT want = (animate && sl.fast) || zooming ? 15u : 33u;
       if (want != sl.timerMs) {
         SetTimer(h, kTimer, want, nullptr);
         sl.timerMs = want;
@@ -2555,6 +2691,7 @@ int DrawScreens(const fs::path* outDir) {
   if (outDir && !EncoderClsid(L"image/png", &png)) return 1;
   int failures = 0;
   const Pkg pkg0 = g.pkg;
+  zm.still = true;  // (the pictures show the focus zoom settled, not a random moment of it)
   for (const Screen& s : screens) {
     g.pkg = pkg0;
     g.controller = s.pad >= 0 ? s.pad != 0 : defaultPad;
