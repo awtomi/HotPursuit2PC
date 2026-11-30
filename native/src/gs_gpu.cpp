@@ -665,7 +665,7 @@ void Replace(GpuTexture& e) {
   const auto have = g_hdTextures.find(e.hash);
   if (have == g_hdTextures.end()) {
     std::unique_ptr<texpack::Image> img;
-    const auto found = texpack::Find(e.hash, e.w, e.h, img);
+    const auto found = texpack::Find(e.hash, e.w, e.h, e.keep, img);
     if (found == texpack::Found::Pending) e.pending = true;
     if (found != texpack::Found::Ready) return;
     HdTexture hd;

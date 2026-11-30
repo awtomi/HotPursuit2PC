@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -132,7 +133,7 @@ void Queue(std::function<void()> job) {
 }
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
-std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h) {
+std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h, const u32* original) {
   u32 iw = 0, ih = 0;
   std::vector<u32> bgra;
   if (!ReadPng(path, iw, ih, bgra)) {
@@ -153,6 +154,16 @@ std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h) {
   for (std::size_t i = 0; i < bgra.size(); ++i) {  // BGRA (file alpha) -> RGBA (GS alpha)
     const u32 v = bgra[i];
     img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
+  }
+  if (original) {  // (checked against the texture it replaces: see CheckReplacement)
+    const ReplacementCheck c = CheckReplacement(*img, original);
+    if (c.alphaDiff > kAlphaDiffLimit) {
+      Note(path + L" not used: its alpha differs from the texture's by " + std::to_wstring(static_cast<int>(c.alphaDiff + 0.5)) + L"/128 on average");
+      return nullptr;
+    }
+    if (RestoreHiddenColour(*img, original))
+      Note(path + L": colour under the transparent texels restored from the texture (it differed by " +
+           std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
   }
   BuildMips(*img);
   return img;
@@ -267,7 +278,8 @@ bool Has(std::uint64_t hash) {
   return g_entries.count(hash) != 0;
 }
 
-Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out) {
+Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
+           std::unique_ptr<Image>& out) {
   std::wstring path;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -294,9 +306,9 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr
       default: return Found::None;
     }
   }
-  const auto load = [hash, path, w, h] {
+  const auto load = [hash, path, w, h, original] {
     const auto t0 = std::chrono::steady_clock::now();
-    std::unique_ptr<Image> img = Load(path, w, h);
+    std::unique_ptr<Image> img = Load(path, w, h, original.get());
     const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     std::lock_guard<std::mutex> lock(g_mutex);
     Entry& e = g_entries[hash];
@@ -311,7 +323,7 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr
     return Found::Pending;
   }
   load();
-  return Find(hash, w, h, out);
+  return Find(hash, w, h, original, out);
 }
 
 void SetSuspended(bool suspended) { g_suspended = suspended; }
@@ -390,6 +402,60 @@ void BuildMips(Image& img) {
     lh = nh;
     ++img.levels;
   }
+}
+
+ReplacementCheck CheckReplacement(const Image& img, const std::uint32_t* original) {
+  ReplacementCheck r;
+  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
+  if (!original || w == 0 || h == 0 || img.texels.size() < static_cast<std::size_t>(img.w) * img.h) return r;
+  double alpha = 0, hidden = 0, colour = 0;
+  for (u32 y = 0; y < h; ++y)
+    for (u32 x = 0; x < w; ++x) {
+      u32 sum[4] = {};
+      for (u32 j = 0; j < k; ++j)
+        for (u32 i = 0; i < k; ++i) {
+          const u32 v = img.texels[static_cast<std::size_t>(y * k + j) * img.w + x * k + i];
+          for (int c = 0; c < 4; ++c) sum[c] += (v >> (c * 8)) & 0xFF;
+        }
+      const double n = static_cast<double>(k) * k;
+      const u32 o = original[static_cast<std::size_t>(y) * w + x];
+      alpha += std::fabs(sum[3] / n - static_cast<double>(std::min(o >> 24, 128u)));  // (files hold at most 128)
+      if ((o >> 24) != 0) continue;
+      ++hidden;
+      double d = 0;
+      for (int c = 0; c < 3; ++c) d = std::max(d, std::fabs(sum[c] / n - static_cast<double>((o >> (c * 8)) & 0xFF)));
+      colour += d;
+    }
+  const double texels = static_cast<double>(w) * h;
+  r.alphaDiff = alpha / texels;
+  r.hiddenShare = hidden / texels;
+  r.hiddenColourDiff = hidden > 0 ? colour / hidden : 0;
+  return r;
+}
+
+bool RestoreHiddenColour(Image& img, const std::uint32_t* original) {
+  const ReplacementCheck c = CheckReplacement(img, original);
+  if (c.hiddenShare < kHiddenShareMin || c.hiddenColourDiff <= kHiddenColourLimit) return false;
+  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
+  const auto at = [&](int x, int y) { return original[static_cast<std::size_t>(std::clamp(y, 0, static_cast<int>(h) - 1)) * w + std::clamp(x, 0, static_cast<int>(w) - 1)]; };
+  for (u32 y = 0; y < img.h; ++y)
+    for (u32 x = 0; x < img.w; ++x) {
+      u32& t = img.texels[static_cast<std::size_t>(y) * img.w + x];
+      if ((t >> 24) != 0) continue;
+      // (the fine texel's centre on the original's grid: bilinear between the four texel centres around it, edges clamped)
+      const double fx = (x + 0.5) / k - 0.5, fy = (y + 0.5) / k - 0.5;
+      const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
+      const double ax = fx - x0, ay = fy - y0;
+      const u32 p[4] = {at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1)};
+      u32 v = 0;
+      for (int ch = 0; ch < 3; ++ch) {
+        const auto ch8 = [&](u32 q) { return static_cast<double>((q >> (ch * 8)) & 0xFF); };
+        const double top = ch8(p[0]) + (ch8(p[1]) - ch8(p[0])) * ax, bottom = ch8(p[2]) + (ch8(p[3]) - ch8(p[2])) * ax;
+        v |= static_cast<u32>(std::clamp(top + (bottom - top) * ay + 0.5, 0.0, 255.0)) << (ch * 8);
+      }
+      t = v;  // (alpha 0 kept)
+    }
+  return true;
 }
 
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra) {

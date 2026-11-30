@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace texup {
 namespace {
@@ -88,6 +89,27 @@ std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::
   return out;
 }
 
+bool HiddenColourIsPicture(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  std::size_t hidden = 0, pairs = 0, differ = 0;
+  const auto apart = [](std::uint32_t a, std::uint32_t b) {
+    for (int c = 0; c < 3; ++c)
+      if (std::abs(static_cast<int>((a >> (c * 8)) & 0xFF) - static_cast<int>((b >> (c * 8)) & 0xFF)) > 4) return true;
+    return false;
+  };
+  for (std::uint32_t y = 0; y < h; ++y)
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y) * w + x;
+      if (i >= bgra.size() || (bgra[i] >> 24) != 0) continue;
+      ++hidden;
+      for (const std::size_t j : {x + 1 < w ? i + 1 : i, y + 1 < h ? i + w : i})
+        if (j != i && j < bgra.size() && (bgra[j] >> 24) == 0) {
+          ++pairs;
+          differ += apart(bgra[i], bgra[j]) ? 1 : 0;
+        }
+    }
+  return hidden >= 64 && pairs > 0 && differ * 4 >= pairs;
+}
+
 std::vector<std::uint32_t> OpaqueFilled(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
   std::vector<std::uint32_t> out(bgra.size());
   std::vector<std::uint8_t> known(bgra.size());
@@ -98,6 +120,7 @@ std::vector<std::uint32_t> OpaqueFilled(const std::vector<std::uint32_t>& bgra, 
     missing += known[i] ? 0 : 1;
   }
   if (missing == bgra.size()) return out;  // (nothing visible: keep the plain colours)
+  if (HiddenColourIsPicture(bgra, w, h)) return out;  // (the game may draw it: kept as it is)
   std::vector<std::uint8_t> next;
   while (missing) {  // one ring of texels per round: the average colour of their known 4-neighbours
     next = known;
