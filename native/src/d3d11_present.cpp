@@ -7,6 +7,7 @@
 #include "gs_gpu.h"
 #include "movie_fit.h"
 #include "perf.h"
+#include "shader_cache.h"
 #include "side_bars.h"
 
 #include <windows.h>
@@ -417,10 +418,9 @@ float4 PSBars(V i) : SV_Target {
 using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
                                    ID3DBlob**, ID3DBlob**);
 
-bool Compile(CompileFn compile, const char* entry, const char* target, ID3DBlob** out) {
+bool Compile(CompileFn /*compile: the cache loads the compiler itself*/, const char* entry, const char* target, ID3DBlob** out) {
   ID3DBlob* errors = nullptr;
-  const HRESULT hr = compile(kHlsl, sizeof kHlsl - 1, "present.hlsl", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                             out, &errors);
+  const HRESULT hr = shadercache::Compile(kHlsl, sizeof kHlsl - 1, "present.hlsl", entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, out, &errors);
   if (errors) {
     OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
     errors->Release();
@@ -773,6 +773,7 @@ bool Init(HWND__* window) {
   if (!compile) return false;
 
   if (!gfx::Device(&g_dev, &g_ctx)) return false;  // (shared with the GPU renderer of the GS)
+  shadercache::SetDevice(g_dev);                   // (compiled shaders are kept between runs: shader_cache.h)
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
   IDXGIDevice* dxgiDev = nullptr;
   IDXGIAdapter* adapter = nullptr;

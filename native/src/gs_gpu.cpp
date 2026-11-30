@@ -13,6 +13,7 @@
 #include "hw_budget.h"
 #include "perf.h"
 #include "screen_state.h"
+#include "shader_cache.h"
 #include "texture_pack.h"
 
 #include <windows.h>
@@ -443,19 +444,20 @@ bool Init() {
     g_error = "d3dcompiler_47.dll not found";
     return false;
   }
+  shadercache::SetDevice(g_dev);  // (compiled shaders are kept between runs: shader_cache.h)
   ID3DBlob *vs = nullptr, *ps = nullptr, *err = nullptr;
-  bool ok = SUCCEEDED(compile(kHlsl, sizeof kHlsl - 1, "gs_gpu", nullptr, nullptr, "VS", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs, &err));
+  bool ok = SUCCEEDED(shadercache::Compile(kHlsl, sizeof kHlsl - 1, "gs_gpu", "VS", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, &vs, &err));
   if (err) {
     g_error = std::string("vertex shader: ") + static_cast<const char*>(err->GetBufferPointer());
     Release(err);
   }
-  ok = ok && SUCCEEDED(compile(kHlsl, sizeof kHlsl - 1, "gs_gpu", nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, &err));
+  ok = ok && SUCCEEDED(shadercache::Compile(kHlsl, sizeof kHlsl - 1, "gs_gpu", "PS", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, &ps, &err));
   if (err) {
     g_error += std::string(" pixel shader: ") + static_cast<const char*>(err->GetBufferPointer());
     Release(err);
   }
   ID3DBlob* cs = nullptr;  // (ReadDepth's; without it the sun test reads GS memory)
-  if (ok && SUCCEEDED(compile(kReadHlsl, sizeof kReadHlsl - 1, "gs_read", nullptr, nullptr, "CS", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &cs, &err))) {
+  if (ok && SUCCEEDED(shadercache::Compile(kReadHlsl, sizeof kReadHlsl - 1, "gs_read", "CS", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, &cs, &err))) {
     g_dev->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &g_readCs);
     D3D11_BUFFER_DESC cd = {};
     cd.ByteWidth = 32;
@@ -2379,7 +2381,7 @@ std::string StatsText() {
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
-  out += "; scale " + std::to_string(g_scale) + "x";
+  out += "; scale " + std::to_string(g_scale) + "x; " + shadercache::Summary();
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB of " +
            (HdBudget() ? std::to_string(HdBudget() >> 20) + " MB budget" : std::string("no budget")) + ", " + std::to_string(g_hdEvicted) +
