@@ -2051,6 +2051,19 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     return true;
   }
   float col = -1.f;
+  static const std::uint32_t kTitle = screenstate::Hash("Title Screen");
+  static const bool noTitle = std::getenv("HP2_UI_NOTITLE") != nullptr;  // (the title picture as before: side bars beside it)
+  const bool title = !noTitle && m == UiMode::Stretch && tex.pix && g_screenHash == kTitle && gpuscale::TitleBandPicture(xa, xb, ya, yb, tex.w, tex.h);
+  if (title) {  // both edges flat: continued, and the frame's black sides shown instead of the side bars
+    float cl = -1.f, cr = -1.f;
+    if (!EdgeUniform(st, tex, g, n, false, &cl) || !EdgeUniform(st, tex, g, n, true, &cr)) return false;
+    const State base = st;
+    QueueStrip(base, g, n, xa, xb, false, cl);
+    QueueStrip(base, g, n, xa, xb, true, cr);
+    st.scissor = (st.scissor & ~0x07FF07FFull) | std::max<std::uint64_t>(st.scissor & 0x7FF, 64) | (std::min<std::uint64_t>((st.scissor >> 16) & 0x7FF, 447) << 16);
+    g_gridSeen = g_frames + 1;
+    return false;
+  }
   if (tex.pix && !gpuscale::EdgeStripAllowed(tex.w, tex.h)) return false;  // (a big picture: no strip, whatever its edge looks like)
   const State base = st;  // (the strips keep the quad's own state; the quad is clipped to the band on an extended side)
   if (m == UiMode::Stretch || m == UiMode::ExtendLeft)
