@@ -984,6 +984,20 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   }
   ++g_texturesEpoch;
   e.keep = t.pix;
+  // Crop key first (ADR 0026): a GS texture of a crop shape holds whatever VRAM had around its picture, so a replacement for its
+  // full hash (a Collect-era pack's) carries that leftover too, upscaled, and bilinear filtering at the picture's top edge wraps
+  // into it - the colour specks over the title's grey rule (3361A69E988F55C9-512x184 in its 512x256, owner's 2026-11-30 shot).
+  // The picture's own replacement is the stable one; the full hash stays the fallback.
+  const bool pack = !t.noPack && texpack::Active();
+  texpack::CropKey crop;
+  const bool cropped = pack && texpack::FindCropKey(t.pix.get(), t.w, t.h, crop);
+  std::vector<std::uint32_t> padded;  // (the 1x copy drawn until the HD one arrives: rows/columns past the picture repeat its edge)
+  if (cropped && (crop.w < t.w || crop.h < t.h)) {
+    padded.resize(static_cast<std::size_t>(t.w) * t.h);
+    for (u32 y = 0; y < t.h; ++y)
+      for (u32 x = 0; x < t.w; ++x)
+        padded[static_cast<std::size_t>(y) * t.w + x] = t.pix[static_cast<std::size_t>(std::min(y, crop.h - 1)) * t.w + std::min(x, crop.w - 1)];
+  }
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = t.w;
   d.Height = t.h;
@@ -992,7 +1006,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_IMMUTABLE;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  D3D11_SUBRESOURCE_DATA data = {t.pix.get(), t.w * 4, 0};
+  D3D11_SUBRESOURCE_DATA data = {padded.empty() ? t.pix.get() : padded.data(), t.w * 4, 0};
   g_dev->CreateTexture2D(&d, &data, &e.tex);
   if (e.tex) g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
   ++g_count.textureUploads;
@@ -1000,27 +1014,30 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   // texture pack (ADR 0018): every texture the game uploaded (not those drawn by the GPU), outside movies. The decision
   // is the hash's alone - a texture with a replacement is drawn with it at every upload (races upload the same textures
   // again every frame), from the moment it is loaded until the end of the run.
-  if (!t.noPack && texpack::Active()) {  // (movies only stop dumping: a replacement never switches off)
+  if (pack) {  // (movies only stop dumping: a replacement never switches off)
     e.hash = e.fullHash = texpack::HashCounted(t.pix.get(), t.w, t.h);
     e.w = e.fullW = t.w;
     e.h = e.fullH = t.h;
     e.dumpWait = !texpack::Dump(e.hash, t.pix, t.w, t.h, g_clock);
-    if (!texpack::Has(e.hash)) {  // a texture smaller than its GS texture: the hash of its picture (ADR 0026)
-      texpack::CropKey c;
-      if (texpack::FindCropKey(t.pix.get(), t.w, t.h, c)) {
-        e.hash = c.hash;
-        e.w = c.w;
-        e.h = c.h;
-        e.padW = t.w;
-        e.padH = t.h;
-        e.cropKeep = std::move(c.texels);
+    static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;
+    if (cropped) {  // a texture smaller than its GS texture: the hash of its picture (ADR 0026)
+      if (trace && texpack::Has(e.fullHash) && g_traceNotes.size() < 2000) {
+        char line[96];
+        std::snprintf(line, sizeof line, "; crop key %016llX over full-hash replacement %016llX", static_cast<unsigned long long>(crop.hash),
+                      static_cast<unsigned long long>(e.fullHash));
+        g_traceNotes += line;
       }
+      e.hash = crop.hash;
+      e.w = crop.w;
+      e.h = crop.h;
+      e.padW = t.w;
+      e.padH = t.h;
+      e.cropKeep = std::move(crop.texels);
     }
     Replace(e);
     e.autoWait = texpack::AutoWanted() && !e.hdSrv && !e.pending && !texpack::Has(e.hash);  // (nothing found: the upscaler may make one)
     perf::Add(perf::g.packUploads, 1);
     ++(e.hdSrv ? g_pack.hd : e.pending ? g_pack.loading : g_pack.none);
-    static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;
     if (trace) TraceSlot(t, e);
   }
   if (g_textures.size() > 3000) {  // forget textures not used for a while (their decoded buffers go with them)
