@@ -160,6 +160,30 @@ TEST(a_pause_like_screen_keeps_only_its_items) {
   CHECK(!l.excluded);
 }
 
+TEST(the_16x9_pause_menu_with_close_lines_and_edge_caps_is_one_list) {
+  // measured (Pursuit pause, 16:9, 8x): items 29 apart and 30-33 high, the selected one with its red glow copy, and the row
+  // bands' caps at the frame's right edge (505..512, 37 high) that chained two item lines into one
+  std::vector<Glyph> v;
+  Text(v, 177, 91, 5, false, 40.f);  // PAUSE title
+  for (int i = 0; i < 8; ++i) {
+    const float x = 174.f + static_cast<float>(i) * 18.f;
+    v.push_back({x, x + 16.f, 139.f, 170.f, 128.f, 0.f, 0.f});
+    v.push_back({x, x + 16.f, 139.f, 170.f, 128.f, 64.f, 0.f});
+  }
+  const float tops[6] = {168.f, 197.f, 226.f, 255.f, 284.f, 313.f};
+  for (float y : tops) Text(v, 178, y, 7, false, 31.f);
+  v.push_back({505.f, 512.f, 147.f, 184.f, 89.f, 93.f, 91.f});
+  v.push_back({505.f, 512.f, 205.f, 242.f, 89.f, 93.f, 91.f});
+  v.push_back({505.f, 512.f, 263.f, 300.f, 89.f, 93.f, 91.f});
+  v.insert(v.begin(), Glyph{350.f, 354.f, 233.f, 282.f, 37.f, 40.f, 29.f});  // a sliver of the scene, drawn first
+  const Layout l = Build(v);
+  CHECK(l.orient == Orient::Vertical);
+  CHECK_EQ(l.n, 7);
+  CHECK_EQ(l.selected, 0);
+  CHECK(!l.excluded);
+  CHECK(l.rows[6].Cy() > 320.f);
+}
+
 TEST(a_lone_orange_line_is_not_a_list) {
   std::vector<Glyph> v;
   Text(v, 400, 300, 6, true, 30.f);

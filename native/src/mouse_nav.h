@@ -93,10 +93,21 @@ inline void Finish(Row& row) {
 // runs that share a text line (their y ranges overlap) form a line. Several lines at different heights: a vertical list, one row
 // per line. A single line of runs, or a line of runs that is the only one of its kind (a dialog's "OK   Cancel" under its
 // message): a horizontal choice, one row per run. A run is selected when 40% of its glyphs are orange.
-inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
+inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
   out = Layout();
+  if (nAll <= 0) return;
+  if (nAll > kMaxGlyphs) nAll = kMaxGlyphs;
+  // Pieces that touch the frame's side edges, and slivers far taller than wide, are no text: the pause panel's row bands end in
+  // glyph-sized caps at 505..512, and a 4x49 piece of the paused scene's sign stands between two items; both chained two item
+  // lines into one (rows lost, no selection found: the mouse did nothing in the pause menu).
+  static thread_local Glyph inner[kMaxGlyphs];
+  int n = 0;
+  for (int i = 0; i < nAll; ++i) {
+    const Glyph& g = allGlyphs[i];
+    if (g.x0 > 0.5f && g.x1 < kFrameW - 0.5f && (g.x1 - g.x0) * 6.f >= g.y1 - g.y0) inner[n++] = g;
+  }
   if (n <= 0) return;
-  if (n > kMaxGlyphs) n = kMaxGlyphs;
+  const Glyph* glyphs = inner;
   out.glyphs = n;
   static thread_local gpuscale::HudBox boxes[kMaxGlyphs];
   static thread_local int parent[kMaxGlyphs];
@@ -128,21 +139,22 @@ inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
     // (the selected line's glyphs come in two kinds, orange and a red glow/shadow copy: about half of them are orange at rest)
     runs[i].selected = runs[i].orange * 10 >= runs[i].glyphs * 4;
   }
-  // lines: runs whose y ranges overlap by half of the smaller height
+  // lines: runs whose y ranges overlap by half of the smaller height, measured against the line's first run (the union grows with
+  // every run and would chain lines that sit closer than their own height, like the pause menu's)
   static thread_local int lineOf[kMaxRuns];
-  static thread_local gpuscale::HudBox lineBox[kMaxRuns];
+  static thread_local gpuscale::HudBox lineBox[kMaxRuns], lineSeed[kMaxRuns];
   int nl = 0;
   for (int i = 0; i < nr; ++i) {
     int found = -1;
     const float h = std::max(1.f, runs[i].box.y1 - runs[i].box.y0);
     for (int l = 0; l < nl && found < 0; ++l) {
-      const float lh = std::max(1.f, lineBox[l].y1 - lineBox[l].y0);
-      if (detail::OverlapY(runs[i].box, lineBox[l]) >= 0.5f * std::min(h, lh)) found = l;
+      const float lh = std::max(1.f, lineSeed[l].y1 - lineSeed[l].y0);
+      if (detail::OverlapY(runs[i].box, lineSeed[l]) >= 0.5f * std::min(h, lh)) found = l;
     }
     if (found < 0) {
       if (nl >= kMaxRuns) { out.excluded = true; return; }
       found = nl++;
-      lineBox[found] = runs[i].box;
+      lineBox[found] = lineSeed[found] = runs[i].box;
     } else {
       lineBox[found] = gpuscale::RunUnion(lineBox[found], runs[i].box);
     }
