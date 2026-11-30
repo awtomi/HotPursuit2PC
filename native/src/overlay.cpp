@@ -67,6 +67,10 @@ Gdiplus::RectF DialogButton(int count, int i) {
 float g_splitX = -1;                // the selected value's text centre (design space), measured by Render: left of it = previous value
 int g_splitRow = -1;
 
+const wchar_t* Key(int i) { return kItems[i].key; }
+
+}  // namespace
+
 std::wstring IniPath() {
   wchar_t path[MAX_PATH] = {};
   const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -74,10 +78,6 @@ std::wstring IniPath() {
   const auto slash = p.find_last_of(L"\\/");
   return (slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1)) + L"hp2native.ini";
 }
-
-const wchar_t* Key(int i) { return kItems[i].key; }
-
-}  // namespace
 
 int SettingCount() { return kItemCount; }
 const SettingInfo& Setting(int i) { return kItems[i]; }

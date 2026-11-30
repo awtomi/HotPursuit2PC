@@ -107,6 +107,15 @@ struct Status {
   std::uint32_t entries = 0;  // in the cache
   std::uint32_t current = 0;  // sources the cache holds as they are now
   std::uint64_t bytes = 0;    // the cache file's size
+  std::uint32_t byScale[5] = {};  // entries made at 1x, 2x, 4x, 8x, 16x (the launcher shows the pack's scale)
+  // The scale most entries have (the larger one on a tie); 0 when the cache holds none.
+  int MainScale() const {
+    int best = 0;
+    std::uint32_t most = 0;
+    for (int i = 0; i < 5; ++i)
+      if (byScale[i] && byScale[i] >= most) most = byScale[i], best = 1 << i;
+    return best;
+  }
 };
 Status Check(const fs::path& texRoot);
 

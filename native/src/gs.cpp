@@ -1184,9 +1184,18 @@ struct TexKeyHash {
 std::unordered_map<TexKey, TexCache, TexKeyHash> g_texCache;
 u64 g_texClock = 0, g_texBytes = 0;
 // Budgets of the decoded-texture caches, by installed RAM (L4, hw_budget.h: 512/256 MB from 8.5 GB up, 256/128 up to 8 GB,
-// 128/64 up to 4 GB). HP2_FIXED_CACHES=1: 512/256 MB whatever the PC has (the behaviour before).
+// 128/64 up to 4 GB). HP2_FIXED_CACHES=1: 512/256 MB whatever the PC has (the behaviour before). The player's choice
+// ([memory] ram_cache_mb in hp2native.ini, HP2_RAM_CACHE_MB wins, 0 = Auto) is clamped by hw::ResolveRamCaches.
+unsigned RamCacheSettingMb() {
+  static const unsigned mb = [] {
+    if (const char* e = std::getenv("HP2_RAM_CACHE_MB")) return static_cast<unsigned>(std::max(0, std::atoi(e)));
+    return GetPrivateProfileIntW(L"memory", L"ram_cache_mb", 0, ui::IniPath().c_str());
+  }();
+  return mb;
+}
 hw::CacheBudgets RamBudgets() {
-  static const hw::CacheBudgets b = std::getenv("HP2_FIXED_CACHES") ? hw::RamCacheBudgets(0) : hw::RamCacheBudgets(hw::InstalledRam());
+  static const hw::CacheBudgets b =
+      std::getenv("HP2_FIXED_CACHES") ? hw::RamCacheBudgets(0) : hw::ResolveRamCaches(RamCacheSettingMb(), hw::InstalledRam());
   return b;
 }
 const u64 kTexBudget = RamBudgets().texCache;  // decoded texels kept (bytes)

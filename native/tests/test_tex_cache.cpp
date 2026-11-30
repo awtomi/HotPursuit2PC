@@ -232,6 +232,25 @@ TEST(stale_detection_and_incremental_rebuild) {
   CHECK(texcache::Check(p.root).upToDate);
 }
 
+TEST(status_counts_entries_by_scale) {
+  Pack p;
+  const auto a = Smooth(8, 8), b = Smooth(16, 4, 100), c = Smooth(8, 16, 50);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  p.Add(b, 16, 4, Enlarge(b, 16, 4, false), false);
+  // a 2x replacement: the original's texels doubled
+  std::vector<u32> two(16 * 32);
+  for (u32 y = 0; y < 32; ++y)
+    for (u32 x = 0; x < 16; ++x) two[y * 16 + x] = c[(y / 2) * 8 + x / 2];
+  texpack::WritePng((p.root / L"replace" / texpack::DumpName(texpack::Hash(c.data(), 8, 16), 8, 16)).wstring(), 16, 32, ToFile(two));
+  REQUIRE(BuildIt(p).ok);
+  const texcache::Status s = texcache::Check(p.root);
+  CHECK_EQ(s.byScale[1], 1u);
+  CHECK_EQ(s.byScale[2], 2u);
+  CHECK_EQ(s.byScale[3], 0u);
+  CHECK_EQ(s.MainScale(), 4);
+  CHECK_EQ(texcache::Status().MainScale(), 0);
+}
+
 TEST(old_encoder_version_is_rejected) {  // (encoder 2: the wrap fix; a cache made by encoder 1 is rebuilt)
   Pack p;
   const auto a = Smooth(8, 8);

@@ -51,6 +51,8 @@ TEST(names) {
 TEST(replacement_scale) {
   CHECK_EQ(texpack::ReplacementScale(256, 128, 64, 32), 4u);
   CHECK_EQ(texpack::ReplacementScale(64, 32, 64, 32), 1u);
+  CHECK_EQ(texpack::ReplacementScale(8192, 8192, 1024, 1024), 8u);  // the largest texture at 8x
+  CHECK_EQ(texpack::ReplacementScale(6144, 6144, 1024, 1024), 0u);  // 6x: not a power of two
   CHECK_EQ(texpack::ReplacementScale(192, 96, 64, 32), 0u);   // 3x
   CHECK_EQ(texpack::ReplacementScale(256, 64, 64, 32), 0u);   // not the same both ways
   CHECK_EQ(texpack::ReplacementScale(130, 64, 64, 32), 0u);

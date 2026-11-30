@@ -11,7 +11,9 @@
 #include "gfx_device.h"
 #include "gs_scale.h"
 #include "hw_budget.h"
+#include "hwinfo.h"
 #include "mouse_nav.h"
+#include "overlay.h"
 #include "perf.h"
 #include "screen_state.h"
 #include "shader_cache.h"
@@ -859,10 +861,12 @@ void Replace(GpuTexture& e) {
 }
 
 // Video memory the texture pack's replacements may take (L3, hw_budget.h): a share of the adapter's memory, HP2_HD_BUDGET_MB=n
-// overrides it, 0 = no limit (the behaviour before the budget: replacements stay for the whole run).
+// overrides it, 0 = no limit (the behaviour before the budget: replacements stay for the whole run). The player's choice
+// ([memory] hd_vram_mb in hp2native.ini, 0 = Auto) is clamped by hw::ResolveHdBudget; the environment wins over the ini.
 u64 HdBudget() {
   static const u64 budget = [] {
     if (const char* e = std::getenv("HP2_HD_BUDGET_MB")) return static_cast<u64>(std::max(0ll, std::atoll(e))) << 20;
+    const u64 setting = GetPrivateProfileIntW(L"memory", L"hd_vram_mb", 0, ui::IniPath().c_str());
     u64 dedicated = 0, shared = 0;
     IDXGIDevice* dxgi = nullptr;
     IDXGIAdapter* adapter = nullptr;
@@ -875,11 +879,21 @@ u64 HdBudget() {
     }
     Release(adapter);
     Release(dxgi);
-    return hw::HdVramBudget(dedicated, shared, dedicated < hw::kGiB);
+    const bool integrated = dedicated < hw::kGiB;
+    const int scale = std::max(1, g_wanted);
+    const u64 resolved = hw::ResolveHdBudget(setting, dedicated, shared, integrated, scale);
+    u64 ramSetting = GetPrivateProfileIntW(L"memory", L"ram_cache_mb", 0, ui::IniPath().c_str());
+    if (const char* e = std::getenv("HP2_RAM_CACHE_MB")) ramSetting = static_cast<u64>(std::max(0, std::atoi(e)));
+    const hw::CacheBudgets caches = std::getenv("HP2_FIXED_CACHES") ? hw::RamCacheBudgets(0) : hw::ResolveRamCaches(ramSetting, hw::InstalledRam());
+    AddScaleNote("memory: HD budget " + std::to_string(resolved >> 20) + " MB (setting " + std::to_string(setting) + ", max " +
+                 std::to_string(hw::HdVramMax(dedicated, shared, integrated, scale) >> 20) + "), RAM caches " + std::to_string(caches.texCache >> 20) + "/" +
+                 std::to_string(caches.content >> 20) + " MB (setting " + std::to_string(ramSetting) + ")");
+    return resolved;
   }();
   return budget;
 }
 u64 g_hdEvicted = 0, g_hdEvictedBytes = 0, g_hdEvictAt = 0;
+std::atomic<u64> g_hdEvictedPublic{0};
 // Between frames (after Flush: nothing queued refers to the views): when the replacements take more than the budget, the least
 // recently drawn ones are released, and the textures that used them ask for them again if they are drawn once more (the pack
 // loads them from the disk again). Replacements drawn in the last few frames are never dropped.
@@ -909,6 +923,7 @@ void EvictHd() {
     g_hdBytes -= std::min(g_hdBytes, it->second.bytes);
     g_hdEvictedBytes += it->second.bytes;
     ++g_hdEvicted;
+    g_hdEvictedPublic = g_hdEvicted;
     Release(it->second.srv);
     Release(it->second.tex);
     g_hdTextures.erase(it);
@@ -2733,6 +2748,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 }
 
 void NoteForLog(const std::string& text) { AddScaleNote(text); }
+std::uint64_t HdEvicted() { return g_hdEvictedPublic; }
 
 std::string TakeScaleNotes() {
   std::string out;

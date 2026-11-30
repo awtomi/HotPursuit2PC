@@ -1,6 +1,7 @@
 // Texture packs (ADR 0018). See texture_pack.h.
 #include "texture_pack.h"
 
+#include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "tex_cache.h"
@@ -50,7 +51,12 @@ std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
 std::thread g_worker;
 std::atomic<bool> g_suspended{false};
+int g_drawScaleAtLoad = 0;  // the internal resolution factor ([graphics] resolution): finer replacements are never seen
+bool g_mipSkipAuto = true;  // [textures] mip_skip_auto=0 / HP2_TEX_MIPSKIP_AUTO=0: only the player's mip_skip
 unsigned g_mipSkip = 0;  // [textures] mip_skip in hp2native.ini / HP2_TEX_MIPSKIP: levels dropped from every replacement when it is loaded
+// Levels dropped from a replacement of `scale` times the texture: the player's mip_skip, plus what the internal resolution
+// can never show (hw::AutoMipSkip).
+unsigned MipSkipFor(std::uint32_t scale) { return g_mipSkipAuto ? hw::AutoMipSkip(g_mipSkip, scale, g_drawScaleAtLoad) : hw::EffectiveMipSkip(g_mipSkip, scale); }
 constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change every frame would fill the disk)
 
 struct Counters {
@@ -122,6 +128,13 @@ void Init() {
   const std::wstring ini = ExeFolder() + L"hp2native.ini";
   g_mipSkip = static_cast<unsigned>(std::clamp<int>(static_cast<int>(GetPrivateProfileIntW(L"textures", L"mip_skip", 0, ini.c_str())), 0, 3));
   if (const char* e = std::getenv("HP2_TEX_MIPSKIP")) g_mipSkip = static_cast<unsigned>(std::clamp(std::atoi(e), 0, 3));
+  g_mipSkipAuto = GetPrivateProfileIntW(L"textures", L"mip_skip_auto", 1, ini.c_str()) != 0;
+  if (const char* e = std::getenv("HP2_TEX_MIPSKIP_AUTO")) g_mipSkipAuto = std::atoi(e) != 0;
+  {
+    int res = static_cast<int>(GetPrivateProfileIntW(L"graphics", L"resolution", 3, ini.c_str()));
+    if (const char* e = std::getenv("HP2_RES")) res = std::atoi(e);
+    g_drawScaleAtLoad = gpuscale::kScales[std::clamp<int>(res, 0, static_cast<int>(std::size(gpuscale::kScales)) - 1)];
+  }
   bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
   const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons); 1: on whatever the ini says
   if (off && *off) replace = *off != '0';
@@ -165,7 +178,7 @@ std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w
   if (const texcache::IndexEntry* c = g_cache.Find(hash); c && c->stamp == stamp) {
     std::unique_ptr<Image> img;
     std::wstring why;
-    const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, hw::EffectiveMipSkip(g_mipSkip, c->scale), img, why);
+    const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
     if (!why.empty()) Note(path + L": " + why);
     std::lock_guard<std::mutex> lock(g_countMutex);
     if (use == texcache::Use::Image) {
@@ -208,7 +221,7 @@ std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w
     if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   }
   BuildMips(*img);
-  DropTopLevels(*img, hw::EffectiveMipSkip(g_mipSkip, scale));
+  DropTopLevels(*img, MipSkipFor(scale));
   return img;
 }
 

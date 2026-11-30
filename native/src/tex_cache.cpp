@@ -218,6 +218,9 @@ Status Check(const fs::path& texRoot) {
   s.valid = r.Open(file);
   if (!s.valid) return s;
   s.entries = r.header().count;
+  for (const IndexEntry& e : r.entries())
+    for (int i = 0; i < 5; ++i)
+      if (e.scale == (1 << i)) ++s.byScale[i];
   for (const Source& src : sources)
     if (const IndexEntry* e = r.Find(src.hash); e && e->stamp == src.stamp) ++s.current;
   s.upToDate = r.header().fingerprint == Fingerprint(sources) && s.current == s.sources;

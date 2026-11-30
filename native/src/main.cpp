@@ -38,6 +38,7 @@
 #include "escape_key.h"
 #include "gs.h"
 #include "gs_gpu.h"
+#include "overlay.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "memcard.h"
@@ -532,6 +533,20 @@ void ResolutionGuard(dynres::Second sec) {
     return g;
   }();
   const int scale = gs::DrawScale();
+  {  // the launcher reads these ([status] in hp2native.ini): the scale a race really drew at, replacements dropped for the budget; written when they change
+    static int lastScale = -1;
+    static long long lastEvicted = -1;
+    const long long evicted = static_cast<long long>(gpu::HdEvicted());
+    static const std::wstring ini = ui::IniPath();
+    if (scale > 0 && scale != lastScale) {
+      WritePrivateProfileStringW(L"status", L"draw_scale", std::to_wstring(scale).c_str(), ini.c_str());
+      lastScale = scale;
+    }
+    if (evicted != lastEvicted && scale > 0) {
+      WritePrivateProfileStringW(L"status", L"hd_evicted", std::to_wstring(evicted).c_str(), ini.c_str());
+      lastEvicted = evicted;
+    }
+  }
   sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
   {  // tests: HP2_DYNRES_FORCE_SLOW=<from>-<to> (game seconds) reports those seconds as slow and render-bound (step down), then the real ones follow
     static const char* force = std::getenv("HP2_DYNRES_FORCE_SLOW");

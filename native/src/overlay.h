@@ -2,6 +2,7 @@
 // in-game menu drawn in Hot Pursuit 2's visual language. All functions run on the window thread.
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ui {
@@ -40,6 +41,8 @@ struct SettingInfo {
 int SettingCount();
 const SettingInfo& Setting(int i);
 
+// hp2native.ini next to the executable (safe to call during static initialisation).
+std::wstring IniPath();
 Settings Load();
 void Save(const Settings& s);
 
