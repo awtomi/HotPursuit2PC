@@ -94,7 +94,9 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // dumpFolder/replaceFolder default to textures\dump and textureseplace (the test hook --texpack-test passes its own).
 // After Cancel, hp2-texup's own leftovers in the replace folder (*.png.part, .texup-work*) are removed.
 bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder = {},
-                      const fs::path& replaceFolder = {});
+                      const fs::path& replaceFolder = {}, unsigned scale = 4, bool upgrade = false);
+// `scale` 2/4/8 is hp2-texup's --scale; `upgrade` adds --upgrade (files made at a lower scale are made again, the old ones
+// move to texturesrchive\<k>x, never deleted).
 void CleanTexturePackTemp(const fs::path& replace);
 // Prepare Textures (ADR 0024): `hp2-texup --prebuild` makes the prepared texture cache from textures\replace (status from
 // texcache::Check). Cancel leaves an earlier cache as it was. `texturesFolder` defaults to p.textures (tests pass their own).

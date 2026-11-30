@@ -648,15 +648,15 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
 }  // namespace
 
 bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder,
-                      const fs::path& replaceFolder) {
+                      const fs::path& replaceFolder, unsigned scale, bool upgrade) {
   if (!Begin(pr, Job::Textures)) return false;
-  g_worker = std::thread([&pr, p, esrgan, window, done, dumpFolder, replaceFolder] {
+  g_worker = std::thread([&pr, p, esrgan, window, done, dumpFolder, replaceFolder, scale, upgrade] {
     const fs::path dump = dumpFolder.empty() ? p.textures / L"dump" : dumpFolder;
     const fs::path replace = replaceFolder.empty() ? p.textures / L"replace" : replaceFolder;
     if (p.texup.empty())
       return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
     pr.SetStatus(L"Starting");
-    std::wstring args = L"\"" + dump.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale 4 ";
+    std::wstring args = L"\"" + dump.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(scale == 2 || scale == 8 ? scale : 4) + (upgrade ? L" --upgrade " : L" ");
     args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
     std::string last, summary;
     int made = 0, kept = 0, failed = 0;

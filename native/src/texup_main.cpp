@@ -1,5 +1,5 @@
 // hp2-texup: makes a texture pack from the textures the game dumped (ADR 0018), on the player's PC.
-//   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>]
+//   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--upgrade] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>]
 //             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]
 // Each <hash>-<w>x<h>.png of the dump folder becomes the same name in the replace folder at `scale` times the size
 // (existing files are kept unless --force: hand-made replacements are not overwritten).
@@ -9,6 +9,8 @@
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
 //            Its 4x results are halved for --scale 2 and doubled with Lanczos for --scale 8. All textures go through it in one run (one model load).
 //   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
+// --upgrade: files in the replace folder at a lower scale than --scale are made again; the old ones are moved (never deleted)
+// to <replace folder>\..\archive\<k>x.
 // --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
 // --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
 // keeps, in the original and in each mip level the game would draw (cut-out foliage must not thin out or thicken).
@@ -24,6 +26,8 @@
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -60,6 +64,21 @@ struct Job {
   std::vector<std::uint32_t> bgra;
 };
 
+// --upgrade: the scale of an existing replacement (its PNG header against the size in its name), 0 when it cannot be told.
+std::uint32_t FileScale(const fs::path& file, const std::wstring& name) {
+  unsigned w = 0, h = 0;
+  const std::size_t dash = name.find(L'-');
+  if (dash == std::wstring::npos || std::swscanf(name.c_str() + dash + 1, L"%ux%u", &w, &h) != 2) return 0;
+  std::FILE* f = _wfopen(file.c_str(), L"rb");
+  if (!f) return 0;
+  unsigned char hdr[24] = {};
+  const bool ok = std::fread(hdr, 1, sizeof hdr, f) == sizeof hdr && std::memcmp(hdr + 12, "IHDR", 4) == 0;
+  std::fclose(f);
+  if (!ok) return 0;
+  const auto be = [&](int at) { return static_cast<std::uint32_t>(hdr[at]) << 24 | static_cast<std::uint32_t>(hdr[at + 1]) << 16 | static_cast<std::uint32_t>(hdr[at + 2]) << 8 | hdr[at + 3]; };
+  return texpack::ReplacementScale(be(16), be(20), w, h);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -73,14 +92,14 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>] "
-                          L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]\n");
+                          L"[--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
   fs::path tool;
-  bool force = false, mark = false, classify = false, coverage = false, progress = false;
+  bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false;
   for (int i = 3; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
@@ -89,6 +108,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--model" && i + 1 < argc) model = argv[++i];
     else if (a == L"--only" && i + 1 < argc) only = argv[++i];
     else if (a == L"--force") force = true;
+    else if (a == L"--upgrade") upgrade = true;
     else if (a == L"--mark") mark = true;
     else if (a == L"--classify") classify = true;
     else if (a == L"--coverage") coverage = true;
@@ -186,6 +206,10 @@ int wmain(int argc, wchar_t** argv) {
       if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
       if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
       if (force || !fs::exists(out / name, ec)) ++total;
+      else if (upgrade) {
+        const std::uint32_t had = FileScale(out / name, name);
+        if (had && had < scale) ++total;
+      }
     }
   report(0);
   for (const auto& f : fs::directory_iterator(in, ec)) {
@@ -194,8 +218,22 @@ int wmain(int argc, wchar_t** argv) {
     if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
     if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
     if (!classify && !force && fs::exists(out / name, ec)) {
-      ++kept;
-      continue;
+      const std::uint32_t had = upgrade ? FileScale(out / name, name) : 0;
+      if (!had || had >= scale) {
+        ++kept;
+        continue;
+      }
+      // --upgrade: a lower-scale file is made again; the old one is moved (never deleted) to <textures>\archive\<k>x
+      const fs::path dir = out.parent_path() / L"archive" / (std::to_wstring(had) + L"x");
+      fs::create_directories(dir, ec);
+      fs::path to = dir / name;
+      for (int n = 1; fs::exists(to, ec); ++n) to = dir / (fs::path(name).stem().wstring() + L"-" + std::to_wstring(n) + L".png");
+      fs::rename(out / name, to, ec);
+      if (ec) {
+        std::fwprintf(stderr, L"cannot move %ls to the archive: kept\n", name.c_str());
+        ++kept;
+        continue;
+      }
     }
     Job job;
     job.name = name;

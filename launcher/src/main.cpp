@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "controls.h"
+#include "gs_scale.h"
 #include "hp2_style.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
@@ -74,7 +75,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen, kTexPrepare,
+  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen, kTexPrepare, kTexScale, kTexVram, kTexRam,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
 };
@@ -128,6 +129,8 @@ struct App {
   bool controller = false;
   int recommended = 3;  // internal resolution for this screen
   int screenW = 1920, screenH = 1080;
+  std::uint64_t vramShared = 0;  // the adapter's shared system memory (an integrated GPU's pool)
+  std::uint64_t freeDisk = 0;    // free bytes where the textures folder is (the 8x HD scale needs room)
   std::uint64_t vramBytes = 0;  // dedicated video memory of the adapter the game uses (0: unknown, nothing is gated)
   hw::HwProfile profile;        // what the screen, GPU, CPU and RAM are (the performance preset's recommendation)
   hw::Recommendation rec{hw::Preset::High, hw::Limit::Screen};
@@ -145,7 +148,7 @@ struct App {
   std::wstring ini;  // hp2native.ini (the game's settings, next to the launcher)
   fs::path esrgan;   // realesrgan-ncnn-vulkan.exe when found (the HD texture step; empty: built-in filter)
   bool collect = false;       // the game collects textures while playing
-  int texDumped = 0, texMade = 0;
+  int texDumped = 0, texMade = 0, makeScale = 4;  // makeScale: the HD scale of the running / last Make
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
   texcache::Status texCache;  // the prepared textures (ADR 0024)
@@ -238,6 +241,47 @@ std::wstring Recommendation() { return Reason(T(kQuality[g.recommended])); }
 std::wstring PresetRecommendation() { return Reason(T(kPresetNames[static_cast<int>(g.rec.preset)])); }
 
 int TexturesInt(const wchar_t* key, int fallback) { return static_cast<int>(GetPrivateProfileIntW(L"textures", key, fallback, g.ini.c_str())); }
+
+// ---- Scale and memory (ADR 0025): the HD texture scale, the video memory the pack may take, the RAM caches ----
+// The same rules as the game (hw_budget.h) decide what this PC allows; an unknown GPU or RAM gates nothing.
+int MemoryInt(const wchar_t* key) { return static_cast<int>(GetPrivateProfileIntW(L"memory", key, 0, g.ini.c_str())); }
+int DrawScaleChosen() { return gpuscale::kScales[std::clamp(g.set.resolution, 0, gpuscale::kScaleCount - 1)]; }
+bool IntegratedGpu() { return g.vramBytes < hw::kGiB; }
+std::uint64_t VramAuto() { return hw::ResolveHdBudget(0, g.vramBytes, g.vramShared, IntegratedGpu(), DrawScaleChosen()); }
+std::uint64_t VramMax() {
+  return g.vramBytes ? std::max(VramAuto(), hw::HdVramMax(g.vramBytes, g.vramShared, IntegratedGpu(), DrawScaleChosen())) : 4 * hw::kGiB;
+}
+std::uint64_t RamAuto() { return hw::RamCacheBudgets(g.profile.ramBytes).texCache; }
+std::uint64_t RamMax() { return std::max(RamAuto(), g.profile.ramBytes ? g.profile.ramBytes / 8 : 512 * hw::kMiB); }
+bool VramChoiceOk(int mb) { return mb == 0 || static_cast<std::uint64_t>(mb) * hw::kMiB <= VramMax(); }
+bool RamChoiceOk(int mb) { return mb == 0 || static_cast<std::uint64_t>(mb) * hw::kMiB <= RamMax(); }
+// A preset's memory choice: -1 is the largest one this PC allows.
+int PresetVramMb(const hw::PresetValues& v) { return v.hdVramMb >= 0 ? v.hdVramMb : hw::LargestChoice(hw::kVramChoicesMb, 4, VramMax()); }
+int PresetRamMb(const hw::PresetValues& v) { return v.ramCacheMb >= 0 ? v.ramCacheMb : hw::LargestChoice(hw::kRamChoicesMb, 4, RamMax()); }
+// Why the 8x HD scale cannot be chosen on this PC (the same gate as Extreme: video memory), or nullptr.
+constexpr std::uint64_t kHd8Vram = 6ull << 30, kHd8Disk = 20ull << 30;
+const wchar_t* Hd8Lock() {
+  if (g.vramBytes && g.vramBytes < kHd8Vram) return L"needs 6 GB video memory";
+  if (g.profile.featureLevel && g.profile.featureLevel < 110) return L"needs Direct3D 11";
+  if (g.freeDisk && g.freeDisk < kHd8Disk) return L"needs 20 GB free disk";
+  return nullptr;
+}
+// The HD scale the next Make HD Textures uses ([textures] hd_scale: 2, 4 or 8; 8 only where this PC allows it).
+int HdScaleSetting() {
+  const int v = TexturesInt(L"hd_scale", 4);
+  return v == 2 ? 2 : v == 8 && !Hd8Lock() ? 8 : 4;
+}
+// The scale of the pack in the textures folder: from the prepared cache when it is current, else the last run's, else 4 (what
+// every pack the launcher made before the choice has); 0 with no pack.
+int PackScale() {
+  if (g.texCache.upToDate && g.texCache.MainScale()) return g.texCache.MainScale();
+  if (g.texMade <= 0 && g.texCache.sources == 0) return 0;
+  const int made = TexturesInt(L"made_scale", 0);
+  return made == 2 || made == 4 || made == 8 ? made : g.texCache.MainScale() ? g.texCache.MainScale() : 4;
+}
+bool UpgradeNeeded() { return PackScale() > 0 && HdScaleSetting() > PackScale(); }
+std::wstring VramText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(VramAuto())}); }
+std::wstring RamText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(RamAuto())}); }
 // The preset the options in force match, or kPresetCustom.
 int CurrentPreset() {
   const bool pack = TexturesInt(L"replace", 1) != 0;
@@ -245,7 +289,8 @@ int CurrentPreset() {
   for (int p = 0; p < hw::kPresetCount; ++p) {
     const hw::PresetValues v = hw::PresetFor(static_cast<hw::Preset>(p), g.screenH);
     if (g.set.resolution == v.resolution && g.set.frameRate == v.frameRate && g.set.antialias == v.antialias && g.set.aniso == v.aniso &&
-        g.set.sharpen == v.sharpen && pack == v.pack && (!v.pack || skip == v.mipSkip))
+        g.set.sharpen == v.sharpen && pack == v.pack && (!v.pack || skip == v.mipSkip) && MemoryInt(L"hd_vram_mb") == PresetVramMb(v) &&
+        MemoryInt(L"ram_cache_mb") == PresetRamMb(v))
       return p;
   }
   return kPresetCustom;
@@ -261,6 +306,8 @@ void ApplyPreset(hw::Preset preset) {
   ui::Save(g.set);
   WritePrivateProfileStringW(L"textures", L"replace", v.pack ? L"1" : L"0", g.ini.c_str());
   WritePrivateProfileStringW(L"textures", L"mip_skip", std::to_wstring(v.mipSkip).c_str(), g.ini.c_str());
+  WritePrivateProfileStringW(L"memory", L"hd_vram_mb", std::to_wstring(PresetVramMb(v)).c_str(), g.ini.c_str());
+  WritePrivateProfileStringW(L"memory", L"ram_cache_mb", std::to_wstring(PresetRamMb(v)).c_str(), g.ini.c_str());
 }
 // The recommendation from what was read of this PC; the picture quality row's diamond follows its resolution.
 void UpdateRecommendation() {
@@ -279,6 +326,8 @@ void ApplyRecommended() {
   ui::Save(g.set);
   WritePrivateProfileStringW(L"textures", L"replace", L"1", g.ini.c_str());
   WritePrivateProfileStringW(L"textures", L"mip_skip", L"0", g.ini.c_str());
+  WritePrivateProfileStringW(L"memory", L"hd_vram_mb", L"0", g.ini.c_str());
+  WritePrivateProfileStringW(L"memory", L"ram_cache_mb", L"0", g.ini.c_str());
 }
 
 // "Extreme (16x)" needs about 4 GiB of video memory for a race (ADR 0020): under 6 GiB it cannot be chosen here.
@@ -313,6 +362,7 @@ long long EnvInt(const wchar_t* name, long long fallback) {
 // (HP2_LAUNCHER_CORES, HP2_LAUNCHER_RAM_MB and HP2_LAUNCHER_FL do the same for the processor, the memory and the feature level).
 void ReadVideoMemory() {
   g.vramBytes = 0;
+  g.vramShared = 0;
   g.profile = hw::HwProfile{};
   const bool vramEnv = EnvInt(L"HP2_LAUNCHER_VRAM_MB", -1) >= 0;
   IDXGIFactory1* factory = nullptr;
@@ -322,6 +372,7 @@ void ReadVideoMemory() {
       DXGI_ADAPTER_DESC1 d = {};
       if (SUCCEEDED(adapter->GetDesc1(&d))) {
         g.vramBytes = d.DedicatedVideoMemory;
+        g.vramShared = d.SharedSystemMemory;
         g.profile.softwareAdapter = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || (d.VendorId == 0x1414 && d.DeviceId == 0x8C);  // WARP / Basic Render Driver
       }
       g.profile.featureLevel = ProbeFeatureLevel(adapter);
@@ -366,6 +417,15 @@ void RefreshTextures() {
   g.texDumped = CountTextures(g.paths.textures / L"dump");
   g.texMade = CountTextures(g.paths.textures / L"replace");
   g.texCache = texcache::Check(g.paths.textures);
+  if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) {
+    g.freeDisk = static_cast<std::uint64_t>(mb) << 20;
+  } else {  // free space where the textures folder is (or will be)
+    fs::path at = g.paths.textures;
+    std::error_code ec;
+    while (!at.empty() && !fs::exists(at, ec) && at != at.parent_path()) at = at.parent_path();
+    ULARGE_INTEGER avail{};
+    g.freeDisk = GetDiskFreeSpaceExW(at.c_str(), &avail, nullptr, nullptr) ? avail.QuadPart : 0;
+  }
 }
 
 void CheckPackage() {
@@ -673,6 +733,7 @@ void PaintTicker(Graphics& gr) {
   if (g.job.running && g.job.job != Job::CheckPackage) s = g.job.Status();
   else if (g.wizard) s = L"Your disc is only read. Nothing is downloaded and nothing leaves this PC.";
   else if (g.page == Page::Controls) s = L"Select a box and press a key or button for it. Esc cancels, Delete clears a key.";
+  else if (g.page == Page::Textures) s = L"Collect Textures saves what the game draws: play a few races, then make the HD textures.";
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
@@ -751,8 +812,15 @@ void PaintHome(Graphics& gr) {
   if (g.pkg == Pkg::Ok) cell(L"Game prepared", 1);
   else if (g.pkg == Pkg::Checking || g.pkg == Pkg::Unknown) cell(L"Checking the game...", -1);
   else cell(g.pkg == Pkg::Missing ? L"Not prepared yet" : L"New version: prepare again", 0);
-  cell(std::wstring(T(kQuality[g.set.resolution])) + L"  ·  " + (g.set.frameRate ? L"60" : L"30") + L" fps  ·  " +
-           T(ui::Setting(6).names[g.set.aspect]), -1);
+  cell(F(L"Internal resolution {0}x  ·  {1} fps  ·  {2}",
+         {std::to_wstring(DrawScaleChosen()), g.set.frameRate ? L"60" : L"30", T(ui::Setting(6).names[g.set.aspect])}), -1);
+  {  // the HD texture pack's scale and the video memory it may take; what the last race really drew at when the game lowered it
+    const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
+    cell(F(L"HD textures {0}  ·  VRAM {1}", {pack ? std::to_wstring(pack) + L"x" : std::wstring(T(L"off")), VramText(MemoryInt(L"hd_vram_mb"))}), -1);
+    const int last = static_cast<int>(GetPrivateProfileIntW(L"status", L"draw_scale", 0, g.ini.c_str()));
+    if (last > 0 && last < DrawScaleChosen())
+      st::Plain(gr, F(L"(last race: {0}x, lowered automatically)", {std::to_wstring(last)}), RectF(kIn0 + 4, y + 2, 360, 22), 14, hc::orangeHi);
+  }
 
   const float rx = kIn0 + 420, rw = kIn1 - rx;
   if (!g.problem.empty()) {
@@ -1127,11 +1195,27 @@ void PaintTextures(Graphics& gr) {
   };
   Section(gr, L"Collect", x, 154, 300);
   row(kTexCollect, 0, 180, L"Collect Textures", g.collect ? L"On" : L"Off", true);
+  // Scale and memory (ADR 0025): the HD scale of the next Make, the video memory the pack may take, the RAM caches
   const float hx = x + w + 30, hw = kIn1 - hx;
-  Body(gr, L"While this is on, the game saves each texture it uses into the textures\\dump folder as you play. Play a few "
-           L"races, then make the HD textures here. Only your own game's pictures are saved, on this PC.", RectF(hx, 154, hw, 200), hc::dim, 15);
+  Section(gr, L"Scale and Memory", hx, 154, hw);
+  auto sideRow = [&](int id, int r, float y, const wchar_t* label, const std::wstring& value) {
+    const RectF rc(hx, y, hw, 30);
+    const bool f = Add(id, rc, r, 1, true);
+    st::Row(gr, rc, f);
+    st::Item(gr, label, RectF(hx + 12, y, 130, 30), 18, f);
+    st::Item(gr, f ? L"‹  " + value + L"  ›" : value, RectF(hx + 120, y, hw - 132, 30), 18, f, Align::Right);
+  };
+  sideRow(kTexScale, 1, 180, L"HD Scale", std::to_wstring(HdScaleSetting()) + L"x");
+  sideRow(kTexVram, 2, 213, L"Video Memory", VramText(MemoryInt(L"hd_vram_mb")));
+  sideRow(kTexRam, 3, 246, L"RAM Caches", RamText(MemoryInt(L"ram_cache_mb")));
+  st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282, hw, 20), 14, hc::dim);
+  st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302, hw, 20), 14, hc::dim);
+  st::Plain(gr, PackScale() ? F(L"The pack in the folder is {0}x.", {std::to_wstring(PackScale())}) : std::wstring(T(L"No pack made yet.")),
+            RectF(hx, 322, hw, 20), 14, hc::dim);
+  if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
+    st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, hc::orangeHi);
   Section(gr, L"Upscaler", x, 226, 300);
-  row(kTexFolder, 1, 252, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
+  row(kTexFolder, 4, 252, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
                               L"Real-ESRGAN yourself and choose its folder above."
                             : L"Upscaler: Real-ESRGAN for photographic textures (sharper; uses your graphics card), the built-in filter for flat menu and HUD art.",
@@ -1152,16 +1236,20 @@ void PaintTextures(Graphics& gr) {
   const bool canPrepare = !anyJob && !g.game && !g.paths.texup.empty() && tc.sources > 0;
   if (busy || prepBusy) {
     PaintJob(gr, x, 408, 640);
-    Button(gr, kJobCancel, RectF(x + 680, 400, 180, 40), L"Cancel", 2, 0, 21);
+    Button(gr, kJobCancel, RectF(x + 680, 400, 180, 40), L"Cancel", 5, 0, 21);
   } else {
-    Button(gr, kTexMake, RectF(x, 408, 290, 42), L"Make HD Textures", 2, 0, 21, canMake);
-    Button(gr, kTexOpen, RectF(x + 306, 408, 290, 42), L"Open Textures Folder", 2, 1, 21);
+    const bool again = UpgradeNeeded();
+    Button(gr, kTexMake, RectF(x, 408, 290, 42), again ? F(L"Make Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Make HD Textures")), 5, 0, 21, canMake);
+    Button(gr, kTexOpen, RectF(x + 306, 408, 290, 42), L"Open Textures Folder", 5, 1, 21);
     if (g.pkg == Pkg::Ok)  // (shown once the game is prepared: the step after it, like preparing the disc)
-      Button(gr, kTexPrepare, RectF(x + 612, 408, 290, 42), L"Prepare Textures", 2, 2, 21, canPrepare);
+      Button(gr, kTexPrepare, RectF(x + 612, 408, 290, 42), L"Prepare Textures", 5, 2, 21, canPrepare);
   }
   std::wstring note;
   ARGB colour = hc::text;
-  if (!g.prepResult.empty()) {
+  if (g.armed == kTexMake && UpgradeNeeded()) {
+    note = F(L"Make HD Textures again at {0}x? Older files go to textures\\archive. Press the button again to confirm.", {std::to_wstring(HdScaleSetting())});
+    colour = hc::orangeHi;
+  } else if (!g.prepResult.empty()) {
     note = g.prepResult;
     if (g.prepBad) colour = hc::bad;
   } else if (!g.texResult.empty()) {
@@ -1764,12 +1852,37 @@ const Widget* Find(int id) {
   return nullptr;
 }
 
+// The next allowed choice of a memory setting (the choices above what this PC allows are skipped).
+void ChangeMemory(const wchar_t* key, const int* choices, int n, bool (*ok)(int), int delta) {
+  int i = 0;
+  const int now = MemoryInt(key);
+  for (int k = 0; k < n; ++k)
+    if (choices[k] == now) i = k;
+  for (int tries = 0; tries < n; ++tries) {
+    i = (i + delta + n) % n;
+    if (ok(choices[i])) break;
+  }
+  WritePrivateProfileStringW(L"memory", key, std::to_wstring(choices[i]).c_str(), g.ini.c_str());
+}
+
 void ChangeOption(int id, int delta) {
   if (id == kTexCollect) {
     g.collect = !g.collect;
     SetCollectTextures(g.paths, g.collect);
     return;
   }
+  if (id == kTexScale) {
+    const int steps[] = {2, 4, 8};
+    int i = 1;
+    for (int k = 0; k < 3; ++k)
+      if (steps[k] == HdScaleSetting()) i = k;
+    do i = (i + delta + 3) % 3;
+    while (steps[i] == 8 && Hd8Lock());  // (greyed out: skipped)
+    WritePrivateProfileStringW(L"textures", L"hd_scale", std::to_wstring(steps[i]).c_str(), g.ini.c_str());
+    return;
+  }
+  if (id == kTexVram) return ChangeMemory(L"hd_vram_mb", hw::kVramChoicesMb, 4, VramChoiceOk, delta);
+  if (id == kTexRam) return ChangeMemory(L"ram_cache_mb", hw::kRamChoicesMb, 4, RamChoiceOk, delta);
   if (id == kCtlPad || id == kCtlKeys) {
     int& v = id == kCtlPad ? g.ctl.padLayout : g.ctl.keyLayout;
     const int n = id == kCtlPad ? 3 : 2;
@@ -1877,11 +1990,19 @@ void Activate(int id) {
       fs::create_directories(g.paths.textures, ec);
       return OpenFolder(g.paths.textures);
     }
-    case kTexMake:
+    case kTexMake: {
+      const bool upgrade = UpgradeNeeded();
+      if (upgrade && g.armed != id) {  // older files are moved to textures\archive: asks first
+        g.armed = id;
+        return;
+      }
+      g.armed = -1;
       g.texResult.clear();
       g.prepResult.clear();
-      StartTexturePack(g.job, g.paths, g.esrgan, g.wnd, kJobDone);
+      g.makeScale = HdScaleSetting();
+      StartTexturePack(g.job, g.paths, g.esrgan, g.wnd, kJobDone, {}, {}, static_cast<unsigned>(g.makeScale), upgrade);
       return;
+    }
     case kTexPrepare:
       g.texResult.clear();
       g.prepResult.clear();
@@ -2146,6 +2267,7 @@ void JobDone(Job job) {
     case Job::Textures:
       RefreshTextures();
       g.texBad = false;
+      if (error.empty()) WritePrivateProfileStringW(L"textures", L"made_scale", std::to_wstring(g.makeScale).c_str(), g.ini.c_str());
       if (error.empty()) g.texResult = F(L"Done: {0}", {g.job.Status()});
       else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; run it again to continue.";
       else g.texResult = error, g.texBad = true;
@@ -2386,6 +2508,8 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
       {L"textures-running", false, Step::Welcome, Page::Textures, 2},
       {L"textures-preparing", false, Step::Welcome, Page::Textures, 3}, {L"textures-prepared", false, Step::Welcome, Page::Textures, 4},
+      {L"textures-memory", false, Step::Welcome, Page::Textures, 4, 8},  // (the Video Memory row focused)
+      {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 4, 2},  // (8x and 4 GB greyed out)
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -2415,6 +2539,8 @@ int DrawScreens(const fs::path* outDir) {
     g.job.started = Clock() - 20;
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
     if (s.page == Page::Settings) g.focus = kSetRow;
+    if (std::wstring(s.name).rfind(L"textures-memory", 0) == 0) g.focus = kTexVram;
+    g.freeDisk = 100ull << 30;  // (the 8x HD scale's disk gate open, whatever this PC has)
     g.vramBytes = static_cast<std::uint64_t>(s.vramGiB) << 30;  // (both states of the 16x choice)
     const hw::HwProfile savedProfile = g.profile;
     const hw::Recommendation savedRec = g.rec;
@@ -2429,7 +2555,7 @@ int DrawScreens(const fs::path* outDir) {
       UpdateRecommendation();
     }
     const int savedRes = g.set.resolution;
-    if (s.vramGiB < 6) {  // a small card with 16x already in the ini: shown as is, the quality row focused
+    if (s.vramGiB < 6 && s.page == Page::Settings) {  // a small card with 16x already in the ini: shown as is, the quality row focused
       g.set.resolution = kExtreme;
       for (int r = 0; r < kRowCount; ++r)
         if (kRows[r].setting == 1) g.focus = kSetRow + r;
@@ -2448,6 +2574,7 @@ int DrawScreens(const fs::path* outDir) {
       g.texCache.entries = g.texCache.current = s.tex == 1 ? 80 : 412;
       g.texCache.upToDate = s.tex == 4;
       g.texCache.bytes = s.tex == 1 ? 260ull << 20 : 905ull << 20;
+      g.texCache.byScale[2] = g.texCache.entries;  // (a 4x pack)
     }
     if (s.tex == 4) g.prepResult = F(L"Done: {0}", {F(L"{0} textures prepared ({1}) in {2} s", {L"412", FormatBytes(905ull << 20), L"21"})});
     if (s.tex == 2 || s.tex == 3) {
