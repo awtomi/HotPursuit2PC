@@ -2087,6 +2087,79 @@ gpu::Vertex GpuVertex(const Vertex& v, const Vertex& colour) {  // (flat shading
   return {static_cast<float>(v.x) / 16.0f, static_cast<float>(v.y) / 16.0f, v.z, colour.r, colour.g, colour.b, colour.a, v.s, v.t, v.q,
           v.u / 16.0f, v.v / 16.0f};
 }
+// Development: HP2_TEX_PROBE="x,y;x,y;..." (frame pixels): while HP2_PRIMLOG_AT's refreshes run, every textured triangle the GPU
+// renderer draws over one of the points is noted in primlog.txt ("probe" lines: the texture's pack hash, whether the pack has a
+// replacement for it, its registers and the triangle's texture coordinates), and its texels are written once per hash as
+// .cache/native/probe_<hash>-<w>x<h>.png (the pack's file format: alpha doubled). Which texture a picture's region shows.
+void ProbeTextures(const gpu::State& st, const gpu::Texture& tex, const gpu::Vertex v[3]) {
+  static const std::vector<std::pair<float, float>> probes = [] {
+    std::vector<std::pair<float, float>> out;
+    const char* e = getenv("HP2_TEX_PROBE");
+    for (const char* p = e; p && *p;) {
+      float x = 0, y = 0;
+      if (sscanf_s(p, "%f,%f", &x, &y) == 2) out.emplace_back(x, y);
+      p = strchr(p, ';');
+      if (p) ++p;
+    }
+    return out;
+  }();
+  if (probes.empty() || !g_primLog || !tex.pix || tex.target || !((st.prim >> 4) & 1) || (st.frame & 0x1FF) >= 384) return;
+  static std::FILE* const out = fopen(".cache/native/probe.txt", "w");
+  for (std::size_t k = 0; k < probes.size() && out; ++k) {
+    const float px = probes[k].first + 0.5f, py = probes[k].second + 0.5f;
+    const auto side = [&](const gpu::Vertex& a, const gpu::Vertex& b) { return (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x); };
+    const float d0 = side(v[0], v[1]), d1 = side(v[1], v[2]), d2 = side(v[2], v[0]);
+    if (!((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0))) continue;
+    const u64 hash = texpack::Hash(tex.pix.get(), tex.w, tex.h);
+    // the texel at the point (nearest; STQ interpolated in screen space, UV for FST)
+    const float sum = d0 + d1 + d2;
+    const float w0 = sum != 0 ? d1 / sum : 1.f, w1 = sum != 0 ? d2 / sum : 0.f, w2 = sum != 0 ? d0 / sum : 0.f;
+    float tu, tv;
+    if ((st.prim >> 8) & 1) {
+      tu = w0 * v[0].u + w1 * v[1].u + w2 * v[2].u;
+      tv = w0 * v[0].v + w1 * v[1].v + w2 * v[2].v;
+    } else {
+      const float q = w0 * v[0].q + w1 * v[1].q + w2 * v[2].q;
+      tu = q != 0 ? (w0 * v[0].s + w1 * v[1].s + w2 * v[2].s) / q * static_cast<float>(tex.w) : 0.f;
+      tv = q != 0 ? (w0 * v[0].t + w1 * v[1].t + w2 * v[2].t) / q * static_cast<float>(tex.h) : 0.f;
+    }
+    const u32 texel = tex.pix[static_cast<std::size_t>(static_cast<u32>(static_cast<int>(std::floor(tv))) & (tex.h - 1)) * tex.w +
+                              (static_cast<u32>(static_cast<int>(std::floor(tu))) & (tex.w - 1))];
+    char at[96];
+    snprintf(at, sizeof at, " at %.1f,%.1f texel %08X frame %llX fba %llu", tu, tv, texel, static_cast<unsigned long long>(st.frame), static_cast<unsigned long long>(st.fba));
+    u32 amin = 255, amax = 0;
+    for (std::size_t i = 0, n = static_cast<std::size_t>(tex.w) * tex.h; i < n; ++i) {
+      amin = std::min(amin, tex.pix[i] >> 24);
+      amax = std::max(amax, tex.pix[i] >> 24);
+    }
+    char line[640];
+    snprintf(line, sizeof line,
+             "probe %zu (%.0f,%.0f) refresh %llu fb %u tex0 %016llX hash %016llX %s %ux%u tex alpha %u..%u alpha %llX test %llX tex1 %llX clamp %llX texa %llX "
+             "| uv %.1f,%.1f %.1f,%.1f %.1f,%.1f stq %.4f,%.4f,%.3f %.4f,%.4f,%.3f %.4f,%.4f,%.3f rgba %.0f,%.0f,%.0f,%.0f %.0f,%.0f,%.0f,%.0f %.0f,%.0f,%.0f,%.0f "
+             "z %.5f xy %.1f,%.1f %.1f,%.1f %.1f,%.1f\n",
+             k, probes[k].first, probes[k].second, static_cast<unsigned long long>(g_stats.frames), static_cast<u32>(st.frame & 0x1FF), static_cast<unsigned long long>(st.tex0),
+             static_cast<unsigned long long>(hash), texpack::Has(hash) ? "HD" : "original", tex.w, tex.h, amin, amax,
+             static_cast<unsigned long long>(st.alpha), static_cast<unsigned long long>(st.test), static_cast<unsigned long long>(st.tex1),
+             static_cast<unsigned long long>(st.clamp), static_cast<unsigned long long>(st.texa), v[0].u, v[0].v, v[1].u, v[1].v, v[2].u,
+             v[2].v, v[0].s, v[0].t, v[0].q, v[1].s, v[1].t, v[1].q, v[2].s, v[2].t, v[2].q, v[0].r, v[0].g, v[0].b, v[0].a, v[1].r, v[1].g,
+             v[1].b, v[1].a, v[2].r, v[2].g, v[2].b, v[2].a, static_cast<double>(v[0].z) / 4294967296.0, v[0].x, v[0].y, v[1].x, v[1].y,
+             v[2].x, v[2].y);
+    if (const std::size_t n = strlen(line); n && line[n - 1] == '\n') line[n - 1] = '\0';
+    fputs(line, out);
+    fputs(at, out);
+    fputs("\n", out);
+    fflush(out);
+    static std::unordered_set<u64> written;
+    if (written.insert(hash).second) {
+      std::vector<u32> bgra(static_cast<std::size_t>(tex.w) * tex.h);
+      for (std::size_t i = 0; i < bgra.size(); ++i) {
+        const u32 p = tex.pix[i];
+        bgra[i] = (p & 0x0000FF00u) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF) | (static_cast<u32>(texpack::AlphaToFile(p >> 24)) << 24);
+      }
+      texpack::WritePng(std::filesystem::path(".cache/native").wstring() + L"\\probe_" + texpack::DumpName(hash, tex.w, tex.h), tex.w, tex.h, bgra);
+    }
+  }
+}
 
 void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool flat) {
   static const bool skip = getenv("HP2_NOGS") != nullptr;  // development: measure the rest of the runtime without rasterising
@@ -2097,6 +2170,7 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
     const gpu::Texture tex = GpuTexture();
     LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
                static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
+    ProbeTextures(st, tex, v);
     gpu::Triangle(st, tex, v);
     return;
   }

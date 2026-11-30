@@ -39,7 +39,10 @@ bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba
 enum class Found { None, Pending, Ready };
 // A replacement for the texture: Ready moves it into `out` (the caller uploads and keeps it); Pending: being loaded (ask
 // again later); None: no usable replacement. HP2_TEX_SYNC=1 loads on the calling thread (tests: no frames without it).
-Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, std::unique_ptr<Image>& out);
+// `original` (the texture's own texels, w x h RGBA, GS alpha; kept alive by the caller's copy) checks the file against what it
+// replaces when it is loaded: see CheckReplacement.
+Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
+           std::unique_ptr<Image>& out);
 // A replacement file exists for the hash (it may still be loading or have failed to load).
 bool Has(std::uint64_t hash);
 // Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
@@ -61,6 +64,26 @@ std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t
 // Level 0 in `img.texels` (img.w x img.h, img.scale set): appends the mip levels down to the texture's own size (2 x 2
 // box average, rounded).
 void BuildMips(Image& img);
+
+// A replacement (level 0 of `img`) against the texture it replaces (`original`, img.w / img.scale x img.h / img.scale, RGBA,
+// GS alpha), each original texel against the average of the img.scale x img.scale it became.
+struct ReplacementCheck {
+  double alphaDiff = 0;        // mean |alpha| difference, GS units (0..128)
+  double hiddenShare = 0;      // share of the original's fully transparent texels
+  double hiddenColourDiff = 0; // mean largest colour channel difference over those texels
+};
+ReplacementCheck CheckReplacement(const Image& img, const std::uint32_t* original);
+// The game draws some textures' colour where their alpha is 0: the alpha there is not transparency but a mask kept in the
+// frame's alpha for a later layer (the forest's dirt shoulders: dirt colour, alpha = where gravel goes on top). A pack made by an
+// upscaler that saw only the visible colour (hp2-texup's model path filled transparent texels from their neighbours) shows a
+// flat dark polygon there. Such a replacement - its colour under the original's transparent texels differs by more than
+// kHiddenColourLimit on average, over at least kHiddenShareMin of the texture - gets that colour back: every fully transparent
+// texel of level 0 takes the original's colour, enlarged bilinearly (its alpha is kept; the visible texels are untouched).
+constexpr double kHiddenColourLimit = 12.0;
+constexpr double kHiddenShareMin = 1.0 / 32.0;
+// A replacement whose alpha is grossly unlike the original's (another texture's picture under this hash) is not used.
+constexpr double kAlphaDiffLimit = 24.0;
+bool RestoreHiddenColour(Image& img, const std::uint32_t* original);
 // PNG files through the Windows Imaging Component, as BGRA with straight alpha (file alpha 0..255). Thread-safe (each
 // call initialises COM for its thread).
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);

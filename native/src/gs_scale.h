@@ -200,6 +200,20 @@ inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
   return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f;
 }
 
+// The column where an edge strip meets the quad it continues: the band's edge (448 / 64) when the quad reaches past it - it is
+// clipped there (the pause menu's row bars and bottom line end at 455) - else the quad's own edge. The strip takes the colour and
+// texture coordinate the quad has at this column: those at the quad's far end differ by its ramp (the bottom line: 4/255).
+inline float StripSeamX(float xa, float xb, bool right) { return right ? std::fmin(xb, 448.f) : std::fmax(xa, 64.f); }
+
+// State::scissor's unused bit 15: a HUD primitive, magnified with the sharp bilinear filter (set by HudEdges).
+constexpr std::uint64_t kHudSharpBit = 1ull << 15;
+// The scissor an edge strip is drawn with: its own clip, and the texture filter the quad it continues was drawn with. The strip's
+// state is copied before HudEdges marks the quad sharp; a strip filtered differently shifts a 1-texel bevel by half a texel
+// vertically (the pause header's top highlight: a step of 15/255 beside the band).
+inline std::uint64_t StripScissor(std::uint64_t strip, std::uint64_t drawnQuad) {
+  return (strip & ~kHudSharpBit) | (drawnQuad & kHudSharpBit);
+}
+
 // Whether a quad's edge may be extended into the side bars with a strip: a picture of 256x256 or more (the main menu's changing
 // preview) is never repeated; its edge strip would toggle on and off with the image.
 inline bool EdgeStripAllowed(unsigned tw, unsigned th) { return !(tw >= 256 && th >= 256); }

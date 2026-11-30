@@ -2132,13 +2132,25 @@ void PadPoll() {
       return list;
     }();
     std::uint64_t now = 0;
-    static const std::uint64_t primLogAt = [] {  // HP2_PRIMLOG_AT=<s>: every large primitive of 2 refreshes -> primlog.txt
-      const char* e = getenv("HP2_PRIMLOG_AT");
-      return e ? static_cast<std::uint64_t>(atof(e) * 60000.0 / 1001.0) : 0ull;
+    // HP2_PRIMLOG_AT=<s>[,<s>...]: every large primitive of 2 refreshes -> primlog.txt (the file is written after the last one;
+    // more times only matter to HP2_TEX_PROBE, which notes every refresh the log runs in)
+    static const std::vector<std::uint64_t> primLogAts = [] {
+      std::vector<std::uint64_t> list;
+      for (const char* e = getenv("HP2_PRIMLOG_AT"); e && *e;) {
+        list.push_back(static_cast<std::uint64_t>(atof(e) * 60000.0 / 1001.0));
+        e = strchr(e, ',');
+        if (e) ++e;
+      }
+      return list;
     }();
+    const std::uint64_t primLogAt = primLogAts.empty() ? 0 : primLogAts.back();
     if (primLogAt && ScriptTime(now)) {
-      if (now == primLogAt) gs::SetPrimLog(true);
       static const std::uint64_t primLogFor = [] { const char* e = getenv("HP2_PRIMLOG_FRAMES"); return e ? std::max<std::uint64_t>(1, static_cast<std::uint64_t>(atoi(e))) : 2ull; }();
+      for (std::size_t k = 0; k + 1 < primLogAts.size(); ++k) {
+        if (now == primLogAts[k]) gs::SetPrimLog(true);
+        if (now == primLogAts[k] + primLogFor) gs::SetPrimLog(false);
+      }
+      if (now == primLogAt) gs::SetPrimLog(true);
       if (now == primLogAt + primLogFor) {
         gs::SetPrimLog(false);
         gs::DumpPage(0, 8, 512, 448, 0, ".cache/native/at_page0.bmp");  // the race's two frame buffers as they are now

@@ -273,6 +273,26 @@ TEST(edge_strip_takes_the_colour_at_the_quad_edge) {
   CHECK(gpuscale::PlaneAt(xd, y, c, 448.f, 61.f) == 177.f);
 }
 
+TEST(edge_strip_meets_the_quad_at_the_band_edge) {
+  CHECK(gpuscale::StripSeamX(166.f, 455.f, true) == 448.f);  // the pause row bar past the band: clipped at 447, the strip from 448
+  CHECK(gpuscale::StripSeamX(166.f, 448.f, true) == 448.f);
+  CHECK(gpuscale::StripSeamX(166.f, 440.f, true) == 440.f);  // a quad ending inside the band: its own edge
+  CHECK(gpuscale::StripSeamX(57.f, 300.f, false) == 64.f);
+  CHECK(gpuscale::StripSeamX(70.f, 300.f, false) == 70.f);
+  // the bottom line fading 203 -> 62 over x 166..455: the strip's colour is the one at 448, not the quad's far end
+  const float x[3] = {166.f, 455.f, 166.f}, y[3] = {400.f, 400.f, 401.f}, c[3] = {203.f, 62.f, 203.f};
+  const float atSeam = gpuscale::PlaneAt(x, y, c, gpuscale::StripSeamX(166.f, 455.f, true), 400.f);
+  CHECK(std::fabs(atSeam - (203.f - 141.f * 282.f / 289.f)) < 0.01f);
+}
+
+TEST(edge_strip_is_filtered_like_its_quad) {
+  // the strip keeps its own clip (0..511) and takes the quad's sharp-bilinear mark, set or clear
+  const std::uint64_t strip = 511ull << 16, sharpQuad = (447ull << 16) | 64 | gpuscale::kHudSharpBit, plainQuad = (447ull << 16) | 64;
+  CHECK(gpuscale::StripScissor(strip, sharpQuad) == (strip | gpuscale::kHudSharpBit));
+  CHECK(gpuscale::StripScissor(strip | gpuscale::kHudSharpBit, plainQuad) == strip);
+  CHECK(gpuscale::StripScissor(strip, plainQuad) == strip);
+}
+
 TEST(fe_layer_hold_for_smooth_ramps_mirror_for_detail) {
   float ramp[64], grid[64];
   for (int i = 0; i < 64; ++i) {

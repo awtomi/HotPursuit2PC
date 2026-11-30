@@ -19,8 +19,14 @@ std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::
 void Mark(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t thickness);
 
 // For upscalers that see colour only (ML models): an opaque copy whose fully transparent texels take the colour of the
-// nearest visible ones (grown outward one texel at a time), so the model sees no black holes around cut-outs.
+// nearest visible ones (grown outward one texel at a time), so the model sees no black holes around cut-outs. Unless the
+// transparent texels hold a picture of their own (HiddenColourIsPicture): then the copy keeps every texel's colour.
 std::vector<std::uint32_t> OpaqueFilled(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
+// The colour under the fully transparent texels is a picture (a quarter or more of the neighbour pairs among them differ by
+// more than 4 in a channel, at least 64 such texels), not a flat filler such as black. The game draws some textures' colour
+// whatever their alpha (the alpha is a mask kept in the frame for a later layer: the forest's dirt under its gravel mask);
+// filling it from the visible texels turned that dirt into a flat dark polygon.
+bool HiddenColourIsPicture(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
 // The colour of `rgb` (opaque, w x h) with the alpha of `alpha` (same size).
 std::vector<std::uint32_t> WithAlpha(const std::vector<std::uint32_t>& rgb, const std::vector<std::uint32_t>& alpha);
 // Half the size, 2 x 2 averages (a 4x result made 2x).

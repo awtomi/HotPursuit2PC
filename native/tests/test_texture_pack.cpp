@@ -116,6 +116,44 @@ TEST(opaque_fill_grows_visible_colours_into_holes) {
   CHECK_EQ(back[0], img[0]);
 }
 
+TEST(opaque_fill_keeps_a_hidden_picture) {
+  // the forest's dirt shoulder: dirt colour everywhere, alpha (a gravel mask) 0 on the lower half - the game draws the dirt
+  std::vector<std::uint32_t> img(16 * 16);
+  for (std::uint32_t i = 0; i < img.size(); ++i) img[i] = ((i * 2654435761u) & 0x3F3F3Fu) | (i < 128 ? 0xFF000000u : 0u);
+  CHECK(texup::HiddenColourIsPicture(img, 16, 16));
+  const auto filled = texup::OpaqueFilled(img, 16, 16);
+  for (std::uint32_t i = 128; i < img.size(); ++i) CHECK_EQ(filled[i], img[i] | 0xFF000000u);
+  // flat black under a cut-out: filled as before
+  std::vector<std::uint32_t> cut(16 * 16, 0x00000000u);
+  for (std::uint32_t i = 0; i < 128; ++i) cut[i] = 0xFF8090A0u;
+  CHECK(!texup::HiddenColourIsPicture(cut, 16, 16));
+  CHECK_EQ(texup::OpaqueFilled(cut, 16, 16)[200], 0xFF8090A0u);
+}
+
+TEST(replacement_gets_the_colour_under_transparent_texels_back) {
+  // 4 x 4 original: opaque top half, transparent bottom half holding a dirt colour; a 2x replacement whose bottom was filled
+  // with the top's dark colour (what the model path made)
+  std::uint32_t orig[16];
+  for (int i = 0; i < 16; ++i) orig[i] = i < 8 ? 0x7F2A2A2Au : 0x00405060u;
+  texpack::Image img;
+  img.w = img.h = 8;
+  img.scale = 2;
+  img.texels.assign(64, 0x7F2A2A2Au);
+  for (int i = 32; i < 64; ++i) img.texels[i] = 0x002A2A2Au;
+  const auto c = texpack::CheckReplacement(img, orig);
+  CHECK(c.alphaDiff < 0.01);
+  CHECK(std::fabs(c.hiddenShare - 0.5) < 1e-9);
+  CHECK(std::fabs(c.hiddenColourDiff - (0x60 - 0x2A)) < 1e-9);
+  CHECK(texpack::RestoreHiddenColour(img, orig));
+  CHECK_EQ(img.texels[63], 0x00405060u);  // the hidden colour back, alpha kept at 0
+  CHECK_EQ(img.texels[0], 0x7F2A2A2Au);   // visible texels untouched
+  CHECK(!texpack::RestoreHiddenColour(img, orig));  // (now it matches: nothing more to do)
+  // a faithful replacement is left alone; one whose alpha is another picture's fails the check
+  texpack::Image other = img;
+  for (auto& t : other.texels) t |= 0x7F000000u;
+  CHECK(texpack::CheckReplacement(other, orig).alphaDiff > texpack::kAlphaDiffLimit);
+}
+
 TEST(half_averages) {
   const std::vector<std::uint32_t> img = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};
   const auto h = texup::Half(img, 2, 2);
