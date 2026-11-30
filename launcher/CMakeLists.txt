@@ -20,7 +20,7 @@ foreach(line IN LISTS hp2_manifest_lines)
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
-add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/app.manifest
+add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/app.manifest
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
@@ -31,6 +31,9 @@ target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/sr
 target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi shell32 ole32 bcrypt dxgi windowscodecs)
 
 if(BUILD_TESTING)
+  # The direct ISO 9660 reader, on a synthetic image built by the test.
+  hp2_add_test(test_iso_disc SOURCES tests/test_iso_disc.cpp src/iso_disc.cpp)
+  target_include_directories(test_iso_disc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")

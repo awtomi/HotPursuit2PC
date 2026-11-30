@@ -27,6 +27,7 @@ Paths FindPaths();
 // ---- launcher.ini (next to the launcher) ----
 struct Config {
   std::wstring disc;            // folder with the contents of the user's disc
+  std::wstring iso;             // the last disc image (.iso) the user chose (read directly, never mounted; may be empty)
   std::int64_t verified = 0;    // time the whole disc was checked against the manifest (0 never)
   int afterGame = 0;            // 0 show the launcher again, 1 close it
   int classicBackground = 0;    // 0 slideshow of the screenshots behind the launcher (default), 1 the plain blueprint grid
@@ -76,6 +77,9 @@ struct Progress {
 double Clock();
 // Each starts a thread and returns at once (false when another job runs). `done` is posted to the window afterwards.
 bool StartCopy(Progress& pr, const fs::path& from, const fs::path& to, void* window, unsigned done);
+// Reads a disc image (.iso) directly (iso_disc.h): checks it is the supported disc, then extracts its files to `to`, as
+// StartCopy does for a drive (Job::Copy; the same completion steps follow). No mounting, nothing written to the image.
+bool StartCopyIso(Progress& pr, const fs::path& iso, const fs::path& to, void* window, unsigned done);
 bool StartVerify(Progress& pr, const fs::path& folder, void* window, unsigned done);
 bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
 bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
