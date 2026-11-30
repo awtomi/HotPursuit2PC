@@ -375,6 +375,17 @@ void SyncRect(const Surf& s, int x0, int x1, int y0, int y1, int reason) {
   if (end) WaitForJobs(end, reason);
 }
 
+// Spin windows (L7, hw_budget.h): with 4 or fewer logical CPUs a thread that spins waiting for work takes the core the driver or
+// the presenter needs, so the windows are a tenth of what a bigger CPU gets. HP2_FIXED_SPINS=1: the same on every PC (as before).
+u64 SpinWindow(u64 baseCycles) {
+  static const bool fixed = std::getenv("HP2_FIXED_SPINS") != nullptr;
+  return fixed ? baseCycles : hw::SpinCycles(baseCycles, hw::LogicalCpus());
+}
+int PauseWindow(int basePauses) {
+  static const bool fixed = std::getenv("HP2_FIXED_SPINS") != nullptr;
+  return fixed ? basePauses : hw::PauseSpins(basePauses, hw::LogicalCpus());
+}
+
 // ---- row-parallel rasterisation ------------------------------------------------------------------------
 // Large primitives are split into blocks of rows shared by a pool of worker threads (one per extra core, up to 15)
 // and the calling thread. Small ones run on the calling thread: the hand-off costs more than they do.
@@ -1819,9 +1830,10 @@ class BandPool {
     return m;
   }
   void WaitDone(u64 target) {
+    static const int pauses = PauseWindow(4000);
     for (unsigned i = 0; i < m_count; ++i)
       for (int spins = 0; m_done[i].v.load(std::memory_order_acquire) < target; ++spins) {
-        if (spins < 4000) _mm_pause();
+        if (spins < pauses) _mm_pause();
         else std::this_thread::yield();
       }
   }
@@ -1830,13 +1842,14 @@ class BandPool {
     RegisterProfiledThread("workers");
     u64 next = 0;
     const int n = static_cast<int>(m_count);
+    const u64 spinWindow = SpinWindow(kSpinCycles);
     for (;;) {
       u64 pub = m_published.load(std::memory_order_acquire);
       // nothing queued: spin ~0.3 ms (while a frame is being set up the next primitive comes within microseconds, and
       // waking a sleeping worker costs the game's thread a system call), then sleep until the next primitive
       for (u64 since = __rdtsc(); pub == next; pub = m_published.load(std::memory_order_acquire)) {
         if (m_quit.load(std::memory_order_relaxed)) return;
-        if (__rdtsc() - since < kSpinCycles) { _mm_pause(); continue; }
+        if (__rdtsc() - since < spinWindow) { _mm_pause(); continue; }
         const u32 sig = m_signal.load();
         m_sleepers.fetch_add(1);
         if (m_published.load() == next && !m_quit.load()) m_signal.wait(sig);
@@ -3140,18 +3153,20 @@ class GsThread {
   int m_pauses = 0;
   void Pause() {  // the game's thread waiting for the GS (which must see everything queued so far)
     Publish();
-    if (++m_pauses < 2000) _mm_pause();
+    static const int kPauses = PauseWindow(2000);
+    if (++m_pauses < kPauses) _mm_pause();
     else { m_pauses = 0; std::this_thread::yield(); }
   }
   void Run() {
     hw::NameThread(L"gs");
     RegisterProfiledThread("gs");
     u64 tail = 0;
+    const u64 spinWindow = SpinWindow(kSpinCycles);
     for (;;) {
       u64 pub = m_published.load(std::memory_order_acquire);
       for (u64 since = __rdtsc(); pub == tail; pub = m_published.load(std::memory_order_acquire)) {
         if (m_quit.load()) return;
-        if (__rdtsc() - since < kSpinCycles) { _mm_pause(); continue; }
+        if (__rdtsc() - since < spinWindow) { _mm_pause(); continue; }
         const u32 sig = m_signal.load();
         m_sleeping.store(true);
         if (m_published.load() == tail && !m_quit.load()) m_signal.wait(sig);
