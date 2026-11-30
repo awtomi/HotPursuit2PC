@@ -82,6 +82,31 @@ std::uint64_t InstalledRam() {
   return bytes;
 }
 
+namespace {
+using TimePeriodFn = UINT(WINAPI*)(UINT);  // timeBeginPeriod / timeEndPeriod (winmm.dll, loaded here: no import library needed)
+TimePeriodFn WinmmFunction(const char* name) {
+  static const HMODULE winmm = LoadLibraryW(L"winmm.dll");
+  return winmm ? reinterpret_cast<TimePeriodFn>(reinterpret_cast<void*>(GetProcAddress(winmm, name))) : nullptr;
+}
+}  // namespace
+
+ProcessHygiene::ProcessHygiene() {
+  if (const char* e = std::getenv("HP2_NO_HYGIENE"); e && *e && *e != '0') return;
+  m_applied = true;
+  SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+  PROCESS_POWER_THROTTLING_STATE state = {};  // StateMask 0 with the bits in ControlMask: the process opts out of both throttles
+  state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+  state.StateMask = 0;
+  SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof state);
+  if (const TimePeriodFn begin = WinmmFunction("timeBeginPeriod")) m_timer = begin(1) == 0;
+}
+
+ProcessHygiene::~ProcessHygiene() {
+  if (m_timer)
+    if (const TimePeriodFn end = WinmmFunction("timeEndPeriod")) end(1);
+}
+
 void NameThread(const wchar_t* name) {
   using SetDesc = HRESULT(WINAPI*)(HANDLE, PCWSTR);
   static const SetDesc set = reinterpret_cast<SetDesc>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));

@@ -2636,6 +2636,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     Log("HotPursuit2Native 0.4.1 - native runtime, no emulator code.");
     hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
+    const hw::ProcessHygiene hygiene;  // above-normal priority, no EcoQoS, 1 ms timer resolution until wmain returns (HP2_NO_HYGIENE=1: off)
+    Log("Process: %s; %u physical core(s), %u logical CPU(s), %llu MB RAM", hygiene.Applied() ? "above-normal priority, EcoQoS off, 1 ms timer" : "hygiene off (HP2_NO_HYGIENE)",
+        hw::PhysicalCores(), hw::LogicalCpus(), static_cast<unsigned long long>(hw::InstalledRam() >> 20));
 
     // ---- the game's executable, from the user's ROM folder ----
     const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
