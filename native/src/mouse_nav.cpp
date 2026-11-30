@@ -37,6 +37,7 @@ struct Snapshot {
 };
 std::mutex g_mutex;
 Snapshot g_snap;
+std::atomic<bool> g_holdReset{false};  // EE thread -> GS thread: a direction press was sent, the held selection is stale
 
 // log lines (any thread), at most 200 per run
 std::mutex g_logMutex;
@@ -122,6 +123,7 @@ void Disarm(bool keepKey, float key, const char* why) {
   ResetSteps();
 }
 std::uint16_t Start(std::uint16_t bit) {
+  if (bit == kUp || bit == kDown || bit == kLeft || bit == kRight) g_holdReset = true;  // (the selection moves: what was held is stale)
   S.phase = Phase::Hold;
   S.bit = bit;
   S.holdLeft = 3;  // (this refresh is the first of four)
@@ -176,7 +178,22 @@ void OnWheel(int delta) {
 }
 void SetCursorHidden(bool hidden) { g_cursorHidden = hidden; }
 
-void Publish(const Layout& layout, std::uint64_t frame, bool menu) {
+void Publish(const Layout& drawn, std::uint64_t frame, bool menu) {
+  // The selected row's highlight pulses and for most frames is too dim to tell: the last selection is held while the rows are
+  // the same ones, for up to 3 s since a frame that showed it.
+  static Layout lastGood;
+  static unsigned long long lastGoodTick = 0;
+  static bool haveGood = false;
+  Layout layout = drawn;
+  const unsigned long long now = GetTickCount64();
+  if (!menu || g_holdReset.exchange(false)) haveGood = false;
+  if (!menu) {}
+  else if (layout.selected >= 0 && !layout.excluded) { lastGood = layout; lastGoodTick = now; haveGood = true; }
+  else if (haveGood && now - lastGoodTick <= 3000 && HoldSelection(lastGood, layout)) {
+    static int lastHeld = -1;
+    if (lastHeld != layout.selected) Logf("hold: selection %d kept through a dimmed highlight (%d rows drawn)", layout.selected, drawn.n);
+    lastHeld = layout.selected;
+  }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_snap.layout = layout;

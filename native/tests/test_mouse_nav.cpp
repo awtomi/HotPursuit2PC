@@ -184,6 +184,72 @@ TEST(the_16x9_pause_menu_with_close_lines_and_edge_caps_is_one_list) {
   CHECK(l.rows[6].Cy() > 320.f);
 }
 
+TEST(a_dimmed_highlight_is_still_the_selected_row_and_a_row) {
+  // pulse trough: the orange copy's green channel has faded (128,20,0) next to the red copy (128,0,0); the row is larger and sits
+  // 12 columns left of the others, which is no list column unless the row is known to be the highlighted one
+  std::vector<Glyph> v;
+  Text(v, 177, 91, 5, false, 40.f);  // PAUSE title
+  for (int i = 0; i < 8; ++i) {
+    const float x = 166.f + static_cast<float>(i) * 18.f;
+    v.push_back({x, x + 16.f, 139.f, 175.f, 128.f, 0.f, 0.f});
+    v.push_back({x, x + 16.f, 139.f, 175.f, 128.f, 20.f, 0.f});
+  }
+  const float tops[5] = {168.f, 197.f, 226.f, 255.f, 313.f};
+  for (float y : tops) Text(v, 178, y, 7, false, 31.f);
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 6);
+  CHECK_EQ(l.selected, 0);
+  CHECK(l.rows[0].Cy() < l.rows[1].Cy());
+  // one more item below changes nothing
+  std::vector<Glyph> w = v;
+  Text(w, 178, 342, 7, false, 31.f);
+  CHECK_EQ(Build(w).selected, 0);
+}
+
+TEST(a_held_selection_survives_a_dimmed_frame_only_with_the_same_rows) {
+  const Layout good = Build(List(5, 2));
+  Layout dim = Build(List(5, -1));
+  CHECK_EQ(dim.selected, -1);
+  CHECK(mousenav::HoldSelection(good, dim));
+  CHECK_EQ(dim.selected, 2);
+  CHECK_EQ(dim.n, 5);
+  Layout fewer = Build(List(4, -1));  // the selected row went missing from the drawn rows: still the same rows
+  CHECK(mousenav::HoldSelection(good, fewer));
+  CHECK_EQ(fewer.selected, 2);
+  CHECK_EQ(fewer.n, 5);
+  Layout other = Build(List(5, -1, 200.f, 80.f));  // another list: a different screen
+  CHECK(!mousenav::HoldSelection(good, other));
+  CHECK_EQ(other.selected, -1);
+  Layout shown = Build(List(5, 3));  // a frame that shows its own selection is never replaced
+  CHECK(!mousenav::HoldSelection(good, shown));
+  CHECK_EQ(shown.selected, 3);
+}
+
+TEST(the_now_playing_box_in_the_corner_does_not_win_over_the_menu_list) {
+  // the main menu's list at the right (x 437..) and the track box at the bottom left with an orange line of its own
+  std::vector<Glyph> v;
+  Text(v, 440, 66, 3, false, 40.f);
+  Text(v, 440, 117, 3, false, 40.f);
+  Text(v, 440, 168, 3, false, 40.f);
+  Text(v, 20, 332, 4, false, 19.f);
+  Text(v, 20, 374, 5, true, 19.f);
+  Text(v, 14, 398, 3, false, 26.f);
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 3);
+  CHECK_EQ(l.selected, -1);  // (the list's own highlight is dimmed this frame; the box's orange line is not it)
+  CHECK(l.rows[0].x0 > 400.f);
+  // with the highlight up it is the list's
+  std::vector<Glyph> w = v;
+  for (int i = 0; i < 3; ++i) w[static_cast<std::size_t>(3 + i)] = Glyph{440.f + 18.f * static_cast<float>(i), 456.f + 18.f * static_cast<float>(i), 117.f, 157.f, 215.f, 100.f, 8.f};
+  CHECK_EQ(Build(w).selected, 1);
+  // a list that has nothing else on screen is still the box's
+  std::vector<Glyph> only;
+  Text(only, 20, 332, 4, false, 19.f);
+  Text(only, 20, 374, 5, true, 19.f);
+  Text(only, 14, 398, 3, false, 26.f);
+  CHECK_EQ(Build(only).n, 3);
+}
+
 TEST(a_lone_orange_line_is_not_a_list) {
   std::vector<Glyph> v;
   Text(v, 400, 300, 6, true, 30.f);

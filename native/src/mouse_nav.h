@@ -37,10 +37,16 @@ inline bool IsOrange(float r, float g, float b) {
   return r >= 96.f && r > 1.6f * b + 8.f && r >= g && g > 0.35f * r && g <= 0.8f * r;
 }
 
+// The highlight's whole range while it pulses: the orange letters (128,64,0) and their red glow copy (128,0,0), whatever the
+// green channel's fade has reached. Grey (r ~ g ~ b) is never warm.
+inline bool IsWarm(float r, float g, float b) { return r >= 96.f && r > 1.6f * b + 8.f && g <= 0.8f * r; }
+
 struct Row {
   float x0 = 0, x1 = 0, y0 = 0, y1 = 0;
   int glyphs = 0, orange = 0, runs = 0;
   bool selected = false;
+  bool warm = false;      // 40% or more of the glyphs are orange or red: a selected row whose highlight has dimmed
+  float warmShare = 0;
   float avgR = 0, avgG = 0, avgB = 0;
   float Cx() const { return 0.5f * (x0 + x1); }
   float Cy() const { return 0.5f * (y0 + y1); }
@@ -60,9 +66,9 @@ struct Layout {
 namespace detail {
 struct Run {  // glyphs that RunsJoin (one word or string)
   gpuscale::HudBox box = {0, 0, 0, 0};
-  int glyphs = 0, orange = 0;
+  int glyphs = 0, orange = 0, warm = 0;
   float r = 0, g = 0, b = 0;
-  bool selected = false;
+  bool selected = false, warmSel = false;
   bool Valid() const { return glyphs > 0; }
 };
 inline float OverlapY(const gpuscale::HudBox& a, const gpuscale::HudBox& b) {
@@ -80,7 +86,12 @@ inline void AddTo(Row& row, const Run& r) {
   row.orange += r.orange;
   row.runs += 1;
   row.selected = row.selected || r.selected;
+  row.warm = row.warm || r.warmSel;
+  row.warmShare = std::max(row.warmShare, r.glyphs > 0 ? static_cast<float>(r.warm) / static_cast<float>(r.glyphs) : 0.f);
 }
+// The now-playing box of the main menu ("Fever for the Flava", "EA GAMES TRAX") sits in the bottom-left corner and has an orange
+// line of its own: its runs are no list items.
+inline bool CornerRun(const Run& r) { return r.box.x0 < 40.f && r.box.y0 >= 300.f; }
 inline void Finish(Row& row) {
   if (row.glyphs > 0) {
     const float k = 1.f / static_cast<float>(row.glyphs);
@@ -93,8 +104,9 @@ inline void Finish(Row& row) {
 // runs that share a text line (their y ranges overlap) form a line. Several lines at different heights: a vertical list, one row
 // per line. A single line of runs, or a line of runs that is the only one of its kind (a dialog's "OK   Cancel" under its
 // message): a horizontal choice, one row per run. A run is selected when 40% of its glyphs are orange.
-inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
+inline void BuildLayoutImpl(const Glyph* allGlyphs, int nAll, Layout& out, bool dropCorner, bool& hadCorner) {
   out = Layout();
+  hadCorner = false;
   if (nAll <= 0) return;
   if (nAll > kMaxGlyphs) nAll = kMaxGlyphs;
   // Pieces that touch the frame's side edges, and slivers far taller than wide, are no text: the pause panel's row bands end in
@@ -133,11 +145,22 @@ inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
     r.box = r.glyphs == 0 ? b : gpuscale::RunUnion(r.box, b);
     ++r.glyphs;
     if (IsOrange(glyphs[i].r, glyphs[i].g, glyphs[i].b)) ++r.orange;
+    if (IsWarm(glyphs[i].r, glyphs[i].g, glyphs[i].b)) ++r.warm;
     r.r += glyphs[i].r; r.g += glyphs[i].g; r.b += glyphs[i].b;
   }
   for (int i = 0; i < nr; ++i) {
     // (the selected line's glyphs come in two kinds, orange and a red glow/shadow copy: about half of them are orange at rest)
     runs[i].selected = runs[i].orange * 10 >= runs[i].glyphs * 4;
+    runs[i].warmSel = runs[i].warm * 10 >= runs[i].glyphs * 4;
+  }
+  for (int i = 0; i < nr; ++i)
+    if (detail::CornerRun(runs[i])) hadCorner = true;
+  if (hadCorner && dropCorner) {  // the corner's now-playing box
+    int k = 0;
+    for (int i = 0; i < nr; ++i)
+      if (!detail::CornerRun(runs[i])) runs[k++] = runs[i];
+    nr = k;
+    if (nr == 0) return;
   }
   // lines: runs whose y ranges overlap by half of the smaller height, measured against the line's first run (the union grows with
   // every run and would chain lines that sit closer than their own height, like the pause menu's)
@@ -232,7 +255,7 @@ inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
         if (!ok[i]) continue;
         const float v = bestByEdge ? out.rows[i].x0 : out.rows[i].Cx();
         const float d = std::fabs(v - ref);
-        if (d <= kAlignTol || (out.rows[i].selected && d <= kSelectedAlignTol)) out.rows[kept++] = out.rows[i];
+        if (d <= kAlignTol || ((out.rows[i].selected || out.rows[i].warm) && d <= kSelectedAlignTol)) out.rows[kept++] = out.rows[i];
       }
     }
     out.n = kept;
@@ -240,13 +263,13 @@ inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
       float heights[kMaxRows];
       int nh = 0;
       for (int i = 0; i < kept; ++i)
-        if (!out.rows[i].selected) heights[nh++] = out.rows[i].y1 - out.rows[i].y0;
+        if (!out.rows[i].selected && !out.rows[i].warm) heights[nh++] = out.rows[i].y1 - out.rows[i].y0;
       if (nh >= 3) {
         std::sort(heights, heights + nh);
         const float median = heights[nh / 2];
         int k2 = 0;
         for (int i = 0; i < kept; ++i)
-          if (out.rows[i].selected || out.rows[i].y1 - out.rows[i].y0 <= 1.25f * median) out.rows[k2++] = out.rows[i];
+          if (out.rows[i].selected || out.rows[i].warm || out.rows[i].y1 - out.rows[i].y0 <= 1.25f * median) out.rows[k2++] = out.rows[i];
         out.n = kept = k2;
       }
     }
@@ -254,10 +277,51 @@ inline void BuildLayout(const Glyph* allGlyphs, int nAll, Layout& out) {
   }
   for (int i = 0; i < out.n; ++i)
     if (out.rows[i].selected) { out.selected = out.selected == -1 ? i : -2; }
+  if (out.selected == -1) {  // no row passes the orange test: the one clearly warmest (orange or red) is the selected one, dimmed
+    int best = -1, nWarm = 0;
+    float bestShare = 0, second = 0;
+    for (int i = 0; i < out.n; ++i) {
+      if (!out.rows[i].warm) continue;
+      ++nWarm;
+      const float s = out.rows[i].warmShare;
+      if (s > bestShare) { second = bestShare; bestShare = s; best = i; }
+      else second = std::max(second, s);
+    }
+    if (best >= 0 && (nWarm == 1 || bestShare >= second + 0.2f)) {
+      out.selected = best;
+      out.rows[best].selected = true;
+    }
+  }
   if (out.selected >= 0) {
     const Row& s = out.rows[out.selected];
     if (s.y1 - s.y0 > kMaxSelectedH || s.x1 - s.x0 > kMaxSelectedW) out.excluded = true;
   }
+}
+
+// The menu's layout. The corner's now-playing box is left out when what remains is still a list of two rows or more (the real menu
+// wins over the box and its orange line); with nothing else on screen it is all there is.
+inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
+  bool hadCorner = false;
+  BuildLayoutImpl(glyphs, n, out, true, hadCorner);
+  if (hadCorner && out.n < 2) {
+    bool unused = false;
+    BuildLayoutImpl(glyphs, n, out, false, unused);
+  }
+}
+
+// A frame whose highlight is too dim to tell the selected row (selected -1) keeps the last frame's selection while the rows are
+// the same ones (each row of `cur` is a row of `prev`, within a few pixels): `cur` becomes `prev`. False: `cur` is left alone.
+inline bool HoldSelection(const Layout& prev, Layout& cur) {
+  if (cur.selected != -1 || cur.excluded || cur.n <= 0 || prev.selected < 0 || prev.excluded || prev.orient != cur.orient || cur.n > prev.n) return false;
+  for (int i = 0; i < cur.n; ++i) {
+    bool found = false;
+    for (int j = 0; j < prev.n && !found; ++j)
+      found = std::fabs(prev.rows[j].Cy() - cur.rows[i].Cy()) <= 3.f && std::fabs(prev.rows[j].x0 - cur.rows[i].x0) <= kSelectedAlignTol &&
+              std::fabs(prev.rows[j].x1 - cur.rows[i].x1) <= 2.f * kSelectedAlignTol;
+    if (!found) return false;
+  }
+  cur = prev;
+  return true;
 }
 
 // The row under a pointer at (gx, gy) of the 512x448 frame, -1 for none. Rows of a vertical list stand for their whole band: the x
