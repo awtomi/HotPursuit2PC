@@ -85,6 +85,13 @@ constexpr double kHiddenShareMin = 1.0 / 32.0;
 // A replacement whose alpha is grossly unlike the original's (another texture's picture under this hash) is not used.
 constexpr double kAlphaDiffLimit = 24.0;
 bool RestoreHiddenColour(Image& img, const std::uint32_t* original);
+// A tiling texture (the sky) whose upscaled copy no longer tiles (the upscaler clamps at the edges): per axis, when the original
+// wraps smoothly (wrap step <= 1.5 * inner step + 4) and the copy does not (wrap step > 2 * inner step + 4), the copy's edge
+// texels are blended toward the mean of the two opposite edges over min(2 * scale, size / 8) texels. `original` is w x h at 1x,
+// `img` is level 0 at img.scale (levels not built yet, or an image of scale 1). True if anything changed.
+bool SeamlessWrap(Image& img, const std::uint32_t* original);
+// Whether SeamlessWrap would change `img` (no change made).
+bool WrapBroken(const Image& img, const std::uint32_t* original);
 // Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
 // becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
 void DropTopLevels(Image& img, std::uint32_t n);

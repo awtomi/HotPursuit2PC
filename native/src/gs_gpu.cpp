@@ -2184,10 +2184,17 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   float col = -1.f;
   static const std::uint32_t kTitle = screenstate::Hash("Title Screen");
   static const bool noTitle = std::getenv("HP2_UI_NOTITLE") != nullptr;  // (the title picture as before: side bars beside it)
-  const bool title = !noTitle && m == UiMode::Stretch && tex.pix && g_screenHash == kTitle && gpuscale::TitleBandPicture(xa, xb, ya, yb, tex.w, tex.h);
+  static const std::uint32_t kNoScreen = screenstate::Hash("");  // the race loading screen: no front-end screen is current
+  static const bool noLoading = std::getenv("HP2_UI_NOLOADING") != nullptr;  // (loading screen only, as before)
+  const bool bandScreen = g_screenHash == kTitle || (!noLoading && g_screenHash == kNoScreen);
+  const bool title = !noTitle && m == UiMode::Stretch && tex.pix && bandScreen && gpuscale::TitleBandPicture(xa, xb, ya, yb, tex.w, tex.h);
   if (title) {  // both edges flat: continued, and the frame's black sides shown instead of the side bars
     float cl = -1.f, cr = -1.f;
     if (!EdgeUniform(st, tex, g, n, false, &cl) || !EdgeUniform(st, tex, g, n, true, &cr)) return false;
+    if (std::FILE* f = HudLogFile()) {
+      std::fprintf(f, "title-band: screen %08x tex %ux%u cl %.1f cr %.1f\n", static_cast<unsigned>(g_screenHash), static_cast<unsigned>(tex.w), static_cast<unsigned>(tex.h), cl, cr);
+      std::fflush(f);
+    }
     const State base = st;
     QueueStrip(base, g, n, xa, xb, false, cl);
     QueueStrip(base, g, n, xa, xb, true, cr);

@@ -92,6 +92,7 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
           return;
         }
         if (texpack::RestoreHiddenColour(img, original.data())) flags |= kRestored;
+        if (texpack::SeamlessWrap(img, original.data())) flags |= kRestored;
       }
     }
   }

@@ -221,7 +221,8 @@ inline bool EdgeStripAllowed(unsigned tw, unsigned th) { return !(tw >= 256 && t
 // The title screen's picture (Press Start): a big picture across the whole band (columns 64..448), not full height (rows 75..259:
 // black with a grey rule on top and an orange one below), over a frame the game cleared black edge to edge. Its edge columns are
 // continued like a panel's (when they are flat, EdgeUniform) and the side bars go: the sides are the frame's own black, the rules
-// and the Press Start bar run on to the window's edges (no blurred mirror beside a black band).
+// and the Press Start bar run on to the window's edges (no blurred mirror beside a black band). Also the race loading screen
+// (same layout, no screen name).
 inline bool TitleBandPicture(float x0, float x1, float y0, float y1, unsigned tw, unsigned th) {
   return !EdgeStripAllowed(tw, th) && x0 <= 64.5f && x1 >= 447.5f && y1 - y0 >= 100.f && y1 - y0 <= 220.f;
 }

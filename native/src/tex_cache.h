@@ -26,7 +26,7 @@ namespace fs = std::filesystem;
 
 constexpr char kMagic[8] = {'H', 'P', '2', 'T', 'E', 'X', 'C', '\x1A'};
 constexpr std::uint32_t kVersion = 1;         // the file layout
-constexpr std::uint32_t kEncoderVersion = 1;  // what the data is (BC7 encoder, checks, mips): a change rebuilds every entry
+constexpr std::uint32_t kEncoderVersion = 2;  // what the data is (BC7 encoder, checks, mips): a change rebuilds every entry
 
 enum Format : std::uint8_t { kRgba8 = 0, kBc7 = 1 };  // texpack::Image::format
 enum Flag : std::uint8_t {

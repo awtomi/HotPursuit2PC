@@ -205,6 +205,7 @@ std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w
     if (RestoreHiddenColour(*img, original))
       Note(path + L": colour under the transparent texels restored from the texture (it differed by " +
            std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
+    if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   }
   BuildMips(*img);
   DropTopLevels(*img, hw::EffectiveMipSkip(g_mipSkip, scale));
@@ -500,6 +501,76 @@ bool RestoreHiddenColour(Image& img, const std::uint32_t* original) {
       t = v;  // (alpha 0 kept)
     }
   return true;
+}
+
+namespace {
+// Mean RGB-sum step across the wrap (first vs last texel of each line) and inside (first two / last two), along one axis.
+void WrapStats(const u32* p, u32 w, u32 h, bool xAxis, double& wrap, double& inner) {
+  const u32 n = xAxis ? w : h, lines = xAxis ? h : w;
+  wrap = inner = 0;
+  if (n < 4 || !lines) return;
+  const auto at = [&](u32 line, u32 i) { return p[xAxis ? static_cast<std::size_t>(line) * w + i : static_cast<std::size_t>(i) * w + line]; };
+  const auto diff = [](u32 a, u32 b) {
+    double d = 0;
+    for (int c = 0; c < 3; ++c) d += std::fabs(static_cast<double>((a >> (c * 8)) & 0xFF) - static_cast<double>((b >> (c * 8)) & 0xFF));
+    return d;
+  };
+  for (u32 j = 0; j < lines; ++j) {
+    wrap += diff(at(j, 0), at(j, n - 1));
+    inner += (diff(at(j, 0), at(j, 1)) + diff(at(j, n - 2), at(j, n - 1))) * 0.5;
+  }
+  wrap /= lines;
+  inner /= lines;
+}
+
+bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
+  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
+  if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
+  double w0, i0, wh, ih;
+  WrapStats(original, w, h, xAxis, w0, i0);
+  WrapStats(img.texels.data(), img.w, img.h, xAxis, wh, ih);
+  return w0 <= 1.5 * i0 + 4.0 && wh > 2.0 * ih + 4.0;
+}
+}  // namespace
+
+bool WrapBroken(const Image& img, const std::uint32_t* original) {
+  return AxisBroken(img, original, true) || AxisBroken(img, original, false);
+}
+
+bool SeamlessWrap(Image& img, const std::uint32_t* original) {
+  bool changed = false;
+  const bool fix[2] = {AxisBroken(img, original, true), AxisBroken(img, original, false)};
+  for (int axis = 0; axis < 2; ++axis) {
+    if (!fix[axis]) continue;
+    const bool xAxis = axis == 0;
+    const u32 n = xAxis ? img.w : img.h, lines = xAxis ? img.h : img.w;
+    const u32 k = std::max(1u, std::min(2 * std::max(1u, img.scale), n / 8));
+    for (u32 j = 0; j < lines; ++j) {
+      const auto ref = [&](u32 i) -> u32& { return img.texels[xAxis ? static_cast<std::size_t>(j) * img.w + i : static_cast<std::size_t>(i) * img.w + j]; };
+      const u32 e0 = ref(0), eN = ref(n - 1);
+      const bool keepAlpha = (e0 >> 24) == (eN >> 24);
+      for (u32 i = 0; i < k; ++i) {
+        const double f = 1.0 - static_cast<double>(i) / k;
+        u32& a = ref(i);
+        u32& b = ref(n - 1 - i);
+        u32 va = a, vb = b;
+        for (int c = 0; c < 4; ++c) {
+          if (c == 3 && keepAlpha) continue;
+          const int sh = c * 8;
+          const double h0 = (e0 >> sh) & 0xFF, hN = (eN >> sh) & 0xFF, m = (h0 + hN) * 0.5;
+          const double hi = c == 3 ? 128.0 : 255.0;
+          const double na = std::clamp(static_cast<double>((a >> sh) & 0xFF) + (m - h0) * f + 0.5, 0.0, hi);
+          const double nb = std::clamp(static_cast<double>((b >> sh) & 0xFF) + (m - hN) * f + 0.5, 0.0, hi);
+          va = (va & ~(0xFFu << sh)) | (static_cast<u32>(na) << sh);
+          vb = (vb & ~(0xFFu << sh)) | (static_cast<u32>(nb) << sh);
+        }
+        a = va;
+        b = vb;
+      }
+    }
+    changed = true;
+  }
+  return changed;
 }
 
 void DropTopLevels(Image& img, std::uint32_t n) {

@@ -232,6 +232,27 @@ TEST(stale_detection_and_incremental_rebuild) {
   CHECK(texcache::Check(p.root).upToDate);
 }
 
+TEST(old_encoder_version_is_rejected) {  // (encoder 2: the wrap fix; a cache made by encoder 1 is rebuilt)
+  Pack p;
+  const auto a = Smooth(8, 8);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root);
+  {
+    texcache::Reader reader;
+    CHECK(reader.Open(file));
+  }
+  {
+    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+    REQUIRE(f.good());
+    f.seekp(static_cast<std::streamoff>(offsetof(texcache::Header, encoder)));
+    const u32 old = 1;
+    f.write(reinterpret_cast<const char*>(&old), sizeof old);
+  }
+  texcache::Reader reader;
+  CHECK(!reader.Open(file));
+}
+
 TEST(hidden_colour_restored_ahead_and_alpha_reject) {
   Pack p;
   // the forest's dirt shoulder: half the texture has alpha 0 but a dirt colour the game draws

@@ -178,6 +178,44 @@ TEST(replacement_gets_the_colour_under_transparent_texels_back) {
   CHECK(texpack::CheckReplacement(other, orig).alphaDiff > texpack::kAlphaDiffLimit);
 }
 
+TEST(seamless_wrap_makes_a_tiling_copy_tile_again) {
+  const auto grey = [](double v) { return 0x7F000000u | (static_cast<std::uint32_t>(v) * 0x010101u); };
+  std::vector<std::uint32_t> orig(16 * 8);  // 16 x 8, tiles in x (one sine period), flat in y
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 16; ++x) orig[y * 16 + x] = grey(128 + 100 * std::sin(6.283185307 * x / 16));
+  texpack::Image img;  // 64 x 32 "HD" copy, the last column off by 60 (the clamped upscaler edge)
+  img.w = 64;
+  img.h = 32;
+  img.scale = 4;
+  img.texels.resize(64 * 32);
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 64; ++x) img.texels[y * 64 + x] = grey(128 + 100 * std::sin(6.283185307 * x / 64) + (x == 63 ? 60 : 0) * 0.0 + (x == 63 ? -60 : 0));
+  const std::vector<std::uint32_t> before = img.texels;
+  const auto step = [&](int x0, int x1) { return std::abs(static_cast<int>(img.texels[x0] & 0xFF) - static_cast<int>(img.texels[x1] & 0xFF)); };
+  CHECK(step(0, 63) > 2 * step(0, 1) + 4);
+  CHECK(texpack::WrapBroken(img, orig.data()));
+  CHECK(texpack::SeamlessWrap(img, orig.data()));
+  CHECK(step(0, 63) <= 2 * step(0, 1) + 4);
+  CHECK(!texpack::WrapBroken(img, orig.data()));
+  for (int y = 0; y < 32; ++y)
+    for (int x = 8; x < 64 - 8; ++x) CHECK_EQ(img.texels[y * 64 + x], before[y * 64 + x]);  // interior untouched
+  CHECK(!texpack::SeamlessWrap(img, orig.data()));  // (done: nothing more)
+  // a texture that does not tile (a ramp): left alone
+  std::vector<std::uint32_t> ramp(16 * 8);
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 16; ++x) ramp[y * 16 + x] = grey(x * 16);
+  texpack::Image ri;
+  ri.w = 64;
+  ri.h = 32;
+  ri.scale = 4;
+  ri.texels.resize(64 * 32);
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 64; ++x) ri.texels[y * 64 + x] = grey(x * 4);
+  const auto same = ri.texels;
+  CHECK(!texpack::SeamlessWrap(ri, ramp.data()));
+  CHECK(ri.texels == same);
+}
+
 TEST(half_averages) {
   const std::vector<std::uint32_t> img = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};
   const auto h = texup::Half(img, 2, 2);

@@ -356,6 +356,8 @@ TEST(title_band_picture) {  // (the Press Start screen: 512x256 picture over 64.
   CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 261.f, 283.f, 512, 32));  // the Press Start bar: an ordinary strip
   CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 0.f, 448.f, 512, 512));   // a full-height layer (the grid's business)
   CHECK(!gpuscale::TitleBandPicture(100.f, 448.f, 75.f, 259.f, 512, 256)); // not across the band
+  CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 261.f, 283.f, 128, 32));   // the loading bar ("Loading"): a strip, not the picture
+  CHECK(gpuscale::TitleBandPicture(64.f, 448.f, 75.f, 259.f, 512, 256));    // the race loading picture: same layout as Press Start
 }
 
 MINITEST_MAIN()
