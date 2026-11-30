@@ -1,6 +1,8 @@
 #include "gs.h"
 
 #include "controls.h"
+#include "gfx_device.h"
+#include "i18n.h"
 #include "overlay.h"
 #include "perf.h"
 #include "present.h"
@@ -785,6 +787,26 @@ HMONITOR PickTestMonitor() {
   return m.h;
 }
 
+// L11: no Direct3D 11 device (a GPU of feature level 10.x or older, or none): the game runs on the software renderer (GDI window,
+// original resolution, no in-game menu), and says so once: in native.log and in a message that does not stop the game.
+// HP2_NO_GPU_MESSAGE=1 (and HP2_NO_ACTIVATE test runs) keep the log line and skip the message.
+void ReportNoDirect3D11() {
+  const int level = gfx::FeatureLevelFound();  // -1: a device exists (the swap chain or a shader failed instead); else major * 10 + minor
+  char note[200];
+  if (level < 0) std::snprintf(note, sizeof note, "gpu: the presenter could not start (a device exists); software renderer, original resolution");
+  else if (level == 0) std::snprintf(note, sizeof note, "gpu: no Direct3D 11 device (the GPU gives no feature level); software renderer, original resolution");
+  else std::snprintf(note, sizeof note, "gpu: this GPU gives Direct3D feature level %d.%d, the runtime needs 11.0; software renderer, original resolution", level / 10, level % 10);
+  gpu::NoteForLog(note);
+  static const bool quiet = std::getenv("HP2_NO_GPU_MESSAGE") != nullptr || g_noActivate;
+  if (quiet || level < 0) return;
+  const std::wstring text =
+      level == 0 ? std::wstring(i18n::T(L"No Direct3D 11 graphics device was found. The game will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help."))
+                 : i18n::F(L"This PC's graphics card only supports Direct3D {0}; the game needs Direct3D 11.0. It will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help.",
+                           {std::to_wstring(level / 10) + L"." + std::to_wstring(level % 10)});
+  const std::wstring title = i18n::T(L"Need for Speed: Hot Pursuit 2 - graphics");
+  std::thread([text, title] { MessageBoxW(nullptr, text.c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND); }).detach();
+}
+
 void WindowThread() {
   hw::NameThread(L"window");  // (the presenter runs here too)
   WNDCLASSW wc = {};
@@ -834,6 +856,7 @@ void WindowThread() {
                            nullptr, wc.hInstance, nullptr);
   if (g_noActivate) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
+  if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();
   ApplyDisplayMode(g_hwnd);
   if (g_d3dActive && std::getenv("HP2_MENU")) ui::Toggle();  // development: start with the settings menu open
   const char* shotEnv = std::getenv("HP2_PRESENT_SHOT");     // development: back buffer to .cache/native/present.bmp after N frames

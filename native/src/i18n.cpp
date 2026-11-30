@@ -732,6 +732,33 @@ const Row kRows[] = {
      L"A preparação do jogo falhou: {0} (detalhes em prepare.log)", L"La préparation du jeu a échoué : {0} (détails dans prepare.log)",
      L"Die Vorbereitung des Spiels ist fehlgeschlagen: {0} (Details in prepare.log)",
      L"Preparazione del gioco non riuscita: {0} (dettagli in prepare.log)"},
+    // ---- graphics hardware (L11) ----
+    {L"Need for Speed: Hot Pursuit 2 - graphics", L"Need for Speed: Hot Pursuit 2 - gráficos", L"Need for Speed: Hot Pursuit 2 - gráficos",
+     L"Need for Speed: Hot Pursuit 2 - graphismes", L"Need for Speed: Hot Pursuit 2 - Grafik", L"Need for Speed: Hot Pursuit 2 - grafica"},
+    {L"No Direct3D 11 graphics device was found. The game will run on the software renderer at the original resolution, which can be slow. "
+     L"Updating the graphics driver may help.",
+     L"No se encontró ningún dispositivo gráfico Direct3D 11. El juego usará el renderizador por software a la resolución original, que puede ir lento. "
+     L"Actualizar el controlador de la tarjeta gráfica puede ayudar.",
+     L"Nenhum dispositivo gráfico Direct3D 11 foi encontrado. O jogo usará o renderizador por software na resolução original, que pode ser lento. "
+     L"Atualizar o driver da placa de vídeo pode ajudar.",
+     L"Aucun périphérique graphique Direct3D 11 n'a été trouvé. Le jeu utilisera le rendu logiciel à la résolution d'origine, ce qui peut être lent. "
+     L"Mettre à jour le pilote graphique peut aider.",
+     L"Es wurde kein Direct3D-11-Grafikgerät gefunden. Das Spiel läuft mit dem Software-Renderer in der Originalauflösung, was langsam sein kann. "
+     L"Ein Update des Grafiktreibers kann helfen.",
+     L"Non è stato trovato nessun dispositivo grafico Direct3D 11. Il gioco userà il renderer software alla risoluzione originale, che può essere lento. "
+     L"Aggiornare il driver della scheda video può aiutare."},
+    {L"This PC's graphics card only supports Direct3D {0}; the game needs Direct3D 11.0. It will run on the software renderer at the original "
+     L"resolution, which can be slow. Updating the graphics driver may help.",
+     L"La tarjeta gráfica de este PC solo admite Direct3D {0}; el juego necesita Direct3D 11.0. Usará el renderizador por software a la resolución "
+     L"original, que puede ir lento. Actualizar el controlador de la tarjeta gráfica puede ayudar.",
+     L"A placa de vídeo deste PC só oferece suporte a Direct3D {0}; o jogo precisa de Direct3D 11.0. Ele usará o renderizador por software na "
+     L"resolução original, que pode ser lento. Atualizar o driver da placa de vídeo pode ajudar.",
+     L"La carte graphique de ce PC ne prend en charge que Direct3D {0} ; le jeu a besoin de Direct3D 11.0. Il utilisera le rendu logiciel à la "
+     L"résolution d'origine, ce qui peut être lent. Mettre à jour le pilote graphique peut aider.",
+     L"Die Grafikkarte dieses PCs unterstützt nur Direct3D {0}; das Spiel braucht Direct3D 11.0. Es läuft mit dem Software-Renderer in der "
+     L"Originalauflösung, was langsam sein kann. Ein Update des Grafiktreibers kann helfen.",
+     L"La scheda video di questo PC supporta solo Direct3D {0}; il gioco richiede Direct3D 11.0. Userà il renderer software alla risoluzione "
+     L"originale, che può essere lento. Aggiornare il driver della scheda video può aiutare."},
     {L"The game ended without a message (it may have crashed).", L"El juego terminó sin mensaje (puede que se haya colgado).",
      L"O jogo terminou sem mensagem (pode ter travado).", L"Le jeu s'est terminé sans message (il a peut-être planté).",
      L"Das Spiel endete ohne Meldung (vielleicht abgestürzt).", L"Il gioco si è chiuso senza messaggi (potrebbe essersi bloccato)."},

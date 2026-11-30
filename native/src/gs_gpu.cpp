@@ -2356,6 +2356,8 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   return true;
 }
 
+void NoteForLog(const std::string& text) { AddScaleNote(text); }
+
 std::string TakeScaleNotes() {
   std::string out;
   std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
