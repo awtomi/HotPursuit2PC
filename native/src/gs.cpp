@@ -3,6 +3,7 @@
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
+#include "mouse_nav.h"
 #include "overlay.h"
 #include "perf.h"
 #include "present.h"
@@ -572,6 +573,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
   g_wantHdHardware = s.hdFilter != 0;
   g_wantAutoRes = s.autoResolution != 0;
+  mousenav::SetEnabled(s.mouseMenus != 0);  // "Mouse in game menus"
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
 }
 
@@ -593,6 +595,7 @@ ULONGLONG g_lastMouseMove = 0;
 constexpr ULONGLONG kCursorHideMs = 3000;
 void ShowCursorNow() {
   g_cursorHidden = false;
+  mousenav::SetCursorHidden(false);
   g_lastMouseMove = GetTickCount64();
   SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 }
@@ -609,6 +612,7 @@ void UpdateCursor(HWND h) {  // each pass of the window thread's loop
   GetClientRect(h, &rc);
   if (!PtInRect(&rc, p)) return;  // (outside the picture the pointer is the system's)
   g_cursorHidden = true;
+  mousenav::SetCursorHidden(true);  // (a hidden pointer: the mouse leaves the game's menus alone)
   SetCursor(nullptr);
 }
 void MouseMenu(HWND h, LPARAM l, int kind, int wheel = 0) {  // kind: 0 move, 1 left, 2 right, 3 wheel
@@ -686,16 +690,23 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       g_lastMouse = p;
       ShowCursorNow();
       if (ui::Visible()) MouseMenu(h, l, 0);
+      else mousenav::OnMove(p.x, p.y);  // (the game's own menus)
       return 0;
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
       ShowCursorNow();
-      if (ui::Visible()) MouseMenu(h, l, m == WM_LBUTTONDOWN ? 1 : 2);
+      if (ui::Visible()) {
+        MouseMenu(h, l, m == WM_LBUTTONDOWN ? 1 : 2);
+      } else {
+        mousenav::OnMove(static_cast<int>(static_cast<short>(LOWORD(l))), static_cast<int>(static_cast<short>(HIWORD(l))));
+        mousenav::OnButton(m == WM_LBUTTONDOWN);
+      }
       return 0;
     case WM_MOUSEWHEEL:
       ShowCursorNow();
       if (ui::Visible()) MouseMenu(h, l, 3, GET_WHEEL_DELTA_WPARAM(w));
+      else mousenav::OnWheel(GET_WHEEL_DELTA_WPARAM(w));
       return 0;
     case kPadMessage:
       if (w & 0x10000) { ToggleMenu(); return 0; }

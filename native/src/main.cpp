@@ -40,6 +40,7 @@
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "memcard.h"
+#include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
 #include "present.h"
@@ -2359,6 +2360,7 @@ void PadPoll() {
       Log("fast boot: main menu reached at game second %.1f; scripted times count from here", static_cast<double>(g_vblanks) * 1001.0 / 60000.0);
     }
   }
+  char screenName[48] = {};  // (for the mouse control of the menus below)
   {  // the game's current screen name (front-end screen list; verified chain: u32 @0x003305A4 -> cur = [list+0x19C] -> desc = [cur+0x10]
      // -> name char* = [desc+0x08]); HP2_SCREEN_LOG=1 logs the changes
     const auto ptr = [](std::uint32_t a) -> std::uint32_t { return a && InRam(a) ? Rd<std::uint32_t>(a) : 0; };
@@ -2370,6 +2372,7 @@ void PadPoll() {
       name[i] = c >= 32 && c < 127 ? c : '?';
     }
     gpu::SetScreenName(name);
+    memcpy(screenName, name, sizeof screenName);
     static const bool screenLog = getenv("HP2_SCREEN_LOG") != nullptr;
     static std::string lastName = "?";
     if (screenLog && lastName != name)
@@ -2397,6 +2400,14 @@ void PadPoll() {
       confirm = 12;
     }
     if (confirm > 0) pressed = (--confirm < 6) ? 0x4000 : 0;
+  }
+  {  // the mouse in the game's own menus (mouse_nav.h): presses of its own when nothing else is pressed (the keyboard, the
+     // controller and the scripts always win), never while the F1 menu is open
+    std::uint64_t scriptTime = 0;
+    const long long script = ScriptTime(scriptTime) ? static_cast<long long>(scriptTime) : -1;
+    pressed = static_cast<std::uint16_t>(pressed | mousenav::Tick(g_vblanks, screenName, pressed, gs::OverlayVisible(), script));
+    char line[400];
+    while (mousenav::TakeLog(line, sizeof line)) Log("nav: %s", line);
   }
   if (static_cast<std::uint16_t>(~pressed) != g_padButtons) {  // log each change of the button mask (0 = pressed)
     static int logged = 0;

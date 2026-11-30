@@ -1102,6 +1102,14 @@ void PassTimerEnd() {  // (gfx lock held; only after a PassTimerBegin that retur
   }
 }
 
+namespace {
+std::atomic<float> g_pictureRect[4];  // PictureRect: x, y, w, h of the picture in the client area (w 0: none yet)
+}
+bool PictureRect(float out[4]) {
+  for (int i = 0; i < 4; ++i) out[i] = g_pictureRect[i].load();
+  return out[2] > 0.f && out[3] > 0.f;
+}
+
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
           bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
   if (!g_swap || !g_rtv) return;
@@ -1303,6 +1311,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
         std::fclose(f);
       }
     g_ctx->RSSetViewports(1, &vp);
+    g_pictureRect[0] = vp.TopLeftX; g_pictureRect[1] = vp.TopLeftY; g_pictureRect[2] = vp.Width; g_pictureRect[3] = vp.Height;
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       static const float kSharpen[4] = {0.0f, 0.35f, 0.7f, 1.1f}, kScan[3] = {0.0f, 0.35f, 0.7f};

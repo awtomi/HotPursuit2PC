@@ -11,6 +11,7 @@
 #include "gfx_device.h"
 #include "gs_scale.h"
 #include "hw_budget.h"
+#include "mouse_nav.h"
 #include "perf.h"
 #include "screen_state.h"
 #include "shader_cache.h"
@@ -1554,10 +1555,65 @@ bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presen
   return g_screenPause || (g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive();  // (the game's own pause screen is authoritative)
 }
 bool FeActive() { return g_feCur >= 10 || (g_feSeen != 0 && g_frames <= g_feSeen + 3); }
+// Mouse control of the game's menus (mouse_nav.h): the text glyphs of a menu frame (small textured sprites in the front end's
+// band), with the positions they are drawn at and their vertex colours, handed to mousenav at the end of the frame.
+std::vector<mousenav::Glyph> g_navGlyphs;
+int g_navFeCur = 0;              // front-end quads of this frame (as g_feCur, but counted whatever the picture's shape)
+std::uint64_t g_navFeSeen = 0;   // the drawn frame that last had 10 or more
+
+// (`st` is the primitive's own state, `g` its vertices where they are drawn: after the 16:9 placement)
+void NavCapture(const State& st, const Texture& tex, const GpuVertex* g, int n) {
+  if (!mousenav::CaptureWanted()) return;
+  if (mousenav::LogDetail() && g_frames % 90 == 0) {  // development: every primitive in a band of the picture, why it is (not) taken
+    static int shown = 0;
+    float ya = g[0].y, yb = ya, xa = g[0].x, xb = xa;
+    for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x); }
+    if (ya >= 160.f && yb <= 215.f && xa < 330.f && shown++ < 120)
+      mousenav::Logf("prim: frame %llu n %d tme %d target %d fbw %d sx0 %d box %.0f..%.0f %.0f..%.0f z %.3f rgb %.0f,%.0f,%.0f", static_cast<unsigned long long>(g_frames), n,
+                     static_cast<int>((st.prim >> 4) & 1), tex.target ? 1 : 0, static_cast<int>((st.frame >> 16) & 63), static_cast<int>(st.scissor & 0x7FF), xa, xb, ya, yb,
+                     g[0].z, g[0].r, g[0].g, g[0].b);
+  }
+  if (tex.target || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8) return;
+  float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y, zlo = g[0].z, r = 0.f, gr = 0.f, b = 0.f;
+  for (int i = 0; i < n; ++i) {
+    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+    zlo = std::min(zlo, g[i].z);
+    r += g[i].r; gr += g[i].g; b += g[i].b;
+  }
+  const std::uint64_t sx0 = st.scissor & 0x7FF;
+  if (zlo < 0.99f && sx0 >= 62 && sx0 <= 66 && xb - xa >= 8.f) ++g_navFeCur;
+  const float w = xb - xa, h = yb - ya, k = 1.f / static_cast<float>(n);
+  if (sx0 > 66 || w < 2.f || h < 6.f || w > mousenav::kMaxGlyph || h > mousenav::kMaxGlyph || g_navGlyphs.size() >= static_cast<std::size_t>(mousenav::kMaxGlyphs)) return;
+  g_navGlyphs.push_back({xa, xb, ya, yb, r * k, gr * k, b * k});
+}
+
+void NavFrameEnd() {
+  if (!mousenav::CaptureWanted()) {
+    g_navGlyphs.clear();
+    g_navFeCur = 0;
+    return;
+  }
+  if (g_navFeCur >= 10) g_navFeSeen = g_frames;
+  const bool menu = g_screenHash != 0 && (g_screenPause || g_navFeCur >= 10 || (g_navFeSeen != 0 && g_frames <= g_navFeSeen + 3));
+  mousenav::Layout layout;
+  // (the game draws some frames without any text, e.g. every other one at 30 fps: those leave the last layout standing; it goes
+  // stale by itself when the frames stop having text)
+  if (menu && !g_navGlyphs.empty()) {
+    mousenav::BuildLayout(g_navGlyphs.data(), static_cast<int>(g_navGlyphs.size()), layout);
+    mousenav::Publish(layout, g_frames, true);
+  } else if (!menu) {
+    mousenav::Publish(layout, g_frames, false);
+  }
+  g_navGlyphs.clear();
+  g_navFeCur = 0;
+}
+
 void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
   ++g_frames;
+  NavFrameEnd();
   g_feBgPhase = true;
   {  // the game changed screen: nothing of the old one (corner groups, menu clocks, front-end memory) may place the new one's elements
     static std::uint32_t lastScreen = 0;
@@ -2102,6 +2158,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
     HudEdges(s2, tex, g, 3);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
+  if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
@@ -2128,6 +2185,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
     HudEdges(s2, tex, g, 6);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
+  NavCapture(st, tex, g, 6);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
   FlushStrips(tex, s2);

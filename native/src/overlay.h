@@ -26,6 +26,7 @@ struct Settings {
   // ini only ([graphics], not in the menu; the launcher's presets may write them; perf round 3):
   int hdFilter = 0;        // hd_filter: texture-pack textures filtered by 0 the shader (ADR 0023), 1 the GPU's sampler (weak GPUs)
   int autoResolution = 1;  // auto_resolution: 1 the internal resolution steps down when rendering keeps the game slow (never up)
+  int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
 };
 
 // The settings in menu order, with their ini keys (section [graphics]) and value names; shared with the launcher.

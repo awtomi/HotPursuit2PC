@@ -757,6 +757,9 @@ const SettingRow kRows[] = {
      L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
      L"kept for comparison."},
     {15, L"language", 3, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
+    {16, L"mouse_menus", 3,
+     L"With the mouse, the game's own menus follow the pointer: hovering a line selects it, a left click accepts, a right click goes "
+     L"back, and the wheel changes the selected value. The keyboard and the controller still work and take over at once."},
     {-1, L"", 3, L"What happens when you quit the game: come back to this launcher, or close it too."},
     {-2, L"", 3, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
 };
