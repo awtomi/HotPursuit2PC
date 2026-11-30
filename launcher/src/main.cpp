@@ -7,6 +7,7 @@
 //   --selftest            draw every screen off-screen, check each has its controls, exit 0/1 (ctest)
 //   --screenshot <dir>    draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
+//   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
 //   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
 #include <windows.h>
 #include <dxgi.h>
@@ -70,7 +71,7 @@ enum : int {
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexCollect = 900, kTexFolder, kTexMake, kTexOpen,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
-  kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizDrive = 300,  // + drive
+  kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
 };
 
 struct Widget {
@@ -373,6 +374,60 @@ void ChooseFolder() {
   if (path.empty()) return;
   if (!g.wizard) StartWizard(Step::Disc);
   UseDiscFolder(path);
+}
+
+// A disc image the user already dumped: read directly (no mounting), validated, its files copied as a drive's are.
+std::wstring PickIsoFile() {  // the system's file chooser filtered to disc images; empty when cancelled
+  std::wstring result;
+  IFileOpenDialog* dlg = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+  DWORD opts = 0;
+  dlg->GetOptions(&opts);
+  dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+  const std::wstring images = T(L"Disc images"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{images.c_str(), L"*.iso;*.bin;*.img"}, {all.c_str(), L"*.*"}};
+  dlg->SetFileTypes(2, types);
+  dlg->SetTitle(T(L"Your Hot Pursuit 2 disc image (.iso)"));
+  if (!g.cfg.iso.empty()) {  // starts where the last image was
+    const fs::path last = g.cfg.iso;
+    std::error_code ec;
+    IShellItem* folder = nullptr;
+    if (fs::exists(last.parent_path(), ec) &&
+        SUCCEEDED(SHCreateItemFromParsingName(last.parent_path().c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+      dlg->SetFolder(folder);
+      folder->Release();
+    }
+    if (fs::exists(last, ec)) dlg->SetFileName(last.filename().c_str());
+  }
+  if (SUCCEEDED(dlg->Show(g.wnd))) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dlg->GetResult(&item))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = path;
+        CoTaskMemFree(path);
+      }
+      item->Release();
+    }
+  }
+  dlg->Release();
+  g.dirty = true;
+  return result;
+}
+
+void UseIsoFile(const fs::path& iso) {
+  g.discError.clear();
+  g.cfg.iso = iso.wstring();
+  SaveConfig(g.paths, g.cfg);
+  StartCopyIso(g.job, iso, g.paths.copiedDisc, g.wnd, kJobDone);
+  g.step = Step::Copy;
+}
+
+void ChooseIso() {
+  const std::wstring path = PickIsoFile();
+  if (path.empty()) return;
+  if (!g.wizard) StartWizard(Step::Disc);
+  UseIsoFile(path);
 }
 
 void ChooseEsrganFolder() {
@@ -1089,8 +1144,8 @@ void PaintWizard(Graphics& gr) {
       Button(gr, kWizStart, RectF(x0, 500, 320, 60), L"Let's Go", 0, 0, 34, true, Align::Left);
       break;
     case Step::Disc: {
-      heading(L"Your Disc", L"Insert your disc, or double-click your .iso file in File Explorer so Windows shows it as a drive. "
-                            L"It shows up here by itself.");
+      heading(L"Your Disc", L"Insert your disc and it shows up here by itself. Already have an image of it? Select the .iso file: "
+                            L"it is read as it is, with no need to mount it.");
       float y = 326;
       int row = 0;
       for (std::size_t i = 0; i < g.drives.size() && i < 3; ++i, y += 72, ++row) {
@@ -1108,10 +1163,13 @@ void PaintWizard(Graphics& gr) {
         st::Plain(gr, L"Looking for the disc in your drives...", RectF(x0 + 18, y, 700, 56), 16, hc::dim);
         y += 70;
       }
-      Button(gr, kWizFolder, RectF(x0, y + 6, 520, 46), L"Choose a Folder With the Disc's Files...", row, 0, 22, true, Align::Left);
+      Button(gr, kWizIso, RectF(x0, y + 6, 520, 46), L"Select an .iso file...", row, 0, 22, true, Align::Left);
+      if (!g.cfg.iso.empty())  // the image chosen last time (the dialog opens there)
+        st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 46), 14, hc::faint);
+      Button(gr, kWizFolder, RectF(x0, y + 58, 520, 46), L"Choose a Folder With the Disc's Files...", row + 1, 0, 22, true, Align::Left);
       if (!g.discError.empty()) {
-        st::Mark(gr, x0, y + 70, 20, false);
-        Body(gr, g.discError, RectF(x0 + 30, y + 68, 900, 60), hc::bad, 16);
+        st::Mark(gr, x0, y + 122, 20, false);
+        Body(gr, g.discError, RectF(x0 + 30, y + 120, 900, 60), hc::bad, 16);
       }
       break;
     }
@@ -1682,6 +1740,7 @@ void Activate(int id) {
       g.drivesAt = -10;
       return;
     case kWizFolder: return ChooseFolder();
+    case kWizIso: return ChooseIso();
     case kWizRetry: StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone); return;
     case kWizPlay:
       g.wizard = false;
@@ -2297,6 +2356,17 @@ int TexpackTest(int argc, wchar_t** argv) {
   return pr.cancel ? 3 : err.empty() ? 0 : 1;
 }
 
+// --iso-test <image> <folder>: the "Select an .iso file" copy without a window (validates, then extracts to <folder>).
+int IsoTest(wchar_t** argv) {
+  Progress pr;
+  if (!StartCopyIso(pr, argv[2], argv[3], nullptr, 0)) return 2;
+  while (pr.running) Sleep(20);
+  JoinWorker();
+  const std::wstring err = pr.Error();
+  std::wprintf(L"state: %ls | error: %ls | progress %llu of %llu\n", err.empty() ? L"done" : L"failed", err.c_str(), pr.bytes.load(), pr.total.load());
+  return err.empty() ? 0 : 1;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -2305,6 +2375,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
   if (argc >= 4 && std::wstring(argv[1]) == L"--texpack-test") return TexpackTest(argc, argv);
+  if (argc >= 4 && std::wstring(argv[1]) == L"--iso-test") return IsoTest(argv);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front
     single = CreateMutexW(nullptr, TRUE, L"HotPursuit2PC.Launcher");

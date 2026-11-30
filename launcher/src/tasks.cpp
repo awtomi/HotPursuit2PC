@@ -2,6 +2,7 @@
 #include "tasks.h"
 
 #include "i18n.h"
+#include "iso_disc.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -196,6 +197,7 @@ Paths FindPaths() {
 Config LoadConfig(const Paths& p) {
   Config c;
   c.disc = ReadIni(p, L"disc", L"folder");
+  c.iso = ReadIni(p, L"disc", L"iso");
   c.verified = ReadIniInt(p, L"disc", L"verified");
   c.afterGame = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"after_game"), 0, 1));
   c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
@@ -208,6 +210,7 @@ Config LoadConfig(const Paths& p) {
 
 void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"disc", L"folder", c.disc);
+  WriteIni(p, L"disc", L"iso", c.iso);
   WriteIni(p, L"disc", L"verified", std::to_wstring(c.verified));
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
@@ -328,6 +331,59 @@ bool StartCopy(Progress& pr, const fs::path& from, const fs::path& to, void* win
       SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);  // files from a DVD are read-only
       base += size;
     }
+    pr.fraction = 1;
+    Finish(pr, L"", window, done);
+  });
+  return true;
+}
+
+std::wstring IsoErrorText(IsoError e, const IsoImage& img, const fs::path& iso, const std::string& failed) {
+  switch (e) {
+    case IsoError::Unreadable:
+      return failed.empty() ? i18n::F(L"The image {0} could not be opened or read.", {iso.filename().wstring()})
+                            : i18n::F(L"Reading {0} from the image failed. The image is damaged or incomplete.", {Widen(failed)});
+    case IsoError::NotIso:
+      return L"This file is not a disc image (no ISO 9660 volume found). Choose the .iso of your Hot Pursuit 2 disc.";
+    case IsoError::Corrupt:
+      return L"The image is damaged or incomplete (its file table points outside the file). Dump the disc again.";
+    case IsoError::NoSystemCnf: return L"This image is not a PlayStation 2 disc (SYSTEM.CNF is missing).";
+    case IsoError::OtherRegion:
+      return i18n::F(L"This disc is {0}. Only the North American release (SLUS-20362) is supported.", {Widen(img.bootCode)});
+    case IsoError::NoExecutable: return L"The image does not hold the game's program (SLUS_203.62): it is damaged or incomplete.";
+    case IsoError::WriteFailed:
+      return i18n::F(L"Writing {0} failed. Is there enough free space in the game folder?", {Widen(failed)});
+    case IsoError::NoSpace: return i18n::F(L"Not enough free space in the game folder: {0} are needed.", {FormatBytes(DiscBytes())});
+    case IsoError::Cancelled: return L"Copy cancelled.";
+    default: return {};
+  }
+}
+
+bool StartCopyIso(Progress& pr, const fs::path& iso, const fs::path& to, void* window, unsigned done) {
+  if (!Begin(pr, Job::Copy)) return false;
+  g_worker = std::thread([&pr, iso, to, window, done] {
+    pr.SetStatus(L"Reading the disc image");
+    IsoImage img;
+    IsoError err = IsoError::None;
+    std::string failed;
+    if (!img.OpenDisc(iso, "SLUS_203.62", err)) return Finish(pr, IsoErrorText(err, img, iso, failed), window, done);
+    {  // the game's program must be the supported version, as QuickCheck requires of a folder
+      const ManifestEntry& m = Executable();
+      std::vector<unsigned char> exe;
+      const IsoEntry* e = img.Find("SLUS_203.62");
+      if (!e || !img.ReadAll(*e, exe)) return Finish(pr, IsoErrorText(IsoError::Unreadable, img, iso, "SLUS_203.62"), window, done);
+      Hasher h;
+      h.Update(exe.data(), exe.size());
+      if (exe.size() != m.size || h.Hex() != m.sha256)
+        return Finish(pr, L"SLUS_203.62 is not the supported version (another edition or a damaged copy).", window, done);
+    }
+    pr.total = img.TotalBytes();
+    pr.SetStatus(i18n::F(L"Copying {0}", {iso.filename().wstring()}));
+    err = img.Extract(to, [&](std::uint64_t d, std::uint64_t t) {
+      pr.bytes = d;
+      pr.fraction = t ? static_cast<double>(d) / static_cast<double>(t) : 0;
+      return !pr.cancel.load();
+    }, failed);
+    if (err != IsoError::None) return Finish(pr, IsoErrorText(err, img, iso, failed), window, done);
     pr.fraction = 1;
     Finish(pr, L"", window, done);
   });
