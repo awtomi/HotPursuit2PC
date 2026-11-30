@@ -3,6 +3,7 @@
 // bytes of 4-bit samples. A voice reaching a block with bit 0 jumps to its loop start when bit 1 is set, else it stops.
 #include "audio.h"
 
+#include "hwinfo.h"
 #include "perf.h"
 
 #include <windows.h>
@@ -250,6 +251,7 @@ class Callback : public IXAudio2VoiceCallback {
 } g_callback;
 
 void Feeder() {  // keeps every playing disc stream decoded ahead (Refill releases the lock while it reads the disc)
+  hw::NameThread(L"audio-feed");
   std::vector<std::uint8_t> raw;
   std::unique_lock<std::mutex> lock(g_mutex);
   while (!g_quit) {
@@ -281,6 +283,7 @@ void Limit(std::vector<float>& mix) {
 }
 
 void Worker() {
+  hw::NameThread(L"audio");
   std::vector<std::int16_t> bufs[kQueued + 2];
   for (auto& b : bufs) b.resize(kFrames * 2);
   std::vector<float> mix(kFrames * 2);

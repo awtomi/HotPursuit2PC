@@ -1,6 +1,8 @@
 // Texture packs (ADR 0018). See texture_pack.h.
 #include "texture_pack.h"
 
+#include "hwinfo.h"
+
 #include <windows.h>
 #include <wincodec.h>
 
@@ -70,6 +72,7 @@ std::wstring ExeFolder() {
 }
 
 void Worker() {
+  hw::NameThread(L"texpack");
   const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   for (;;) {
     std::function<void()> job;

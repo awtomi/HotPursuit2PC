@@ -5,6 +5,7 @@
 #include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
 
@@ -426,6 +427,7 @@ class RowPool {
     }
   }
   void Worker() {
+    hw::NameThread(L"row");
     u64 seen = 0;
     for (;;) {
       {
@@ -773,6 +775,7 @@ HMONITOR PickTestMonitor() {
 }
 
 void WindowThread() {
+  hw::NameThread(L"window");  // (the presenter runs here too)
   WNDCLASSW wc = {};
   wc.lpfnWndProc = WndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
@@ -1818,6 +1821,7 @@ class BandPool {
       }
   }
   void Worker(unsigned w) {
+    hw::NameThread(L"band");
     RegisterProfiledThread("workers");
     u64 next = 0;
     const int n = static_cast<int>(m_count);
@@ -3124,6 +3128,7 @@ class GsThread {
     else { m_pauses = 0; std::this_thread::yield(); }
   }
   void Run() {
+    hw::NameThread(L"gs");
     RegisterProfiledThread("gs");
     u64 tail = 0;
     for (;;) {

@@ -37,6 +37,7 @@
 #include "audio.h"
 #include "gs.h"
 #include "gs_gpu.h"
+#include "hwinfo.h"
 #include "memcard.h"
 #include "perf.h"
 #include "present.h"
@@ -439,6 +440,7 @@ void StutterTick() {
     second = now;
     lastFlipVblank = g_vblanks;
     fprintf(g_stutter, "HotPursuit2Native 0.4.1 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+    hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
@@ -456,6 +458,7 @@ void StutterTick() {
     fprintf(g_stutter, "%8.2fs frames %llu, dropped %llu, longest %llu refreshes | %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
             static_cast<unsigned long long>(now.flips - second.flips), static_cast<unsigned long long>(drops),
             static_cast<unsigned long long>(maxGap), report(second, now, static_cast<double>(g_vblanks - secondStart)).c_str());
+    fprintf(g_stutter, "%8s CPU per thread (%% of one core): %s\n", "", hw::ThreadCpuReport().c_str());
     fflush(g_stutter);
     secondStart = g_vblanks;
     second = now;
@@ -2632,6 +2635,7 @@ int wmain(int argc, wchar_t** argv) {
       g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
     Log("HotPursuit2Native 0.4.1 - native runtime, no emulator code.");
+    hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
 
     // ---- the game's executable, from the user's ROM folder ----
     const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
