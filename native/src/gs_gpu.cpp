@@ -22,6 +22,7 @@
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <dxgi1_4.h>
 
 #include <algorithm>
 #include <atomic>
@@ -273,6 +274,7 @@ struct Target {
   bool is16 = false;
   int w = 0, h = 0;  // GS pixels
   int usedRows = 0;  // rows drawn or uploaded so far (the GS memory the target stands for)
+  int rows = 0;      // rows the texture holds (GS pixels; InitialRows, grown by GrowTarget up to h)
   ID3D11Texture2D* tex = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
@@ -280,6 +282,7 @@ struct Target {
 struct Depth {
   u32 page = 0;
   int w = 0, h = 0;
+  int rows = 0;  // rows the texture holds (at least those of the targets drawn with it; GrowDepth)
   ID3D11Texture2D* tex = nullptr;
   ID3D11DepthStencilView* dsv = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;  // (R32_FLOAT view for ReadDepth)
@@ -338,6 +341,22 @@ std::atomic<bool> g_screenPause{false};
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
+// Video memory of targets (stutter-cache round): a target stands for 1024 GS rows, but the game's frame buffers and render
+// textures use at most 448-512 of them. A full-height target at 16x is 10240 x 16384 pixels (671 MB, and its depth buffer as
+// much again): the race's 10 targets and 8 depth buffers were ~11 GB, more than a 12 GB laptop GPU holds, and the driver paged
+// them (Present blocked 10-50 ms per refresh with the 3D engine 30-45 % busy). So a texture starts with InitialRows rows and
+// grows (GrowTarget / GrowDepth) when a draw, an upload or the picture reaches further. HP2_TARGET_ROWS=n starts at n rows
+// (1024: the full height from the start, the behaviour before).
+int InitialRows() {
+  static const int rows = [] {
+    const char* e = std::getenv("HP2_TARGET_ROWS");
+    const int v = e ? std::atoi(e) : 0;
+    return v <= 0 ? 512 : std::clamp(v, 64, kTargetHeight);
+  }();
+  return rows;
+}
+int RowsFor(int need) { return std::min(kTargetHeight, (need + 63) / 64 * 64); }
+u64 g_targetGrowths = 0, g_depthGrowths = 0;
 // Internal resolution limits (ADR 0020): a target is (fbw * 64) x 1024 GS pixels times the scale, at most 16384 pixels per side. A
 // scale that does not fit, or whose allocation fails, lowers the scale of every target (they sample each other) to the next one
 // that does, once per requested scale; the notes go to native.log via TakeScaleNotes (main.cpp, every refresh).
@@ -600,10 +619,11 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   t->is16 = is16;
   t->w = w;
   t->h = kTargetHeight;
+  t->rows = InitialRows();
   for (;;) {  // (a failed allocation steps the scale down; at 1x the target stays empty: the caller draws nothing)
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = static_cast<UINT>(t->w * g_scale);
-    d.Height = static_cast<UINT>(t->h * g_scale);
+    d.Height = static_cast<UINT>(t->rows * g_scale);
     d.MipLevels = d.ArraySize = 1;
     d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     d.SampleDesc.Count = 1;
@@ -638,16 +658,110 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   ++g_count.targetsCreated;
   return t;
 }
-Depth* GetDepth(u32 page, int w, int h) {
+// A target is about to hold rows beyond its texture (`need` GS rows): a taller texture, with what the old one held copied over
+// (the pending batch is drawn first). False: the allocation failed; the target keeps its rows (the scale steps down next frame).
+bool GrowTarget(Target* t, int need) {
+  need = std::min(need, t->h);
+  if (need <= t->rows || !t->tex) return true;
+  Flush();
+  const int rows = std::max(RowsFor(need), std::min(t->h, RowsFor(t->rows + t->rows / 2)));
+  D3D11_TEXTURE2D_DESC d = {};
+  t->tex->GetDesc(&d);
+  d.Height = static_cast<UINT>(rows * g_scale);
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  bool ok = SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &tex)) && tex;
+  ok = ok && SUCCEEDED(g_dev->CreateRenderTargetView(tex, nullptr, &rtv)) && rtv;
+  ok = ok && SUCCEEDED(g_dev->CreateShaderResourceView(tex, nullptr, &srv)) && srv;
+  if (!ok) {
+    Release(srv);
+    Release(rtv);
+    Release(tex);
+    if (g_scale > 1 && g_cap >= g_scale) {
+      g_cap = gpuscale::Lower(g_scale);
+      AddScaleNote("gpu: " + std::to_string(g_scale) + "x target growth failed, using " + std::to_string(g_cap) + "x");
+    }
+    return false;
+  }
+  const float zero[4] = {0, 0, 0, 0};
+  g_ctx->ClearRenderTargetView(rtv, zero);
+  const D3D11_BOX box = {0, 0, 0, d.Width, static_cast<UINT>(t->rows * g_scale), 1};
+  g_ctx->CopySubresourceRegion(tex, 0, 0, 0, 0, t->tex, 0, &box);
+  Release(t->srv);
+  Release(t->rtv);
+  Release(t->tex);
+  t->tex = tex;
+  t->rtv = rtv;
+  t->srv = srv;
+  t->rows = rows;
+  ++g_targetEpoch;
+  ++g_targetGrowths;
+  return true;
+}
+// The depth texture and its views at `rows` (z->rows set; false: allocation or a view failed, nothing kept).
+bool MakeDepthTexture(Depth* z, int rows) {
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = static_cast<UINT>(z->w * g_scale);
+  d.Height = static_cast<UINT>(rows * g_scale);
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R32_TYPELESS;  // depth view D32_FLOAT, shader view R32_FLOAT (ReadDepth)
+  d.SampleDesc.Count = 1;
+  d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+  D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
+  dv.Format = DXGI_FORMAT_D32_FLOAT;
+  dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+  sv.Format = DXGI_FORMAT_R32_FLOAT;
+  sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  sv.Texture2D.MipLevels = 1;
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11DepthStencilView* dsv = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  bool ok = SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &tex)) && tex;
+  ok = ok && gpuscale::Allocated(g_dev->CreateDepthStencilView(tex, &dv, &dsv), dsv != nullptr);
+  ok = ok && gpuscale::Allocated(g_dev->CreateShaderResourceView(tex, &sv, &srv), srv != nullptr);
+  if (!ok) {
+    Release(srv);
+    Release(dsv);
+    Release(tex);
+    return false;
+  }
+  g_ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+  Release(z->srv);
+  Release(z->dsv);
+  Release(z->tex);
+  z->tex = tex;
+  z->dsv = dsv;
+  z->srv = srv;
+  z->rows = rows;
+  return true;
+}
+// A depth buffer drawn with a target taller than it: a taller texture. Depth-stencil resources can only be copied whole, so the
+// new one starts cleared (the far value): only the first frame that draws below the old rows loses the depth drawn before it
+// in that frame (counted: "depth regrown" in the video memory line). The pending batch is drawn first.
+void GrowDepth(Depth* z, int need) {
+  need = std::min(need, z->h);
+  if (need <= z->rows || !z->tex) return;
+  Flush();
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  if (MakeDepthTexture(z, RowsFor(need))) {
+    ++g_targetEpoch;
+    ++g_depthGrowths;
+  }
+}
+Depth* GetDepth(u32 page, int w, int h, int rows) {
   for (Depth* z : g_depthBuffers)
     if (z->page == page && z->w == w && z->h == h) return z;
   auto* z = new Depth;
   z->page = page;
   z->w = w;
   z->h = h;
+  z->rows = std::min(h, std::max(rows, InitialRows()));
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = static_cast<UINT>(w * g_scale);
-  d.Height = static_cast<UINT>(h * g_scale);
+  d.Height = static_cast<UINT>(z->rows * g_scale);
   d.MipLevels = d.ArraySize = 1;
   d.Format = DXGI_FORMAT_R32_TYPELESS;  // depth view D32_FLOAT, shader view R32_FLOAT (ReadDepth)
   d.SampleDesc.Count = 1;
@@ -930,7 +1044,7 @@ void Flush() {
   ++g_count.batches;
   ID3D11ShaderResourceView* srv = k.srv;
   if (k.srvIsRt && k.rt) {  // the target samples itself: draw from a copy
-    if (!g_copyTex || g_copyW != k.rt->w || g_copyH != k.rt->h) {
+    if (!g_copyTex || g_copyW != k.rt->w || g_copyH != k.rt->rows) {  // (the copy matches the texture: CopyResource)
       Release(g_copySrv);
       Release(g_copyTex);
       D3D11_TEXTURE2D_DESC d = {};
@@ -939,7 +1053,7 @@ void Flush() {
       g_dev->CreateTexture2D(&d, nullptr, &g_copyTex);
       if (g_copyTex) g_dev->CreateShaderResourceView(g_copyTex, nullptr, &g_copySrv);
       g_copyW = k.rt->w;
-      g_copyH = k.rt->h;
+      g_copyH = k.rt->rows;
     }
     if (g_copyTex) g_ctx->CopyResource(g_copyTex, k.rt->tex);
     srv = g_copySrv;
@@ -1055,7 +1169,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   k.depthWrite = false;
   k.ds = nullptr;
   if (zte && !(ztst == 1 && zmsk)) {
-    k.ds = GetDepth(static_cast<u32>(st.zbuf & 0x1FF), k.rt->w, k.rt->h);
+    k.ds = GetDepth(static_cast<u32>(st.zbuf & 0x1FF), k.rt->w, k.rt->h, k.rt->rows);
     static const u32 kFunc[4] = {D3D11_COMPARISON_NEVER, D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_GREATER};
     k.depthFunc = kFunc[ztst];
     k.depthWrite = !zmsk;
@@ -1366,11 +1480,14 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
       }
     }
   }
-  if (!g_verts.empty() && (!SameKey(k, g_key) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
-  if (g_verts.empty()) g_key = k;
   float maxY = 0;  // rows the primitive reaches (inside the scissor): the GS memory the target now stands for
   for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y);
   const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
+  // (rows below the texture: a taller one first; GrowTarget / GrowDepth draw the pending batch before they swap textures)
+  if (rows > k.rt->rows) GrowTarget(k.rt, rows);
+  if (k.ds && k.ds->rows < std::min(k.rt->rows, k.ds->h)) GrowDepth(k.ds, k.rt->rows);
+  if (!g_verts.empty() && (!SameKey(k, g_key) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
+  if (g_verts.empty()) g_key = k;
   if (const int used = std::min(rows, k.rt->h); used > k.rt->usedRows) {  // (CoversPages answers change with it)
     k.rt->usedRows = used;
     ++g_targetEpoch;
@@ -2265,6 +2382,8 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
   h = std::min(h, t->h - y);
   if (w <= 0 || h <= 0) return;
   Flush();
+  if (y + h > t->rows && !GrowTarget(t, y + h)) h = t->rows - y;  // (a failed growth: the rows the texture has)
+  if (h <= 0) return;
   // each pixel N x N at internal resolution N, in bands of source rows (at 16x a whole upload would be hundreds of MB)
   const int n = g_scale;
   const int band = std::max(1, (64 << 20) / (4 * w * n * n));  // source rows per band: about 64 MB scaled
@@ -2358,6 +2477,65 @@ void GpuTimerFrameEnd() {
   }
 }
 
+// Video memory (stutter.log, once per second): the adapter's local memory in use and the budget the OS gives the process
+// (IDXGIAdapter3::QueryVideoMemoryInfo; usage above budget = the driver pages resources), and what the renderer's textures
+// take. Measured on the GS thread every 30 presents, read by the stutter recorder.
+std::atomic<u64> g_vramUsage{0}, g_vramBudget{0}, g_vramTargets{0}, g_vramDepth{0}, g_vramPictures{0}, g_vramPack{0};
+std::atomic<u64> g_vramCounts{0};  // targets | depth buffers << 16 | highest used rows << 32
+std::atomic<u64> g_vramGrowths{0};  // target growths | depth regrowths << 32
+void NoteVideoMemory() {
+  static unsigned calls = 0;
+  if (calls++ % 30) return;
+  static IDXGIAdapter3* adapter = [] {
+    IDXGIAdapter3* a3 = nullptr;
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* a = nullptr;
+    if (SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&a)))
+      a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+    Release(a);
+    Release(dxgi);
+    return a3;
+  }();
+  DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+  if (adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+    g_vramUsage = info.CurrentUsage;
+    g_vramBudget = info.Budget;
+  }
+  const u64 s = static_cast<u64>(g_scale);
+  u64 tb = 0, db = 0, pb = 0;
+  int used = 0;
+  for (const Target* t : g_targets) {
+    if (t->tex) tb += static_cast<u64>(t->w) * s * static_cast<u64>(t->rows) * s * 4;
+    used = std::max(used, t->usedRows);
+  }
+  for (const Depth* z : g_depthBuffers)
+    if (z->tex) db += static_cast<u64>(z->w) * s * static_cast<u64>(z->rows) * s * 4;
+  for (const Picture& p : g_pictures)
+    if (p.tex) pb += static_cast<u64>(p.w) * static_cast<u64>(p.h) * 4;
+  if (g_copyTex) tb += static_cast<u64>(g_copyW) * s * static_cast<u64>(g_copyH) * s * 4;
+  g_vramTargets = tb;
+  g_vramDepth = db;
+  g_vramPictures = pb;
+  g_vramPack = g_hdBytes;
+  g_vramCounts = static_cast<u64>(g_targets.size() & 0xFFFF) | static_cast<u64>(g_depthBuffers.size() & 0xFFFF) << 16 | static_cast<u64>(used) << 32;
+  g_vramGrowths = (g_targetGrowths & 0xFFFFFFFFu) | g_depthGrowths << 32;
+}
+std::string VideoMemoryText() {
+  if (!g_vramBudget && !g_vramTargets) return std::string();
+  const u64 c = g_vramCounts, g = g_vramGrowths;
+  char text[300];
+  std::snprintf(text, sizeof text,
+                "video memory %llu of %llu MB budget; targets %llu MB (%llu, rows used up to %llu), depth %llu MB (%llu), pictures %llu MB, "
+                "pack %llu MB; %llu target growths, %llu depth regrown",
+                static_cast<unsigned long long>(g_vramUsage >> 20), static_cast<unsigned long long>(g_vramBudget >> 20),
+                static_cast<unsigned long long>(g_vramTargets >> 20), static_cast<unsigned long long>(c & 0xFFFF),
+                static_cast<unsigned long long>(c >> 32), static_cast<unsigned long long>(g_vramDepth >> 20),
+                static_cast<unsigned long long>((c >> 16) & 0xFFFF), static_cast<unsigned long long>(g_vramPictures >> 20),
+                static_cast<unsigned long long>(g_vramPack >> 20), static_cast<unsigned long long>(g & 0xFFFFFFFFu),
+                static_cast<unsigned long long>(g >> 32));
+  return text;
+}
+
 bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   const u32 page = static_cast<u32>(dispfb & 0x1FF), fbw = static_cast<u32>((dispfb >> 9) & 63), psm = static_cast<u32>((dispfb >> 15) & 31);
   Target* t = FindTarget(page, fbw, psm == 0x02 || psm == 0x0A);
@@ -2388,8 +2566,9 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   }
   if (!p.tex) return false;
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
-                         static_cast<UINT>(std::min(y + h, t->h) * g_scale), 1};
+                         static_cast<UINT>(std::min(std::min(y + h, t->h), t->rows) * g_scale), 1};  // (rows past the texture: never drawn)
   g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
+  NoteVideoMemory();
   static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
   if (gpuTime) GpuTimerFrameEnd();
   std::lock_guard<std::mutex> pl(g_pictureMutex);

@@ -84,12 +84,12 @@ dynres::Second Sec(double frames, double busy, double gpu, double swap, bool eli
 
 TEST(guard_steps_down_after_8_of_10_slow_render_bound_seconds) {
   dynres::Guard g;
-  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(40, 99, 20, 10)));
-  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(50, 99, 20, 10)));
+  CHECK(g.Tick(Sec(50, 99, 20, 10)));
   CHECK(g.Steps() == 1);
   // cooldown: nothing for kCooldown seconds, then a full window again
-  for (int i = 0; i < dynres::Guard::kCooldown + dynres::Guard::kWindow - 1; ++i) CHECK(!g.Tick(Sec(40, 99, 20, 10)));
-  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < dynres::Guard::kCooldown + dynres::Guard::kWindow - 1; ++i) CHECK(!g.Tick(Sec(50, 99, 20, 10)));
+  CHECK(g.Tick(Sec(50, 99, 20, 10)));
   CHECK(g.Steps() == 2);
 }
 
@@ -106,10 +106,10 @@ TEST(guard_ignores_short_dips_and_slow_seconds_that_are_not_render_bound) {
 
 TEST(guard_starts_its_window_again_when_not_eligible) {
   dynres::Guard g;
-  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(50, 99, 20, 10)));
   CHECK(!g.Tick(Sec(40, 99, 20, 10, false)));  // the settings menu opened / 1x / turbo
-  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(40, 99, 20, 10)));
-  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(50, 99, 20, 10)));
+  CHECK(g.Tick(Sec(50, 99, 20, 10)));
 }
 
 TEST(guard_uses_the_frame_rate_setting) {
@@ -126,8 +126,8 @@ TEST(guard_uses_the_frame_rate_setting) {
 TEST(guard_steps_back_up_after_20_calm_seconds_and_only_after_a_step_down) {
   dynres::Guard g;
   for (int i = 0; i < 100; ++i) CHECK(!g.TickUp(Sec(60, 40, 8, 0.1)));  // never lowered: nothing to restore
-  for (int i = 0; i < 9; ++i) g.Tick(Sec(40, 99, 20, 10));
-  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 9; ++i) g.Tick(Sec(50, 99, 20, 10));
+  CHECK(g.Tick(Sec(50, 99, 20, 10)));
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(g.Ups() == 1 && g.Lowered() == 0);
@@ -136,7 +136,7 @@ TEST(guard_steps_back_up_after_20_calm_seconds_and_only_after_a_step_down) {
 
 TEST(guard_step_up_needs_every_second_clearly_calm) {
   dynres::Guard g;
-  for (int i = 0; i < 10; ++i) g.Tick(Sec(40, 99, 20, 10));
+  for (int i = 0; i < 10; ++i) g.Tick(Sec(50, 99, 20, 10));
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(!g.TickUp(Sec(60, 80, 9, 0.1)));    // GS busy 80 %: not clearly below
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
@@ -151,11 +151,35 @@ TEST(guard_step_up_needs_every_second_clearly_calm) {
   CHECK(g.TickUp(Sec(60, 50, 9, 0.1)));
 }
 
+TEST(guard_steps_down_at_once_after_3_severe_seconds_of_5) {
+  dynres::Guard g;
+  CHECK(!g.Tick(Sec(30, 99, 18, 12)));  // severe: under 45 of 60, render-bound
+  CHECK(!g.Tick(Sec(60, 70, 12, 0.2)));
+  CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(!g.Tick(Sec(50, 99, 16, 6)));   // slow but not severe
+  CHECK(g.Tick(Sec(38, 98, 20, 11)));   // the third severe second of the last five
+  CHECK(g.Steps() == 1 && g.FastSteps() == 1 && g.Lowered() == 1);
+  // not render-bound (disc loading, the game's own code): never severe
+  dynres::Guard h;
+  for (int i = 0; i < 30; ++i) CHECK(!h.Tick(Sec(15, 30, 8, 0.3)));
+  // severe seconds spread out (2 in any 5) do not step
+  dynres::Guard k;
+  for (int i = 0; i < 40; ++i) CHECK(!k.Tick(i % 5 < 2 ? Sec(30, 99, 18, 12) : Sec(60, 70, 12, 0.2)));
+}
+
+TEST(guard_severe_rule_off_waits_for_the_10_second_window) {
+  dynres::Guard g;
+  g.fast = false;  // HP2_DYNRES_FAST=0
+  for (int i = 0; i < 9; ++i) CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(g.FastSteps() == 0);
+}
+
 TEST(guard_two_steps_down_give_two_steps_up_20_seconds_apart) {
   dynres::Guard g;
-  for (int i = 0; i < 10; ++i) g.Tick(Sec(40, 99, 20, 10));
-  for (int i = 0; i < dynres::Guard::kCooldown + dynres::Guard::kWindow - 1; ++i) g.Tick(Sec(40, 99, 20, 10));
-  CHECK(g.Tick(Sec(40, 99, 20, 10)));
+  for (int i = 0; i < 10; ++i) g.Tick(Sec(50, 99, 20, 10));
+  for (int i = 0; i < dynres::Guard::kCooldown + dynres::Guard::kWindow - 1; ++i) g.Tick(Sec(50, 99, 20, 10));
+  CHECK(g.Tick(Sec(50, 99, 20, 10)));
   CHECK(g.Lowered() == 2);
   int ups = 0, first = -1, second = -1;
   for (int i = 0; i < 80; ++i)
