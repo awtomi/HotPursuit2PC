@@ -106,4 +106,20 @@ TEST(a_packed_rgba_keeps_the_q_of_the_packed_st) {
   CHECK(Pixel00() != kRed);
 }
 
+// Paths 2/3 (VIF DIRECT, DMA channel 2) are decoded on the game's side (main.cpp GifFeed), one register at a time: their PACKED
+// ST then RGBA must keep the ST's Q too. A colour-only RGBAQ write there (Q = 0 -> 1) put the race minimap's track picture out
+// of reach (the box showed the scene through it).
+TEST(a_packed_rgba_of_path_2_keeps_the_q_of_the_packed_st) {
+  SetUp();
+  gs::RegWrite(0x01, 0x80808080ull | (static_cast<u64>(Bits(1.0f)) << 32));
+  const u64 xy[3][2] = {{0, 0}, {32 * 16, 0}, {0, 32 * 16}};
+  for (const auto& p : xy) {
+    gs::RegWrite(0x02, Bits(0.1875f) | (static_cast<u64>(Bits(0.125f)) << 32));
+    gs::StQ(Bits(0.1875f), Bits(0.125f), Bits(0.25f));  // s/q = 0.75: u = 12 (green); with Q = 1: u = 3 (red)
+    gs::RgbaPacked(0x80808080u);
+    gs::RegWrite(0x05, p[0] | (p[1] << 16));
+  }
+  CHECK_EQ(Pixel00(), kGreen);
+}
+
 MINITEST_MAIN()

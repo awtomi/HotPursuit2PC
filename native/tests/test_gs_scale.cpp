@@ -351,4 +351,11 @@ TEST(anisotropic_plan_follows_the_short_axis) {
   CHECK(gpuscale::AnisoPlan(0.25f, 0.25f, 16.f, 5.f).lod == 0.f);  // magnified: level 0
 }
 
+TEST(title_band_picture) {  // (the Press Start screen: 512x256 picture over 64..448, rows 75..259)
+  CHECK(gpuscale::TitleBandPicture(64.f, 448.f, 75.f, 259.f, 512, 256));
+  CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 261.f, 283.f, 512, 32));  // the Press Start bar: an ordinary strip
+  CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 0.f, 448.f, 512, 512));   // a full-height layer (the grid's business)
+  CHECK(!gpuscale::TitleBandPicture(100.f, 448.f, 75.f, 259.f, 512, 256)); // not across the band
+}
+
 MINITEST_MAIN()

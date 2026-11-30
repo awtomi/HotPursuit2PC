@@ -659,7 +659,13 @@ void GifFeed(int path, const std::uint8_t* d, std::size_t bytes) {
       const std::uint64_t xy = (w[0] & 0xFFFFull) | ((w[1] & 0xFFFFull) << 16);
       switch (reg) {
         case 0: GsRegWrite(0x00, lo & 0x7FF); break;
-        case 1: GsRegWrite(0x01, (w[0] & 0xFFull) | ((w[1] & 0xFFull) << 8) | ((w[2] & 0xFFull) << 16) | ((w[3] & 0xFFull) << 24)); break;
+        case 1: {  // PACKED RGBA: the colour only, Q stays (a plain RGBAQ write would set Q = 0 -> 1: the race minimap vanished)
+          const std::uint32_t rgba = (w[0] & 0xFFu) | ((w[1] & 0xFFu) << 8) | ((w[2] & 0xFFu) << 16) | ((w[3] & 0xFFu) << 24);
+          gs::RgbaPacked(rgba);
+          g_gsReg[0x01] = (g_gsReg[0x01] & ~0xFFFFFFFFull) | rgba;
+          ++g_gsRegCount[0x01];
+          break;
+        }
         case 2: GsRegWrite(0x02, lo); gs::StQ(w[0], w[1], w[2]); break;
         case 3: GsRegWrite(0x03, (w[0] & 0x3FFFull) | ((w[1] & 0x3FFFull) << 16)); break;
         case 4: GsRegWrite((w[3] & 0x8000) ? 0x0C : 0x04, xy | (((w[2] >> 4) & 0xFFFFFFull) << 32) | (((w[3] >> 4) & 0xFFull) << 56)); break;

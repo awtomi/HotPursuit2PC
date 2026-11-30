@@ -60,4 +60,11 @@ inline void Update(State& s, int m0, int m1, bool full, int cols, int area0, int
   s.shift = gap0 <= 1 && gap1 > 1 && gap1 <= kMaxShift ? gap1 : gap1 <= 1 && gap0 > 1 && gap0 <= kMaxShift ? -gap0 : 0;
 }
 
+// The tail of a known full-screen movie (the EA logo): when the player stops, the game keeps its last picture up and fades it
+// out. Until the picture is gone the bars, their centring shift and the movie's look stay exactly as they were (re-measured, the
+// picture's columns came out as the whole area and the shift dropped to 0: the logo slid sideways while it faded). Gone = black
+// or little left (the same test as Update's "a fade or a cut"); kTailMax presents at most.
+constexpr int kTailMax = 120;
+inline bool TailGone(int m0, int m1, int cols) { return m1 <= m0 || (m1 - m0) * 10 < cols * 4; }
+
 }  // namespace sidebars

@@ -17,6 +17,8 @@ void Reset();
 void RegWrite(std::uint32_t reg, std::uint64_t value);
 // PACKED ST: S, T and Q as raw float bits.
 void StQ(std::uint32_t s, std::uint32_t t, std::uint32_t q);
+// PACKED RGBA: the colour (R | G<<8 | B<<16 | A<<24) only; Q keeps the last latched value (unlike an RGBAQ register write).
+void RgbaPacked(std::uint32_t rgba);
 // Image data of a host-to-local transfer (GIF IMAGE tag or HWREG): whole quadwords.
 void ImageData(const std::uint8_t* data, std::size_t bytes);
 // Complete GIF path-1 packets (VU1 XGKICK, no IMAGE tags, no transfer/event registers): queued raw and decoded on the GS thread.

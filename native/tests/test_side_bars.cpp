@@ -77,4 +77,12 @@ TEST(content_short_of_one_side_is_centred) {
   CHECK_EQ(wide.shift, 0);
 }
 
+// The EA logo's tail: its fading picture (still the logo's columns, or the whole area) holds the bars; black or a sliver ends it.
+TEST(movie_tail_ends_only_when_the_picture_is_gone) {
+  CHECK(!sidebars::TailGone(80, 552, kCols));  // the logo, fading
+  CHECK(!sidebars::TailGone(80, 560, kCols));  // re-measured as the whole area: still up
+  CHECK(sidebars::TailGone(0, 0, kCols));      // black
+  CHECK(sidebars::TailGone(300, 340, kCols));  // a sliver
+}
+
 MINITEST_MAIN()

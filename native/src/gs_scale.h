@@ -218,6 +218,14 @@ inline std::uint64_t StripScissor(std::uint64_t strip, std::uint64_t drawnQuad) 
 // preview) is never repeated; its edge strip would toggle on and off with the image.
 inline bool EdgeStripAllowed(unsigned tw, unsigned th) { return !(tw >= 256 && th >= 256); }
 
+// The title screen's picture (Press Start): a big picture across the whole band (columns 64..448), not full height (rows 75..259:
+// black with a grey rule on top and an orange one below), over a frame the game cleared black edge to edge. Its edge columns are
+// continued like a panel's (when they are flat, EdgeUniform) and the side bars go: the sides are the frame's own black, the rules
+// and the Press Start bar run on to the window's edges (no blurred mirror beside a black band).
+inline bool TitleBandPicture(float x0, float x1, float y0, float y1, unsigned tw, unsigned th) {
+  return !EdgeStripAllowed(tw, th) && x0 <= 64.5f && x1 >= 447.5f && y1 - y0 >= 100.f && y1 - y0 <= 220.f;
+}
+
 // A full-height band layer of the front end is mirrored onto the sides when it is the blueprint grid, or any picture of 64x64 or
 // more drawn in the frame's background phase (before any other primitive) of a screen known to be a front-end one.
 inline bool FeMirrorLayer(bool grid, bool feActive, bool bgPhase, unsigned tw, unsigned th) {
