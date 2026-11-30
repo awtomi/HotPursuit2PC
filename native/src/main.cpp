@@ -44,6 +44,7 @@
 #include "perf.h"
 #include "perf_guard.h"
 #include "present.h"
+#include "tex_cache.h"
 #include "texture_pack.h"
 #include <set>
 #include <string>
@@ -2777,6 +2778,10 @@ int wmain(int argc, wchar_t** argv) {
       std::wstring buffer(32768, L'\0');
       buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
       exe_dir = fs::path(buffer).parent_path();
+    }
+    if (argc >= 2 && std::wstring(argv[1]) == L"--prebuild-textures") {  // the prepared texture cache (ADR 0024); no game, no log
+      const wchar_t* dir = _wgetenv(L"HP2_TEX_DIR");
+      return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : exe_dir / L"textures");
     }
     fs::path rom = exe_dir.parent_path() / L"rom", dll = exe_dir / L"hp2code.dll";
     double seconds = 0;

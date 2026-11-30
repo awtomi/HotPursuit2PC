@@ -15,6 +15,7 @@
 // --progress prints "progress <done> <total>" lines (flushed) as textures complete, for a front end (the launcher). Every
 // result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
+#include "tex_cache.h"
 #include "texture_pack.h"
 #include "upscale.h"
 
@@ -62,6 +63,14 @@ struct Job {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  // hp2-texup --prebuild [<textures folder>] [--rgba8] [--threads N] [--progress] [--check]: the prepared texture cache
+  // (ADR 0024) from <textures folder>\replace (default: HP2_TEX_DIR, else the textures folder next to this program).
+  if (argc >= 2 && std::wstring(argv[1]) == L"--prebuild") {
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const wchar_t* dir = _wgetenv(L"HP2_TEX_DIR");
+    return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : fs::path(self).parent_path() / L"textures");
+  }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>] "
                           L"[--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]\n");

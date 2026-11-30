@@ -2,6 +2,7 @@
 #include "tasks.h"
 
 #include "i18n.h"
+#include "tex_cache.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <system_error>
 
 namespace launcher {
@@ -517,6 +519,78 @@ void CleanTexturePackTemp(const fs::path& replace) {
   }
 }
 
+namespace {
+// Runs hp2-texup with `args` in a job object (Cancel, or closing the launcher, ends it and whatever it starts), below normal
+// priority, its output into <game folder>\<logName> (without the "progress" lines) and line by line to `line`. Returns its
+// exit code; -1 when it could not be started (`startError` then holds the Windows error).
+int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar_t* logName, const std::function<void(const std::string&)>& line,
+             DWORD& startError) {
+  SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+  HANDLE readEnd = nullptr, writeEnd = nullptr;
+  CreatePipe(&readEnd, &writeEnd, &sa, 0);
+  SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = si.hStdError = writeEnd;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi{};
+  std::wstring cmd = L"\"" + p.texup.wstring() + L"\" " + args;
+  // A job object around hp2-texup (and so the upscaler it starts): ending it (Cancel, closing the launcher) ends them all.
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+  }
+  const BOOL started = CreateProcessW(p.texup.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                      CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, p.dir.c_str(), &si, &pi);
+  CloseHandle(writeEnd);
+  if (!started) {
+    startError = GetLastError();
+    CloseHandle(readEnd);
+    if (job) CloseHandle(job);
+    return -1;
+  }
+  if (job) AssignProcessToJobObject(job, pi.hProcess);  // (before it runs: whatever it starts is in the job too)
+  ResumeThread(pi.hThread);
+  std::thread ticker([&] {
+    while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT)
+      if (pr.cancel) {
+        if (job) TerminateJobObject(job, 1);
+        else TerminateProcess(pi.hProcess, 1);
+      }
+  });
+  std::FILE* log = _wfopen((p.dir / logName).c_str(), L"wb");
+  std::string pending;
+  const auto each = [&](const std::string& l) {
+    if (log && l.rfind("progress ", 0) != 0) fprintf(log, "%s\n", l.c_str());
+    line(l);
+  };
+  char buffer[4096];
+  DWORD got = 0;
+  while (ReadFile(readEnd, buffer, sizeof buffer, &got, nullptr) && got) {
+    pending.append(buffer, got);
+    for (std::size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
+      std::string l = pending.substr(0, nl);
+      if (!l.empty() && l.back() == '\r') l.pop_back();
+      each(l);
+      pending.erase(0, nl + 1);
+    }
+  }
+  if (!pending.empty()) each(pending);
+  ticker.join();
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  CloseHandle(readEnd);
+  if (job) CloseHandle(job);
+  if (log) fclose(log);
+  return static_cast<int>(code);
+}
+}  // namespace
+
 bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder,
                       const fs::path& replaceFolder) {
   if (!Begin(pr, Job::Textures)) return false;
@@ -526,48 +600,11 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
     if (p.texup.empty())
       return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
     pr.SetStatus(L"Starting");
-    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-    HANDLE readEnd = nullptr, writeEnd = nullptr;
-    CreatePipe(&readEnd, &writeEnd, &sa, 0);
-    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = si.hStdError = writeEnd;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"\"" + p.texup.wstring() + L"\" \"" + dump.wstring() + L"\" \"" +
-                       replace.wstring() + L"\" --progress --scale 4 ";
-    cmd += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
-    // A job object around hp2-texup (and so the upscaler it starts): ending it (Cancel, closing the launcher) ends them all.
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (job) {
-      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
-      limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-      SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
-    }
-    const BOOL started = CreateProcessW(p.texup.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, p.dir.c_str(), &si, &pi);
-    CloseHandle(writeEnd);
-    if (!started) {
-      CloseHandle(readEnd);
-      if (job) CloseHandle(job);
-      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(GetLastError())}), window, done);
-    }
-    if (job) AssignProcessToJobObject(job, pi.hProcess);  // (before it runs: whatever it starts is in the job too)
-    ResumeThread(pi.hThread);
-    std::thread ticker([&] {
-      while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT)
-        if (pr.cancel) {
-          if (job) TerminateJobObject(job, 1);
-          else TerminateProcess(pi.hProcess, 1);
-        }
-    });
-    std::FILE* log = _wfopen((p.dir / L"texup.log").c_str(), L"wb");
-    std::string pending, last, summary;
+    std::wstring args = L"\"" + dump.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale 4 ";
+    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
+    std::string last, summary;
     int made = 0, kept = 0, failed = 0;
     auto line = [&](const std::string& l) {
-      if (log && l.rfind("progress ", 0) != 0) fprintf(log, "%s\n", l.c_str());
       unsigned long long d = 0, t = 0;
       if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
         pr.bytes = d;
@@ -580,26 +617,10 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
         last = l;
       }
     };
-    char buffer[4096];
-    DWORD got = 0;
-    while (ReadFile(readEnd, buffer, sizeof buffer, &got, nullptr) && got) {
-      pending.append(buffer, got);
-      for (std::size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
-        std::string l = pending.substr(0, nl);
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        line(l);
-        pending.erase(0, nl + 1);
-      }
-    }
-    if (!pending.empty()) line(pending);
-    ticker.join();
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(readEnd);
-    if (job) CloseHandle(job);
-    if (log) fclose(log);
+    DWORD startError = 0;
+    const int code = RunTexup(pr, p, args, L"texup.log", line, startError);
+    if (code == -1)
+      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(startError)}), window, done);
     if (pr.cancel) {
       CleanTexturePackTemp(replace);  // (killed mid-write: half-written .part files and the work folder)
       return Finish(pr, L"Cancelled.", window, done);
@@ -608,6 +629,60 @@ bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void
     const std::wstring text = i18n::F(L"{0} made, {1} kept, {2} failed", {std::to_wstring(made), std::to_wstring(kept), std::to_wstring(failed)});
     pr.SetStatus(text);
     if (code != 0) return Finish(pr, i18n::F(L"Some textures failed: {0} (details in texup.log)", {text}), window, done);
+    pr.fraction = 1;
+    Finish(pr, L"", window, done);
+  });
+  return true;
+}
+
+bool StartTextureCache(Progress& pr, const Paths& p, void* window, unsigned done, const fs::path& texturesFolder) {
+  if (!Begin(pr, Job::TextureCache)) return false;
+  g_worker = std::thread([&pr, p, window, done, texturesFolder] {
+    if (p.texup.empty())
+      return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
+    pr.SetStatus(L"Starting");
+    const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
+    std::string last;
+    unsigned prepared = 0, reused = 0;
+    double mb = 0, seconds = 0;
+    bool summary = false;
+    auto line = [&](const std::string& l) {
+      unsigned long long d = 0, t = 0;
+      if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
+        pr.bytes = d;
+        pr.total = t;
+        pr.fraction = t ? static_cast<double>(d) / static_cast<double>(t) : 0;
+        if (t) pr.SetStatus(i18n::F(L"Preparing textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
+      } else if (l.rfind("prebuild: ", 0) == 0 && l.find(" prepared (") != std::string::npos) {
+        unsigned bc = 0, raw = 0;
+        summary = std::sscanf(l.c_str(), "prebuild: %u prepared (%u BC7, %u RGBA8, %u reused)", &prepared, &bc, &raw, &reused) == 4;
+        if (const auto at = l.find("; "); at != std::string::npos) std::sscanf(l.c_str() + at, "; %lf MB from", &mb);
+        if (const auto at = l.find(" PNG in "); at != std::string::npos) std::sscanf(l.c_str() + at, " PNG in %lf s", &seconds);
+      } else if (!l.empty()) {
+        last = l;
+      }
+    };
+    DWORD startError = 0;
+    const int code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress", L"prebuild.log", line, startError);
+    if (code == -1)
+      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(startError)}), window, done);
+    // Cancelled: hp2-texup was ended before renaming its "<cache>.part" (removed here, its own unfinished file); the earlier
+    // cache, if any, is untouched.
+    if (pr.cancel) {
+      for (int attempt = 0; attempt < 20; ++attempt) {
+        std::error_code ec;
+        const fs::path part = texcache::CachePath(root).wstring() + L".part";
+        if (!fs::exists(part, ec) || fs::remove(part, ec)) break;
+        Sleep(100);
+      }
+      return Finish(pr, L"Cancelled.", window, done);
+    }
+    if (!summary) return Finish(pr, i18n::F(L"Preparing the textures failed: {0} (details in prebuild.log)", {Widen(last)}), window, done);
+    const std::wstring text = i18n::F(L"{0} textures prepared ({1}) in {2} s",
+                                      {std::to_wstring(prepared), FormatBytes(static_cast<std::uint64_t>(mb * 1048576.0)),
+                                       std::to_wstring(static_cast<int>(seconds + 0.5))});
+    pr.SetStatus(text);
+    if (code != 0) return Finish(pr, i18n::F(L"Some textures could not be prepared: {0} (details in prebuild.log)", {text}), window, done);
     pr.fraction = 1;
     Finish(pr, L"", window, done);
   });

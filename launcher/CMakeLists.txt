@@ -23,10 +23,12 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" 
 add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/app.manifest
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
-               "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp")  # the settings table and hp2native.ini, shared with the game
+               "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
+               "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp" "${PROJECT_SOURCE_DIR}/native/src/texture_pack.cpp"
+               "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi shell32 ole32 bcrypt dxgi)
+target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi shell32 ole32 bcrypt dxgi windowscodecs)
 
 if(BUILD_TESTING)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
