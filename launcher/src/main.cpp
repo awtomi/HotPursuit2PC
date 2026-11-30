@@ -1527,6 +1527,7 @@ struct Layer {
   std::unique_ptr<Bitmap> bmp;
   double at = -100, cost = 0.01;  // when it was drawn, how long that took (seconds)
   int margin = 0;
+  float zoom = 1.0f;              // the zoom the layer was rendered at (the per-frame copy scales by zoomNow / zoom)
 };
 // Request/result protocol: the window thread asks for one picture at a time by path, tagged with a request id; the worker always
 // loads the newest request (an older one still queued is superseded) and returns its result with the same id. The window takes
@@ -1556,6 +1557,9 @@ struct Slides {
   bool dead = false;                // none of the screenshots could be read (reset when the list changes)
   float parX = 0, parY = 0;
   double lastFrame = 0;
+  double frameCost = 0;             // a slideshow frame's composition time (seconds, smoothed)
+  bool fast = true;                 // frames are cheap enough for the 15 ms timer (hysteresis on frameCost)
+  UINT timerMs = 33;                // the interval kTimer currently runs at
 } sl;
 
 std::unique_ptr<Bitmap> LoadSlide(const fs::path& p, int winW, int winH) {
@@ -1731,45 +1735,63 @@ bool SlideStep(double now) {
   return wasOn != SlidesOn();
 }
 
-// One photo. GDI+ scales slowly (about 10 ms for a window-sized picture) and copies 1:1 very fast (under 1 ms), so the slow zoom is
-// rendered into a layer a little larger than the window only a few times a second, and every frame pans that layer with whole-pixel
-// 1:1 copies: the Ken Burns drift and the parallax (against the mouse) stay smooth at 30 Hz at a fraction of the cost.
+// One photo. GDI+ scales slowly (about 10 ms for a window-sized picture), so the slow zoom is rendered into a layer a little
+// larger than the window only a few times a second; every frame copies a window-sized part of that layer at a sub-pixel offset
+// (Ken Burns drift + parallax against the mouse) with the small zoom gained since the layer was rendered applied about the
+// layer's centre, so neither the pan nor the zoom moves in whole-pixel or per-render steps. The overscan m bounds the largest
+// offset: |drift| + |parallax| <= (kDriftX + kPar) * m = 0.9 m < m (x) and 0.8 m (y), so the window is always covered.
+// A copy that is exactly 1:1 at a whole pixel takes the crisp fast path.
 void DrawSlide(Graphics& gr, Bitmap* img, Layer& ly, double age, unsigned seed, float alpha, double now) {
+  constexpr float kDriftX = 0.45f, kDriftY = 0.35f, kPar = 0.45f, kZoom = 0.08f;
   const int cw = g.cw, ch = g.ch;
   const int m = std::max(24, cw * 6 / 100), lw = cw + 2 * m, lh = ch + 2 * m;
   const float sw = static_cast<float>(img->GetWidth()), sh = static_cast<float>(img->GetHeight());
   const float s = std::max(static_cast<float>(lw) / sw, static_cast<float>(lh) / sh);  // the layer is covered by the photo at zoom 1
   const float u = static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0));
+  const float zoomNow = 1.0f + kZoom * u;  // 1.00 -> 1.08 over the photo's time on screen
   const bool wrong = !ly.bmp || static_cast<int>(ly.bmp->GetWidth()) != lw || static_cast<int>(ly.bmp->GetHeight()) != lh;
-  if (wrong || now - ly.at >= std::max(0.2, ly.cost * 12)) {  // the zoom step: 1.00 -> 1.08 over the photo's time on screen
+  if (wrong || now - ly.at >= std::max(0.2, ly.cost * 12)) {  // the zoom step
     LARGE_INTEGER t0, t1, fq;
     QueryPerformanceCounter(&t0);
     if (wrong) ly.bmp = std::make_unique<Bitmap>(lw, lh, PixelFormat32bppPARGB);
-    const float zoom = 1.0f + 0.08f * u;
-    const float vw = std::min(sw, static_cast<float>(lw) / (s * zoom)), vh = std::min(sh, static_cast<float>(lh) / (s * zoom));
+    const float vw = std::min(sw, static_cast<float>(lw) / (s * zoomNow)), vh = std::min(sh, static_cast<float>(lh) / (s * zoomNow));
     Graphics lg(ly.bmp.get());
     lg.SetInterpolationMode(InterpolationModeHighQualityBilinear);  // (GDI+'s "Bilinear" is 2.5 times slower than this one)
     lg.SetPixelOffsetMode(PixelOffsetModeHalf);
     lg.SetCompositingMode(CompositingModeSourceCopy);
-    lg.DrawImage(img, Rect(0, 0, lw, lh), static_cast<int>((sw - vw) / 2), static_cast<int>((sh - vh) / 2), static_cast<int>(vw),
-                 static_cast<int>(vh), UnitPixel);
+    lg.DrawImage(img, RectF(0.0f, 0.0f, static_cast<float>(lw), static_cast<float>(lh)), (sw - vw) * 0.5f, (sh - vh) * 0.5f, vw,
+                 vh, UnitPixel);
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&fq);
     ly.cost = static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(fq.QuadPart);
     ly.at = now;
     ly.margin = m;
+    ly.zoom = zoomNow;
   }
+  const float fm = static_cast<float>(m);
   const float dx = (seed & 1) ? 1.0f : -1.0f, dy = (seed & 2) ? 1.0f : -1.0f;
-  const int ox = std::clamp(static_cast<int>(std::lround(m + dx * (u - 0.5f) * m * 0.9f - sl.parX * m * 0.45f)), 0, 2 * m);
-  const int oy = std::clamp(static_cast<int>(std::lround(m + dy * (u - 0.5f) * m * 0.7f - sl.parY * m * 0.45f)), 0, 2 * m);
+  const float ox = std::clamp(fm + dx * (u - 0.5f) * 2.0f * kDriftX * fm - sl.parX * kPar * fm, 0.0f, 2.0f * fm);
+  const float oy = std::clamp(fm + dy * (u - 0.5f) * 2.0f * kDriftY * fm - sl.parY * kPar * fm, 0.0f, 2.0f * fm);
+  // Residual zoom r >= 1 about the layer's centre (cx, cy): the window shows layer[ox, ox+cw] of the layer zoomed by r, i.e.
+  // [cx + (ox - cx) / r, ... + cw / r] of the layer as rendered; equal to the next render's view, and inside [0.1 m, lw - 0.1 m].
+  const float r = std::max(1.0f, zoomNow / ly.zoom);
+  const float cx = static_cast<float>(lw) * 0.5f, cy = static_cast<float>(lh) * 0.5f;
+  const float srcW = static_cast<float>(cw) / r, srcH = static_cast<float>(ch) / r;
+  const float srcX = std::clamp(cx + (ox - cx) / r, 0.0f, static_cast<float>(lw) - srcW);
+  const float srcY = std::clamp(cy + (oy - cy) / r, 0.0f, static_cast<float>(lh) - srcH);
+  const float ix = std::round(srcX), iy = std::round(srcY);
+  if (r - 1.0f < 1e-4f && std::fabs(srcX - ix) < 0.02f && std::fabs(srcY - iy) < 0.02f && alpha >= 0.999f) {
+    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), static_cast<int>(ix), static_cast<int>(iy), cw, ch, UnitPixel);  // 1:1, crisp
+    return;
+  }
+  ImageAttributes ia;
+  ia.SetWrapMode(WrapModeTileFlipXY);  // (else GDI+ fades the source rect's outer pixel: a dark line at the window's edges)
   if (alpha < 0.999f) {  // (only during the crossfade)
-    ImageAttributes ia;
     ColorMatrix cm = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha, 0, 0, 0, 0, 0, 1};
     ia.SetColorMatrix(&cm);
-    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), ox, oy, cw, ch, UnitPixel, &ia);
-  } else {
-    gr.DrawImage(ly.bmp.get(), Rect(0, 0, cw, ch), ox, oy, cw, ch, UnitPixel);
   }
+  gr.DrawImage(ly.bmp.get(), RectF(0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(ch)), srcX, srcY, srcW, srcH, UnitPixel,
+               &ia);
 }
 
 void BuildTop() {
@@ -1790,14 +1812,14 @@ void BuildTop() {
 
 void ComposeSlideshow(Graphics& gr, bool uiStale) {
   const double now = Clock();
-  const double dt = std::clamp(now - sl.lastFrame, 0.0, 0.2);
+  const double dt = std::clamp(now - sl.lastFrame, 0.0, 0.1);  // real elapsed time; a stall (drag, game, minimised) is no jump
   sl.lastFrame = now;
   float tx = 0, ty = 0;  // the mouse, -1..1 across the window
   if (g.lastMouse.x >= 0 && g.cw > 0 && g.ch > 0) {
     tx = std::clamp(static_cast<float>(g.lastMouse.x) / static_cast<float>(g.cw) * 2 - 1, -1.0f, 1.0f);
     ty = std::clamp(static_cast<float>(g.lastMouse.y) / static_cast<float>(g.ch) * 2 - 1, -1.0f, 1.0f);
   }
-  const float k = 1.0f - std::exp(-static_cast<float>(dt) * 3.0f);  // eased: the picture trails the pointer
+  const float k = 1.0f - std::exp(-static_cast<float>(dt) * 3.0f);  // frame-rate independent damping: the picture trails the pointer
   sl.parX += (tx - sl.parX) * k;
   sl.parY += (ty - sl.parY) * k;
   if (uiStale || !g.top || static_cast<int>(g.top->GetWidth()) != g.cw || static_cast<int>(g.top->GetHeight()) != g.ch) BuildTop();
@@ -1811,6 +1833,9 @@ void ComposeSlideshow(Graphics& gr, bool uiStale) {
   DrawSlide(gr, sl.cur.get(), sl.curL, now - sl.curStart, sl.curSeed, ease((now - sl.fadeStart) / kFade), now);
   gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
   gr.DrawImage(g.top.get(), Rect(0, 0, g.cw, g.ch));
+  sl.frameCost += (Clock() - now - sl.frameCost) * 0.1;  // smoothed; decides the timer rate (WM_TIMER)
+  if (sl.frameCost < 0.005) sl.fast = true;
+  else if (sl.frameCost > 0.009) sl.fast = false;
 }
 
 void Render(HDC target, bool uiStale) {
@@ -2378,7 +2403,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
       if ((g.job.running && g.job.job != Job::CheckPackage) || Clock() - g.toastAt < 3.6) g.dirty = true;
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
-      if (SlidesOn() && !IsIconic(h) && !g.game) InvalidateRect(h, nullptr, FALSE);  // a frame of the slideshow
+      const bool animate = SlidesOn() && !IsIconic(h) && !g.game;
+      // 15 ms (one 15.6 ms system tick) while the slideshow animates and its frames are cheap; 33 ms otherwise. Re-armed only
+      // when the rate changes.
+      const UINT want = animate && sl.fast ? 15u : 33u;
+      if (want != sl.timerMs) {
+        SetTimer(h, kTimer, want, nullptr);
+        sl.timerMs = want;
+      }
+      if (animate) InvalidateRect(h, nullptr, FALSE);  // a frame of the slideshow
       else if (g.dirty) InvalidateRect(h, nullptr, FALSE);
       return 0;
     }
