@@ -151,9 +151,12 @@ BuildResult Build(const BuildOptions& o) {
   const std::vector<Source> sources = ScanReplace(o.texRoot / L"replace");
   std::unordered_map<u64, std::wstring> dumps;
   std::error_code ec;
-  for (fs::directory_iterator it(o.texRoot / L"dump", ec), end; !ec && it != end; it.increment(ec)) {
-    u64 hash = 0;
-    if (it->path().extension() == L".png" && texpack::ParseName(it->path().filename().wstring(), hash)) dumps[hash] = it->path().wstring();
+  for (const wchar_t* folder : {L"disc", L"dump"}) {  // (the 1x originals: the launcher's extraction from the disc, then a developer dump)
+    for (fs::directory_iterator it(o.texRoot / folder, ec), end; !ec && it != end; it.increment(ec)) {
+      u64 hash = 0;
+      if (it->path().extension() == L".png" && texpack::ParseName(it->path().filename().wstring(), hash)) dumps[hash] = it->path().wstring();
+    }
+    ec.clear();
   }
   for (const Source& s : sources) r.sourceBytes += fs::file_size(s.path, ec);
   const u32 settings = o.bc7 ? 0u : static_cast<u32>(kSettingRgba8);

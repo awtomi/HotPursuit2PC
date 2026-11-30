@@ -1,8 +1,12 @@
 // Texture packs (ADR 0018): the GPU renderer's textures identified by a hash of their decoded texels, written to a folder
 // (dump mode) and replaced at run time by higher-resolution images from another folder. Folders, next to the executable
 // (or under HP2_TEX_DIR):
-//   textures\dump\     HP2_TEX_DUMP=1 or [textures] collect=1 in hp2native.ini (the launcher): every texture the game uses, once, as <hash>-<w>x<h>.png
-//   textures\replace\  replacements (any sub-folders): <hash>[anything].png, the texture's size times 1, 2, 4, 8 or 16
+//   textures\dump\     HP2_TEX_DUMP=1 (developers only; the player's "Collect" is gone, ADR 0026): every texture the game uses, once, as <hash>-<w>x<h>.png
+//   textures\disc\     the 1x originals the launcher extracts from the player's disc (hp2-texup --extract), same names
+//   textures\replace\  replacements (any sub-folders): <hash>[anything].png, the texture's size times 1, 2, 4, 8 or 16;
+//                      replace\disc\ made from the disc by the launcher, replace\auto\ made while playing (real-time method)
+// [textures] hd_method (disc | realtime | hybrid, HP2_HD_METHOD): which of those folders the game reads, and whether it makes
+// replacements for unknown textures itself while playing (ADR 0026).
 // Files hold the GS's texels as they are decoded (RGBA, palette applied) except alpha: the GS's 0..128 (128 = opaque) is
 // stored doubled (0..255) so that image editors and upscalers see ordinary transparency, and halved again on loading.
 // Nothing of the game leaves the player's PC: dumps and packs are made there from their own disc.
@@ -41,11 +45,36 @@ enum class Found { None, Pending, Ready };
 // A replacement for the texture: Ready moves it into `out` (the caller uploads and keeps it); Pending: being loaded (ask
 // again later); None: no usable replacement. HP2_TEX_SYNC=1 loads on the calling thread (tests: no frames without it).
 // `original` (the texture's own texels, w x h RGBA, GS alpha; kept alive by the caller's copy) checks the file against what it
-// replaces when it is loaded: see CheckReplacement.
+// replaces when it is loaded: see CheckReplacement. A texture smaller than the GS texture it lives in (crop key, below) passes
+// its own size as w x h and the GS texture's as padW x padH: the image is then padded to that, repeating its last row and
+// column (so that the replacement covers what the GS texture covers; UVs never leave the real picture).
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
-           std::unique_ptr<Image>& out);
+           std::unique_ptr<Image>& out, std::uint32_t padW = 0, std::uint32_t padH = 0);
 // A replacement file exists for the hash (it may still be loading or have failed to load).
 bool Has(std::uint64_t hash);
+
+// ---- the three HD methods (ADR 0026) ----
+enum class Method { Disc, Realtime, Hybrid };
+Method CurrentMethod();  // [textures] hd_method (HP2_HD_METHOD wins); default Disc
+// Crop key: many of the disc's textures are smaller than the power-of-two GS texture they are drawn from (the 512x320 car skins
+// in 512x512), and the GS hash covers whatever VRAM holds around them. The extractor names such a texture by the hash of just
+// its picture (the top-left w x h). FindCropKey: for a GS texture tw x th whose shape some replacement was made for, tries
+// each known picture size and returns the one (hash, size, a copy of the cropped texels) that has a replacement.
+struct CropKey {
+  std::uint64_t hash = 0;
+  std::uint32_t w = 0, h = 0;
+  std::shared_ptr<const std::uint32_t[]> texels;  // w x h, for the replacement's checks
+};
+bool FindCropKey(const std::uint32_t* rgba, std::uint32_t tw, std::uint32_t th, CropKey& out);
+// Real-time method: the game makes replacements for textures that have none. AutoWanted: on. AutoRequest is asked at each use
+// of such a texture (`refresh` counts refreshes); it starts the work once the texture has been in use for kDumpAfter refreshes
+// (videos and one-frame images are skipped) and returns true when nothing more is needed (started, or not wanted). The result
+// then arrives through Find (Pending, then Ready): at most two such images per refresh.
+bool AutoWanted();
+bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh);
+// Pads a replacement (all its levels, RGBA or BC7) to padW x padH texture texels times its scale, repeating the last
+// row / column (of blocks for BC7).
+void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH);
 // Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
 void SetSuspended(bool suspended);
 bool Suspended();

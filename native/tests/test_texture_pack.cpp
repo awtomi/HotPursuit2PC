@@ -6,7 +6,11 @@
 
 #include <windows.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <memory>
+#include <set>
 
 namespace {
 std::vector<std::uint32_t> Pattern(std::uint32_t w, std::uint32_t h) {
@@ -252,6 +256,153 @@ TEST(png_round_trip) {
     if (img[i] >> 24) CHECK_EQ(back[i], img[i]);
     else CHECK_EQ(back[i] >> 24, 0u);
   std::filesystem::remove(path);  // (this test's own temporary file)
+}
+
+TEST(edge_filter_keeps_flat_art_flat) {
+  std::vector<std::uint32_t> img(8 * 8, 0xFF102030u);
+  for (std::uint32_t i = 0; i < 8; ++i) img[i * 8 + i] = 0xFFF0E0D0u;  // a diagonal line: stairs to round
+  const auto big = texup::Upscale(img, 8, 8, 4, texup::Filter::Edge);
+  REQUIRE(big.size() == 32 * 32);
+  std::set<std::uint32_t> colours(big.begin(), big.end());
+  CHECK_EQ(colours.size(), std::size_t{2});  // only the colours it had
+  CHECK_EQ(big[0], 0xFFF0E0D0u);
+  const std::vector<std::uint32_t> solid(8 * 8, 0xFF445566u);
+  for (std::uint32_t v : texup::Upscale(solid, 8, 8, 2, texup::Filter::Edge)) CHECK_EQ(v, 0xFF445566u);
+}
+
+TEST(sharpen_leaves_flat_areas_and_alpha_alone) {
+  std::vector<std::uint32_t> img(8 * 8, 0x80808080u);
+  img[27] = 0x80FFFFFFu;
+  auto s = img;
+  texup::Sharpen(s, 8, 8, 0.5f);
+  CHECK_EQ(s[0], 0x80808080u);
+  CHECK((s[27] & 0xFF) > 0xF0);  // the bright texel stays bright
+  CHECK_EQ(s[27] >> 24, 0x80u);
+}
+
+TEST(pad_to_full_repeats_the_last_row_and_column) {
+  texpack::Image rgba;  // 8x4 picture at 2x (16x8), two levels, padded to 16x8 texels (32x16)
+  rgba.w = 16;
+  rgba.h = 8;
+  rgba.scale = 2;
+  rgba.levels = 2;
+  for (std::uint32_t i = 0; i < 16 * 8 + 8 * 4; ++i) rgba.texels.push_back(i);
+  texpack::PadToFull(rgba, 16, 8);
+  CHECK_EQ(rgba.w, 32u);
+  CHECK_EQ(rgba.h, 16u);
+  REQUIRE(rgba.texels.size() == static_cast<std::size_t>(32 * 16 + 16 * 8));
+  CHECK_EQ(rgba.texels[5 * 32 + 3], 5u * 16 + 3);    // inside: unchanged
+  CHECK_EQ(rgba.texels[5 * 32 + 31], 5u * 16 + 15);  // right of the picture: the last column
+  CHECK_EQ(rgba.texels[15 * 32 + 20], 7u * 16 + 15);  // below and right: the corner texel
+  const std::size_t l1 = 32 * 16;                      // level 1: 16x8, the picture's 8x4 repeated at its edge
+  CHECK_EQ(rgba.texels[l1 + 2 * 16 + 9], 16u * 8 + 2 * 8 + 7);
+  texpack::Image bc;  // BC7: blocks of 4 words; picture 8x8 at 2x = 16x16 (4x4 blocks) + 8x8 (2x2 blocks), padded to 16x8 texels
+  bc.w = 16;
+  bc.h = 16;
+  bc.scale = 2;
+  bc.levels = 2;
+  bc.format = 1;
+  for (std::uint32_t b = 0; b < 16 + 4; ++b)
+    for (std::uint32_t k = 0; k < 4; ++k) bc.texels.push_back(b * 10 + k);
+  texpack::PadToFull(bc, 16, 8);  // 32x16 + 16x8 -> hmm: the picture is 8 high, the pad 8: no growth in height
+  CHECK_EQ(bc.w, 32u);
+  CHECK_EQ(bc.h, 16u);
+  REQUIRE(bc.texels.size() == static_cast<std::size_t>((8 * 4 + 4 * 2) * 4));
+  CHECK_EQ(bc.texels[(1 * 8 + 2) * 4 + 1], (1u * 4 + 2) * 10 + 1);  // inside
+  CHECK_EQ(bc.texels[(1 * 8 + 7) * 4 + 3], (1u * 4 + 3) * 10 + 3);  // right of the picture: the last block of its row
+  CHECK_EQ(bc.texels[(8 * 4) * 4 + (1 * 4 + 3) * 4], (16u + 1 * 2 + 1) * 10);  // level 1, block (3, 1): the picture's block (1, 1)
+}
+
+// The runtime (one process-wide state: set the environment first, ask once): crop keys, folder choice, the real-time upscaler.
+TEST(hd_methods_at_run_time) {
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::filesystem::path root = std::filesystem::path(tmp) / L"hp2_hdmethods_test";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);  // (this test's own folder from an earlier run)
+  std::filesystem::create_directories(root / L"replace" / L"disc", ec);
+  _putenv_s("HP2_TEX_DIR", root.string().c_str());
+  _putenv_s("HP2_TEX_SYNC", "1");
+  _putenv_s("HP2_HD_METHOD", "hybrid");
+  _putenv_s("HP2_HD_SCALE", "8");  // (the real-time upscaler never goes above 4x)
+  _putenv_s("HP2_TEX_CACHE", "0");
+  _putenv_s("HP2_TEX_MIPSKIP_AUTO", "0");
+  // a GS texture 128x64 whose top-left 104x40 is the picture the disc's extraction names by the crop key
+  auto gs = Pattern(128, 64);
+  std::vector<std::uint32_t> pic(104 * 40);
+  for (std::uint32_t y = 0; y < 40; ++y) std::memcpy(&pic[y * 104], &gs[y * 128], 104 * 4);
+  for (auto& v : pic) v = (v & 0x00FFFFFFu) | 0x80000000u;
+  for (std::uint32_t y = 0; y < 40; ++y) std::memcpy(&gs[y * 128], &pic[y * 104], 104 * 4);
+  const std::uint64_t key = texpack::Hash(pic.data(), 104, 40);
+  std::vector<std::uint32_t> big(208 * 80);
+  for (std::uint32_t y = 0; y < 80; ++y)
+    for (std::uint32_t x = 0; x < 208; ++x) {
+      const std::uint32_t v = pic[(y / 2) * 104 + x / 2];  // RGBA GS alpha -> BGRA file alpha
+      big[y * 208 + x] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | 0xFF000000u;
+    }
+  REQUIRE(texpack::WritePng((root / L"replace" / L"disc" / texpack::DumpName(key, 104, 40)).wstring(), 208, 80, big));
+
+  REQUIRE(texpack::Active());
+  CHECK(texpack::CurrentMethod() == texpack::Method::Hybrid);
+  CHECK(!texpack::Has(texpack::Hash(gs.data(), 128, 64)));  // (the whole GS texture has no file)
+  texpack::CropKey c;
+  REQUIRE(texpack::FindCropKey(gs.data(), 128, 64, c));
+  CHECK_EQ(c.hash, key);
+  CHECK_EQ(c.w, 104u);
+  CHECK_EQ(c.h, 40u);
+  CHECK(std::memcmp(c.texels.get(), pic.data(), pic.size() * 4) == 0);
+  auto other = gs;
+  other[3] ^= 0x00010101u;  // another picture in the same GS texture size: not found
+  texpack::CropKey none;
+  CHECK(!texpack::FindCropKey(other.data(), 128, 64, none));
+  CHECK(!texpack::FindCropKey(gs.data(), 64, 64, none));  // a shape no file was made for
+  // the replacement, padded to the GS texture's size
+  std::unique_ptr<texpack::Image> img;
+  REQUIRE(texpack::Find(c.hash, 104, 40, c.texels, img, 128, 64) == texpack::Found::Ready);
+  CHECK_EQ(img->scale, 2u);
+  CHECK_EQ(img->w, 256u);
+  CHECK_EQ(img->h, 128u);
+  CHECK_EQ(img->levels, 2u);
+  CHECK_EQ(img->texels[5 * 256 + 255], img->texels[5 * 256 + 207]);        // right of the picture: its last column
+  CHECK_EQ(img->texels[127 * 256 + 10], img->texels[79 * 256 + 10]);       // below it: its last row
+  // the real-time upscaler: a texture nobody has a file for, asked for while it stays in use
+  CHECK(texpack::AutoWanted());
+  std::vector<std::uint32_t> photo(32 * 32);
+  for (std::uint32_t i = 0; i < photo.size(); ++i) photo[i] = 0x80000000u | ((i * 2654435761u) & 0x7F7F7Fu);
+  const auto keep = [](const std::vector<std::uint32_t>& v) {
+    auto p = std::make_shared<std::uint32_t[]>(v.size());
+    std::memcpy(p.get(), v.data(), v.size() * 4);
+    return std::shared_ptr<const std::uint32_t[]>(p);
+  };
+  std::uint64_t hashes[3];
+  for (int i = 0; i < 3; ++i) {
+    photo[0] = 0x80000000u | (static_cast<std::uint32_t>(i + 1) * 0x010101u);
+    hashes[i] = texpack::Hash(photo.data(), 32, 32);
+    const auto orig = keep(photo);
+    CHECK(!texpack::AutoRequest(hashes[i], 32, 32, orig, 0));            // first sight: not yet
+    CHECK(!texpack::AutoRequest(hashes[i], 32, 32, orig, 3));            // in use for 3 refreshes: still not (videos, one-frame images)
+    CHECK(texpack::AutoRequest(hashes[i], 32, 32, orig, texpack::kDumpAfter));  // long enough: made (synchronously in tests)
+    CHECK(texpack::Has(hashes[i]));
+  }
+  std::unique_ptr<texpack::Image> a[4];
+  CHECK(texpack::Find(hashes[0], 32, 32, nullptr, a[0]) == texpack::Found::Ready);
+  CHECK(texpack::Find(hashes[1], 32, 32, nullptr, a[1]) == texpack::Found::Ready);
+  CHECK(texpack::Find(hashes[2], 32, 32, nullptr, a[2]) == texpack::Found::Pending);  // two real-time images per refresh
+  texpack::FrameEnd();
+  REQUIRE(texpack::Find(hashes[2], 32, 32, nullptr, a[2]) == texpack::Found::Ready);
+  CHECK_EQ(a[0]->format, 1u);   // BC7
+  CHECK_EQ(a[0]->scale, 4u);    // min(hd_scale, 4)
+  CHECK_EQ(a[0]->w, 128u);
+  // kept for the next run in replace\auto, named like a dump: its size is the texture's
+  CHECK(std::filesystem::exists(root / L"replace" / L"auto" / texpack::DumpName(hashes[0], 32, 32)));
+  // not for the GS texture of a crop shape (its key is unstable)
+  auto shapeTex = Pattern(128, 64);
+  shapeTex[100] ^= 0x04040404u;
+  const std::uint64_t sh = texpack::Hash(shapeTex.data(), 128, 64);
+  CHECK(texpack::AutoRequest(sh, 128, 64, keep(shapeTex), 0) == false);
+  CHECK(texpack::AutoRequest(sh, 128, 64, keep(shapeTex), texpack::kDumpAfter));
+  CHECK(!std::filesystem::exists(root / L"replace" / L"auto" / texpack::DumpName(sh, 128, 64)));
+  std::filesystem::remove_all(root, ec);  // (this test's own folder)
 }
 
 MINITEST_MAIN()

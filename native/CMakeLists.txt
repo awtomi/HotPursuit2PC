@@ -5,7 +5,7 @@
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
 add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
-                          src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp)
+                          src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
@@ -20,11 +20,11 @@ endif()
 
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
 # The prepared texture cache (ADR 0024): `hp2-texup --prebuild` (and the game's --prebuild-textures) makes it from the pack.
-set(HP2_TEXPACK_SOURCES src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp)
-add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES} src/upscale.cpp)
-target_link_libraries(hp2-texup PRIVATE hp2_build_flags ole32 windowscodecs)
+set(HP2_TEXPACK_SOURCES src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp)
+add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES})
+target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs)
 if(BUILD_TESTING)
-  hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp ${HP2_TEXPACK_SOURCES} src/upscale.cpp LIBS ole32 windowscodecs)
+  hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)
   target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_tex_cache SOURCES tests/test_tex_cache.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)  # BC7, cache round trip, staleness, restore
   target_include_directories(test_tex_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -51,7 +51,7 @@ endif()
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)
 if(BUILD_TESTING)
   set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
-                          src/mouse_nav.cpp ${HP2_TEXPACK_SOURCES} src/upscale.cpp src/shader_cache.cpp)
+                          src/mouse_nav.cpp ${HP2_TEXPACK_SOURCES} src/shader_cache.cpp)
   hp2_add_test(test_gs_texcache SOURCES tests/test_gs_texcache.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
   target_include_directories(test_gs_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

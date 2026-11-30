@@ -52,9 +52,69 @@ void Pass(const std::vector<float>& in, std::vector<float>& out, int n, int coun
     }
 }
 
+// One 2x step of the edge-directed filter (written from the idea of the EPX / Scale2x family, our own code): every texel
+// becomes 2 x 2; a corner takes the colour of the neighbour on one side when the two neighbours around that corner agree
+// and are not matched by the opposite pair, so that stairs along a diagonal edge are rounded and flat areas stay flat.
+// Only colours the image already has are produced (the texels compare as whole BGRA values, alpha included).
+std::vector<std::uint32_t> EdgeStep(const std::vector<std::uint32_t>& in, std::uint32_t w, std::uint32_t h) {
+  std::vector<std::uint32_t> out(static_cast<std::size_t>(w) * 2 * h * 2);
+  const auto at = [&](std::int64_t x, std::int64_t y) {
+    return in[static_cast<std::size_t>(std::clamp<std::int64_t>(y, 0, static_cast<std::int64_t>(h) - 1)) * w +
+              static_cast<std::size_t>(std::clamp<std::int64_t>(x, 0, static_cast<std::int64_t>(w) - 1))];
+  };
+  for (std::uint32_t y = 0; y < h; ++y)
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const std::uint32_t p = at(x, y), up = at(x, static_cast<std::int64_t>(y) - 1), down = at(x, static_cast<std::int64_t>(y) + 1);
+      const std::uint32_t left = at(static_cast<std::int64_t>(x) - 1, y), right = at(static_cast<std::int64_t>(x) + 1, y);
+      std::uint32_t c[4] = {p, p, p, p};  // top-left, top-right, bottom-left, bottom-right
+      if (left == up && left != down && up != right) c[0] = up;
+      if (up == right && up != left && right != down) c[1] = right;
+      if (down == left && down != right && left != up) c[2] = left;
+      if (right == down && right != up && down != left) c[3] = down;
+      const std::size_t o = static_cast<std::size_t>(y) * 2 * (static_cast<std::size_t>(w) * 2) + static_cast<std::size_t>(x) * 2;
+      out[o] = c[0];
+      out[o + 1] = c[1];
+      out[o + static_cast<std::size_t>(w) * 2] = c[2];
+      out[o + static_cast<std::size_t>(w) * 2 + 1] = c[3];
+    }
+  return out;
+}
+
 }  // namespace
 
+void Sharpen(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, float amount) {
+  if (w < 3 || h < 3 || amount <= 0 || bgra.size() < static_cast<std::size_t>(w) * h) return;
+  const std::vector<std::uint32_t> src = bgra;
+  for (std::uint32_t y = 0; y < h; ++y)
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y) * w + x;
+      std::uint32_t v = src[i] & 0xFF000000u;
+      for (int ch = 0; ch < 3; ++ch) {
+        float sum = 0;
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const auto nx = static_cast<std::size_t>(std::clamp<std::int64_t>(static_cast<std::int64_t>(x) + dx, 0, static_cast<std::int64_t>(w) - 1));
+            const auto ny = static_cast<std::size_t>(std::clamp<std::int64_t>(static_cast<std::int64_t>(y) + dy, 0, static_cast<std::int64_t>(h) - 1));
+            sum += static_cast<float>((src[ny * w + nx] >> (ch * 8)) & 0xFF);
+          }
+        const float c = static_cast<float>((src[i] >> (ch * 8)) & 0xFF);
+        v |= static_cast<std::uint32_t>(std::clamp(std::lround(c + (c - sum / 9.0f) * amount), 0L, 255L)) << (ch * 8);
+      }
+      bgra[i] = v;
+    }
+}
+
 std::vector<std::uint32_t> Upscale(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, Filter filter) {
+  if (filter == Filter::Edge && scale > 1) {
+    std::vector<std::uint32_t> cur = bgra;
+    std::uint32_t cw = w, ch = h;
+    for (std::uint32_t k = 1; k < scale; k <<= 1) {
+      cur = EdgeStep(cur, cw, ch);
+      cw *= 2;
+      ch *= 2;
+    }
+    return cur;
+  }
   const std::size_t ow = static_cast<std::size_t>(w) * scale, oh = static_cast<std::size_t>(h) * scale;
   std::vector<std::uint32_t> out(ow * oh);
   if (filter == Filter::Nearest || scale == 1) {

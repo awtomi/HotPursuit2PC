@@ -33,12 +33,15 @@ add_library(hp2assets STATIC
   src/lzc.cpp
   src/names.cpp
   src/fileset.cpp
+  src/tpk.cpp
   include/hp2/common.h
   include/hp2/io.h
   include/hp2/zdir.h
   include/hp2/lzc.h
   include/hp2/names.h
-  include/hp2/fileset.h)
+  include/hp2/fileset.h
+  include/hp2/gs_layout.h
+  include/hp2/tpk.h)
 target_include_directories(hp2assets
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
