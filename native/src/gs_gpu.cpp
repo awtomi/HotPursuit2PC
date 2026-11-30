@@ -1405,6 +1405,12 @@ gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
 std::vector<std::uint64_t> g_uiGroupSeen;  // the drawn frame each corner group was last found in (kept 8 frames: the game draws some elements every other frame)
+// A corner panel lifted clear of the elements it covers (gpuscale::UiPanelLift: the main menu's now-playing banner over the Help
+// prompt): its box (band coordinates), the lift in rows, the drawn frame it was last found in, and the frame it is active in
+// (everything drawn inside its box after it, in that frame, is lifted with it). HP2_UI_NOLIFT=1 turns it off.
+gpuscale::HudBox g_uiLiftBox = {0.f, 0.f, 0.f, 0.f};
+float g_uiLiftDy = 0.f;
+std::uint64_t g_uiLiftSeen = 0, g_uiLiftFrame = ~0ull;
 std::FILE* HudLogFile();
 int g_feCur = 0, g_fePrev = 0;  // front-end quads (scissor from the band, not at the far end of depth) of this / the last frame
 std::uint64_t g_feSeen = 0;      // the drawn frame that last had 10 or more
@@ -1770,10 +1776,37 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     for (std::size_t k = 0; k < g_uiGroupBoxes.size() && !noGroups; ++k) {
       const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
       if ((g_uiGroupDir[k] < 0 || xb <= 456.f) && xa >= gb.x0 - 32.f && xb <= gb.x1 + 32.f && ya >= gb.y0 - 2.f && yb <= gb.y1 + 2.f && xb - xa <= 150.f && yb - ya <= 100.f) {  // (dilated: a slide-in moves between frames)
-        for (int i = 0; i < n; ++i) g[i].x += 64.f * static_cast<float>(g_uiGroupDir[k]);
+        static const bool noLift = std::getenv("HP2_UI_NOLIFT") != nullptr;
+        float dy = 0.f;
+        const auto inLift = [&] { return xa >= g_uiLiftBox.x0 - 2.f && xb <= g_uiLiftBox.x1 + 2.f && ya >= g_uiLiftBox.y0 - 2.f && yb <= g_uiLiftBox.y1 + 2.f; };
+        if (!noLift && g_uiLiftFrame == g_frames && inLift()) {
+          dy = g_uiLiftDy;  // (drawn inside the lifted panel after it: its rows and text)
+        } else if (!noLift && (!((st.prim >> 4) & 1) || (tex.w <= 32 && tex.h <= 32))) {  // a flat panel: covers earlier elements?
+          float lift = gpuscale::UiPanelLift(box, g_uiBoxes.data(), static_cast<int>(g_uiBoxes.size()), gpuscale::kFrameH);
+          const bool same = std::fabs(xa - g_uiLiftBox.x0) < 2.f && std::fabs(xb - g_uiLiftBox.x1) < 2.f && std::fabs(ya - g_uiLiftBox.y0) < 2.f && std::fabs(yb - g_uiLiftBox.y1) < 2.f;
+          if (lift <= 0.f && same && g_uiLiftSeen != 0 && g_frames <= g_uiLiftSeen + 30) lift = g_uiLiftDy;  // (a frame without the prompt keeps the place)
+          if (lift > 0.f) {
+            if (std::FILE* lf = HudLogFile(); lf && !same) { std::fprintf(lf, "lift: panel x %.1f..%.1f y %.1f..%.1f up %.1f\n", xa, xb, ya, yb, lift); std::fflush(lf); }
+            g_uiLiftBox = box;
+            g_uiLiftDy = lift;
+            g_uiLiftSeen = g_frames;
+            g_uiLiftFrame = g_frames;
+            dy = lift;
+          }
+        }
+        for (int i = 0; i < n; ++i) { g[i].x += 64.f * static_cast<float>(g_uiGroupDir[k]); g[i].y -= dy; }
         st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
         return true;
       }
+    }
+  }
+  if (((st.prim >> 4) & 1) && tex.pix && tex.w >= 256) {  // a corner picture too wide for the groups (main menu NFS logo)
+    const UiMode pm = gpuscale::UiCornerPicture(xa, xb, ya, yb, 512.f, gpuscale::kFrameH);
+    if (pm == UiMode::ShiftLeft || pm == UiMode::ShiftRight) {
+      if (std::FILE* lf = HudLogFile()) { std::fprintf(lf, "picture: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u dir %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h, pm == UiMode::ShiftLeft ? -1 : 1); std::fflush(lf); }
+      for (int i = 0; i < n; ++i) g[i].x += pm == UiMode::ShiftLeft ? -64.f : 64.f;
+      st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+      return true;
     }
   }
   const bool panel = zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f);

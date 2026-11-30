@@ -199,6 +199,31 @@ TEST(corner_groups_move_whole) {
   CHECK(out[0].x0 <= 70.f && out[0].x1 >= 188.f);
 }
 
+TEST(corner_picture_rests_on_the_band_edge) {
+  using gpuscale::UiMode;
+  const auto m = [](float x0, float x1, float y0, float y1) { return gpuscale::UiCornerPicture(x0, x1, y0, y1, 512.f, 448.f); };
+  CHECK(m(268.f, 445.f, 361.f, 435.f) == UiMode::ShiftRight);  // main menu NFS logo, bottom right
+  CHECK(m(66.f, 230.f, 10.f, 60.f) == UiMode::ShiftLeft);      // the same at the top left
+  CHECK(m(268.f, 400.f, 361.f, 435.f) == UiMode::None);        // not against the edge
+  CHECK(m(300.f, 445.f, 361.f, 435.f) == UiMode::None);        // narrow enough for the corner groups: theirs
+  CHECK(m(240.f, 445.f, 361.f, 435.f) == UiMode::None);        // too wide
+  CHECK(m(268.f, 445.f, 200.f, 260.f) == UiMode::None);        // middle of the screen
+  CHECK(m(268.f, 445.f, 300.f, 435.f) == UiMode::None);        // too tall
+}
+
+TEST(panel_lift_clears_covered_prompt) {
+  using gpuscale::HudBox;
+  const HudBox panel = {79.f, 189.f, 344.f, 428.f};  // now-playing banner
+  const HudBox earlier[] = {{78.f, 94.f, 398.f, 424.f}, {96.f, 120.f, 402.f, 424.f}, {79.f, 189.f, 344.f, 428.f}};  // Help icon, text, own half
+  CHECK(gpuscale::UiPanelLift(panel, earlier, 3, 448.f) == 34.f);  // bottom 428 -> 394, Help at 398
+  CHECK(gpuscale::UiPanelLift(panel, earlier + 2, 1, 448.f) == 0.f);  // nothing covered
+  const HudBox above[] = {{90.f, 120.f, 350.f, 370.f}};  // covered in its upper half: not a prompt below it
+  CHECK(gpuscale::UiPanelLift(panel, above, 1, 448.f) == 0.f);
+  const HudBox off[] = {{200.f, 240.f, 400.f, 420.f}};  // beside the panel
+  CHECK(gpuscale::UiPanelLift(panel, off, 1, 448.f) == 0.f);
+  CHECK(gpuscale::UiPanelLift(HudBox{79.f, 189.f, 100.f, 184.f}, earlier, 2, 448.f) == 0.f);  // not a bottom corner panel
+}
+
 TEST(group_union_keeps_the_largest_extent) {
   using gpuscale::HudBox;
   const HudBox full = {64.f, 170.f, 25.f, 45.f}, half = {64.f, 120.f, 25.f, 45.f};  // a logo drawn with all pieces, then with half of them

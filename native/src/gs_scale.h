@@ -386,6 +386,44 @@ inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int
   return count;
 }
 
+// A corner picture too wide to be a group member (the main menu's NFS logo: ONE 177 x 74 quad of a 512x128 picture, resting
+// against the band's right edge at the bottom): it touches the band's left or right edge, lies wholly in a top/bottom corner
+// zone, 150..200 columns wide, at most 110 high. Moves out by the margin to that side like a corner group (its centre is too far
+// in for UiCornerMode's centre rule; the edge it rests on decides). The caller only asks for textured pictures (not flat bars).
+inline UiMode UiCornerPicture(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, lo = frameW * 0.125f, hi = frameW - lo;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  const float w = x1 - x0, h = y1 - y0;
+  if (w <= 150.f * s || w > 200.f * s || h > 110.f * s || x0 < lo - 8.f * s || x1 > hi + 8.f * s) return UiMode::None;
+  if (!(y1 <= frameH * (100.f / 448.f) || y0 >= frameH * (335.f / 448.f))) return UiMode::None;
+  const bool l = x0 <= lo + 4.f * s, r = x1 >= hi - 4.f * s;
+  if (l == r) return UiMode::None;
+  return l ? UiMode::ShiftLeft : UiMode::ShiftRight;
+}
+
+// A corner group's flat backing panel (the main menu's now-playing banner: 110 x 84, bottom left) drawn over elements of the
+// same corner that came before it in the frame (the Help prompt, 398..424): the game itself lays the banner over the prompt for
+// the ~5 s it shows (4:3 too). In a 16:9 picture the banner's corner has room above it, so the banner (panel and everything
+// drawn inside it after it) is lifted until its bottom clears the covered elements by `gap` rows. Returns the lift in rows
+// (0: nothing covered in the panel's lower half, or no room). `earlier`: this frame's elements drawn before the panel; boxes
+// not smaller than the panel (its own other half) do not count.
+inline float UiPanelLift(const HudBox& p, const HudBox* earlier, int n, float frameH, float gap = 4.f) {
+  const float w = p.x1 - p.x0, h = p.y1 - p.y0;
+  if (w < 48.f || w > 150.f || h < 40.f || h > 100.f || p.y0 < frameH * (335.f / 448.f)) return 0.f;
+  float top = p.y1;
+  for (int i = 0; i < n; ++i) {
+    const HudBox& b = earlier[i];
+    if (b.x1 - b.x0 >= w - 4.f && b.y1 - b.y0 >= h - 4.f) continue;  // (the panel's own other half, or something as big)
+    if (b.x1 <= p.x0 || b.x0 >= p.x1 || b.y1 <= p.y0 || b.y0 >= p.y1) continue;  // not under the panel
+    if (b.y0 < p.y0 + 0.5f * h) continue;  // only what the panel covers in its lower half
+    top = b.y0 < top ? b.y0 : top;
+  }
+  if (top >= p.y1) return 0.f;
+  const float lift = p.y1 - top + gap;
+  return p.y0 - lift >= frameH * (100.f / 448.f) ? lift : 0.f;  // (stays below the top corner zone)
+}
+
 // Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it
 // touches: used for the game's letterbox bars and the menu panels in a 16:9 picture.
 inline float ExtendLeft(float x, float frameW) { return x <= frameW * (70.f / 512.f) ? 0.f : x; }
