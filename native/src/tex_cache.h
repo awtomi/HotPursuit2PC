@@ -66,9 +66,15 @@ struct Source {
   std::uint64_t hash = 0;
   std::wstring path;
   std::uint64_t stamp = 0;
+  int rank = 2;  // kRankUser, kRankDisc or kRankAuto
 };
-// The replace folder's PNGs as the game picks them (recursive, a later file of the same hash wins), sorted by hash.
-std::vector<Source> ScanReplace(const fs::path& replaceDir);
+// The folder a replacement is in decides which file a hash takes (ADR 0026): the player's own files (the replace folder's
+// root and any other sub-folder) > replace\disc\ (made from the disc by the launcher) > replace\auto\ (made while playing).
+constexpr int kRankAuto = 0, kRankDisc = 1, kRankUser = 2;
+int RankOf(const fs::path& relativeToReplaceDir);
+// The replace folder's PNGs as the game picks them (recursive; the highest rank wins a hash, then a later file), sorted by
+// hash. `skipRanks`: a bit mask (1 << kRank*) of ranks left out before the choice (the game's HD method).
+std::vector<Source> ScanReplace(const fs::path& replaceDir, unsigned skipRanks = 0);
 std::uint64_t Stamp(const std::wstring& relativePath, std::uint64_t size, std::int64_t writeTime);
 std::uint64_t Fingerprint(const std::vector<Source>& sources);
 fs::path CachePath(const fs::path& texRoot);

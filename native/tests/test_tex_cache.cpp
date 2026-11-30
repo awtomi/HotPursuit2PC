@@ -346,4 +346,53 @@ TEST(damage_and_cancel) {
   CHECK(!reader.Open(file));
 }
 
+TEST(folder_precedence_user_over_disc_over_auto_and_method_filter) {  // ADR 0026
+  Pack p;
+  std::error_code ec;
+  fs::create_directories(p.root / L"replace" / L"disc", ec);
+  fs::create_directories(p.root / L"replace" / L"auto", ec);
+  const auto a = Smooth(8, 8), b = Smooth(8, 8, 90);
+  const std::uint64_t h = texpack::Hash(a.data(), 8, 8);
+  const std::wstring name = texpack::DumpName(h, 8, 8);
+  const auto put = [&](const wchar_t* sub, const std::vector<u32>& img) { texpack::WritePng((p.root / L"replace" / sub / name).wstring(), 32, 32, ToFile(img)); };
+  put(L"auto", Enlarge(a, 8, 8, false));
+  auto only = texcache::ScanReplace(p.root / L"replace");
+  REQUIRE(only.size() == 1);
+  CHECK_EQ(only[0].rank, texcache::kRankAuto);
+  put(L"disc", Enlarge(b, 8, 8, false));
+  only = texcache::ScanReplace(p.root / L"replace");
+  REQUIRE(only.size() == 1);
+  CHECK_EQ(only[0].rank, texcache::kRankDisc);  // disc beats auto, wherever the scan meets them
+  put(L"sub", Enlarge(a, 8, 8, false));         // the player's own folder
+  only = texcache::ScanReplace(p.root / L"replace");
+  REQUIRE(only.size() == 1);
+  CHECK_EQ(only[0].rank, texcache::kRankUser);
+  // the method's filter: disc skips auto, real time skips disc; the player's files always stay
+  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank, texcache::kRankUser);
+  fs::remove(p.root / L"replace" / L"sub" / name, ec);  // (this test's own file)
+  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank, texcache::kRankDisc);
+  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankDisc)[0].rank, texcache::kRankAuto);
+  CHECK(texcache::ScanReplace(p.root / L"replace", (1u << texcache::kRankDisc) | (1u << texcache::kRankAuto)).empty());
+  CHECK_EQ(texcache::RankOf(fs::path(L"Disc") / name), texcache::kRankDisc);
+  CHECK_EQ(texcache::RankOf(fs::path(name)), texcache::kRankUser);
+}
+
+TEST(originals_are_found_in_the_disc_folder) {  // the launcher's extraction (textures\disc) checks replacements like a dump does
+  Pack p;
+  std::error_code ec;
+  const auto original = Smooth(8, 8, 0);  // transparent
+  const std::uint64_t h = p.Add(original, 8, 8, Enlarge(Smooth(8, 8, 128), 8, 8, false), false);  // an opaque replacement: wrong alpha
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader r;
+  REQUIRE(r.Open(texcache::CachePath(p.root)));
+  CHECK((r.Find(h)->flags & texcache::kRejected) == 0);  // (no original anywhere: nothing to check against)
+  r.Close();
+  fs::create_directories(p.root / L"disc", ec);
+  texpack::WritePng((p.root / L"disc" / texpack::DumpName(h, 8, 8)).wstring(), 8, 8, ToFile(original));
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader r2;
+  REQUIRE(r2.Open(texcache::CachePath(p.root)));
+  CHECK((r2.Find(h)->flags & texcache::kRejected) != 0);
+}
+
 MINITEST_MAIN()

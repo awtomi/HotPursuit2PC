@@ -7,7 +7,9 @@
 #include <sstream>
 
 #include "hp2/fileset.h"
+#include "hp2/gs_layout.h"
 #include "hp2/lzc.h"
+#include "hp2/tpk.h"
 
 using namespace hp2;
 using testkit::pattern;
@@ -426,6 +428,222 @@ TEST(sha256_matches_known_vectors) {
            std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
   CHECK_EQ(Sha256::hex_of(bytes_of("abc")),
            std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+}
+
+// ---------------------------------------------------------------------------------------------------- GS layout / TPK
+namespace {
+
+void put_u32(Bytes& b, std::size_t at, std::uint32_t v) {
+  for (int i = 0; i < 4; ++i) b[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+}
+void put_u16(Bytes& b, std::size_t at, std::uint16_t v) {
+  b[at] = static_cast<std::uint8_t>(v);
+  b[at + 1] = static_cast<std::uint8_t>(v >> 8);
+}
+
+struct SynthTex {
+  std::string name;
+  std::uint32_t w, h, lw, lh, psm;
+  Bytes data;  // level 0, as stored
+  Bytes pal;   // 4 bytes per entry
+  std::uint32_t shared = 0;
+};
+
+// A TPK chunk after `lead` bytes of other content: info, records, data (0x11 padding up to the 128-byte boundary, as on the
+// disc; offsets relative to that boundary).
+Bytes make_tpk(const std::vector<SynthTex>& texs, std::size_t lead) {
+  Bytes info(0x54, 0), recs(texs.size() * 0xA4, 0);
+  std::memcpy(&info[8], "HUD", 3);
+  const std::size_t dataPayload = lead + 8 + (8 + info.size()) + (8 + recs.size()) + 8;
+  const std::size_t base = (dataPayload + 0x7F) & ~static_cast<std::size_t>(0x7F);
+  Bytes data(base - dataPayload, 0x11);
+  std::vector<std::pair<std::size_t, std::size_t>> at;
+  for (const SynthTex& t : texs) {
+    const std::size_t d = data.size() - (base - dataPayload);
+    data.insert(data.end(), t.data.begin(), t.data.end());
+    while (data.size() % 16) data.push_back(0);
+    const std::size_t pl = data.size() - (base - dataPayload);
+    data.insert(data.end(), t.pal.begin(), t.pal.end());
+    while (data.size() % 16) data.push_back(0);
+    at.push_back({d, pl});
+  }
+  for (std::size_t i = 0; i < texs.size(); ++i) {
+    const SynthTex& t = texs[i];
+    Bytes r(0xA4, 0);
+    std::memcpy(&r[8], t.name.data(), t.name.size());
+    put_u16(r, 0x24, static_cast<std::uint16_t>(t.w));
+    put_u16(r, 0x26, static_cast<std::uint16_t>(t.h));
+    put_u32(r, 0x30, static_cast<std::uint32_t>(at[i].first));
+    put_u32(r, 0x34, static_cast<std::uint32_t>(at[i].second));
+    put_u32(r, 0x38, static_cast<std::uint32_t>(t.data.size()));
+    put_u32(r, 0x3C, static_cast<std::uint32_t>(t.pal.size()));
+    put_u32(r, 0x40, t.shared);
+    r[0x48] = static_cast<std::uint8_t>(t.lw);
+    r[0x49] = static_cast<std::uint8_t>(t.lh);
+    r[0x4A] = static_cast<std::uint8_t>(t.psm);
+    std::memcpy(&recs[i * 0xA4], r.data(), 0xA4);
+  }
+  Bytes body;
+  const auto sub = [&](Bytes& to, std::uint32_t id, const Bytes& payload) {
+    Bytes h(8);
+    put_u32(h, 0, id);
+    put_u32(h, 4, static_cast<std::uint32_t>(payload.size()));
+    to.insert(to.end(), h.begin(), h.end());
+    to.insert(to.end(), payload.begin(), payload.end());
+  };
+  sub(body, 0x30300002, info);
+  sub(body, 0x30300003, recs);
+  sub(body, 0x30300004, data);
+  Bytes out(lead, 0xCC);
+  if (lead >= 8) {  // (a leading chunk of another kind, as the bundles have)
+    put_u32(out, 0, 0x12345678);
+    put_u32(out, 4, static_cast<std::uint32_t>(lead - 8));
+  }
+  sub(out, 0xB0300001, body);
+  return out;
+}
+
+}  // namespace
+
+TEST(gs_layout_pages_are_permutations_and_pinned) {
+  using gs::Kind;
+  for (Kind k : {Kind::C32, Kind::C16, Kind::I8, Kind::I4}) {
+    const std::uint32_t pw = gs::PageWidth(k), ph = gs::PageHeight(k), n = pw * ph;
+    const std::uint32_t unit = k == Kind::C32 ? 4 : k == Kind::C16 ? 2 : 1;  // (offsets are in bytes, nibbles for I4)
+    std::vector<bool> seen(n, false);
+    for (std::uint32_t y = 0; y < ph; ++y)
+      for (std::uint32_t x = 0; x < pw; ++x) {
+        const std::uint32_t o = gs::PageOffset(k, x, y) / unit;
+        REQUIRE(o < n);
+        CHECK(!seen[o]);
+        seen[o] = true;
+      }
+  }
+  CHECK_EQ(gs::PageOffset(Kind::C32, 0, 0), 0u);
+  CHECK_EQ(gs::PageOffset(Kind::C32, 8, 0), 256u);
+  CHECK_EQ(gs::PageOffset(Kind::C32, 5, 9), 556u);
+  CHECK_EQ(gs::PageOffset(Kind::I8, 127, 63), 8191u);
+  CHECK_EQ(gs::PageOffset(Kind::I4, 0, 0), 0u);
+  CHECK_EQ(gs::PixelAddress(Kind::C32, 4, 2, 64, 0), 4u * 256 + 8192);
+  CHECK_EQ(gs::Swap34(0x08), 0x10u);
+  CHECK_EQ(gs::Swap34(0x18), 0x18u);
+  CHECK_EQ(gs::Swap34(0xE7), 0xE7u);
+}
+
+TEST(tpk_parses_records_and_aligns_the_data_block) {
+  const SynthTex a{"CT32_A", 64, 32, 6, 5, 0x00, pattern(64 * 32 * 4, 1), {}};
+  const SynthTex b{"PAL_B", 64, 64, 6, 6, 0x14, pattern(64 * 64 / 2, 2), pattern(64, 3)};
+  const SynthTex c{"PAL_C", 64, 64, 6, 6, 0x14, {}, pattern(64, 4), 0x1234};
+  for (std::size_t lead : {std::size_t(0), std::size_t(24), std::size_t(100)}) {
+    const Bytes f = make_tpk({a, b, c}, lead);
+    const auto at = find_tpks(f);
+    REQUIRE(at.size() == 1u);
+    CHECK_EQ(at[0], lead);
+    const auto t = parse_tpk(f, at[0]);
+    REQUIRE(t.size() == 3u);
+    CHECK(t[1].name == "PAL_B");
+    CHECK_EQ(t[1].w, 64u);
+    CHECK_EQ(t[1].tw, 64u);
+    CHECK_EQ(t[0].th, 32u);
+    CHECK_EQ(t[2].sharedWith, 0x1234u);
+    CHECK(!t[0].cropped());
+    std::vector<std::uint32_t> px;
+    REQUIRE(decode_tpk_texture(f, t[0], px));
+    CHECK_EQ(px.size(), static_cast<std::size_t>(64 * 32));
+    std::uint32_t first = 0, last = 0;  // a CT32 image is stored as itself: the decode is the identity
+    std::memcpy(&first, a.data.data(), 4);
+    std::memcpy(&last, a.data.data() + a.data.size() - 4, 4);
+    CHECK_EQ(px[0], first);
+    CHECK_EQ(px.back(), last);
+  }
+  CHECK(parse_tpk(make_tpk({a}, 0), 4).empty());  // not a chunk start
+}
+
+TEST(tpk_indexed_rule_pages_travel_as_ct32_and_small_ones_as_themselves) {
+  Bytes pal4(64);
+  for (int i = 0; i < 16; ++i) put_u32(pal4, static_cast<std::size_t>(i) * 4, 0x80000000u | static_cast<std::uint32_t>(i * 0x010101));
+  // 64x64 T4 (smaller than a T4 page): stored as itself, laid out by the GS rules for a 64-wide T4 (index = (x + y) & 15)
+  SynthTex small{"S", 64, 64, 6, 6, 0x14, Bytes(64 * 64 / 2, 0), pal4};
+  {
+    std::vector<std::uint8_t> mem(gs::kMemBytes, 0);
+    for (std::uint32_t y = 0; y < 64; ++y)
+      for (std::uint32_t x = 0; x < 64; ++x) {
+        const std::uint32_t a = gs::PixelAddress(gs::Kind::I4, 0, 1, x, y);
+        const std::uint8_t v = static_cast<std::uint8_t>((x + y) & 15);
+        std::uint8_t& by = mem[a >> 1];
+        by = (a & 1) ? static_cast<std::uint8_t>((by & 0x0F) | (v << 4)) : static_cast<std::uint8_t>((by & 0xF0) | v);
+      }
+    // the file holds those bytes as the linear nibble stream the GS layout makes of them: take pixel i from address of i
+    for (std::uint32_t i = 0; i < 64 * 64; ++i) {
+      const std::uint32_t a = gs::PixelAddress(gs::Kind::I4, 0, 1, i % 64, i / 64);
+      const std::uint8_t v = (a & 1) ? (mem[a >> 1] >> 4) : (mem[a >> 1] & 15);
+      std::uint8_t& s = small.data[i >> 1];
+      s = static_cast<std::uint8_t>((i & 1) ? ((s & 0x0F) | (v << 4)) : ((s & 0xF0) | v));
+    }
+  }
+  SynthTex big{"B", 128, 128, 7, 7, 0x14, pattern(128 * 128 / 2, 9), pal4};  // one page: a CT32 image of 64 x 128
+  const Bytes f = make_tpk({small, big}, 0);
+  const auto t = parse_tpk(f, 0);
+  REQUIRE(t.size() == 2u);
+  std::vector<std::uint32_t> px;
+  REQUIRE(decode_tpk_texture(f, t[0], px));
+  for (std::uint32_t i = 0; i < 64 * 64; ++i) {
+    const std::uint8_t v = (small.data[i >> 1] >> (4 * (i & 1))) & 15;
+    CHECK_EQ(px[i], 0x80000000u | static_cast<std::uint32_t>(v * 0x010101));
+  }
+  REQUIRE(decode_tpk_texture(f, t[1], px));
+  CHECK_EQ(px.size(), static_cast<std::size_t>(128 * 128));
+  // the native rule, computed separately: the bytes as CT32 64 x 128 (BW 1), read back as T4 of BW 2
+  std::vector<std::uint8_t> mem(gs::kMemBytes, 0);
+  for (std::uint32_t y = 0; y < 128; ++y)
+    for (std::uint32_t x = 0; x < 64; ++x)
+      std::memcpy(&mem[gs::PixelAddress(gs::Kind::C32, 0, 1, x, y)], &big.data[(static_cast<std::size_t>(y) * 64 + x) * 4], 4);
+  for (std::uint32_t y : {0u, 1u, 17u, 100u, 127u})
+    for (std::uint32_t x : {0u, 3u, 40u, 99u, 127u}) {
+      const std::uint32_t a = gs::PixelAddress(gs::Kind::I4, 0, 2, x, y);
+      const std::uint8_t v = (a & 1) ? (mem[a >> 1] >> 4) : (mem[a >> 1] & 15);
+      CHECK_EQ(px[static_cast<std::size_t>(y) * 128 + x], 0x80000000u | static_cast<std::uint32_t>(v * 0x010101));
+    }
+}
+
+TEST(tpk_t8_palette_is_read_with_bits_3_and_4_swapped) {
+  Bytes pal(1024);
+  for (std::uint32_t i = 0; i < 256; ++i) put_u32(pal, i * 4, i);  // stored entry i holds the value i
+  SynthTex t8{"T8", 16, 16, 4, 4, 0x13, Bytes(256, 0), pal};
+  t8.data[0] = 0x10;  // pixel (0,0) of a 16-wide T8 image is the first stored byte; index 0x10 uses stored entry 0x08
+  const Bytes f = make_tpk({t8}, 0);
+  const auto t = parse_tpk(f, 0);
+  REQUIRE(t.size() == 1u);
+  std::vector<std::uint32_t> px;
+  REQUIRE(decode_tpk_texture(f, t[0], px));
+  CHECK_EQ(px[0], 0x08u);
+  CHECK_EQ(px[1], 0u);
+}
+
+TEST(tpk_crop_flag_and_rejections) {
+  const SynthTex skin{"SKIN", 512, 320, 9, 9, 0x00, Bytes(512 * 320 * 4, 7), {}};
+  const Bytes f = make_tpk({skin}, 0);
+  const auto t = parse_tpk(f, 0);
+  REQUIRE(t.size() == 1u);
+  CHECK(t[0].cropped());
+  CHECK_EQ(t[0].tw, 512u);
+  CHECK_EQ(t[0].th, 512u);
+  std::vector<std::uint32_t> px;
+  REQUIRE(decode_tpk_texture(f, t[0], px));
+  CHECK_EQ(px.size(), static_cast<std::size_t>(512 * 320));
+  TpkTexture bad = t[0];
+  bad.psm = 0x02;  // CT16: not covered
+  CHECK(!decode_tpk_texture(f, bad, px));
+  bad = t[0];
+  bad.dataOff = f.size();  // outside the file
+  CHECK(!decode_tpk_texture(f, bad, px));
+  const SynthTex p{"P", 64, 64, 6, 6, 0x14, Bytes(2048, 0), Bytes(64, 0)};
+  const Bytes f2 = make_tpk({p}, 0);
+  auto t2 = parse_tpk(f2, 0);
+  REQUIRE(t2.size() == 1u);
+  CHECK(decode_tpk_texture(f2, t2[0], px));
+  t2[0].palOff = f2.size() - 8;  // the palette runs past the end of the file
+  CHECK(!decode_tpk_texture(f2, t2[0], px));
 }
 
 MINITEST_MAIN()

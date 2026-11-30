@@ -1,10 +1,12 @@
 // Texture packs (ADR 0018). See texture_pack.h.
 #include "texture_pack.h"
 
+#include "bc7.h"
 #include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "tex_cache.h"
+#include "upscale.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -38,10 +41,24 @@ struct Entry {
   enum State { Known, Queued, Loaded, Taken, Failed } state = Known;
   u32 w = 0, h = 0;  // the texture it is meant for (set when first asked for)
   std::unique_ptr<Image> image;
+  bool autoMade = false;  // made by the real-time upscaler (no file): asked for again, it is made again
 };
 
 std::once_flag g_initOnce;
 bool g_dump = false, g_sync = false, g_active = false;
+Method g_method = Method::Disc;
+bool g_auto = false, g_persist = true;  // the real-time upscaler is on; its results are also written to replace/auto
+u32 g_autoScale = 4;                    // min([textures] hd_scale, 4): the real-time upscaler's factor
+std::wstring g_autoDir;                 // replace\auto
+std::unordered_map<u64, std::vector<std::pair<u32, u32>>> g_cropShapes;  // (tw << 32 | th) -> picture sizes with a replacement (immutable after Init)
+std::unordered_map<u64, u64> g_autoFirst;  // real-time method: hash -> the refresh it was first used in (g_mutex)
+std::deque<std::function<void()>> g_autoQueue;  // upscaling jobs (their own workers: PNG loads never wait behind them)
+std::mutex g_autoMutex;
+std::condition_variable g_autoWake;
+std::atomic<int> g_autoTaken{0};  // real-time images handed to the GPU in this refresh
+constexpr int kAutoUploadsPerFrame = 2;
+constexpr std::size_t kMaxAuto = 30000;  // (a safety net, like kMaxDumps)
+std::size_t g_autoCount = 0;
 std::wstring g_dumpDir;
 std::mutex g_mutex;  // g_entries, g_dumped, the queue
 std::unordered_map<u64, Entry> g_entries;  // replacements found in the folder
@@ -63,6 +80,7 @@ struct Counters {
   u64 hashed = 0, hashBytes = 0, hashNs = 0, frameNs = 0, maxFrameNs = 0, frames = 0;
   u64 dumped = 0, replaced = 0, rejected = 0, loadNs = 0;
   u64 fromCache = 0, cacheMiss = 0;  // loads from the prepared cache; cache entries that sent the load to the PNG
+  u64 autoQueued = 0, autoMade = 0, autoNs = 0, autoPersisted = 0, cropHits = 0;  // real-time upscaler; textures found by their crop key
 } g_count;
 texcache::Reader g_cache;  // the prepared cache (ADR 0024); empty when there is none, it is off, or it is damaged
 std::mutex g_countMutex;  // (the worker counts loads and dumps)
@@ -101,6 +119,32 @@ void Worker() {
   if (SUCCEEDED(co)) CoUninitialize();
 }
 
+// The real-time upscaler's worker (below normal priority: the frame's own threads come first).
+void AutoWorker() {
+  hw::NameThread(L"texauto");
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  for (;;) {
+    std::function<void()> job;
+    {
+      std::unique_lock<std::mutex> lock(g_autoMutex);
+      g_autoWake.wait(lock, [] { return !g_autoQueue.empty(); });
+      job = std::move(g_autoQueue.front());
+      g_autoQueue.pop_front();
+    }
+    if (!job) break;
+    job();
+  }
+  if (SUCCEEDED(co)) CoUninitialize();
+}
+
+bool IsPow2(u32 v) { return v && (v & (v - 1)) == 0; }
+u32 NextPow2(u32 v) {
+  u32 p = 1;
+  while (p < v && p < (1u << 15)) p <<= 1;
+  return p;
+}
+
 // The prepared cache next to the pack (HP2_TEX_CACHE=0: not used). Entries made from other files than the ones found now
 // are simply not used (their PNGs load as before).
 void OpenCache(const std::filesystem::path& root) {
@@ -121,11 +165,23 @@ void Init() {
   std::filesystem::path root = dir ? std::filesystem::path(dir) : std::filesystem::path(ExeFolder()) / L"textures";
   const char* dump = std::getenv("HP2_TEX_DUMP");
   g_dump = dump && *dump && *dump != '0';
-  // The launcher's "Collect textures while playing": [textures] collect=1 in hp2native.ini (HP2_TEX_DUMP=0 still turns it off).
-  if (!dump && GetPrivateProfileIntW(L"textures", L"collect", 0, (ExeFolder() + L"hp2native.ini").c_str()) != 0) g_dump = true;
+  // (no "Collect" setting any more, ADR 0026: dumping is a developer's HP2_TEX_DUMP; an old [textures] collect=1 is ignored)
   g_sync = std::getenv("HP2_TEX_SYNC") != nullptr;
   // The launcher's performance presets: [textures] replace=0 turns the pack off, mip_skip=n drops n levels of every replacement.
   const std::wstring ini = ExeFolder() + L"hp2native.ini";
+  {  // the HD method (ADR 0026): disc | realtime | hybrid
+    wchar_t m[32] = {};
+    GetPrivateProfileStringW(L"textures", L"hd_method", L"disc", m, 32, ini.c_str());
+    std::wstring method = m;
+    if (const char* e = std::getenv("HP2_HD_METHOD")) method.assign(e, e + std::strlen(e));
+    std::transform(method.begin(), method.end(), method.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    g_method = method == L"realtime" ? Method::Realtime : method == L"hybrid" ? Method::Hybrid : Method::Disc;
+    int scale = static_cast<int>(GetPrivateProfileIntW(L"textures", L"hd_scale", 4, ini.c_str()));
+    if (const char* e = std::getenv("HP2_HD_SCALE")) scale = std::atoi(e);
+    g_autoScale = scale >= 4 ? 4u : 2u;
+    g_persist = GetPrivateProfileIntW(L"textures", L"realtime_persist", 1, ini.c_str()) != 0;
+    if (const char* e = std::getenv("HP2_REALTIME_PERSIST")) g_persist = std::atoi(e) != 0;
+  }
   g_mipSkip = static_cast<unsigned>(std::clamp<int>(static_cast<int>(GetPrivateProfileIntW(L"textures", L"mip_skip", 0, ini.c_str())), 0, 3));
   if (const char* e = std::getenv("HP2_TEX_MIPSKIP")) g_mipSkip = static_cast<unsigned>(std::clamp(std::atoi(e), 0, 3));
   g_mipSkipAuto = GetPrivateProfileIntW(L"textures", L"mip_skip_auto", 1, ini.c_str()) != 0;
@@ -140,12 +196,23 @@ void Init() {
   if (off && *off) replace = *off != '0';
   std::error_code ec;
   if (replace) {
-    for (texcache::Source& s : texcache::ScanReplace(root / L"replace")) {  // (the same choice of file per hash as the cache's builder)
+    // The method decides which generated folder is read: disc skips replace\auto, realtime skips replace\disc (the player's own
+    // files in the other folders are always read; folder precedence: ScanReplace).
+    const unsigned skip = g_method == Method::Disc ? 1u << texcache::kRankAuto : g_method == Method::Realtime ? 1u << texcache::kRankDisc : 0u;
+    for (texcache::Source& s : texcache::ScanReplace(root / L"replace", skip)) {  // (the same choice of file per hash as the cache's builder)
+      u32 pw = 0, ph = 0;  // a picture that is not a power of two: a crop key (its GS texture's shape is remembered)
+      if (texcache::ParseSize(std::filesystem::path(s.path).filename().wstring(), pw, ph) && (!IsPow2(pw) || !IsPow2(ph))) {
+        auto& sizes = g_cropShapes[static_cast<u64>(NextPow2(pw)) << 32 | NextPow2(ph)];
+        if (std::find(sizes.begin(), sizes.end(), std::make_pair(pw, ph)) == sizes.end()) sizes.emplace_back(pw, ph);
+      }
       Entry& e = g_entries[s.hash];
       e.path = std::move(s.path);
       e.stamp = s.stamp;
     }
     OpenCache(root);
+    const char* autoEnv = std::getenv("HP2_TEX_AUTO");
+    g_auto = g_method != Method::Disc && !(autoEnv && *autoEnv == '0');
+    g_autoDir = (root / L"replace" / L"auto").wstring();
   }
   if (g_dump) {
     g_dumpDir = (root / L"dump").wstring();
@@ -155,13 +222,19 @@ void Init() {
       if (ParseName(f.path().filename().wstring(), hash)) g_dumped.insert(hash);
     }
   }
-  g_active = g_dump || !g_entries.empty();
+  g_active = g_dump || !g_entries.empty() || g_auto;
   if (g_active) {
     g_worker = std::thread(Worker);
     g_worker.detach();  // (it lives as long as the process; pending dumps of the last moments may be lost)
   }
+  if (g_auto && !g_sync) {  // clamp(cores / 4, 1, 2) upscaling workers
+    const unsigned n = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 2u);
+    for (unsigned i = 0; i < n; ++i) std::thread(AutoWorker).detach();
+  }
   Note(std::to_wstring(g_entries.size()) + L" replacement(s) in " + (root / L"replace").wstring() + L", dump " +
-       (g_dump ? L"on (" + g_dumpDir + L")" : std::wstring(L"off")));
+       (g_dump ? L"on (" + g_dumpDir + L")" : std::wstring(L"off")) + L", HD method " +
+       (g_method == Method::Disc ? L"disc" : g_method == Method::Realtime ? L"realtime" : L"hybrid") + L", " + std::to_wstring(g_cropShapes.size()) +
+       L" crop shape(s)" + (g_auto ? L", real-time upscaler on (" + std::to_wstring(g_autoScale) + L"x)" : std::wstring()));
 }
 
 void Queue(std::function<void()> job) {
@@ -174,7 +247,7 @@ void Queue(std::function<void()> job) {
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
 // From the prepared cache instead when it holds this file (ADR 0024).
-std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
+std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
   if (const texcache::IndexEntry* c = g_cache.Find(hash); c && c->stamp == stamp) {
     std::unique_ptr<Image> img;
     std::wstring why;
@@ -223,6 +296,109 @@ std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w
   BuildMips(*img);
   DropTopLevels(*img, MipSkipFor(scale));
   return img;
+}
+
+// A texture smaller than its GS texture (crop key): the loaded image padded to the GS texture's size.
+std::unique_ptr<Image> Load(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original, u32 padW, u32 padH) {
+  std::unique_ptr<Image> img = LoadUnpadded(hash, stamp, path, w, h, original);
+  if (img && padW && padH && (padW != w || padH != h)) PadToFull(*img, padW, padH);
+  return img;
+}
+
+// The real-time upscaler (method A): `original` (w x h RGBA, GS alpha) enlarged on the CPU into the image the GPU receives (BC7
+// when its size allows). Flat art (menus, fonts, cut-outs) goes through the edge-directed filter, photographic textures through
+// Lanczos and a light sharpen; alpha is always bilinear (faint haze is compared exactly by the renderer). Written to
+// replace\auto when persisting is on. Worker thread, or the calling thread with HP2_TEX_SYNC.
+void AutoMake(u64 hash, u32 w, u32 h, const std::shared_ptr<const u32[]>& original) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  std::unique_ptr<Image> out;
+  bool persisted = false;
+  if (original && n) {
+    std::vector<u32> bgra(n);
+    for (std::size_t i = 0; i < n; ++i) {  // RGBA (GS alpha) -> BGRA (file alpha)
+      const u32 v = original[i];
+      bgra[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (static_cast<u32>(AlphaToFile(v >> 24)) << 24);
+    }
+    const u32 scale = g_autoScale;
+    std::vector<u32> big;
+    if (texup::Classify(bgra, w, h) == texup::Kind::Flat) {
+      big = texup::Upscale(bgra, w, h, scale, texup::Filter::Edge);
+    } else {
+      big = texup::Upscale(bgra, w, h, scale, texup::Filter::Lanczos);
+      texup::Sharpen(big, w * scale, h * scale, 0.35f);
+    }
+    big = texup::WithAlpha(big, texup::Upscale(bgra, w, h, scale, texup::Filter::Bilinear));
+    // Unstable keys are not kept: a texture of a crop shape's GS size holds whatever the GS memory had around the picture.
+    if (g_persist && !g_autoDir.empty() && !g_cropShapes.count(static_cast<u64>(w) << 32 | h)) {
+      std::error_code ec;
+      std::filesystem::create_directories(g_autoDir, ec);
+      persisted = WritePng(g_autoDir + L"\\" + DumpName(hash, w, h), w * scale, h * scale, big);
+    }
+    auto img = std::make_unique<Image>();
+    img->w = w * scale;
+    img->h = h * scale;
+    img->scale = scale;
+    img->texels.resize(big.size());
+    for (std::size_t i = 0; i < big.size(); ++i) {  // BGRA (file alpha) -> RGBA (GS alpha)
+      const u32 v = big[i];
+      img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
+    }
+    big = {};
+    RestoreHiddenColour(*img, original.get());
+    SeamlessWrap(*img, original.get());
+    BuildMips(*img);
+    DropTopLevels(*img, MipSkipFor(scale));
+    if (img->w % 4 == 0 && img->h % 4 == 0) {  // BC7, as the prepared cache holds it
+      std::size_t words = 0;
+      for (u32 l = 0; l < img->levels; ++l) words += texcache::LevelWords(texcache::kBc7, img->w, img->h, l);
+      std::vector<u32> blocks(words);
+      std::size_t src = 0, dst = 0;
+      for (u32 l = 0; l < img->levels; ++l) {
+        const u32 lw = std::max(1u, img->w >> l), lh = std::max(1u, img->h >> l);
+        bc7::EncodeImage(img->texels.data() + src, lw, lh, reinterpret_cast<std::uint8_t*>(blocks.data() + dst));
+        src += static_cast<std::size_t>(lw) * lh;
+        dst += texcache::LevelWords(texcache::kBc7, img->w, img->h, l);
+      }
+      img->texels = std::move(blocks);
+      img->format = 1;
+    }
+    out = std::move(img);
+  }
+  const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Entry& e = g_entries[hash];
+    e.state = out ? Entry::Loaded : Entry::Failed;
+    e.image = std::move(out);
+  }
+  std::lock_guard<std::mutex> countLock(g_countMutex);
+  g_count.autoNs += ns;
+  if (persisted) ++g_count.autoPersisted;
+  if (!original) ++g_count.rejected;
+  else ++g_count.autoMade;
+}
+
+void QueueAuto(std::function<void()> job) {
+  {
+    std::lock_guard<std::mutex> lock(g_autoMutex);
+    g_autoQueue.push_back(std::move(job));
+  }
+  g_autoWake.notify_one();
+}
+
+// "In use long enough" gate shared by the dump and the real-time upscaler (`first`: hash -> first refresh; g_mutex held):
+// videos (each frame a few refreshes) and one-frame images never pass, a texture the game uploads again and again does.
+bool SeenLongEnough(std::unordered_map<u64, u64>& first, u64 hash, u64 refresh) {
+  auto [it, fresh] = first.try_emplace(hash, refresh);
+  if (fresh && first.size() > 4 * kMaxDumps) {  // (video frames pile up here: forget the old ones)
+    for (auto i = first.begin(); i != first.end();) i = refresh - i->second > 600 ? first.erase(i) : std::next(i);
+    it = first.try_emplace(hash, refresh).first;
+  }
+  if (refresh - it->second > 10 * kDumpAfter) it->second = refresh;  // (back after a pause: count again)
+  if (refresh - it->second < kDumpAfter) return false;
+  first.erase(it);
+  return true;
 }
 
 std::wstring Hex(u64 v) {
@@ -287,6 +463,7 @@ std::uint64_t HashCounted(const std::uint32_t* rgba, std::uint32_t w, std::uint3
 
 void FrameEnd() {
   if (!g_active) return;
+  g_autoTaken = 0;
   std::lock_guard<std::mutex> lock(g_countMutex);
   g_count.maxFrameNs = std::max(g_count.maxFrameNs, g_count.frameNs);
   g_count.frameNs = 0;
@@ -304,14 +481,7 @@ bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_dumped.count(hash) || g_dumped.size() >= kMaxDumps) return true;
-    auto [first, fresh] = g_firstUse.try_emplace(hash, refresh);
-    if (fresh && g_firstUse.size() > 4 * kMaxDumps) {  // (video frames pile up here: forget the old ones)
-      for (auto it = g_firstUse.begin(); it != g_firstUse.end();) it = refresh - it->second > 600 ? g_firstUse.erase(it) : std::next(it);
-      first = g_firstUse.try_emplace(hash, refresh).first;
-    }
-    if (refresh - first->second > 10 * kDumpAfter) first->second = refresh;  // (back after a pause: count again)
-    if (refresh - first->second < kDumpAfter) return false;
-    g_firstUse.erase(first);
+    if (!SeenLongEnough(g_firstUse, hash, refresh)) return false;
     g_dumped.insert(hash);
   }
   const std::wstring path = g_dumpDir + L"\\" + DumpName(hash, w, h);
@@ -334,10 +504,101 @@ bool Has(std::uint64_t hash) {
   return g_entries.count(hash) != 0;
 }
 
+Method CurrentMethod() {
+  std::call_once(g_initOnce, Init);
+  return g_method;
+}
+
+bool AutoWanted() {
+  std::call_once(g_initOnce, Init);
+  return g_auto;
+}
+
+bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh) {
+  if (!g_auto) return true;
+  if (g_suspended) return false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_entries.count(hash) || g_autoCount >= kMaxAuto) return true;  // (already known, loading or made; or enough)
+    if (!SeenLongEnough(g_autoFirst, hash, refresh)) return false;
+    Entry& e = g_entries[hash];
+    e.state = Entry::Queued;
+    e.autoMade = true;
+    e.w = w;
+    e.h = h;
+    ++g_autoCount;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_countMutex);
+    ++g_count.autoQueued;
+  }
+  const auto job = [hash, w, h, original] { AutoMake(hash, w, h, original); };
+  if (g_sync) job();
+  else QueueAuto(job);
+  return true;
+}
+
+bool FindCropKey(const std::uint32_t* rgba, std::uint32_t tw, std::uint32_t th, CropKey& out) {
+  std::call_once(g_initOnce, Init);
+  if (g_cropShapes.empty()) return false;
+  const auto shape = g_cropShapes.find(static_cast<u64>(tw) << 32 | th);
+  if (shape == g_cropShapes.end()) return false;
+  thread_local std::vector<u32> crop;
+  for (const auto& [w, h] : shape->second) {
+    if (w > tw || h > th) continue;
+    crop.resize(static_cast<std::size_t>(w) * h);
+    for (u32 y = 0; y < h; ++y) std::memcpy(&crop[static_cast<std::size_t>(y) * w], rgba + static_cast<std::size_t>(y) * tw, static_cast<std::size_t>(w) * 4);
+    const u64 hash = HashCounted(crop.data(), w, h);
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (!g_entries.count(hash)) continue;
+    }
+    auto keep = std::make_shared<u32[]>(crop.size());
+    std::memcpy(keep.get(), crop.data(), crop.size() * 4);
+    out.hash = hash;
+    out.w = w;
+    out.h = h;
+    out.texels = std::move(keep);
+    std::lock_guard<std::mutex> lock(g_countMutex);
+    ++g_count.cropHits;
+    return true;
+  }
+  return false;
+}
+
+void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH) {
+  const u32 s = std::max(1u, img.scale);
+  const u32 nw = padW * s, nh = padH * s;
+  if (!img.w || !img.h || nw < img.w || nh < img.h || (nw == img.w && nh == img.h)) return;
+  const bool bc7 = img.format == 1;
+  std::vector<u32> out;
+  std::size_t at = 0;
+  for (u32 l = 0; l < img.levels; ++l) {
+    const u32 sw = std::max(1u, img.w >> l), sh = std::max(1u, img.h >> l), dw = std::max(1u, nw >> l), dh = std::max(1u, nh >> l);
+    if (!bc7) {
+      for (u32 y = 0; y < dh; ++y)
+        for (u32 x = 0; x < dw; ++x) out.push_back(img.texels[at + static_cast<std::size_t>(std::min(y, sh - 1)) * sw + std::min(x, sw - 1)]);
+      at += static_cast<std::size_t>(sw) * sh;
+    } else {
+      const u32 sbw = (sw + 3) / 4, sbh = (sh + 3) / 4, dbw = (dw + 3) / 4, dbh = (dh + 3) / 4;
+      for (u32 by = 0; by < dbh; ++by)
+        for (u32 bx = 0; bx < dbw; ++bx) {
+          const u32* b = &img.texels[at + (static_cast<std::size_t>(std::min(by, sbh - 1)) * sbw + std::min(bx, sbw - 1)) * 4];
+          out.insert(out.end(), b, b + 4);
+        }
+      at += static_cast<std::size_t>(sbw) * sbh * 4;
+    }
+  }
+  img.texels = std::move(out);
+  img.w = nw;
+  img.h = nh;
+}
+
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
-           std::unique_ptr<Image>& out) {
+           std::unique_ptr<Image>& out, std::uint32_t padW, std::uint32_t padH) {
   std::wstring path;
   u64 stamp = 0;
+  bool remake = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto it = g_entries.find(hash);
@@ -345,6 +606,10 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
     Entry& e = it->second;
     switch (e.state) {
       case Entry::Loaded:
+        if (e.autoMade) {  // (real-time images reach the GPU a couple per refresh: the uploads of a burst are spread)
+          if (g_autoTaken.load() >= kAutoUploadsPerFrame) return Found::Pending;
+          ++g_autoTaken;
+        }
         out = std::move(e.image);
         e.state = Entry::Taken;
         {
@@ -360,13 +625,23 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
         e.h = h;
         path = e.path;
         stamp = e.stamp;
+        remake = e.autoMade;
         break;
       default: return Found::None;
     }
   }
-  const auto load = [hash, stamp, path, w, h, original] {
+  if (remake) {  // (a real-time image the caller no longer has: made again from the texture's own texels)
+    const auto job = [hash, w, h, original] { AutoMake(hash, w, h, original); };
+    if (!g_sync) {
+      QueueAuto(job);
+      return Found::Pending;
+    }
+    job();
+    return Find(hash, w, h, original, out, padW, padH);
+  }
+  const auto load = [hash, stamp, path, w, h, original, padW, padH] {
     const auto t0 = std::chrono::steady_clock::now();
-    std::unique_ptr<Image> img = Load(hash, stamp, path, w, h, original.get());
+    std::unique_ptr<Image> img = Load(hash, stamp, path, w, h, original.get(), padW, padH);
     const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     std::lock_guard<std::mutex> lock(g_mutex);
     Entry& e = g_entries[hash];
@@ -381,7 +656,7 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
     return Found::Pending;
   }
   load();
-  return Find(hash, w, h, original, out);
+  return Find(hash, w, h, original, out, padW, padH);
 }
 
 void SetSuspended(bool suspended) { g_suspended = suspended; }
@@ -397,14 +672,17 @@ std::string StatsText() {
     g_count = Counters{};
     notes.swap(g_notes);
   }
-  char line[400];
+  char line[600];
   std::snprintf(line, sizeof line,
                 "texture pack: %llu hashed (%.1f MB, %.2f ms; %.3f ms per refresh, at most %.2f ms in one), %llu dumped, %llu replaced, "
-                "%llu rejected, loading %.1f ms (%llu prepared, %llu prepared sent to the PNG)",
+                "%llu rejected, loading %.1f ms (%llu prepared, %llu prepared sent to the PNG), crop hits %llu, "
+                "autoQueued %llu autoMade %llu (%.1f ms, %llu kept in replace\\auto)",
                 static_cast<unsigned long long>(c.hashed), static_cast<double>(c.hashBytes) / 1048576.0, static_cast<double>(c.hashNs) / 1e6,
                 c.frames ? static_cast<double>(c.hashNs) / 1e6 / static_cast<double>(c.frames) : 0.0, static_cast<double>(c.maxFrameNs) / 1e6,
                 static_cast<unsigned long long>(c.dumped), static_cast<unsigned long long>(c.replaced), static_cast<unsigned long long>(c.rejected),
-                static_cast<double>(c.loadNs) / 1e6, static_cast<unsigned long long>(c.fromCache), static_cast<unsigned long long>(c.cacheMiss));
+                static_cast<double>(c.loadNs) / 1e6, static_cast<unsigned long long>(c.fromCache), static_cast<unsigned long long>(c.cacheMiss),
+                static_cast<unsigned long long>(c.cropHits), static_cast<unsigned long long>(c.autoQueued), static_cast<unsigned long long>(c.autoMade),
+                static_cast<double>(c.autoNs) / 1e6, static_cast<unsigned long long>(c.autoPersisted));
   return notes + line;
 }
 

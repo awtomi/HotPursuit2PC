@@ -8,6 +8,10 @@
 
 #include "hp2/fileset.h"
 #include "hp2/lzc.h"
+#include "hp2/tpk.h"
+
+#include <cstring>
+#include <map>
 
 using namespace hp2;
 
@@ -165,6 +169,73 @@ TEST(dump_unpack_of_small_files_is_exact_and_resumable) {
   const UnpackResult r2 = unpack(set, tmp.path(), again);
   CHECK_EQ(r2.written, 0u);
   CHECK_EQ(r2.kept, r1.written);
+}
+
+// ---- TPK textures (ADR 0026): the numbers of the research prototype, reproduced by the library ----
+namespace {
+// Copy of texpack::Hash (native/src/texture_pack.cpp; frozen: packs are named by it). native/tests pins its values.
+std::uint64_t texpack_hash(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h) {
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  std::uint64_t lane[4] = {0x9E3779B97F4A7C15ull ^ w, 0xC2B2AE3D27D4EB4Full ^ h, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull ^ n};
+  constexpr std::uint64_t kMul = 0x9FB21C651E98DF25ull;
+  const auto rotl = [](std::uint64_t v, int r) { return (v << r) | (v >> (64 - r)); };
+  std::size_t i = 0;
+  for (; i + 8 <= n; i += 8)
+    for (int l = 0; l < 4; ++l) {
+      std::uint64_t v;
+      std::memcpy(&v, rgba + i + l * 2, 8);
+      lane[l] = rotl((lane[l] ^ v) * kMul, 29);
+    }
+  for (int l = 0; i < n; ++i, l = (l + 1) & 3) lane[l] = rotl((lane[l] ^ rgba[i]) * kMul, 29);
+  std::uint64_t x = lane[0] ^ rotl(lane[1], 17) ^ rotl(lane[2], 34) ^ rotl(lane[3], 51);
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ull;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBull;
+  return x ^ (x >> 31);
+}
+}  // namespace
+
+TEST(dump_tpk_textures_decode_and_key_as_documented) {
+  const ZFileset& set = the_set();
+  std::size_t records = 0;
+  std::map<std::uint32_t, std::size_t> psm;
+  std::set<std::uint64_t> full, crop;
+  std::set<std::pair<std::uint32_t, std::uint32_t>> shapes;
+  std::size_t undecoded = 0;
+  std::vector<std::uint32_t> px;
+  for (const Entry& e : set.entries()) {
+    const std::string_view kind = e.kind.id;
+    if (e.record.size == 0 || e.duplicate_of) continue;
+    if (kind != "texture-pack" && kind != "bundle" && kind != "bundle-lzc") continue;
+    Bytes d = set.read(e);
+    if (kind == "bundle-lzc") d = lzc_decompress(d);
+    for (const std::size_t at : find_tpks(d))
+      for (const TpkTexture& t : parse_tpk(d, at)) {
+        ++records;
+        ++psm[t.psm];
+        if (!decode_tpk_texture(d, t, px)) {
+          ++undecoded;
+          continue;
+        }
+        const std::uint64_t key = texpack_hash(px.data(), t.w, t.h);
+        if (t.cropped()) {
+          crop.insert(key);
+          shapes.insert({t.tw * 65536 + t.th, t.w * 65536 + t.h});
+        } else {
+          full.insert(key);
+        }
+      }
+  }
+  CHECK_EQ(records, static_cast<std::size_t>(14221));
+  CHECK_EQ(psm[0x14], static_cast<std::size_t>(12806));
+  CHECK_EQ(psm[0x13], static_cast<std::size_t>(1392));
+  CHECK_EQ(psm[0x00], static_cast<std::size_t>(23));
+  CHECK_EQ(undecoded, static_cast<std::size_t>(0));
+  CHECK_EQ(full.size(), static_cast<std::size_t>(2659));
+  CHECK_EQ(crop.size(), static_cast<std::size_t>(615));
+  CHECK_EQ(shapes.size(), static_cast<std::size_t>(82));
+  // (the comparison with a real Collect dump, 99.92 %: `hp2-texup --extract <disc> <out> --oracle <dump folder>`)
 }
 
 MINITEST_MAIN()

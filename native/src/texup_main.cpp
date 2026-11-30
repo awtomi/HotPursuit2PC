@@ -21,11 +21,21 @@
 #include "texture_pack.h"
 #include "upscale.h"
 
+#include "hp2/fileset.h"
+#include "hp2/lzc.h"
+#include "hp2/tpk.h"
+
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <unordered_set>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
@@ -79,9 +89,227 @@ std::uint32_t FileScale(const fs::path& file, const std::wstring& name) {
   return texpack::ReplacementScale(be(16), be(20), w, h);
 }
 
+// ---- --extract (ADR 0026): the game's own textures, as the GS decodes them, straight from the disc's texture packs ----
+std::uint64_t Fnv1a(const std::uint8_t* p, std::size_t n, std::uint64_t h = 0xCBF29CE484222325ull) {
+  for (std::size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001B3ull;
+  return h;
+}
+
+// What the manifest remembers of the disc: the size of ZZDATA.BIN and a hash of ZDIR.BIN.
+std::string DiscFingerprint(const fs::path& root) {
+  std::error_code ec;
+  const std::uint64_t size = fs::file_size(root / L"NFSHP2" / L"ZZDATA.BIN", ec);
+  std::uint64_t h = 0xCBF29CE484222325ull;
+  if (std::FILE* f = _wfopen((root / L"NFSHP2" / L"ZDIR.BIN").c_str(), L"rb")) {
+    std::uint8_t buf[65536];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) h = Fnv1a(buf, n, h);
+    std::fclose(f);
+  }
+  char s[64];
+  std::snprintf(s, sizeof s, "%llu-%016llX", static_cast<unsigned long long>(size), static_cast<unsigned long long>(h));
+  return s;
+}
+
+std::string ReadIniValue(const fs::path& file, const char* key) {
+  std::FILE* f = _wfopen(file.c_str(), L"rb");
+  if (!f) return {};
+  char line[512];
+  const std::size_t klen = std::strlen(key);
+  std::string out;
+  while (std::fgets(line, sizeof line, f))
+    if (std::strncmp(line, key, klen) == 0 && line[klen] == '=') {
+      out = line + klen + 1;
+      while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+      break;
+    }
+  std::fclose(f);
+  return out;
+}
+
+// hp2-texup --extract <disc folder> <out folder> [--progress] [--threads N] [--oracle <folder of PNGs named by hash>]
+// Every texture of the disc's texture packs once (identical pictures once), as <key>-<w>x<h>.png at 1x. The key is texpack::Hash
+// of the decoded texels: of the whole GS texture, or - for the textures smaller than the power-of-two GS texture they live in
+// (the 512x320 car skins) - of the picture alone (the crop key; the file name carries the picture's size). Resumable: files that
+// exist are kept; <out>\manifest.ini says it is complete for this disc, and then nothing is done.
+int RunExtract(int argc, wchar_t** argv) {
+  if (argc < 4) {
+    std::fwprintf(stderr, L"usage: hp2-texup --extract <disc folder> <out folder> [--progress] [--threads N] [--oracle <png folder>]\n");
+    return 2;
+  }
+  const fs::path disc = fs::absolute(argv[2]), out = fs::absolute(argv[3]);
+  bool progress = false;
+  unsigned threads = 0;
+  fs::path oracle;
+  for (int i = 4; i < argc; ++i) {
+    const std::wstring a = argv[i];
+    if (a == L"--progress") progress = true;
+    else if (a == L"--threads" && i + 1 < argc) threads = static_cast<unsigned>(std::wcstoul(argv[++i], nullptr, 10));
+    else if (a == L"--oracle" && i + 1 < argc) oracle = argv[++i];
+    else {
+      std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
+      return 2;
+    }
+  }
+  if (!threads) threads = std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1u);
+  std::error_code ec;
+  const std::string fingerprint = DiscFingerprint(disc);
+  const fs::path manifest = out / L"manifest.ini";
+  if (oracle.empty() && ReadIniValue(manifest, "version") == "1" && ReadIniValue(manifest, "disc") == fingerprint) {
+    if (progress) std::wprintf(L"progress 1 1\n");
+    std::wprintf(L"hp2-texup: textures of this disc already extracted (%hs)\n", ReadIniValue(manifest, "count").c_str());
+    return 0;
+  }
+  std::unique_ptr<hp2::ZFileset> set;
+  try {
+    set = std::make_unique<hp2::ZFileset>(hp2::ZFileset::open(disc));
+  } catch (const std::exception& e) {
+    std::fwprintf(stderr, L"cannot read the disc in %ls: %hs\n", disc.c_str(), e.what());
+    return 1;
+  }
+  fs::create_directories(out, ec);
+  std::vector<const hp2::Entry*> work;
+  for (const hp2::Entry& e : set->entries()) {
+    const std::string_view kind = e.kind.id;
+    if (e.record.size == 0 || e.duplicate_of) continue;
+    if (kind == "texture-pack" || kind == "bundle" || kind == "bundle-lzc") work.push_back(&e);
+  }
+  struct Shared {
+    std::mutex m;
+    std::unordered_set<std::uint64_t> seen, fullKeys, cropKeys;
+    std::set<std::pair<std::uint64_t, std::uint64_t>> shapes;  // (tw << 32 | th, w << 32 | h)
+    std::size_t written = 0, kept = 0, records = 0, skipped = 0, done = 0;
+  } sh;
+  std::mutex readMutex;
+  std::atomic<std::size_t> next{0};
+  const auto worker = [&] {
+    std::vector<std::uint32_t> rgba;
+    std::vector<std::uint32_t> bgra;
+    for (;;) {
+      const std::size_t i = next.fetch_add(1);
+      if (i >= work.size()) return;
+      const hp2::Entry& e = *work[i];
+      hp2::Bytes data;
+      try {
+        {
+          std::lock_guard<std::mutex> lock(readMutex);
+          data = set->read(e);
+        }
+        if (e.kind.id == "bundle-lzc") data = hp2::lzc_decompress(data);
+      } catch (const std::exception& ex) {
+        std::fwprintf(stderr, L"cannot read %hs: %hs\n", e.name.c_str(), ex.what());
+        std::lock_guard<std::mutex> lock(sh.m);
+        ++sh.skipped;
+        ++sh.done;
+        continue;
+      }
+      for (const std::size_t at : hp2::find_tpks(data))
+        for (const hp2::TpkTexture& t : hp2::parse_tpk(data, at)) {
+          if (!hp2::decode_tpk_texture(data, t, rgba)) {
+            std::fwprintf(stderr, L"skipped %hs in %hs: format 0x%02X (%hux%hu) not covered\n", t.name.c_str(), e.name.c_str(), t.psm, static_cast<unsigned short>(t.w), static_cast<unsigned short>(t.h));
+            std::lock_guard<std::mutex> lock(sh.m);
+            ++sh.records;
+            ++sh.skipped;
+            continue;
+          }
+          const std::uint64_t key = texpack::Hash(rgba.data(), t.w, t.h);
+          bool fresh;
+          {
+            std::lock_guard<std::mutex> lock(sh.m);
+            ++sh.records;
+            fresh = sh.seen.insert(key).second;
+            if (fresh) (t.cropped() ? sh.cropKeys : sh.fullKeys).insert(key);
+            if (t.cropped()) sh.shapes.insert({static_cast<std::uint64_t>(t.tw) << 32 | t.th, static_cast<std::uint64_t>(t.w) << 32 | t.h});
+          }
+          if (!fresh) continue;
+          const fs::path file = out / texpack::DumpName(key, t.w, t.h);
+          std::error_code fec;
+          if (fs::exists(file, fec)) {
+            std::lock_guard<std::mutex> lock(sh.m);
+            ++sh.kept;
+            continue;
+          }
+          bgra.resize(rgba.size());
+          for (std::size_t p = 0; p < rgba.size(); ++p) {  // RGBA (GS alpha) -> BGRA (file alpha), as the game's dump writes it
+            const std::uint32_t v = rgba[p];
+            bgra[p] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (static_cast<std::uint32_t>(texpack::AlphaToFile(v >> 24)) << 24);
+          }
+          const bool ok = texpack::WritePng(file.wstring(), t.w, t.h, bgra);
+          std::lock_guard<std::mutex> lock(sh.m);
+          if (ok) ++sh.written;
+          else {
+            ++sh.skipped;
+            std::fwprintf(stderr, L"cannot write %ls\n", file.c_str());
+          }
+        }
+      std::lock_guard<std::mutex> lock(sh.m);
+      ++sh.done;
+      if (progress) {
+        std::wprintf(L"progress %zu %zu\n", sh.done, work.size());
+        std::fflush(stdout);
+      }
+    }
+  };
+  if (progress) {
+    std::wprintf(L"progress 0 %zu\n", work.size());
+    std::fflush(stdout);
+  }
+  {
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < std::min<unsigned>(threads, static_cast<unsigned>(std::max<std::size_t>(1, work.size()))); ++t) pool.emplace_back(worker);
+    for (std::thread& t : pool) t.join();
+  }
+  std::wprintf(L"hp2-texup: %zu records, %zu textures (%zu by their whole GS texture, %zu by picture), %zu written, %zu kept, %zu skipped, %zu crop shapes\n",
+               sh.records, sh.seen.size(), sh.fullKeys.size(), sh.cropKeys.size(), sh.written, sh.kept, sh.skipped, sh.shapes.size());
+  if (!oracle.empty()) {  // developer check: a Collect dump's files (named by the whole GS texture's hash) against the keys made here
+    std::size_t total = 0, byFull = 0, byCrop = 0;
+    for (const auto& f : fs::directory_iterator(oracle, ec)) {
+      std::uint64_t hash = 0;
+      const std::wstring name = f.path().filename().wstring();
+      if (f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
+      ++total;
+      if (sh.fullKeys.count(hash)) {
+        ++byFull;
+        continue;
+      }
+      unsigned W = 0, H = 0;
+      if (!texcache::ParseSize(name, W, H)) continue;
+      std::uint32_t iw = 0, ih = 0;
+      std::vector<std::uint32_t> img;
+      bool loaded = false, hit = false;
+      for (const auto& [shape, pic] : sh.shapes) {
+        if (shape != (static_cast<std::uint64_t>(W) << 32 | H)) continue;
+        if (!loaded) {
+          loaded = true;
+          if (!texpack::ReadPng(f.path().wstring(), iw, ih, img) || iw != W || ih != H) break;
+          for (std::uint32_t& v : img) v = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (texpack::AlphaFromFile(v >> 24) << 24);
+        }
+        const std::uint32_t cw = static_cast<std::uint32_t>(pic >> 32), ch = static_cast<std::uint32_t>(pic);
+        std::vector<std::uint32_t> crop(static_cast<std::size_t>(cw) * ch);
+        for (std::uint32_t y = 0; y < ch; ++y) std::memcpy(&crop[static_cast<std::size_t>(y) * cw], &img[static_cast<std::size_t>(y) * iw], static_cast<std::size_t>(cw) * 4);
+        if (sh.cropKeys.count(texpack::Hash(crop.data(), cw, ch))) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) ++byCrop;
+    }
+    std::wprintf(L"oracle: %zu/%zu full %zu crop %zu\n", byFull + byCrop, total, byFull, byCrop);
+    return 0;
+  }
+  if (!sh.seen.empty()) {  // (complete for this disc: a rerun does nothing; skipped records are noted, they would fail again)
+    std::FILE* f = _wfopen(manifest.c_str(), L"wb");
+    if (f) {
+      std::fprintf(f, "[extract]\nversion=1\ncount=%zu\ndisc=%s\ncrop_shapes=%zu\nskipped=%zu\n", sh.seen.size(), fingerprint.c_str(), sh.shapes.size(), sh.skipped);
+      std::fclose(f);
+    }
+  }
+  return sh.seen.empty() ? 1 : 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc >= 2 && std::wstring(argv[1]) == L"--extract") return RunExtract(argc, argv);
   // hp2-texup --prebuild [<textures folder>] [--rgba8] [--threads N] [--progress] [--check]: the prepared texture cache
   // (ADR 0024) from <textures folder>\replace (default: HP2_TEX_DIR, else the textures folder next to this program).
   if (argc >= 2 && std::wstring(argv[1]) == L"--prebuild") {

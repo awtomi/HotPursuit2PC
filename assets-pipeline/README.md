@@ -11,7 +11,7 @@ Design: [ADR 0004](../docs/adr/0004-asset-pipeline.md).
 | Name table recovered from the dump | `data/hp2_slus20362_names.txt` → compiled in | 362 of 402 names |
 | Fileset view, classification, inventory, unpacker (resumable, never overwrites silently) | `include/hp2/fileset.h` | done |
 | Read-only file access, atomic outputs, SHA-256 | `include/hp2/io.h` | done |
-| Format decoders (textures, bundles, audio, movies) | — | not started (after M1) |
+| Format decoder: textures (EA TPK, 0xB0300001; GS swizzle tables) | `include/hp2/tpk.h`, `gs_layout.h` | done, ADR 0026 (bundles, audio, movies: not started) |
 
 ## Tool
 

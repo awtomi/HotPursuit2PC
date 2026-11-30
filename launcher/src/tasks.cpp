@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <cwctype>
 #include <ctime>
 #include <fstream>
 #include <functional>
@@ -539,14 +542,6 @@ fs::path FindRealesrgan(const Paths& p, const Config& c) {
   return {};
 }
 
-bool CollectTextures(const Paths& p) {
-  return GetPrivateProfileIntW(L"textures", L"collect", 0, (p.dir / L"hp2native.ini").c_str()) != 0;
-}
-
-void SetCollectTextures(const Paths& p, bool on) {
-  WritePrivateProfileStringW(L"textures", L"collect", on ? L"1" : L"0", (p.dir / L"hp2native.ini").c_str());
-}
-
 int CountTextures(const fs::path& folder) {
   int n = 0;
   std::error_code ec;
@@ -647,48 +642,183 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
 }
 }  // namespace
 
-bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder,
-                      const fs::path& replaceFolder, unsigned scale, bool upgrade) {
-  if (!Begin(pr, Job::Textures)) return false;
-  g_worker = std::thread([&pr, p, esrgan, window, done, dumpFolder, replaceFolder, scale, upgrade] {
-    const fs::path dump = dumpFolder.empty() ? p.textures / L"dump" : dumpFolder;
-    const fs::path replace = replaceFolder.empty() ? p.textures / L"replace" : replaceFolder;
+namespace {
+std::string IniValue(const fs::path& file, const char* key) {  // "key=value" of a small ini-like file ("" when absent)
+  std::FILE* f = _wfopen(file.c_str(), L"rb");
+  if (!f) return {};
+  char line[512];
+  const std::size_t n = std::strlen(key);
+  std::string out;
+  while (std::fgets(line, sizeof line, f))
+    if (std::strncmp(line, key, n) == 0 && line[n] == '=') {
+      out = line + n + 1;
+      while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+      break;
+    }
+  std::fclose(f);
+  return out;
+}
+}  // namespace
+
+HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
+  HdState s;
+  const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
+  wchar_t m[32] = {};
+  GetPrivateProfileStringW(L"textures", L"hd_method", L"disc", m, 32, (p.dir / L"hp2native.ini").c_str());
+  const std::wstring method = m;
+  s.method = method == L"realtime" ? 1 : method == L"hybrid" ? 2 : 0;
+  const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
+  if (const std::string sc = IniValue(gen, "scale"); !sc.empty()) s.scale = std::atoi(sc.c_str());
+  if (const std::string ct = IniValue(gen, "count"); !ct.empty()) s.count = std::atoi(ct.c_str());
+  s.generated = s.scale > 0 && s.count > 0;
+  std::error_code ec;
+  s.extracted = fs::is_regular_file(root / L"disc" / L"manifest.ini", ec);
+  return s;
+}
+
+bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
+                     unsigned done, const fs::path& texturesFolder) {
+  if (!Begin(pr, Job::HdGenerate)) return false;
+  g_worker = std::thread([&pr, p, disc, esrgan, scale, force, window, done, texturesFolder] {
+    const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
+    const fs::path originals = root / L"disc", replace = root / L"replace" / L"disc";
     if (p.texup.empty())
       return Finish(pr, L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).", window, done);
-    pr.SetStatus(L"Starting");
-    std::wstring args = L"\"" + dump.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(scale == 2 || scale == 8 ? scale : 4) + (upgrade ? L" --upgrade " : L" ");
-    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
-    std::string last, summary;
+    const unsigned sc = scale == 2 || scale == 8 ? scale : 4;
+    const double startedAt = Clock();
+    // One progress bar over three steps of hp2-texup: reading the disc (5 %), making the textures (80 %), preparing them (15 %).
+    double from = 0, span = 0.05;
+    std::string last;
     int made = 0, kept = 0, failed = 0;
+    bool madeSummary = false, prepSummary = false;
+    unsigned prepared = 0;
+    double mb = 0;
+    int step = 0;
     auto line = [&](const std::string& l) {
       unsigned long long d = 0, t = 0;
       if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
         pr.bytes = d;
         pr.total = t;
-        pr.fraction = t ? static_cast<double>(d) / static_cast<double>(t) : 0;
-        if (t) pr.SetStatus(i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
+        pr.fraction = from + (t ? span * static_cast<double>(d) / static_cast<double>(t) : 0.0);
+        if (step == 1 && t) pr.SetStatus(i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d made, %d kept (already there), %d failed", &made, &kept, &failed) == 3) {
-        summary = l;
+        madeSummary = true;
+      } else if (l.rfind("prebuild: ", 0) == 0 && l.find(" prepared (") != std::string::npos) {
+        unsigned bc = 0, raw = 0, reused = 0;
+        prepSummary = std::sscanf(l.c_str(), "prebuild: %u prepared (%u BC7, %u RGBA8, %u reused)", &prepared, &bc, &raw, &reused) == 4;
+        if (const auto at = l.find("; "); at != std::string::npos) std::sscanf(l.c_str() + at, "; %lf MB from", &mb);
       } else if (!l.empty()) {
         last = l;
       }
     };
-    DWORD startError = 0;
-    const int code = RunTexup(pr, p, args, L"texup.log", line, startError);
-    if (code == -1)
-      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(startError)}), window, done);
-    if (pr.cancel) {
-      CleanTexturePackTemp(replace);  // (killed mid-write: half-written .part files and the work folder)
+    const auto cancelled = [&] {
+      CleanTexturePackTemp(originals);  // (killed mid-write: half-written .part files and the work folder)
+      CleanTexturePackTemp(replace);
+      std::error_code ec;
+      for (int attempt = 0; attempt < 20; ++attempt) {
+        const fs::path part = texcache::CachePath(root).wstring() + L".part";
+        if (!fs::exists(part, ec) || fs::remove(part, ec)) break;  // (hp2-texup's own unfinished cache file)
+        Sleep(100);
+      }
       return Finish(pr, L"Cancelled.", window, done);
+    };
+    DWORD startError = 0;
+    const auto startFailed = [&] {
+      return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(startError)}), window, done);
+    };
+    // 1. the textures of the disc, at 1x (resumable; skipped when this disc was already read)
+    pr.SetStatus(L"Reading your disc");
+    step = 0;
+    int code = RunTexup(pr, p, L"--extract \"" + disc.wstring() + L"\" \"" + originals.wstring() + L"\" --progress", L"extract.log", line, startError);
+    if (code == -1) return startFailed();
+    if (pr.cancel) return cancelled();
+    if (code != 0) return Finish(pr, i18n::F(L"Reading the textures of the disc failed: {0} (details in extract.log)", {Widen(last)}), window, done);
+    // 2. the HD textures: Real-ESRGAN for photographic textures when installed, else the built-in filter
+    step = 1;
+    from = 0.05;
+    span = 0.80;
+    pr.fraction = from;
+    pr.SetStatus(L"Making HD textures");
+    std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ");
+    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
+    code = RunTexup(pr, p, args, L"texup.log", line, startError);
+    if (code == -1) return startFailed();
+    if (pr.cancel) return cancelled();
+    if (!madeSummary) return Finish(pr, i18n::F(L"Making the textures failed: {0} (details in texup.log)", {Widen(last)}), window, done);
+    if (code != 0)
+      return Finish(pr, i18n::F(L"Some textures failed: {0} (details in texup.log)",
+                                {i18n::F(L"{0} made, {1} kept, {2} failed", {std::to_wstring(made), std::to_wstring(kept), std::to_wstring(failed)})}), window, done);
+    // 3. the prepared cache (ADR 0024), so that the game loads the textures at once
+    step = 2;
+    from = 0.85;
+    span = 0.15;
+    pr.fraction = from;
+    pr.SetStatus(L"Preparing");
+    code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress", L"prebuild.log", line, startError);
+    if (code == -1) return startFailed();
+    if (pr.cancel) return cancelled();
+    if (!prepSummary) return Finish(pr, i18n::F(L"Preparing the textures failed: {0} (details in prebuild.log)", {Widen(last)}), window, done);
+    // what this folder holds now: the next start of the launcher shows it
+    {
+      std::FILE* f = _wfopen((replace / L"generated.ini").c_str(), L"wb");
+      if (f) {
+        const std::string ext = IniValue(originals / L"manifest.ini", "disc");
+        std::fprintf(f, "[generated]\nscale=%u\ncount=%d\ndisc=%s\nextractor=1\n", sc, CountTextures(replace), ext.c_str());
+        std::fclose(f);
+      }
     }
-    if (summary.empty()) return Finish(pr, i18n::F(L"Making the textures failed: {0} (details in texup.log)", {Widen(last)}), window, done);
-    const std::wstring text = i18n::F(L"{0} made, {1} kept, {2} failed", {std::to_wstring(made), std::to_wstring(kept), std::to_wstring(failed)});
-    pr.SetStatus(text);
-    if (code != 0) return Finish(pr, i18n::F(L"Some textures failed: {0} (details in texup.log)", {text}), window, done);
+    pr.SetStatus(i18n::F(L"{0} textures prepared ({1}) in {2} s", {std::to_wstring(prepared), FormatBytes(static_cast<std::uint64_t>(mb * 1048576.0)),
+                                                 std::to_wstring(static_cast<int>(Clock() - startedAt + 0.5))}));
     pr.fraction = 1;
     Finish(pr, L"", window, done);
   });
   return true;
+}
+
+// Clear HD Textures (ADR 0026): the owner's explicit exception to "never delete" - only what the launcher can make again from
+// the disc is removed: the 1x originals it extracted (textures\disc), its generated replacements (textures\replace\disc), the
+// real-time method's results (textures\replace\auto) and the prepared cache. Files are matched by kind (*.png, *.png.part,
+// generated.ini, manifest.ini, .texup-work*), never whole folders blindly: anything else in them, the player's own files in
+// textures\replace and textures\archive, screenshots, saves and hp2native.ini are not touched.
+bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder) {
+  const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
+  std::uint64_t bytes = 0;
+  std::size_t files = 0;
+  std::error_code ec;
+  const auto ours = [](const fs::path& f) {
+    std::wstring n = f.filename().wstring();
+    std::transform(n.begin(), n.end(), n.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    const auto ends = [&](const wchar_t* s) { const std::size_t k = std::wcslen(s); return n.size() >= k && n.compare(n.size() - k, k, s) == 0; };
+    return ends(L".png") || ends(L".png.part") || n == L"generated.ini" || n == L"manifest.ini";
+  };
+  bool ok = true;
+  for (const fs::path& dir : {root / L"disc", root / L"replace" / L"disc", root / L"replace" / L"auto"}) {
+    if (!fs::is_directory(dir, ec)) continue;
+    std::vector<fs::path> mine, work;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+      if (it->is_directory(ec)) {
+        if (it->path().filename().wstring().rfind(L".texup-work", 0) == 0) work.push_back(it->path());  // (hp2-texup's own work folder)
+      } else if (it->is_regular_file(ec) && ours(it->path())) {
+        mine.push_back(it->path());
+      }
+    }
+    for (const fs::path& f : mine) {
+      const std::uint64_t size = fs::file_size(f, ec);
+      if (fs::remove(f, ec)) bytes += size, ++files;
+      else ok = false;
+    }
+    for (const fs::path& w : work) fs::remove_all(w, ec);
+    fs::remove(dir, ec);  // (only when empty: fails quietly otherwise)
+  }
+  for (const fs::path& f : {texcache::CachePath(root), fs::path(texcache::CachePath(root).wstring() + L".part")}) {
+    if (!fs::is_regular_file(f, ec)) continue;
+    const std::uint64_t size = fs::file_size(f, ec);
+    if (fs::remove(f, ec)) bytes += size, ++files;
+    else ok = false;
+  }
+  message = ok ? i18n::F(L"{0} generated files removed ({1} freed). Generate HD Textures makes them again from your disc.", {std::to_wstring(files), FormatBytes(bytes)})
+               : i18n::F(L"Some generated files could not be removed ({0} removed).", {std::to_wstring(files)});
+  return ok;
 }
 
 bool StartTextureCache(Progress& pr, const Paths& p, void* window, unsigned done, const fs::path& texturesFolder) {

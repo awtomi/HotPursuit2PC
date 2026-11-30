@@ -301,6 +301,13 @@ struct GpuTexture {
   float hd[4] = {};
   bool pending = false;
   bool dumpWait = false;  // dump mode: not written yet (texpack::Dump is asked again at each use)
+  // ADR 0026: a texture smaller than its GS texture is found by the hash of its picture (crop key): hash/w/h above are then the
+  // crop's, padW x padH the GS texture's, cropKeep the cropped texels; fullHash/fullW/fullH always name the whole GS texture.
+  u32 padW = 0, padH = 0;
+  std::shared_ptr<const u32[]> cropKeep;
+  u64 fullHash = 0;
+  u32 fullW = 0, fullH = 0;
+  bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
   ID3D11Texture2D* tex = nullptr;
@@ -811,7 +818,7 @@ void Replace(GpuTexture& e) {
   if (have == g_hdTextures.end()) {
     if (g_hdFailed.count(e.hash)) return;
     std::unique_ptr<texpack::Image> img;
-    const auto found = texpack::Find(e.hash, e.w, e.h, e.keep, img);
+    const auto found = texpack::Find(e.hash, e.w, e.h, e.cropKeep ? e.cropKeep : e.keep, img, e.padW, e.padH);
     if (found == texpack::Found::Pending) e.pending = true;
     if (found != texpack::Found::Ready) return;
     HdTexture hd;
@@ -967,7 +974,11 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   e.used = g_clock;
   if (e.srv) {
     if (e.pending) Replace(e);
-    if (e.dumpWait) e.dumpWait = !texpack::Dump(e.hash, e.keep, e.w, e.h, g_clock);
+    if (e.dumpWait) e.dumpWait = !texpack::Dump(e.fullHash, e.keep, e.fullW, e.fullH, g_clock);
+    if (e.autoWait) {  // real-time method: started once the texture has been in use for a while; its image arrives as a pending load
+      e.autoWait = !texpack::AutoRequest(e.hash, e.w, e.h, e.keep, g_clock);
+      if (!e.autoWait) e.pending = true;
+    }
     std::memcpy(hd, e.hd, sizeof e.hd);
     return e.hdSrv ? e.hdSrv : e.srv;
   }
@@ -990,11 +1001,23 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   // is the hash's alone - a texture with a replacement is drawn with it at every upload (races upload the same textures
   // again every frame), from the moment it is loaded until the end of the run.
   if (!t.noPack && texpack::Active()) {  // (movies only stop dumping: a replacement never switches off)
-    e.hash = texpack::HashCounted(t.pix.get(), t.w, t.h);
-    e.w = t.w;
-    e.h = t.h;
+    e.hash = e.fullHash = texpack::HashCounted(t.pix.get(), t.w, t.h);
+    e.w = e.fullW = t.w;
+    e.h = e.fullH = t.h;
     e.dumpWait = !texpack::Dump(e.hash, t.pix, t.w, t.h, g_clock);
+    if (!texpack::Has(e.hash)) {  // a texture smaller than its GS texture: the hash of its picture (ADR 0026)
+      texpack::CropKey c;
+      if (texpack::FindCropKey(t.pix.get(), t.w, t.h, c)) {
+        e.hash = c.hash;
+        e.w = c.w;
+        e.h = c.h;
+        e.padW = t.w;
+        e.padH = t.h;
+        e.cropKeep = std::move(c.texels);
+      }
+    }
     Replace(e);
+    e.autoWait = texpack::AutoWanted() && !e.hdSrv && !e.pending && !texpack::Has(e.hash);  // (nothing found: the upscaler may make one)
     perf::Add(perf::g.packUploads, 1);
     ++(e.hdSrv ? g_pack.hd : e.pending ? g_pack.loading : g_pack.none);
     static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;

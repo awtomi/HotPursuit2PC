@@ -33,7 +33,14 @@ std::uint64_t Stamp(const std::wstring& relativePath, std::uint64_t size, std::i
   return Fnv(h, &writeTime, sizeof writeTime);
 }
 
-std::vector<Source> ScanReplace(const fs::path& replaceDir) {
+int RankOf(const fs::path& rel) {
+  if (rel.empty() || std::next(rel.begin()) == rel.end()) return kRankUser;  // (a file in the folder itself)
+  std::wstring first = rel.begin()->wstring();
+  std::transform(first.begin(), first.end(), first.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+  return first == L"disc" ? kRankDisc : first == L"auto" ? kRankAuto : kRankUser;
+}
+
+std::vector<Source> ScanReplace(const fs::path& replaceDir, unsigned skipRanks) {
   std::unordered_map<u64, Source> found;
   std::error_code ec;
   if (fs::is_directory(replaceDir, ec))
@@ -43,13 +50,19 @@ std::vector<Source> ScanReplace(const fs::path& replaceDir) {
       std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
       u64 hash = 0;
       if (ext != L".png" || !texpack::ParseName(it->path().filename().wstring(), hash)) continue;
+      const fs::path rel = it->path().lexically_relative(replaceDir);
+      const int rank = RankOf(rel);
+      if (skipRanks & (1u << rank)) continue;
+      const auto had = found.find(hash);
+      if (had != found.end() && had->second.rank > rank) continue;  // (a file of a higher rank keeps the hash)
       std::error_code fec;
       const u64 size = it->file_size(fec);
       const std::int64_t time = static_cast<std::int64_t>(it->last_write_time(fec).time_since_epoch().count());
-      Source& s = found[hash];  // (a later file of the same hash wins, as in the game)
+      Source& s = found[hash];  // (among equals a later file wins, as in the game)
       s.hash = hash;
       s.path = it->path().wstring();
-      s.stamp = Stamp(it->path().lexically_relative(replaceDir).wstring(), size, time);
+      s.rank = rank;
+      s.stamp = Stamp(rel.wstring(), size, time);
     }
   std::vector<Source> out;
   out.reserve(found.size());

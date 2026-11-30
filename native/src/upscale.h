@@ -7,7 +7,13 @@ namespace texup {
 
 // Bilinear (a tent, never outside the range of its inputs): for alpha, whose faint values the renderer compares exactly
 // (smoke haze at 4/128 is cut; Lanczos' ringing lifted it above the cut and drew square smoke).
-enum class Filter { Nearest, Lanczos, Bilinear };
+// Edge: an edge-directed 2x rule (EPX family, our own code) applied once per doubling: flat art keeps its flat colours and its
+// hard edges, with diagonals rounded; produces only colours the image has (the real-time upscaler's flat-art filter).
+enum class Filter { Nearest, Lanczos, Bilinear, Edge };
+
+// 3 x 3 unsharp mask on the colour channels (alpha untouched): c + (c - mean3x3) * amount, clamped. After a Lanczos enlargement
+// of photographic textures (real-time upscaler).
+void Sharpen(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, float amount);
 
 // BGRA texels with straight alpha (as texture_pack's files hold them), w x h, enlarged `scale` times each way.
 // Lanczos (3 lobes, edges clamped): colour is interpolated premultiplied by alpha, so transparent texels do not bleed

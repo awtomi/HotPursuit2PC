@@ -182,6 +182,10 @@ textures are not in any dump yet, and which ones they are has not been examined.
 
 ## The launcher's HD Textures step (optional)
 
+> **Superseded by [ADR 0026](0026-hd-textures-from-the-disc.md):** the Collect step described below is gone. The launcher now
+> makes the HD textures from the disc (Generate HD Textures), or the game makes them while playing; `HP2_TEX_DUMP=1` remains
+> as a developer tool and `[textures] collect` is ignored.
+
 The launcher has an **HD Textures** page (not part of setup; nothing happens unless the player uses it).
 - **Collect Textures** sets `[textures] collect=1` in `hp2native.ini`; the game then dumps as with `HP2_TEX_DUMP=1`
   (the environment variable still wins, `HP2_TEX_DUMP=0` turns it off). The dump goes to `textures\dump` next to the game.
