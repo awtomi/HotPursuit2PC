@@ -1260,7 +1260,9 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         if (g_hdHardware) c.hd[2] = -c.hd[2];  // L10: the GPU's sampler (its anisotropy: BindHdSamplers)
       }
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
-      c.hd[3] = (st.scissor & kHudSharpBit) ? soft : 0.0f;
+      // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
+      // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)
+      c.hd[3] = (st.scissor & kHudSharpBit) ? std::max(1.0f, soft * static_cast<float>(g_scale) / 4.0f) : 0.0f;
     }
   }
   // alpha test and what failing pixels still update (AFAIL)
@@ -2313,7 +2315,10 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // either (smoke, skid marks, glass) has the depth of its place in the scene (measured: <= 0.004 of the range).
   for (int i = 0; i < n; ++i)
     if (g[i].z < 0.99f) return;
-  if (sharp) st.scissor |= kHudSharpBit;  // (every HUD primitive, moved or not: sharp bilinear magnification, HP2_HUD_SHARP=0 off)
+  // (race HUD only: a menu screen - pause and its pages, Starting Grid, Help - keeps the game's plain bilinear, the title's
+  // PRESS START look; HP2_MENU_SHARP=1 brings the sharp filter back there; HP2_HUD_SHARP=0 turns it off everywhere)
+  static const bool menuSharp = std::getenv("HP2_MENU_SHARP") != nullptr;
+  if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
   if (!g_hudEdges) return;
   float ya2 = g[0].y, yb2 = g[0].y;
   for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
