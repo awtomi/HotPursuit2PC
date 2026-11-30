@@ -1432,7 +1432,17 @@ std::uint64_t g_navFeSeen = 0;   // the drawn frame that last had 10 or more
 
 // (`st` is the primitive's own state, `g` its vertices where they are drawn: after the 16:9 placement)
 void NavCapture(const State& st, const Texture& tex, const GpuVertex* g, int n) {
-  if (tex.target || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8 || !mousenav::CaptureWanted()) return;
+  if (!mousenav::CaptureWanted()) return;
+  if (mousenav::LogDetail() && g_frames % 90 == 0) {  // development: every primitive in a band of the picture, why it is (not) taken
+    static int shown = 0;
+    float ya = g[0].y, yb = ya, xa = g[0].x, xb = xa;
+    for (int i = 1; i < n; ++i) { ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y); xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x); }
+    if (ya >= 160.f && yb <= 215.f && xa < 330.f && shown++ < 120)
+      mousenav::Logf("prim: frame %llu n %d tme %d target %d fbw %d sx0 %d box %.0f..%.0f %.0f..%.0f z %.3f rgb %.0f,%.0f,%.0f", static_cast<unsigned long long>(g_frames), n,
+                     static_cast<int>((st.prim >> 4) & 1), tex.target ? 1 : 0, static_cast<int>((st.frame >> 16) & 63), static_cast<int>(st.scissor & 0x7FF), xa, xb, ya, yb,
+                     g[0].z, g[0].r, g[0].g, g[0].b);
+  }
+  if (tex.target || !((st.prim >> 4) & 1) || ((st.frame >> 16) & 63) != 8) return;
   float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y, zlo = g[0].z, r = 0.f, gr = 0.f, b = 0.f;
   for (int i = 0; i < n; ++i) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
@@ -1443,7 +1453,7 @@ void NavCapture(const State& st, const Texture& tex, const GpuVertex* g, int n) 
   const std::uint64_t sx0 = st.scissor & 0x7FF;
   if (zlo < 0.99f && sx0 >= 62 && sx0 <= 66 && xb - xa >= 8.f) ++g_navFeCur;
   const float w = xb - xa, h = yb - ya, k = 1.f / static_cast<float>(n);
-  if (sx0 > 66 || w < 2.f || h < 6.f || w > gpuscale::kGlyphMax || h > gpuscale::kGlyphMax || g_navGlyphs.size() >= static_cast<std::size_t>(mousenav::kMaxGlyphs)) return;
+  if (sx0 > 66 || w < 2.f || h < 6.f || w > mousenav::kMaxGlyph || h > mousenav::kMaxGlyph || g_navGlyphs.size() >= static_cast<std::size_t>(mousenav::kMaxGlyphs)) return;
   g_navGlyphs.push_back({xa, xb, ya, yb, r * k, gr * k, b * k});
 }
 
@@ -1456,8 +1466,14 @@ void NavFrameEnd() {
   if (g_navFeCur >= 10) g_navFeSeen = g_frames;
   const bool menu = g_screenHash != 0 && (g_screenPause || g_navFeCur >= 10 || (g_navFeSeen != 0 && g_frames <= g_navFeSeen + 3));
   mousenav::Layout layout;
-  if (menu) mousenav::BuildLayout(g_navGlyphs.data(), static_cast<int>(g_navGlyphs.size()), layout);
-  mousenav::Publish(layout, g_frames, menu);
+  // (the game draws some frames without any text, e.g. every other one at 30 fps: those leave the last layout standing; it goes
+  // stale by itself when the frames stop having text)
+  if (menu && !g_navGlyphs.empty()) {
+    mousenav::BuildLayout(g_navGlyphs.data(), static_cast<int>(g_navGlyphs.size()), layout);
+    mousenav::Publish(layout, g_frames, true);
+  } else if (!menu) {
+    mousenav::Publish(layout, g_frames, false);
+  }
   g_navGlyphs.clear();
   g_navFeCur = 0;
 }

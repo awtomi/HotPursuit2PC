@@ -19,8 +19,11 @@ constexpr int kMaxRows = 16;       // a list with more rows is not a menu this c
 constexpr int kMaxGlyphs = 768;    // glyph-sized sprites of one frame that are looked at
 constexpr int kMaxRuns = 160;
 constexpr float kFrameW = 512.f, kFrameH = 448.f;  // the GS frame the picture shows (all coordinates here are in it)
-constexpr float kMaxSelectedH = 48.f, kMaxSelectedW = 380.f;  // a selected row bigger than this is not text (car select, track strips)
+constexpr float kMaxSelectedH = 64.f, kMaxSelectedW = 380.f;  // a selected row bigger than this is not text (car select, track strips); the main menu's grows to 60
+constexpr float kMaxGlyph = 64.f;   // a text glyph's largest side (the main menu's italic letters are 41 high, a selected one's up to 60)
 constexpr float kHoverPadX = 8.f, kHoverPadY = 4.f;
+constexpr float kHeaderBottom = 66.f;  // the screen title's banner ends here (list items start below it)
+constexpr float kAlignTol = 8.f;    // columns: how far a row's left edge or centre may be from the selected row's to be an item of the list
 
 // One text glyph: its box in the 512x448 frame (as drawn, after any 16:9 shift) and its vertex colour (0..255, 128 = neutral).
 struct Glyph {
@@ -88,7 +91,7 @@ inline void Finish(Row& row) {
 // Groups the glyphs into rows and finds the selected one. Glyphs that join (gpuscale::RunsJoin) form a run (a word / a string);
 // runs that share a text line (their y ranges overlap) form a line. Several lines at different heights: a vertical list, one row
 // per line. A single line of runs, or a line of runs that is the only one of its kind (a dialog's "OK   Cancel" under its
-// message): a horizontal choice, one row per run. A run is selected when 60% of its glyphs are orange.
+// message): a horizontal choice, one row per run. A run is selected when 40% of its glyphs are orange.
 inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
   out = Layout();
   if (n <= 0) return;
@@ -121,7 +124,8 @@ inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
     r.r += glyphs[i].r; r.g += glyphs[i].g; r.b += glyphs[i].b;
   }
   for (int i = 0; i < nr; ++i) {
-    runs[i].selected = runs[i].orange * 10 >= runs[i].glyphs * 6;
+    // (the selected line's glyphs come in two kinds, orange and a red glow/shadow copy: about half of them are orange at rest)
+    runs[i].selected = runs[i].orange * 10 >= runs[i].glyphs * 4;
   }
   // lines: runs whose y ranges overlap by half of the smaller height
   static thread_local int lineOf[kMaxRuns];
@@ -190,8 +194,42 @@ inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
     }
   }
   if (out.n == 0) return;
+  if (out.orient == Orient::Vertical) {
+    // Several orange lines: a menu behind the list (the paused race's HUD) can have orange text of its own. The list's line is the
+    // one with the most neighbours that line up with it, if that is a clear winner with at least two.
+    int ns = 0;
+    for (int i = 0; i < out.n; ++i) ns += out.rows[i].selected ? 1 : 0;
+    if (ns >= 2) {
+      int best = -1, bestAl = 1, tie = 0;
+      for (int i = 0; i < out.n; ++i) {
+        if (!out.rows[i].selected) continue;
+        int al = 0;
+        for (int j = 0; j < out.n; ++j)
+          if (j != i && (std::fabs(out.rows[j].x0 - out.rows[i].x0) <= kAlignTol || std::fabs(out.rows[j].Cx() - out.rows[i].Cx()) <= kAlignTol)) ++al;
+        if (al > bestAl) { best = i; bestAl = al; tie = 0; }
+        else if (al == bestAl && best >= 0) ++tie;
+      }
+      if (best >= 0 && tie == 0)
+        for (int i = 0; i < out.n; ++i) out.rows[i].selected = i == best;
+    }
+  }
   for (int i = 0; i < out.n; ++i)
     if (out.rows[i].selected) { out.selected = out.selected == -1 ? i : -2; }
+  if (out.selected >= 0 && out.orient == Orient::Vertical) {
+    // Lines of text that are not items of the list (a tagline, the Help prompt) do not line up with the selected row: neither its left
+    // edge nor its centre (within 8 columns). They are no rows: the selection never steps to them.
+    const Row sel = out.rows[out.selected];
+    int kept = 0, newSel = -1;
+    for (int i = 0; i < out.n; ++i) {
+      const Row& r = out.rows[i];
+      if (i != out.selected && r.y1 <= kHeaderBottom) continue;  // the screen's title in its banner
+      if (i != out.selected && std::fabs(r.x0 - sel.x0) > kAlignTol && std::fabs(r.Cx() - sel.Cx()) > kAlignTol) continue;
+      if (i == out.selected) newSel = kept;
+      out.rows[kept++] = r;
+    }
+    out.n = kept;
+    out.selected = newSel;
+  }
   if (out.selected >= 0) {
     const Row& s = out.rows[out.selected];
     if (s.y1 - s.y0 > kMaxSelectedH || s.x1 - s.x0 > kMaxSelectedW) out.excluded = true;
@@ -268,7 +306,9 @@ bool CaptureWanted();  // the renderer collects glyphs only while this is true
 // order). `real` = what the keyboard, the controller and the scripts press (anything: the mouse stands back for 30 refreshes),
 // `scriptVblanks` = refreshes of the scripted run (-1: none; drives HP2_NAV_FAKE).
 std::uint16_t Tick(std::uint64_t vblank, const char* screen, std::uint16_t real, bool overlayOpen, long long scriptVblanks);
-// HP2_NAV_LOG=1: lines for native.log, cleared on read.
+// HP2_NAV_LOG=1: lines for native.log (at most 500 per run), cleared on read; HP2_NAV_LOG=2 adds per-primitive detail (LogDetail).
+void Logf(const char* fmt, ...);
+bool LogDetail();
 bool TakeLog(char* out, std::size_t size);
 
 }  // namespace mousenav

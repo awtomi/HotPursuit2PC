@@ -55,6 +55,24 @@ TEST(a_vertical_list_gives_one_row_per_line) {
   CHECK(l.rows[2].selected && !l.rows[1].selected);
 }
 
+TEST(text_that_is_not_a_list_item_is_no_row) {
+  std::vector<Glyph> v = List(3, 0);   // x 160, the first selected
+  Text(v, 140, 320, 12, false, 20.f);  // a tagline: its edge and its centre are off the list's
+  Text(v, 14, 398, 4, false, 26.f);    // the Help prompt in the corner
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 3);
+  CHECK_EQ(l.selected, 0);
+  CHECK(l.rows[2].Cy() < 250.f);
+  // a centred list keeps all its rows: same centre, different widths
+  std::vector<Glyph> c;
+  Text(c, 200, 66, 4, true);
+  Text(c, 164, 117, 8, false);
+  Text(c, 182, 168, 6, false);
+  const Layout cl = Build(c);
+  CHECK_EQ(cl.n, 3);
+  CHECK_EQ(cl.selected, 0);
+}
+
 TEST(rows_come_out_in_y_order_whatever_the_draw_order) {
   std::vector<Glyph> v;
   Text(v, 160, 168, 5, false);
@@ -86,17 +104,57 @@ TEST(a_word_gap_inside_a_row_does_not_split_it) {
   CHECK_EQ(l.rows[0].glyphs, 9);
 }
 
-TEST(selected_needs_60_percent_orange_glyphs) {
+TEST(selected_needs_40_percent_orange_glyphs) {
   std::vector<Glyph> v;
-  Text(v, 160, 66, 6, true);    // 6 orange ...
-  Text(v, 160 + 6 * 18, 66, 3, false);  // ... 3 grey: 67%
-  Text(v, 160, 117, 6, false);
-  CHECK_EQ(Build(v).selected, 0);
-  v.clear();
   Text(v, 160, 66, 4, true);    // 4 orange, 5 grey: 44%
   Text(v, 160 + 4 * 18, 66, 5, false);
   Text(v, 160, 117, 6, false);
+  CHECK_EQ(Build(v).selected, 0);
+  v.clear();
+  Text(v, 160, 66, 3, true);    // 3 orange, 6 grey: 33%
+  Text(v, 160 + 3 * 18, 66, 6, false);
+  Text(v, 160, 117, 6, false);
   CHECK_EQ(Build(v).selected, -1);
+}
+
+TEST(a_selected_line_with_a_red_glow_copy_is_selected) {
+  // at rest the selected line is drawn twice: the orange letters and a red copy under them (vertex colours 128,64,0 and 128,0,0)
+  std::vector<Glyph> v;
+  for (int i = 0; i < 8; ++i) {
+    const float x = 160.f + static_cast<float>(i) * 18.f;
+    v.push_back({x, x + 16.f, 117.f, 141.f, 128.f, 0.f, 0.f});
+    v.push_back({x, x + 16.f, 117.f, 141.f, 128.f, 64.f, 0.f});
+  }
+  Text(v, 160, 66, 6, false);
+  Text(v, 160, 168, 6, false);
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 3);
+  CHECK_EQ(l.selected, 1);
+}
+
+TEST(an_orange_text_elsewhere_does_not_hide_the_lists_selection) {
+  std::vector<Glyph> v = List(4, 1);     // x 160
+  Text(v, 330, 380, 5, true);            // some orange HUD text far from the list's alignment
+  const Layout l = Build(v);
+  CHECK_EQ(l.selected, 1);
+  CHECK_EQ(l.n, 4);
+  // two orange lines of the list itself (a fade between two selections) stay ambiguous
+  std::vector<Glyph> w = List(4, 1);
+  Text(w, 160, 168, 8, true);
+  w.erase(w.begin() + 6 + 7 + 8, w.begin() + 6 + 7 + 8 + 8);  // (the third line's grey copy goes: it is orange now)
+  CHECK_EQ(Build(w).selected, -2);
+}
+
+TEST(the_screen_title_in_its_banner_is_no_row) {
+  std::vector<Glyph> v;
+  Text(v, 158, 7, 9, false, 57.f);   // "Main Menu" banner text, aligned with the list's left edge
+  Text(v, 160, 66, 6, true);
+  Text(v, 160, 117, 6, false);
+  Text(v, 160, 168, 6, false);
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 3);
+  CHECK_EQ(l.selected, 0);
+  CHECK(l.rows[0].y0 >= 66.f);
 }
 
 TEST(a_dialogs_choices_are_a_horizontal_row_under_its_message) {
@@ -148,7 +206,7 @@ TEST(too_many_rows_or_a_big_selected_row_are_excluded) {
   const Layout many = Build(List(17, 3, 100.f, 2.f));
   CHECK(many.excluded);
   std::vector<Glyph> v;
-  Text(v, 100, 66, 4, true, 60.f);  // an orange "line" 60 px tall: not text
+  Text(v, 100, 66, 4, true, 70.f);  // an orange "line" 70 px tall: not text
   Text(v, 100, 140, 4, false);
   CHECK(Build(v).excluded);
   v.clear();

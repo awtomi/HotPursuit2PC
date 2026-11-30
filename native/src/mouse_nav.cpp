@@ -42,18 +42,6 @@ Snapshot g_snap;
 std::mutex g_logMutex;
 std::vector<std::string> g_lines;
 int g_logged = 0;
-void Logf(const char* fmt, ...) {
-  if (!g_log) return;
-  std::lock_guard<std::mutex> lock(g_logMutex);
-  if (g_logged >= 200) return;
-  ++g_logged;
-  char buf[400];
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(buf, sizeof buf, fmt, ap);
-  va_end(ap);
-  g_lines.emplace_back(buf);
-}
 
 const char* OrientName(Orient o) { return o == Orient::Vertical ? "vertical" : o == Orient::Horizontal ? "horizontal" : "none"; }
 const char* BitName(std::uint16_t b) {
@@ -62,8 +50,9 @@ const char* BitName(std::uint16_t b) {
 
 // ---- synthetic mouse (HP2_NAV_FAKE="x,y@t;click@t;rclick@t;wheel+@t;wheel-@t", t in script seconds, x,y in the 512x448 GS frame) ----
 struct FakeItem {
-  enum Kind { Move, Click, RClick, WheelUp, WheelDown } kind;
+  enum Kind { Move, Click, RClick, WheelUp, WheelDown, Row } kind;
   float x = 0, y = 0;
+  int row = 0;  // Row: the pointer goes to the middle of this row of the layout on screen (-1 the last one)
   double at = 0;
   bool done = false;
 };
@@ -91,6 +80,8 @@ void ParseFake() {
     else if (what == "rclick") f.kind = FakeItem::RClick;
     else if (what == "wheel+") f.kind = FakeItem::WheelUp;
     else if (what == "wheel-") f.kind = FakeItem::WheelDown;
+    else if (what == "rowlast") { f.kind = FakeItem::Row; f.row = -1; }
+    else if (what.compare(0, 3, "row") == 0 && what.size() > 3) { f.kind = FakeItem::Row; f.row = std::atoi(what.c_str() + 3); }
     else if (std::sscanf(what.c_str(), "%f,%f", &f.x, &f.y) == 2) f.kind = FakeItem::Move;
     else continue;
     g_fake.push_back(f);
@@ -148,6 +139,23 @@ void ResetAll() {
 
 }  // namespace
 
+void Logf(const char* fmt, ...) {
+  if (!g_log) return;
+  std::lock_guard<std::mutex> lock(g_logMutex);
+  if (g_logged >= 500) return;
+  ++g_logged;
+  char buf[400];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  g_lines.emplace_back(buf);
+}
+bool LogDetail() {
+  static const bool on = [] { const char* e = std::getenv("HP2_NAV_LOG"); return e && std::atoi(e) >= 2; }();
+  return on;
+}
+
 void SetEnabled(bool on) { g_setting = on; }
 bool Enabled() { return g_setting.load() && !g_envOff; }
 bool CaptureWanted() { return Enabled(); }
@@ -176,7 +184,7 @@ void Publish(const Layout& layout, std::uint64_t frame, bool menu) {
     g_snap.menu = menu;
     g_snap.tick = GetTickCount64();
   }
-  if (!g_log) return;
+  if (!g_log || (menu && layout.n == 0)) return;  // (log only the layouts that have rows, and when they change)
   static int lastSig = -1;
   const int sig = (menu ? 1 : 0) | (layout.n << 1) | ((layout.selected + 2) << 6) | (static_cast<int>(layout.orient) << 10) | (layout.excluded ? 1 << 13 : 0) |
                   (layout.lines << 14);
@@ -213,6 +221,21 @@ std::uint16_t Tick(std::uint64_t vb, const char* screen, std::uint16_t real, boo
         case FakeItem::RClick: ++g_clickR; Logf("fake: right click"); break;
         case FakeItem::WheelUp: g_wheel += 120; Logf("fake: wheel up"); break;
         case FakeItem::WheelDown: g_wheel += -120; Logf("fake: wheel down"); break;
+        case FakeItem::Row: {  // the pointer onto a row of the menu that is up (tests: no need to know where the rows are)
+          Layout cur;
+          {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            cur = g_snap.layout;
+          }
+          if (cur.n <= 0) { Logf("fake: row %d: no rows on screen", f.row); break; }
+          const int i = f.row < 0 ? cur.n - 1 : std::min(f.row, cur.n - 1);
+          g_fakeX = cur.orient == Orient::Horizontal ? cur.rows[i].Cx() : cur.rows[i].x0 + 8.f;
+          g_fakeY = cur.rows[i].Cy();
+          g_fakeSet = true;
+          ++g_moveSeq;
+          Logf("fake: pointer onto row %d of %d at %.0f,%.0f", i, cur.n, g_fakeX, g_fakeY);
+          break;
+        }
       }
       g_lastEvent = GetTickCount64();
     }
@@ -243,6 +266,16 @@ std::uint16_t Tick(std::uint64_t vb, const char* screen, std::uint16_t real, boo
   }
   const Layout& l = snap.layout;
   const bool active = snap.menu && GetTickCount64() - snap.tick < 500 && l.n > 0 && !l.excluded && !ScreenExcluded(name) && (fake || !g_cursorHidden.load());
+  if (g_log) {  // why it is (not) acting, when that changes
+    static int lastWhy = -1;
+    const int why = !snap.menu ? 1 : GetTickCount64() - snap.tick >= 500 ? 2 : l.n <= 0 ? 3 : l.excluded ? 4 : ScreenExcluded(name) ? 5 : (!fake && g_cursorHidden.load()) ? 6 : 0;
+    if (why != lastWhy) {
+      static const char* const kWhy[] = {"active", "no menu screen", "layout stale", "no list rows", "layout excluded (selected row too big, or too many rows)",
+                                         "screen excluded (cars, tracks)", "pointer hidden"};
+      Logf("%s: \"%s\" (vblank %llu)", kWhy[why], name, static_cast<unsigned long long>(vb));
+      lastWhy = why;
+    }
+  }
   if (!active) {  // (events that arrive now are for nothing)
     if (S.phase != Phase::Idle) S.phase = Phase::Idle;
     S.pendL = 0;
