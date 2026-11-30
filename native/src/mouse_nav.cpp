@@ -142,7 +142,7 @@ void ResetAll() {
 void Logf(const char* fmt, ...) {
   if (!g_log) return;
   std::lock_guard<std::mutex> lock(g_logMutex);
-  if (g_logged >= 500) return;
+  if (g_logged >= 2000) return;
   ++g_logged;
   char buf[400];
   va_list ap;

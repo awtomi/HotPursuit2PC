@@ -23,7 +23,8 @@ constexpr float kMaxSelectedH = 64.f, kMaxSelectedW = 380.f;  // a selected row 
 constexpr float kMaxGlyph = 64.f;   // a text glyph's largest side (the main menu's italic letters are 41 high, a selected one's up to 60)
 constexpr float kHoverPadX = 8.f, kHoverPadY = 4.f;
 constexpr float kHeaderBottom = 66.f;  // the screen title's banner ends here (list items start below it)
-constexpr float kAlignTol = 8.f;    // columns: how far a row's left edge or centre may be from the selected row's to be an item of the list
+constexpr float kAlignTol = 6.f;    // columns: how far a row's left edge (or centre) may be from the list's to be an item of it
+constexpr float kSelectedAlignTol = 16.f;  // ... for the selected row, drawn larger and a little off the others' edge
 
 // One text glyph: its box in the 512x448 frame (as drawn, after any 16:9 shift) and its vertex colour (0..255, 128 = neutral).
 struct Glyph {
@@ -195,41 +196,52 @@ inline void BuildLayout(const Glyph* glyphs, int n, Layout& out) {
   }
   if (out.n == 0) return;
   if (out.orient == Orient::Vertical) {
-    // Several orange lines: a menu behind the list (the paused race's HUD) can have orange text of its own. The list's line is the
-    // one with the most neighbours that line up with it, if that is a clear winner with at least two.
-    int ns = 0;
-    for (int i = 0; i < out.n; ++i) ns += out.rows[i].selected ? 1 : 0;
-    if (ns >= 2) {
-      int best = -1, bestAl = 1, tie = 0;
+    // The list's items: the lines of text that line up with each other (the same left edge, or the same centre, within 6 columns).
+    // A tagline, the Help prompt, the paused race's HUD and the screen's title (in its banner, or taller than the items) are no
+    // items: the selection never steps to them and their orange (the HUD has some) is not a selection. The selected line is drawn
+    // larger and a little off the others' edge, so it is accepted within 16 columns.
+    bool ok[kMaxRows];
+    for (int i = 0; i < out.n; ++i) ok[i] = out.rows[i].y1 > kHeaderBottom;
+    int bestCount = 0, bestRef = -1;
+    bool bestByEdge = true;
+    for (int mode = 0; mode < 2; ++mode)  // 0: left edge, 1: centre (centred lists)
       for (int i = 0; i < out.n; ++i) {
-        if (!out.rows[i].selected) continue;
-        int al = 0;
+        if (!ok[i]) continue;
+        const float ref = mode == 0 ? out.rows[i].x0 : out.rows[i].Cx();
+        int count = 0;
         for (int j = 0; j < out.n; ++j)
-          if (j != i && (std::fabs(out.rows[j].x0 - out.rows[i].x0) <= kAlignTol || std::fabs(out.rows[j].Cx() - out.rows[i].Cx()) <= kAlignTol)) ++al;
-        if (al > bestAl) { best = i; bestAl = al; tie = 0; }
-        else if (al == bestAl && best >= 0) ++tie;
+          if (ok[j] && std::fabs((mode == 0 ? out.rows[j].x0 : out.rows[j].Cx()) - ref) <= kAlignTol) ++count;
+        if (count > bestCount) { bestCount = count; bestRef = i; bestByEdge = mode == 0; }  // (ties keep the edge, then the topmost)
       }
-      if (best >= 0 && tie == 0)
-        for (int i = 0; i < out.n; ++i) out.rows[i].selected = i == best;
+    int kept = 0;
+    if (bestCount >= 2) {
+      const float ref = bestByEdge ? out.rows[bestRef].x0 : out.rows[bestRef].Cx();
+      for (int i = 0; i < out.n; ++i) {
+        if (!ok[i]) continue;
+        const float v = bestByEdge ? out.rows[i].x0 : out.rows[i].Cx();
+        const float d = std::fabs(v - ref);
+        if (d <= kAlignTol || (out.rows[i].selected && d <= kSelectedAlignTol)) out.rows[kept++] = out.rows[i];
+      }
     }
+    out.n = kept;
+    if (kept >= 3) {  // a title above the items is larger than they are (the selected one is drawn larger too: it stays)
+      float heights[kMaxRows];
+      int nh = 0;
+      for (int i = 0; i < kept; ++i)
+        if (!out.rows[i].selected) heights[nh++] = out.rows[i].y1 - out.rows[i].y0;
+      if (nh >= 3) {
+        std::sort(heights, heights + nh);
+        const float median = heights[nh / 2];
+        int k2 = 0;
+        for (int i = 0; i < kept; ++i)
+          if (out.rows[i].selected || out.rows[i].y1 - out.rows[i].y0 <= 1.25f * median) out.rows[k2++] = out.rows[i];
+        out.n = kept = k2;
+      }
+    }
+    if (kept < 2) { out = Layout(); return; }  // (one line is not a list: nothing to navigate)
   }
   for (int i = 0; i < out.n; ++i)
     if (out.rows[i].selected) { out.selected = out.selected == -1 ? i : -2; }
-  if (out.selected >= 0 && out.orient == Orient::Vertical) {
-    // Lines of text that are not items of the list (a tagline, the Help prompt) do not line up with the selected row: neither its left
-    // edge nor its centre (within 8 columns). They are no rows: the selection never steps to them.
-    const Row sel = out.rows[out.selected];
-    int kept = 0, newSel = -1;
-    for (int i = 0; i < out.n; ++i) {
-      const Row& r = out.rows[i];
-      if (i != out.selected && r.y1 <= kHeaderBottom) continue;  // the screen's title in its banner
-      if (i != out.selected && std::fabs(r.x0 - sel.x0) > kAlignTol && std::fabs(r.Cx() - sel.Cx()) > kAlignTol) continue;
-      if (i == out.selected) newSel = kept;
-      out.rows[kept++] = r;
-    }
-    out.n = kept;
-    out.selected = newSel;
-  }
   if (out.selected >= 0) {
     const Row& s = out.rows[out.selected];
     if (s.y1 - s.y0 > kMaxSelectedH || s.x1 - s.x0 > kMaxSelectedW) out.excluded = true;
@@ -306,7 +318,7 @@ bool CaptureWanted();  // the renderer collects glyphs only while this is true
 // order). `real` = what the keyboard, the controller and the scripts press (anything: the mouse stands back for 30 refreshes),
 // `scriptVblanks` = refreshes of the scripted run (-1: none; drives HP2_NAV_FAKE).
 std::uint16_t Tick(std::uint64_t vblank, const char* screen, std::uint16_t real, bool overlayOpen, long long scriptVblanks);
-// HP2_NAV_LOG=1: lines for native.log (at most 500 per run), cleared on read; HP2_NAV_LOG=2 adds per-primitive detail (LogDetail).
+// HP2_NAV_LOG=1: lines for native.log (at most 2000 per run), cleared on read; HP2_NAV_LOG=2 adds per-primitive detail (LogDetail).
 void Logf(const char* fmt, ...);
 bool LogDetail();
 bool TakeLog(char* out, std::size_t size);

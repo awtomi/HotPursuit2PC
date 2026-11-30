@@ -145,6 +145,28 @@ TEST(an_orange_text_elsewhere_does_not_hide_the_lists_selection) {
   CHECK_EQ(Build(w).selected, -2);
 }
 
+TEST(a_pause_like_screen_keeps_only_its_items) {
+  std::vector<Glyph> v;
+  Text(v, 177, 91, 5, false, 40.f);    // PAUSE title, taller than the items
+  Text(v, 168, 137, 6, true, 35.f);    // selected item, drawn larger and 10 columns left
+  Text(v, 178, 175, 6, false, 30.f);
+  Text(v, 178, 205, 6, false, 30.f);
+  Text(v, 178, 302, 6, false, 30.f);
+  Text(v, 399, 19, 8, true, 19.f);     // HUD orange text
+  Text(v, 400, 250, 6, true, 19.f);
+  const Layout l = Build(v);
+  CHECK_EQ(l.n, 4);
+  CHECK_EQ(l.selected, 0);
+  CHECK(!l.excluded);
+}
+
+TEST(a_lone_orange_line_is_not_a_list) {
+  std::vector<Glyph> v;
+  Text(v, 400, 300, 6, true, 30.f);
+  Text(v, 20, 100, 6, false, 30.f);
+  CHECK_EQ(Build(v).n, 0);
+}
+
 TEST(the_screen_title_in_its_banner_is_no_row) {
   std::vector<Glyph> v;
   Text(v, 158, 7, 9, false, 57.f);   // "Main Menu" banner text, aligned with the list's left edge
