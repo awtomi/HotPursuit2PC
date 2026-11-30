@@ -6,6 +6,21 @@ there are no promises about compatibility between them yet.
 Downloads are on the [Releases page](https://github.com/awtomi/HotPursuit2PC/releases). No game files are ever included:
 you need your own disc of the North American PS2 release (SLUS-20362).
 
+## [0.4.1] — 2026-11-29 — Seamless edges, soft smoke
+
+### Fixed
+
+- **Dust, tyre smoke and fire** are soft again instead of square or faceted (the GS RGBAQ register's Q value is now
+  latched the way the console does it).
+- **Seamless 16:9 extensions** on the pause menu and the front end: strips keep their colours to the screen edge, the
+  mirrored blueprint grid lines up with the grid lines, and the vignette continues without a dark stripe.
+- **EA logo movie**: no grey lines beside the logo.
+- **Main menu**: the NFS logo is pinned to its corner, and the now-playing banner no longer covers the Help prompt.
+
+### Known problems
+
+- Some HD texture packs replace a forest road-shoulder texture with a dark image (a pack issue, not the game's).
+
 ## [0.4.0] — 2026-11-29 — Designed for widescreen
 
 ### Added

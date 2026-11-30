@@ -438,7 +438,7 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "HotPursuit2Native 0.4.0 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+    fprintf(g_stutter, "HotPursuit2Native 0.4.1 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
@@ -2631,7 +2631,7 @@ int wmain(int argc, wchar_t** argv) {
       g_log = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
       g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
-    Log("HotPursuit2Native 0.4.0 - native runtime, no emulator code.");
+    Log("HotPursuit2Native 0.4.1 - native runtime, no emulator code.");
 
     // ---- the game's executable, from the user's ROM folder ----
     const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
