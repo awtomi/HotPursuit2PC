@@ -242,7 +242,7 @@ struct Consts {
   u32 misc[4];
   float hd[4];
 };
-constexpr std::uint64_t kHudSharpBit = 1ull << 15;  // State::scissor's unused bit 15: a HUD primitive (sharp bilinear), set by HudEdges
+using gpuscale::kHudSharpBit;
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
   float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits
@@ -1526,10 +1526,10 @@ void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, 
   // (the strip starts at the band's edge 448 at most: the base quad is clipped there by FrontEndClip, no gap 448..xb)
   // (and the left one ends at 64 at least: UiAnchor clips the base quad to the band, so the two never overlap - a
   // translucent row bar drawn twice over 448..455 was a light stripe beside the band - and never leave a gap)
-  const float xr = std::min(xb, 448.f), xl = std::max(xa, 64.f);
-  // (the strip is flat across x: every vertex takes the colour and alpha the quad has at its edge on that vertex's row - a quad
-  // with a left-to-right ramp, the pause menu's rules and rows, does not start its ramp over beside the band)
-  const float ex = right ? xb : xa;
+  const float xr = gpuscale::StripSeamX(xa, xb, true), xl = gpuscale::StripSeamX(xa, xb, false);
+  // (the strip is flat across x: every vertex takes the colour and alpha the quad has where they meet on that vertex's row - a
+  // quad with a left-to-right ramp, the pause menu's rules and rows, does not start its ramp over beside the band)
+  const float ex = right ? xr : xl;
   for (int i = 0; i < n; ++i) {
     s.v[i] = g[i];
     const GpuVertex* tri = g + (i / 3) * 3;
@@ -1576,7 +1576,8 @@ bool EdgeUniform(const State& st, const Texture& tex, const GpuVertex* g, int n,
   if (xmax - xmin < 0.01f) return false;
   const float du = (U[hi] - U[lo]) / (xmax - xmin);
   if (std::fabs(du) < 1e-6f) return true;
-  const float uEdge = right ? U[hi] : U[lo];
+  const float seam = gpuscale::StripSeamX(xmin, xmax, right);  // (where the strip meets the quad: the quad is clipped there)
+  const float uEdge = right ? U[hi] - du * (xmax - seam) : U[lo] + du * (seam - xmin);
   const bool upward = right == (du > 0.f);  // the edge's texel column is the one below uEdge
   int col = upward ? static_cast<int>(std::ceil(uEdge)) - 1 : static_cast<int>(std::floor(uEdge));
   col = std::clamp(col, 0, std::min(static_cast<int>(tex.w), static_cast<int>(tw)) - 1);  // (the same width basis as QueueStrip's tw)
@@ -1862,9 +1863,10 @@ void Bounds(const GpuVertex* g, int n, float& x0, float& x1, float& y0, float& y
   for (int i = 1; i < n; ++i) { x0 = std::min(x0, g[i].x); x1 = std::max(x1, g[i].x); y0 = std::min(y0, g[i].y); y1 = std::max(y1, g[i].y); }
 }
 
-// The strips queued for the primitive just added.
-void FlushStrips(const Texture& tex) {
+// The strips queued for the primitive just added (drawn with `drawn`, its final state): filtered like it.
+void FlushStrips(const Texture& tex, const State& drawn) {
   for (Strip& s : g_strips) {
+    s.st.scissor = gpuscale::StripScissor(s.st.scissor, drawn.scissor);
     Limits(s.st, tex, s.v, s.n, s.v);
     Add(s.st, tex, s.v, s.n);
   }
@@ -1971,7 +1973,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   }
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
-  FlushStrips(tex);
+  FlushStrips(tex, s2);
 }
 
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b) {
@@ -1997,7 +1999,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   }
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
-  FlushStrips(tex);
+  FlushStrips(tex, s2);
 }
 
 bool IsTarget(std::uint64_t tex0) {
