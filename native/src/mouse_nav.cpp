@@ -37,6 +37,7 @@ struct Snapshot {
 };
 std::mutex g_mutex;
 Snapshot g_snap;
+Orient g_orient = Orient::None;        // EE thread: the orientation of the layout being acted on
 std::atomic<bool> g_holdReset{false};  // EE thread -> GS thread: a direction press was sent, the held selection is stale
 
 // log lines (any thread), at most 200 per run
@@ -123,7 +124,8 @@ void Disarm(bool keepKey, float key, const char* why) {
   ResetSteps();
 }
 std::uint16_t Start(std::uint16_t bit) {
-  if (bit == kUp || bit == kDown || bit == kLeft || bit == kRight) g_holdReset = true;  // (the selection moves: what was held is stale)
+  // (the selection moves along the list's axis: what was held is stale; a wheel notch across it moves a value, not the selection)
+  if ((g_orient == Orient::Vertical && (bit == kUp || bit == kDown)) || (g_orient == Orient::Horizontal && (bit == kLeft || bit == kRight))) g_holdReset = true;
   S.phase = Phase::Hold;
   S.bit = bit;
   S.holdLeft = 3;  // (this refresh is the first of four)
@@ -282,6 +284,7 @@ std::uint16_t Tick(std::uint64_t vb, const char* screen, std::uint16_t real, boo
     snap = g_snap;
   }
   const Layout& l = snap.layout;
+  g_orient = l.orient;
   const bool active = snap.menu && GetTickCount64() - snap.tick < 500 && l.n > 0 && !l.excluded && !ScreenExcluded(name) && (fake || !g_cursorHidden.load());
   if (g_log) {  // why it is (not) acting, when that changes
     static int lastWhy = -1;

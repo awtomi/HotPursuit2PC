@@ -525,6 +525,15 @@ void ResolutionGuard(dynres::Second sec) {
   static dynres::Guard guard;
   const int scale = gs::DrawScale();
   sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
+  {  // tests: HP2_DYNRES_FORCE_SLOW=<from>-<to> (game seconds) reports those seconds as slow and render-bound (step down), then the real ones follow
+    static const char* force = std::getenv("HP2_DYNRES_FORCE_SLOW");
+    double from = 0, to = 0;
+    const double now = static_cast<double>(g_vblanks) * 1001.0 / 60000.0;
+    if (force && std::sscanf(force, "%lf-%lf", &from, &to) == 2 && now >= from && now < to) {
+      sec.frames = sec.targetFps * 0.5;
+      sec.gsBusy = 99.0;
+    }
+  }
   sec.eligible = gs::AutoResolution() && scale >= 1 && g_turbo == 1.0 && !g_turboMax && !gs::OverlayVisible();
   sec.canStepDown = scale > 1;
   if (!guard.Tick(sec)) {
