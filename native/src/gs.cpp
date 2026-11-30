@@ -5,6 +5,7 @@
 #include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "hw_budget.h"
 #include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
@@ -380,9 +381,8 @@ void SyncRect(const Surf& s, int x0, int x1, int y0, int y1, int reason) {
 class RowPool {
  public:
   RowPool() {
-    const unsigned n = std::thread::hardware_concurrency();
-    const char* env = std::getenv("HP2_GS_THREADS");
-    const unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : (n > 1 ? n - 1 : 0);
+    const char* env = std::getenv("HP2_GS_THREADS");  // (physical cores: hwinfo.h; HP2_CORES_LOGICAL=1 counts logical CPUs as before)
+    const unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : hw::RowWorkers(hw::PhysicalCores());
     for (unsigned i = 0; i < std::min(want, 15u); ++i) m_workers.emplace_back([this] { Worker(); });
   }
   ~RowPool() {
@@ -1748,11 +1748,10 @@ void CountPixels(const Job& j, u64 written) {
 class BandPool {
  public:
   BandPool() {
-    const unsigned n = std::thread::hardware_concurrency();
     const char* env = std::getenv("HP2_GS_THREADS");  // 0 = draw on the game's thread
-    // default: 5/8 of the hardware threads from 12 up (10 of 16: fill test, HP2_GS_FILLTEST, best there; 12 slowed flat fills
-    // and the game's and GS threads share cores with them), else all but the game's and GS threads
-    unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : (n >= 12 ? n * 5 / 8 : n > 3 ? n - 2 : 0);
+    // default (hw::BandWorkers, by physical cores): 5/8 of them from 12 up (10 of 16: fill test, HP2_GS_FILLTEST, best there;
+    // 12 slowed flat fills and the game's and GS threads share cores with them), else all but the game's and GS threads
+    unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : hw::BandWorkers(hw::PhysicalCores());
     want = std::min(want, 16u);
     if (want < 2) want = 0;  // a single worker gains nothing over drawing in place
     m_count = want;
@@ -1860,9 +1859,18 @@ class BandPool {
   std::atomic<int> m_sleepers{0};
   std::atomic<bool> m_quit{false};
 };
+std::atomic<BandPool*> g_bandPool{nullptr};
 BandPool& Bands() {
   static BandPool pool;
+  g_bandPool.store(&pool);
   return pool;
+}
+// The pool when it exists. It is made by the first primitive that is drawn by the software rasteriser (Queued, NewJob, Submit):
+// with the GPU renderer nothing is, so no worker threads are started (HP2_EAGER_POOLS=1: made at the first question, as before).
+BandPool* BandsIfMade() {
+  static const bool eager = std::getenv("HP2_EAGER_POOLS") != nullptr;
+  if (eager) return &Bands();
+  return g_bandPool.load();
 }
 // Local-to-host transfers (TRXDIR 1): the source rectangle of BITBLTBUF/TRXPOS/TRXREG packed as the GS sends it (32-bit
 // formats 4 bytes a pixel, 24-bit 3, 16-bit 2), made on the GS thread when TRXDIR is written. The race reads 32x32 pixels of
@@ -1919,9 +1927,10 @@ void PrepareReadBack() {
 }
 
 void DrawBarrier() {
-  if (!Bands().Active()) return;
+  BandPool* pool = BandsIfMade();
+  if (!pool || !pool->Active()) return;
   const u64 t0 = __rdtsc();
-  Bands().Barrier();
+  pool->Barrier();
   const u64 dt = __rdtsc() - t0;
   g_stats.waitTicks += dt;
   g_stats.waitByReason[kWaitFull] += dt;
@@ -1929,9 +1938,10 @@ void DrawBarrier() {
 }
 u64 NextJobEnd() { return Bands().NextEnd(); }
 void WaitForJobs(u64 end, int reason) {
-  if (!Bands().Active()) return;
+  BandPool* pool = BandsIfMade();
+  if (!pool || !pool->Active()) return;
   const u64 t0 = __rdtsc();
-  Bands().WaitUntil(end);
+  pool->WaitUntil(end);
   const u64 dt = __rdtsc() - t0;
   g_stats.waitTicks += dt;
   g_stats.waitByReason[reason] += dt;

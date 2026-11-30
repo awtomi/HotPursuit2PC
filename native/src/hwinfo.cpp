@@ -2,7 +2,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -28,6 +30,57 @@ std::uint64_t ThreadTicks(HANDLE h) {
 }
 
 }  // namespace
+
+unsigned LogicalCpus() {
+  static const unsigned n = [] {
+    DWORD_PTR process = 0, system = 0;
+    unsigned count = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process) {
+      for (DWORD_PTR m = process; m; m &= m - 1) ++count;
+    }
+    if (!count) {
+      SYSTEM_INFO si;
+      GetSystemInfo(&si);
+      count = si.dwNumberOfProcessors;
+    }
+    return std::max(1u, count);
+  }();
+  return n;
+}
+
+unsigned PhysicalCores() {
+  static const unsigned n = [] {
+    if (const char* e = std::getenv("HP2_CORES_LOGICAL"); e && *e && *e != '0') return LogicalCpus();
+    DWORD_PTR process = 0, system = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &process, &system)) process = 0;
+    DWORD bytes = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+    std::vector<char> buffer(bytes);
+    unsigned cores = 0;
+    if (bytes && GetLogicalProcessorInformationEx(RelationProcessorCore, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()), &bytes)) {
+      for (DWORD at = 0; at < bytes;) {
+        const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + at);
+        // a core counts when any of its threads is in the process's affinity (group 0: the mask is per group)
+        bool usable = !process;
+        for (WORD g = 0; g < info->Processor.GroupCount && !usable; ++g)
+          if (info->Processor.GroupMask[g].Group != 0 || (info->Processor.GroupMask[g].Mask & process)) usable = true;
+        if (usable) ++cores;
+        at += info->Size;
+      }
+    }
+    return cores ? std::min(cores, LogicalCpus()) : LogicalCpus();
+  }();
+  return n;
+}
+
+std::uint64_t InstalledRam() {
+  static const std::uint64_t bytes = [] {
+    MEMORYSTATUSEX m = {};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? static_cast<std::uint64_t>(m.ullTotalPhys) : 0ull;
+  }();
+  return bytes;
+}
 
 void NameThread(const wchar_t* name) {
   using SetDesc = HRESULT(WINAPI*)(HANDLE, PCWSTR);
