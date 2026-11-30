@@ -39,6 +39,7 @@
 #include "gs_gpu.h"
 #include "memcard.h"
 #include "perf.h"
+#include "perf_guard.h"
 #include "present.h"
 #include "texture_pack.h"
 #include <set>
@@ -371,6 +372,40 @@ bool VblankDue() {
   return __rdtsc() >= deadline;
 }
 std::uint64_t g_idleTicks = 0;  // time with every game thread waiting (perf line: what is left of each refresh)
+// ---- idle polling loops (perf round 3, L1) and the same-thread fast path (L8) -------------------------------------------
+// g_events counts what can change what the game's code sees besides its own memory writes: hardware writes, timer and Count
+// reads, ei/di/mtc0, kernel calls and hooks, interrupt handlers and the refresh. A loop pass without one that leaves the
+// registers as the previous pass did is polling memory only an event can change (idle::SpinDetector): with no other game
+// thread ready, the game's thread then sleeps until the next refresh is due (it spun a whole core before: menus included).
+// HP2_IDLE_SLEEP=0 spins as before; HP2_FAST_STEP=0 sends every loop pass and time slice through the scheduler as before.
+std::uint64_t g_events = 0;
+idle::SpinDetector g_spin;
+constexpr int kSpinPasses = 2;      // identical quiet passes in a row before the loop counts as idle
+bool g_spinIdle = false;            // the current thread's last pass completed an idle loop (Step -> scheduler)
+std::uint64_t g_spinEvents = 0;     // g_events when it did
+const void* g_spinThread = nullptr; // (the Thread)
+std::uint64_t g_spinSleeps = 0, g_spinSleepTicks = 0, g_fastSteps = 0, g_slowSteps = 0;  // perf line counters
+const bool g_idleSleepOn = [] { const char* e = std::getenv("HP2_IDLE_SLEEP"); return !(e && e[0] == '0'); }();
+const bool g_fastStepOn = [] { const char* e = std::getenv("HP2_FAST_STEP"); return !(e && e[0] == '0'); }();
+const std::int64_t g_idleMarginUs = [] { const char* e = std::getenv("HP2_IDLE_MARGIN_US"); return e ? std::max<std::int64_t>(0, atoll(e)) : 300; }();
+// Sleeps until `margin` before the QPC deadline (a high-resolution waitable timer: Sleep(1) is up to 15.6 ms without
+// timeBeginPeriod). Without such a timer (Windows before 10 1803) it returns at once: the caller spins as before.
+void WaitUntilQpc(LONGLONG deadline) {
+  static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!timer) return;
+  LARGE_INTEGER a;
+  QueryPerformanceCounter(&a);
+  const std::int64_t us = idle::WaitMicros(deadline - a.QuadPart, g_qpf.QuadPart, g_idleMarginUs);
+  if (us <= 0) return;
+  LARGE_INTEGER due;
+  due.QuadPart = -us * 10;  // (relative, 100 ns units)
+  if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+  LARGE_INTEGER b;
+  QueryPerformanceCounter(&b);
+  g_idleTicks += static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
+  ++g_spinSleeps;
+  g_spinSleepTicks += static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
+}
 std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (everything it starts included), in VU1 microprograms
                                                 // (CPU cycles, __rdtsc: a QueryPerformanceCounter per entry cost ~2 ms per refresh)
 
@@ -380,6 +415,7 @@ std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (e
 // VU1 microprograms, waiting for the GS thread) and what the GS thread did (set-up, texture decodes, transfers), so a
 // spike seen in an overlay can be matched to its cause afterwards.
 FILE* g_stutter = nullptr;
+void ResolutionGuard(dynres::Second sec);
 void StutterTick() {
   if (!g_stutter) return;
   struct Snap {
@@ -456,6 +492,17 @@ void StutterTick() {
     fprintf(g_stutter, "%8.2fs frames %llu, dropped %llu, longest %llu refreshes | %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
             static_cast<unsigned long long>(now.flips - second.flips), static_cast<unsigned long long>(drops),
             static_cast<unsigned long long>(maxGap), report(second, now, static_cast<double>(g_vblanks - secondStart)).c_str());
+    {  // L12: the dynamic resolution guard's second
+      const double per = static_cast<double>(g_vblanks - secondStart);
+      const double wall = static_cast<double>(now.tsc - second.tsc);
+      const double msPerCycle = wall > 0 ? static_cast<double>(now.qpc - second.qpc) * 1000.0 / static_cast<double>(qpf.QuadPart) / wall : 0.0;
+      dynres::Second sec;
+      sec.frames = static_cast<double>(now.flips - second.flips) * 60.0 / per;
+      sec.gsBusy = wall > 0 ? 100.0 * static_cast<double>(now.busy - second.busy) / wall : 0.0;
+      sec.gpuFrameMs = now.gpuN > second.gpuN ? static_cast<double>(now.gpuUs - second.gpuUs) / 1000.0 / static_cast<double>(now.gpuN - second.gpuN) : 0.0;
+      sec.swapMs = static_cast<double>(now.swapP - second.swapP) * msPerCycle / per;
+      ResolutionGuard(sec);
+    }
     fflush(g_stutter);
     secondStart = g_vblanks;
     second = now;
@@ -467,6 +514,19 @@ void StutterTick() {
 double g_turbo = 1.0;
 bool g_turboMax = false;
 std::uint64_t g_untilVblank = 0;  // --until <game seconds>: stop at this refresh
+// L12 (perf round 3): once per second from the stutter recorder; dynres::Guard decides, the GS thread steps down at its next frame.
+// Only in real time, with the GPU renderer above 1x, the setting on (auto_resolution, HP2_DYNRES) and the settings menu closed.
+void ResolutionGuard(dynres::Second sec) {
+  static dynres::Guard guard;
+  const int scale = gs::DrawScale();
+  sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
+  sec.eligible = gs::AutoResolution() && scale > 1 && g_turbo == 1.0 && !g_turboMax && !gs::OverlayVisible();
+  if (!guard.Tick(sec)) return;
+  gs::RequestResolutionStepDown();
+  Log("Auto resolution: %d of the last %d seconds below %.0f fps with the renderer saturated: %dx -> next lower scale", dynres::Guard::kBad,
+      dynres::Guard::kWindow, sec.targetFps * 0.9, scale);
+  if (g_stutter) fprintf(g_stutter, "%8.2fs auto resolution: step down from %dx\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, scale);
+}
 std::uint64_t g_turboUntil = 0;   // HP2_TURBO_UNTIL=<game seconds>: back to real time there (menus animate on real-time timers)
 std::uint32_t g_lastEntry = 0, g_sinceCheck = 0;
 std::map<int, std::uint32_t> g_userSyscalls;  // system calls installed by the game (SetSyscall)
@@ -994,6 +1054,7 @@ std::uint64_t HwRead(std::uint8_t*, std::uint32_t address, std::uint32_t size) {
   }
   if (a >= 0x10000000 && a < 0x10002000) {  // timers: Tn_COUNT from host time
     if ((a & 0xFF) == 0x00) {
+      ++g_events;  // (time moves: a loop reading it is not idle; other registers change only through events)
       const LONGLONG now = NowQpc();
       return static_cast<std::uint32_t>(now * 9765 / g_qpf.QuadPart * 16) & 0xFFFF;  // ~bus clock / 256
     }
@@ -1005,6 +1066,7 @@ std::uint64_t HwRead(std::uint8_t*, std::uint32_t address, std::uint32_t size) {
 }
 
 void HwWrite(std::uint8_t*, std::uint32_t address, std::uint64_t value, std::uint32_t size) {
+  ++g_events;
   const std::uint32_t a = Phys(address);
   const std::uint32_t v = static_cast<std::uint32_t>(value);
   if (std::uint8_t* p = VuMemory(a)) {
@@ -1047,9 +1109,10 @@ void System(std::uint8_t* state, std::uint32_t raw) {
     if (++g_funcCount[raw] == 1) g_funcOrder.push_back(raw);
     return;
   }
+  const unsigned rt = (raw >> 16) & 31, rd = (raw >> 11) & 31;
+  if (((raw >> 21) & 31) != 0 || rd == 9) ++g_events;  // (ei, di, mtc0 and Count reads; other mfc0 reads are plain state)
   if (raw == 0x42000038) { g_status |= 0x10000; return; }   // ei
   if (raw == 0x42000039) { g_status &= ~0x10000u; return; }  // di
-  const unsigned rt = (raw >> 16) & 31, rd = (raw >> 11) & 31;
   if (((raw >> 21) & 31) == 0) {  // mfc0
     std::uint32_t v = rd == 12 ? g_status : rd == 15 ? 0x2E20 /* processor id */ : s.cop0[rd];
     if (rd == 9) {  // Count: CPU cycles at 294.912 MHz, from the host clock
@@ -1111,6 +1174,7 @@ void CallGuest(NativeState& s, std::uint32_t function, std::uint32_t a0, std::ui
 
 NativeState g_handlerState;
 void RunHandlers(std::vector<Handler>& list, std::uint32_t cause) {
+  ++g_events;
   g_inHandler = true;
   for (const Handler& h : std::vector<Handler>(list))
     if (h.cause == cause) {
@@ -1182,6 +1246,7 @@ void DeliverInterrupts() {
     g_nextVblank.QuadPart += static_cast<LONGLONG>(static_cast<double>(g_qpf.QuadPart) * 1001.0 / 60000.0 / g_turbo);
     if (now.QuadPart > g_nextVblank.QuadPart) g_nextVblank.QuadPart = now.QuadPart;
     ++g_vblanks;
+    ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
     ApplyGamePatches();
     if (g_turboUntil == ~0ull && g_menuMusic && g_turbo != 1.0) g_turboUntil = g_vblanks;  // HP2_TURBO_UNTIL=menu
     if (g_turboUntil && g_vblanks == g_turboUntil) {
@@ -1240,6 +1305,7 @@ void Syscall(NativeState& s) {
   const std::int32_t raw = static_cast<std::int32_t>(s.gpr[3][0]);
   const int n = raw < 0 ? -raw : raw;
   ++g_syscalls;
+  ++g_events;
   s.pc += 4;
   if (g_verbose && g_syscalls < 2000)
     Log("  syscall %d at %08X (a0 %08X a1 %08X a2 %08X) from %08X", raw, s.pc - 4, A(s, 0), A(s, 1), A(s, 2),
@@ -2242,6 +2308,17 @@ void PadPoll() {
     Log("perf:   threads%s; idle %.1f ms, in game code %.1f ms, in VU1 %.1f ms per refresh (both with the GS work they start)", threads.c_str(),
         static_cast<double>(g_idleTicks - prevIdle) * ms, static_cast<double>(g_codeTicks - prevCode) * msCycles,
         static_cast<double>(g_vu1Ticks - prevVu1) * msCycles);
+    {  // L1/L8 (perf round 3): idle-loop sleeps and scheduler passes per refresh
+      static std::uint64_t pSleeps = 0, pSleepTicks = 0, pFast = 0, pSlow = 0;
+      Log("perf:   idle loops: %.2f sleeps (%.2f ms), loop passes/slices %.0f kept on the thread, %.0f through the scheduler per refresh%s%s",
+          static_cast<double>(g_spinSleeps - pSleeps) / 600.0, static_cast<double>(g_spinSleepTicks - pSleepTicks) * ms,
+          static_cast<double>(g_fastSteps - pFast) / 600.0, static_cast<double>(g_slowSteps - pSlow) / 600.0,
+          g_idleSleepOn ? "" : " (HP2_IDLE_SLEEP=0)", g_fastStepOn ? "" : " (HP2_FAST_STEP=0)");
+      pSleeps = g_spinSleeps;
+      pSleepTicks = g_spinSleepTicks;
+      pFast = g_fastSteps;
+      pSlow = g_slowSteps;
+    }
     prevIdle = g_idleTicks;
     prevCode = g_codeTicks;
     prevVu1 = g_vu1Ticks;
@@ -2528,6 +2605,7 @@ void Step(NativeState& s) {
   // hooks first: a hooked function may still be in the package as an entry inside a neighbouring function
   for (std::uint32_t hook : kNativeHooks)
     if (pc == hook) {
+      ++g_events;
       Hook(s);
       return;
     }
@@ -2535,6 +2613,7 @@ void Step(NativeState& s) {
     s.cycle_quota = kSliceQuota;
     g_lastEntry = pc;
     if (g_profile) ++g_entryCount[pc];
+    const std::uint64_t events = g_events;
     const std::uint64_t t0 = __rdtsc();
     reinterpret_cast<EeCode>(code)(reinterpret_cast<std::uint8_t*>(&s), g_ram, g_spr, &g_runtime);
     g_codeTicks += __rdtsc() - t0;  // (GS and VU1 work started by the code included)
@@ -2544,6 +2623,32 @@ void Step(NativeState& s) {
       due = VblankDue();
     }
     if (s.pc == pc || s.cycle_quota <= 0 || g_resched || due) {  // also: a pass of a waiting loop, time slice used up
+      // L1: a pass of a polling loop that changed nothing (idle::SpinDetector) -> the scheduler sleeps to the next event
+      constexpr std::size_t kRegs = offsetof(NativeState, gpr);
+      // (real time only: in turbo the loops spin as before, so a test run's game-time timeline stays as it was)
+      const int spins = g_idleSleepOn && g_turbo == 1.0 && s.pc == pc && !g_inHandler && g_current
+                            ? g_spin.Pass(g_current, pc, reinterpret_cast<const std::uint8_t*>(&s) + kRegs, sizeof(NativeState) - kRegs, g_events == events)
+                            : 0;
+      if (spins >= kSpinPasses) {
+        g_spinIdle = true;
+        g_spinThread = g_current;
+        g_spinEvents = g_events;
+      } else if (g_fastStepOn && !g_resched && !due && g_current && !g_inHandler && g_current->status == kRun && g_pendingDmac.empty() &&
+                 !(g_intcPending & g_intcMask) && !VblankDue()) {
+        // L8: nothing for the scheduler to do (no refresh due, no interrupt pending, no other thread of this or a higher
+        // priority ready): the thread goes on without the two fiber switches and the scheduler's pass
+        bool other = false;
+        for (const Thread* t : g_threads)
+          if (t != g_current && t->used && t->status == kReady && t->priority <= g_current->priority) {
+            other = true;
+            break;
+          }
+        if (!other) {
+          ++g_fastSteps;
+          return;
+        }
+      }
+      ++g_slowSteps;
       g_resched = false;
       GiveUp();
     }
@@ -2740,14 +2845,23 @@ int wmain(int argc, wchar_t** argv) {
           break;
         }
         if (g_turboMax) g_nextVblank.QuadPart = 0;  // tests: nothing to run, the next refresh is due now
-        else {                                     // all threads wait: until the next interrupt
+        else if (g_idleSleepOn) WaitUntilQpc(g_nextVblank.QuadPart);  // all threads wait: until the next refresh (the only timed event)
+        else {
           LARGE_INTEGER a, b;
           QueryPerformanceCounter(&a);
           Sleep(1);
           QueryPerformanceCounter(&b);
           g_idleTicks += static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
         }
+      } else if (g_spinIdle && best == g_spinThread && g_events == g_spinEvents &&
+                 std::none_of(g_threads.begin(), g_threads.end(), [best](const Thread* t) { return t != best && t->used && t->status == kReady; })) {
+        // L1: the only ready thread polls memory nothing but an interrupt can change, and none came since: as if it waited
+        // (then it runs again: woken early, it spins out the last margin before the refresh as before)
+        g_spinIdle = false;
+        WaitUntilQpc(g_nextVblank.QuadPart);
+        continue;
       } else {
+        g_spinIdle = false;
         rotate = static_cast<std::size_t>(best->id) + 1;
         g_current = best;
         best->status = kRun;
