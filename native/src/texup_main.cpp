@@ -7,7 +7,7 @@
 //   esrgan   an external ML upscaler with Real-ESRGAN's command line (realesrgan-ncnn-vulkan; --tool is its exe, called
 //            by its path; models from <its folder>\models). It sees colour only: transparent texels are first filled from
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
-//            Its 4x results are halved for --scale 2. All textures go through it in one run (one model load).
+//            Its 4x results are halved for --scale 2 and doubled with Lanczos for --scale 8. All textures go through it in one run (one model load).
 //   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
 // --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
 // --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
@@ -103,8 +103,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   const bool ml = filter == L"esrgan" || filter == L"auto";
-  if (scale != 2 && scale != 4 && (scale != 8 || ml)) {
-    std::fwprintf(stderr, ml ? L"--scale must be 2 or 4 with esrgan and auto\n" : L"--scale must be 2, 4 or 8\n");
+  if (scale != 2 && scale != 4 && scale != 8) {
+    std::fwprintf(stderr, L"--scale must be 2, 4 or 8\n");
     return 2;
   }
   std::error_code ec;
@@ -278,8 +278,13 @@ int wmain(int argc, wchar_t** argv) {
         rgb = plain;
         ++rejected;
       }
-      std::vector<std::uint32_t> big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
-      if (scale == 2) big = texup::Half(big, rw, rh);
+      std::vector<std::uint32_t> big;
+      if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
+        big = texup::WithAlpha(texup::Upscale(rgb, rw, rh, 2, texup::Filter::Lanczos), texup::Upscale(j.bgra, j.w, j.h, 8, texup::Filter::Bilinear));
+      else {
+        big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
+        if (scale == 2) big = texup::Half(big, rw, rh);
+      }
       if (finish(j.name, big, j.w * scale, j.h * scale)) ++made;
       else ++failed;
     }

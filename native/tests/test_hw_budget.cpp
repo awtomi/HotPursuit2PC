@@ -3,6 +3,8 @@
 #include "hw_budget.h"
 #include "minitest.h"
 
+#include <iterator>
+
 using namespace hw;
 
 TEST(worker_counts_follow_physical_cores) {
@@ -87,6 +89,56 @@ TEST(mip_skip_keeps_the_textures_own_size) {
   CHECK_EQ(EffectiveMipSkip(0, 16), 0u);
 }
 
+TEST(targets_estimate_scales_with_internal_resolution) {
+  CHECK_EQ(TargetsEstimate(16), 1536 * kMiB);
+  CHECK_EQ(TargetsEstimate(8), 384 * kMiB);
+  CHECK_EQ(TargetsEstimate(4), 96 * kMiB);
+  CHECK_EQ(TargetsEstimate(1), 64 * kMiB);
+}
+
+TEST(hd_vram_max_clamped_by_physical_limits) {
+  // dGPU: 75 % of memory minus targets
+  CHECK_EQ(HdVramMax(8 * kGiB, 0, false, 4), 6 * kGiB - 96 * kMiB);
+  CHECK_EQ(HdVramMax(4 * kGiB, 0, false, 4), 3 * kGiB - 96 * kMiB);
+  CHECK_EQ(HdVramMax(8 * kGiB, 0, false, 16), 6 * kGiB - 1536 * kMiB);  // 4.5 GiB
+  // iGPU: half of shared memory, capped at 2 GiB
+  CHECK_EQ(HdVramMax(0, 8 * kGiB, true, 1), 2 * kGiB);
+  CHECK_EQ(HdVramMax(0, 4 * kGiB, true, 1), 2 * kGiB);  // half of 4 GiB
+  CHECK_EQ(HdVramMax(0, 512 * kMiB, true, 1), 256 * kMiB);  // floor
+}
+
+TEST(resolve_hd_budget_clamps_requests) {
+  // Auto (0) uses HdVramBudget
+  CHECK_EQ(ResolveHdBudget(0, 8 * kGiB, 0, false, 1), HdVramBudget(8 * kGiB, 0, false));
+  // Request clamped to [256 MiB, max(Auto, HdVramMax)]
+  CHECK_EQ(ResolveHdBudget(4096, 8 * kGiB, 0, false, 4), 4 * kGiB);  // max request
+  CHECK_EQ(ResolveHdBudget(4096, 4 * kGiB, 0, false, 4), (4 * kGiB / 4 * 3) - 96 * kMiB);  // 2.9 GiB
+  CHECK_EQ(ResolveHdBudget(4096, 8 * kGiB, 0, false, 16), 4 * kGiB);  // max request
+  CHECK_EQ(ResolveHdBudget(4096, 0, 8 * kGiB, true, 1), 2 * kGiB);  // iGPU max
+  CHECK_EQ(ResolveHdBudget(100, 8 * kGiB, 0, false, 1), 256 * kMiB);  // floor
+}
+
+TEST(resolve_ram_caches_clamps_requests) {
+  // Auto (0) uses RamCacheBudgets
+  CHECK_EQ(ResolveRamCaches(0, 16 * kGiB).texCache, 512 * kMiB);
+  // Request clamped to [128 MiB, max(Auto, RAM/8)], content = half
+  CHECK_EQ(ResolveRamCaches(2048, 16 * kGiB).texCache, 2048 * kMiB);
+  CHECK_EQ(ResolveRamCaches(2048, 16 * kGiB).content, 1024 * kMiB);
+  const std::uint64_t ram8 = 7 * kGiB + 900 * kMiB, ram4 = 3 * kGiB + 900 * kMiB;
+  CHECK_EQ(ResolveRamCaches(2048, ram8).texCache, ram8 / 8);  // RAM/8 (Auto is 256 MiB)
+  CHECK_EQ(ResolveRamCaches(1024, ram4).texCache, std::max(128 * kMiB, ram4 / 8));  // max(Auto, RAM/8)
+}
+
+TEST(auto_mip_skip_adjusts_for_draw_scale) {
+  CHECK_EQ(AutoMipSkip(0, 8, 4), 1u);  // 8x -> 4x: skip 1 level
+  CHECK_EQ(AutoMipSkip(0, 8, 8), 0u);  // same scale: no skip
+  CHECK_EQ(AutoMipSkip(0, 8, 6), 0u);  // 8x -> 6x: no skip (6x is finer than the target)
+  CHECK_EQ(AutoMipSkip(0, 4, 6), 0u);  // 4x -> 6x: no skip (can't upscale)
+  CHECK_EQ(AutoMipSkip(0, 8, 2), 2u);  // 8x -> 2x: skip 2 levels
+  CHECK_EQ(AutoMipSkip(1, 8, 8), 1u);  // player wants at least 1 level skipped
+  CHECK_EQ(AutoMipSkip(0, 16, 1), 4u);  // 16x -> 1x: skip 4 levels (16->8->4->2->1)
+}
+
 TEST(preset_values_follow_the_table) {
   const PresetValues m = PresetFor(Preset::Minimum, 1080);
   CHECK_EQ(m.resolution, 0);
@@ -103,6 +155,17 @@ TEST(preset_values_follow_the_table) {
   CHECK_EQ(PresetFor(Preset::High, 1080).resolution, 3);
   CHECK_EQ(PresetFor(Preset::Ultra, 1080).resolution, 4);  // 6x up to 1440p
   CHECK_EQ(PresetFor(Preset::Ultra, 2160).resolution, 5);  // 8x at 4K
+}
+
+TEST(largest_choice_picks_the_biggest_allowed) {
+  CHECK_EQ(LargestChoice(kVramChoicesMb, std::size(kVramChoicesMb), 2 * kGiB + 900 * kMiB), 2048);
+  CHECK_EQ(LargestChoice(kRamChoicesMb, std::size(kRamChoicesMb), 1 * kGiB + 512 * kMiB), 1024);
+}
+
+TEST(ultra_preset_has_largest_choice_flags) {
+  const PresetValues u = PresetFor(Preset::Ultra, 1080);
+  CHECK_EQ(u.hdVramMb, -1);
+  CHECK_EQ(u.ramCacheMb, -1);
 }
 
 TEST(recommendation_is_the_lowest_limit) {

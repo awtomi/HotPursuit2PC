@@ -65,6 +65,33 @@ inline unsigned EffectiveMipSkip(unsigned wanted, std::uint32_t scale) {
   return std::min(wanted, most);
 }
 
+// Render targets + depth of a race at internal scale s (ADR 0020, stutter-cache: ~1.5 GiB at 16x after sizing by use).
+inline std::uint64_t TargetsEstimate(int s) { return std::max<std::uint64_t>(64 * kMiB, 1536 * kMiB * static_cast<std::uint64_t>(s * s) / 256); }
+// Largest HD budget the player may ask for: dGPU 75 % of its memory minus the targets; iGPU half the shared memory, <= 2 GiB.
+inline std::uint64_t HdVramMax(std::uint64_t dedicated, std::uint64_t shared, bool integrated, int scale) {
+  if (!integrated && dedicated >= kGiB) { const std::uint64_t room = dedicated / 4 * 3, t = TargetsEstimate(scale);
+    return std::max<std::uint64_t>(256 * kMiB, room > t ? room - t : 0); }
+  return std::clamp<std::uint64_t>(shared / 2, 256 * kMiB, 2 * kGiB);
+}
+// requestedMiB 0 = Auto (HdVramBudget); otherwise clamped to [256 MiB, max(Auto, HdVramMax)].
+inline std::uint64_t ResolveHdBudget(std::uint64_t requestedMiB, std::uint64_t dedicated, std::uint64_t shared, bool integrated, int scale) {
+  const std::uint64_t a = HdVramBudget(dedicated, shared, integrated);
+  return requestedMiB ? std::clamp(requestedMiB * kMiB, 256 * kMiB, std::max(a, HdVramMax(dedicated, shared, integrated, scale))) : a;
+}
+// requestedMiB 0 = Auto (RamCacheBudgets); else texCache = request clamped to [128 MiB, max(Auto, RAM/8)], content = half.
+inline CacheBudgets ResolveRamCaches(std::uint64_t requestedMiB, std::uint64_t ramBytes) {
+  const CacheBudgets a = RamCacheBudgets(ramBytes);
+  if (!requestedMiB) return a;
+  const std::uint64_t cap = std::max(a.texCache, ramBytes ? ramBytes / 8 : 512 * kMiB);
+  const std::uint64_t t = std::clamp(requestedMiB * kMiB, 128 * kMiB, cap);
+  return {t, t / 2};
+}
+// Levels a replacement of hdScale loses when drawn at drawScale: finer than the target is never seen (with the player's skip).
+inline unsigned AutoMipSkip(unsigned wanted, std::uint32_t hdScale, int drawScale) {
+  unsigned k = 0; while (drawScale > 0 && (hdScale >> (k + 1)) >= static_cast<std::uint32_t>(drawScale)) ++k;
+  return EffectiveMipSkip(std::max(wanted, k), hdScale);
+}
+
 // ---- performance presets (launcher) ----
 enum class Preset { Minimum, Low, Medium, High, Ultra };
 constexpr int kPresetCount = 5;
@@ -76,16 +103,20 @@ struct PresetValues {
   int sharpen;     // 0 off, 1 low
   bool pack;       // texture pack replacements
   int mipSkip;     // levels dropped from every replacement
+  int hdVramMb, ramCacheMb;  // 0 = Auto
 };
 inline PresetValues PresetFor(Preset p, int screenH) {
   switch (p) {
-    case Preset::Minimum: return {0, 0, 0, 0, 0, false, 0};
-    case Preset::Low: return {0, 1, 0, 0, 0, true, 1};
-    case Preset::Medium: return {1, 1, 0, 1, 0, true, 1};
-    case Preset::High: return {3, 1, 1, 2, 1, true, 0};
-    default: return {screenH <= 1600 ? 4 : 5, 1, 1, 4, 0, true, 0};
+    case Preset::Minimum: return {0, 0, 0, 0, 0, false, 0, 0, 0};
+    case Preset::Low: return {0, 1, 0, 0, 0, true, 1, 0, 0};
+    case Preset::Medium: return {1, 1, 0, 1, 0, true, 1, 0, 0};
+    case Preset::High: return {3, 1, 1, 2, 1, true, 0, 0, 0};
+    default: return {screenH <= 1600 ? 4 : 5, 1, 1, 4, 0, true, 0, -1, -1};
   }
 }
+
+constexpr int kVramChoicesMb[] = {0, 1024, 2048, 4096}, kRamChoicesMb[] = {0, 512, 1024, 2048};  // 0 Auto
+inline int LargestChoice(const int* c, int n, std::uint64_t maxBytes) { for (int i = n - 1; i > 0; --i) if (static_cast<std::uint64_t>(c[i]) * kMiB <= maxBytes) return c[i]; return 0; }
 
 struct HwProfile {
   int screenH = 1080;
