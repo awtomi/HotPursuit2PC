@@ -1991,7 +1991,14 @@ void WaitForJobs(u64 end, int reason) {
 }
 
 // Where a primitive is set up: its queue slot, or (no workers, or the primitive log wants pixel counts) a local one.
-bool Queued() { return Bands().Active() && !g_primLog; }
+// The worker pools are made only once the software rasteriser has shown a picture (L5): the first primitives of a run come before
+// the first present, where the renderer choice (GPU or software) is made, and they are drawn in place. HP2_EAGER_POOLS=1: at once.
+std::atomic<bool> g_softwareShown{false};
+bool PoolsAllowed() {
+  static const bool eager = std::getenv("HP2_EAGER_POOLS") != nullptr;
+  return eager || g_softwareShown.load(std::memory_order_relaxed);
+}
+bool Queued() { return PoolsAllowed() && Bands().Active() && !g_primLog; }
 Job& NewJob() {
   static Job serial;
   return Queued() ? Bands().Next() : serial;
@@ -2003,7 +2010,7 @@ void Submit(Job& j, const char* kind) {
   if (!Queued()) {
     DrawBarrier();  // (in order with what is queued)
     const u64 before = g_pixelCount.load();
-    if (static_cast<i64>(j.maxx - j.minx + 1) * (j.maxy - j.miny + 1) >= kParallelArea) Pool().Run(j.miny, j.maxy, [&](int y) { CountPixels(j, DrawRows(j, y, y)); });
+    if (PoolsAllowed() && static_cast<i64>(j.maxx - j.minx + 1) * (j.maxy - j.miny + 1) >= kParallelArea) Pool().Run(j.miny, j.maxy, [&](int y) { CountPixels(j, DrawRows(j, y, y)); });
     else CountPixels(j, DrawRows(j, j.miny, j.maxy));
     PrimLogLine(kind, j.p, j.minx, j.maxx, j.miny, j.maxy, g_pixelCount.load() - before);
     return;
@@ -2870,6 +2877,7 @@ void DoPresent() {
       return;
     }  // (else a buffer the GPU did not draw: shown from GS memory as below)
   }
+  g_softwareShown.store(true, std::memory_order_relaxed);  // (the software rasteriser's picture: from now on it may start its worker pools)
   static std::vector<u32> img;  // (after the swap below it holds the previous picture: same size, no new allocation)
   img.resize(static_cast<std::size_t>(w) * h);
   const Surf src = MakeSurf(psm, fbp, fbw);

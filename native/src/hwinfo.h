@@ -35,7 +35,8 @@ class ProcessHygiene {
 };
 
 // "game 94%, gs 31%, window 5%, ..." CPU time of each registered thread since the previous call, in percent of one core
-// (user + kernel time over the wall-clock time between the calls); "process N%" is the whole process. Empty on the first call.
+// (CPU cycles of the thread over the time-stamp counter's cycles between the calls); "process N%" is the whole process. Empty on
+// the first call.
 std::string ThreadCpuReport();
 
 }  // namespace hw

@@ -1,6 +1,7 @@
 #include "hwinfo.h"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -15,18 +16,15 @@ namespace {
 struct Registered {
   const wchar_t* name;
   HANDLE handle;  // duplicate of the thread's handle (never closed: threads live for the process)
-  std::uint64_t lastTicks;  // user + kernel, 100 ns units
+  std::uint64_t lastTicks;  // the thread's CPU cycles so far
 };
 std::mutex g_mutex;
 std::vector<Registered> g_threads;
 std::uint64_t g_lastQpc = 0, g_lastProcess = 0;
 
-std::uint64_t FileTimeTicks(const FILETIME& a, const FILETIME& b) {
-  return ((static_cast<std::uint64_t>(a.dwHighDateTime) << 32) | a.dwLowDateTime) + ((static_cast<std::uint64_t>(b.dwHighDateTime) << 32) | b.dwLowDateTime);
-}
-std::uint64_t ThreadTicks(HANDLE h) {
-  FILETIME c, e, k, u;
-  return GetThreadTimes(h, &c, &e, &k, &u) ? FileTimeTicks(k, u) : 0;
+std::uint64_t ThreadTicks(HANDLE h) {  // (cycles)
+  ULONG64 cycles = 0;
+  return QueryThreadCycleTime(h, &cycles) ? cycles : 0;
 }
 
 }  // namespace
@@ -118,16 +116,15 @@ void NameThread(const wchar_t* name) {
 }
 
 std::string ThreadCpuReport() {
-  LARGE_INTEGER q, f;
-  QueryPerformanceCounter(&q);
-  QueryPerformanceFrequency(&f);
-  FILETIME c, e, k, u;
-  GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
-  const std::uint64_t process = FileTimeTicks(k, u), now = static_cast<std::uint64_t>(q.QuadPart);
+  // CPU cycles (QueryThreadCycleTime) over the time-stamp counter's cycles of the same interval: GetThreadTimes counts in clock
+  // ticks (15.6 ms, or 1 ms once the timer resolution is raised), which undercounts threads that sleep between frames.
+  ULONG64 processCycles = 0;
+  QueryProcessCycleTime(GetCurrentProcess(), &processCycles);
+  const std::uint64_t process = processCycles, now = __rdtsc();
   std::lock_guard<std::mutex> lock(g_mutex);
   std::string out;
   if (g_lastQpc) {
-    const double wall = static_cast<double>(now - g_lastQpc) / static_cast<double>(f.QuadPart) * 1.0e7;  // 100 ns units
+    const double wall = static_cast<double>(now - g_lastQpc);  // time-stamp cycles
     std::map<std::string, std::pair<double, int>> sums;  // name -> (ticks, threads)
     std::vector<std::string> order;                      // in registration order
     for (Registered& t : g_threads) {
