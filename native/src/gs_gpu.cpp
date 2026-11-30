@@ -10,6 +10,7 @@
 
 #include "gfx_device.h"
 #include "gs_scale.h"
+#include "hw_budget.h"
 #include "perf.h"
 #include "screen_state.h"
 #include "texture_pack.h"
@@ -29,6 +30,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace gpu {
 void GpuTimerOpen();  // (defined with the GPU timer below)
@@ -701,6 +703,70 @@ void Replace(GpuTexture& e) {
   }
   e.hdSrv = have->second.srv;
   std::memcpy(e.hd, have->second.hd, sizeof e.hd);
+}
+
+// Video memory the texture pack's replacements may take (L3, hw_budget.h): a share of the adapter's memory, HP2_HD_BUDGET_MB=n
+// overrides it, 0 = no limit (the behaviour before the budget: replacements stay for the whole run).
+u64 HdBudget() {
+  static const u64 budget = [] {
+    if (const char* e = std::getenv("HP2_HD_BUDGET_MB")) return static_cast<u64>(std::max(0ll, std::atoll(e))) << 20;
+    u64 dedicated = 0, shared = 0;
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    if (SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter))) {
+      DXGI_ADAPTER_DESC d = {};
+      if (SUCCEEDED(adapter->GetDesc(&d))) {
+        dedicated = d.DedicatedVideoMemory;
+        shared = d.SharedSystemMemory;
+      }
+    }
+    Release(adapter);
+    Release(dxgi);
+    return hw::HdVramBudget(dedicated, shared, dedicated < hw::kGiB);
+  }();
+  return budget;
+}
+u64 g_hdEvicted = 0, g_hdEvictedBytes = 0, g_hdEvictAt = 0;
+// Between frames (after Flush: nothing queued refers to the views): when the replacements take more than the budget, the least
+// recently drawn ones are released, and the textures that used them ask for them again if they are drawn once more (the pack
+// loads them from the disk again). Replacements drawn in the last few frames are never dropped.
+void EvictHd() {
+  const u64 budget = HdBudget();
+  if (!budget || g_hdBytes <= budget || g_clock < g_hdEvictAt) return;
+  g_hdEvictAt = g_clock + 10;  // (when everything is in use nothing goes: do not look every frame)
+  std::unordered_map<u64, u64> last;  // hash -> the latest frame any texture drew its replacement
+  for (const auto& kv : g_textures)
+    if (kv.second.hdSrv) {
+      u64& l = last[kv.second.hash];
+      l = std::max(l, kv.second.used);
+    }
+  std::vector<hw::HdItem> items;
+  items.reserve(g_hdTextures.size());
+  for (const auto& kv : g_hdTextures) {
+    const auto it = last.find(kv.first);
+    items.push_back({kv.first, kv.second.bytes, it == last.end() ? 0 : it->second});
+  }
+  const std::vector<u64> drop = hw::PlanEviction(std::move(items), g_hdBytes, budget, g_clock, 3);
+  if (drop.empty()) return;
+  std::unordered_set<ID3D11ShaderResourceView*> gone;
+  for (const u64 hash : drop) {
+    const auto it = g_hdTextures.find(hash);
+    if (it == g_hdTextures.end()) continue;
+    gone.insert(it->second.srv);
+    g_hdBytes -= std::min(g_hdBytes, it->second.bytes);
+    g_hdEvictedBytes += it->second.bytes;
+    ++g_hdEvicted;
+    Release(it->second.srv);
+    Release(it->second.tex);
+    g_hdTextures.erase(it);
+  }
+  for (auto& kv : g_textures)
+    if (kv.second.hdSrv && gone.count(kv.second.hdSrv)) {
+      kv.second.hdSrv = nullptr;
+      std::memset(kv.second.hd, 0, sizeof kv.second.hd);
+      kv.second.pending = true;  // (asked for again at its next use)
+    }
+  ++g_texturesEpoch;
 }
 
 // HP2_TEX_TRACE: the slot's previous texels had a replacement and these have none, or the other way round. Counted (and
@@ -2123,6 +2189,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   HudFrameEnd();
   ++g_count.presents;
   texpack::FrameEnd();
+  EvictHd();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   Picture& p = g_pictures[g_next];
   if (!p.tex || p.w != w * g_scale || p.h != h * g_scale) {
@@ -2314,7 +2381,9 @@ std::string StatsText() {
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   out += "; scale " + std::to_string(g_scale) + "x";
   if (!g_hdTextures.empty())  // texture pack replacements on the GPU (kept for the run, ADR 0018)
-    out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB)";
+    out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB of " +
+           (HdBudget() ? std::to_string(HdBudget() >> 20) + " MB budget" : std::string("no budget")) + ", " + std::to_string(g_hdEvicted) +
+           " evicted, " + std::to_string(g_hdEvictedBytes >> 20) + " MB)";
   if (g_pack.hd + g_pack.loading + g_pack.none > g_packReported.hd + g_packReported.loading + g_packReported.none) {
     out += "; pack uploads: " + std::to_string(g_pack.hd - g_packReported.hd) + " HD, " + std::to_string(g_pack.loading - g_packReported.loading) +
            " loading, " + std::to_string(g_pack.none - g_packReported.none) + " without";

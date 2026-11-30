@@ -61,6 +61,9 @@ std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t
 // Level 0 in `img.texels` (img.w x img.h, img.scale set): appends the mip levels down to the texture's own size (2 x 2
 // box average, rounded).
 void BuildMips(Image& img);
+// Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
+// becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
+void DropTopLevels(Image& img, std::uint32_t n);
 // PNG files through the Windows Imaging Component, as BGRA with straight alpha (file alpha 0..255). Thread-safe (each
 // call initialises COM for its thread).
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);

@@ -1,6 +1,7 @@
 // Texture packs (ADR 0018). See texture_pack.h.
 #include "texture_pack.h"
 
+#include "hw_budget.h"
 #include "hwinfo.h"
 
 #include <windows.h>
@@ -46,6 +47,7 @@ std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
 std::thread g_worker;
 std::atomic<bool> g_suspended{false};
+unsigned g_mipSkip = 0;  // [textures] mip_skip in hp2native.ini / HP2_TEX_MIPSKIP: levels dropped from every replacement when it is loaded
 constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change every frame would fill the disk)
 
 struct Counters {
@@ -96,9 +98,15 @@ void Init() {
   // The launcher's "Collect textures while playing": [textures] collect=1 in hp2native.ini (HP2_TEX_DUMP=0 still turns it off).
   if (!dump && GetPrivateProfileIntW(L"textures", L"collect", 0, (ExeFolder() + L"hp2native.ini").c_str()) != 0) g_dump = true;
   g_sync = std::getenv("HP2_TEX_SYNC") != nullptr;
-  const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons)
+  // The launcher's performance presets: [textures] replace=0 turns the pack off, mip_skip=n drops n levels of every replacement.
+  const std::wstring ini = ExeFolder() + L"hp2native.ini";
+  g_mipSkip = static_cast<unsigned>(std::clamp<int>(static_cast<int>(GetPrivateProfileIntW(L"textures", L"mip_skip", 0, ini.c_str())), 0, 3));
+  if (const char* e = std::getenv("HP2_TEX_MIPSKIP")) g_mipSkip = static_cast<unsigned>(std::clamp(std::atoi(e), 0, 3));
+  bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
+  const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons); 1: on whatever the ini says
+  if (off && *off) replace = *off != '0';
   std::error_code ec;
-  if (!(off && *off == '0')) {
+  if (replace) {
     const std::filesystem::path rep = root / L"replace";
     if (std::filesystem::is_directory(rep, ec))
       for (auto it = std::filesystem::recursive_directory_iterator(rep, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
@@ -158,6 +166,7 @@ std::unique_ptr<Image> Load(const std::wstring& path, u32 w, u32 h) {
     img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
   }
   BuildMips(*img);
+  DropTopLevels(*img, hw::EffectiveMipSkip(g_mipSkip, scale));
   return img;
 }
 
@@ -393,6 +402,19 @@ void BuildMips(Image& img) {
     lh = nh;
     ++img.levels;
   }
+}
+
+void DropTopLevels(Image& img, std::uint32_t n) {
+  n = std::min(n, img.levels - 1);  // (the last level, the texture's own size, stays)
+  if (!n) return;
+  std::size_t cut = 0;
+  for (u32 k = 0; k < n; ++k) cut += static_cast<std::size_t>(std::max(1u, img.w >> k)) * std::max(1u, img.h >> k);
+  img.texels.erase(img.texels.begin(), img.texels.begin() + static_cast<std::ptrdiff_t>(cut));
+  img.texels.shrink_to_fit();
+  img.w = std::max(1u, img.w >> n);
+  img.h = std::max(1u, img.h >> n);
+  img.scale = std::max(1u, img.scale >> n);
+  img.levels -= n;
 }
 
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra) {
