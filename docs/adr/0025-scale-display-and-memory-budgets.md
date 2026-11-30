@@ -10,7 +10,7 @@ The launcher currently shows only the internal resolution scale (e.g., "4x") but
   - Clamp budgets using `hw_budget.h` functions: `ResolveHdBudget()` and `ResolveRamCaches()`, respecting hardware limits (8x HD scale also needs a dGPU with >= 6 GiB, Direct3D 11 and free disk).
 - **Bug fix**: Move `g_hdBytes += hd.bytes` after the `CreateTexture2D` success check in `gs_gpu.cpp:832-843`. Track failed uploads in `g_hdFailed` to avoid re-decoding.
 - **UI changes**:
-  - Textures page adds dropdowns for HD Scale (greyed if hardware unsupported), Video Memory, and RAM Caches with Auto values shown.
+  - Textures page adds ‹ › option rows for HD Scale (greyed if hardware unsupported), Video Memory, and RAM Caches with Auto values shown.
   - Presets write memory keys; Ultra uses "largest choice" allowed on the PC.
   - Confirmation dialog for `--upgrade` when changing HD scale.
 

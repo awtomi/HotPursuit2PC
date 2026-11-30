@@ -256,8 +256,8 @@ std::uint64_t RamMax() { return std::max(RamAuto(), g.profile.ramBytes ? g.profi
 bool VramChoiceOk(int mb) { return mb == 0 || static_cast<std::uint64_t>(mb) * hw::kMiB <= VramMax(); }
 bool RamChoiceOk(int mb) { return mb == 0 || static_cast<std::uint64_t>(mb) * hw::kMiB <= RamMax(); }
 // A preset's memory choice: -1 is the largest one this PC allows.
-int PresetVramMb(const hw::PresetValues& v) { return v.hdVramMb >= 0 ? v.hdVramMb : hw::LargestChoice(hw::kVramChoicesMb, 4, VramMax()); }
-int PresetRamMb(const hw::PresetValues& v) { return v.ramCacheMb >= 0 ? v.ramCacheMb : hw::LargestChoice(hw::kRamChoicesMb, 4, RamMax()); }
+int PresetVramMb(const hw::PresetValues& v) { return v.hdVramMb >= 0 ? v.hdVramMb : hw::LargestChoice(hw::kVramChoicesMb, static_cast<int>(std::size(hw::kVramChoicesMb)),VramMax()); }
+int PresetRamMb(const hw::PresetValues& v) { return v.ramCacheMb >= 0 ? v.ramCacheMb : hw::LargestChoice(hw::kRamChoicesMb, static_cast<int>(std::size(hw::kRamChoicesMb)),RamMax()); }
 // Why the 8x HD scale cannot be chosen on this PC (the same gate as Extreme: video memory), or nullptr.
 constexpr std::uint64_t kHd8Vram = 6ull << 30, kHd8Disk = 20ull << 30;
 const wchar_t* Hd8Lock() {

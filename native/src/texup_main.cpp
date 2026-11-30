@@ -223,14 +223,14 @@ int wmain(int argc, wchar_t** argv) {
         ++kept;
         continue;
       }
-      // --upgrade: a lower-scale file is made again; the old one is moved (never deleted) to <textures>\archive\<k>x
-      const fs::path dir = out.parent_path() / L"archive" / (std::to_wstring(had) + L"x");
+      // --upgrade: a lower-scale file is made again; the old one is first copied (never deleted) to <textures>\archive\<k>x
+      const fs::path dir = (out.has_filename() ? out : out.parent_path()).parent_path() /L"archive" / (std::to_wstring(had) + L"x");
       fs::create_directories(dir, ec);
       fs::path to = dir / name;
       for (int n = 1; fs::exists(to, ec); ++n) to = dir / (fs::path(name).stem().wstring() + L"-" + std::to_wstring(n) + L".png");
-      fs::rename(out / name, to, ec);
+      fs::copy_file(out / name, to, fs::copy_options::overwrite_existing, ec);
       if (ec) {
-        std::fwprintf(stderr, L"cannot move %ls to the archive: kept\n", name.c_str());
+        std::fwprintf(stderr, L"cannot copy %ls to the archive: kept\n", name.c_str());
         ++kept;
         continue;
       }

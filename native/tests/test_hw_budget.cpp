@@ -101,6 +101,7 @@ TEST(hd_vram_max_clamped_by_physical_limits) {
   CHECK_EQ(HdVramMax(8 * kGiB, 0, false, 4), 6 * kGiB - 96 * kMiB);
   CHECK_EQ(HdVramMax(4 * kGiB, 0, false, 4), 3 * kGiB - 96 * kMiB);
   CHECK_EQ(HdVramMax(8 * kGiB, 0, false, 16), 6 * kGiB - 1536 * kMiB);  // 4.5 GiB
+  CHECK_EQ(HdVramMax(1 * kGiB, 0, false, 16), 256 * kMiB);  // 768 MiB room minus 1.5 GiB of targets: floor
   // iGPU: half of shared memory, capped at 2 GiB
   CHECK_EQ(HdVramMax(0, 8 * kGiB, true, 1), 2 * kGiB);
   CHECK_EQ(HdVramMax(0, 4 * kGiB, true, 1), 2 * kGiB);  // half of 4 GiB
@@ -127,6 +128,8 @@ TEST(resolve_ram_caches_clamps_requests) {
   const std::uint64_t ram8 = 7 * kGiB + 900 * kMiB, ram4 = 3 * kGiB + 900 * kMiB;
   CHECK_EQ(ResolveRamCaches(2048, ram8).texCache, ram8 / 8);  // RAM/8 (Auto is 256 MiB)
   CHECK_EQ(ResolveRamCaches(1024, ram4).texCache, std::max(128 * kMiB, ram4 / 8));  // max(Auto, RAM/8)
+  CHECK_EQ(ResolveRamCaches(1024, ram4).content, ram4 / 8 / 2);  // content = half of the texture cache
+  CHECK_EQ(ResolveRamCaches(1024, 0).texCache, 512 * kMiB);  // unknown RAM: cap is 512 MiB
 }
 
 TEST(auto_mip_skip_adjusts_for_draw_scale) {
@@ -160,6 +163,7 @@ TEST(preset_values_follow_the_table) {
 TEST(largest_choice_picks_the_biggest_allowed) {
   CHECK_EQ(LargestChoice(kVramChoicesMb, std::size(kVramChoicesMb), 2 * kGiB + 900 * kMiB), 2048);
   CHECK_EQ(LargestChoice(kRamChoicesMb, std::size(kRamChoicesMb), 1 * kGiB + 512 * kMiB), 1024);
+  CHECK_EQ(LargestChoice(kVramChoicesMb, 4, 900 * kMiB), 0);  // nothing fits: Auto
 }
 
 TEST(ultra_preset_has_largest_choice_flags) {
