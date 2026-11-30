@@ -626,8 +626,10 @@ UINT BarsColumns(int pw) { return (static_cast<UINT>(pw) + BarsStep(pw) - 1) / B
 bool g_ignoreGrid = false;  // the front end's grid flag is not trusted (during and just after a full-screen movie)
 // The measurements that reached the CPU, oldest first, into g_bars. `area0`..`area1`: the columns the content is meant to fill
 // (`clamp`: content past them is covered).
-void ReadBars(int cols, int area0, int area1, bool clamp) {
-  bool fresh = g_bars.fresh;
+// `hold` (the tail of a known full-screen movie, sidebars::TailGone): the measurements are only looked at for the picture going
+// black, which ends the hold (returns true); the bars stay exactly where they are meanwhile.
+bool ReadBars(int cols, int area0, int area1, bool clamp, bool hold = false) {
+  bool fresh = g_bars.fresh, gone = false;
   for (int n = 0; n < 3; ++n) {
     const int k = (g_barsNext + n) % 3;
     if (!g_barsQueued[k]) continue;
@@ -635,13 +637,15 @@ void ReadBars(int cols, int area0, int area1, bool clamp) {
     if (g_ctx->Map(g_barsStaging[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;  // (in order)
     const UINT* r = static_cast<const UINT*>(m.pData);
     const bool full = r[13] > 0 && r[11] * 10 >= r[13] * 3 && r[12] * 10 >= r[13] * 3;  // both sides on 30 % of the rows or more
-    if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, gpu::FrontEndGridFull() && !g_ignoreGrid, cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
+    if (hold) gone = gone || sidebars::TailGone(static_cast<int>(r[9]), static_cast<int>(r[10]), cols);
+    else if (gpu::FrontEndAnchored()) sidebars::Update(g_bars, area0, area1, gpu::FrontEndGridFull() && !g_ignoreGrid, cols, area0, area1, clamp);  // (the elements drawn past the band are anchored ones, not content)
     else sidebars::Update(g_bars, static_cast<int>(r[9]), static_cast<int>(r[10]), full, cols, area0, area1, clamp);
     fresh = fresh || g_bars.fresh;
     g_ctx->Unmap(g_barsStaging[k], 0);
     g_barsQueued[k] = false;
   }
   g_bars.fresh = fresh;
+  return gone;
 }
 void ForgetBars() {
   for (bool& q : g_barsQueued) q = false;
@@ -1300,9 +1304,13 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     const bool knownFull = known && known->kind == moviefit::Kind::Fullscreen;
     static bool forcedBars = false;
     static int holdForced = 0;  // presents left after a known full-screen movie in which its bars must be confirmed by the picture
+    // The tail of a known full-screen movie (sidebars::TailGone): presents left in which the bars, the shift and the movie's look are
+    // held while the game fades out the last picture. HP2_MOVIE_TAIL=0 turns it off (the bars were re-measured at once).
+    static int tail = 0;
+    static const bool tailOn = [] { const char* e = std::getenv("HP2_MOVIE_TAIL"); return !e || std::atoi(e) != 0; }();
     // (a known letterbox movie fills the width; the front end's grid drawn out to the edges covers them: no bars, nothing to forget.
     // During and just after a full-screen movie the grid flag is not trusted: the movie's own full-height layers set it.)
-    g_ignoreGrid = forcedBars || holdForced > 0;
+    g_ignoreGrid = forcedBars || holdForced > 0 || tail > 0;
     const bool bars = s.sideBars == 1 && g_psBars && (fit || s.aspect == 0) && !(known && !knownFull) && (knownFull || g_ignoreGrid || !gpu::FrontEndGridFull());
     if (bars) {
       const int cols = static_cast<int>(BarsColumns(pw));
@@ -1319,19 +1327,32 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
         g_bars.shift = (cols - cols / 8) - x1;  // (the game drew it that many columns left of its area)
         forcedBars = true;
         holdForced = 0;
+        tail = 0;
       } else {
         // The movie is over: the bars stay where they were for the picture that follows (the front end, with the same columns),
         // which is measured from scratch; forgetting them at once showed the window's black sides until the read-back adopted new
-        // ones (2-3 frames). If the new picture does not confirm them within 30 presents they go.
-        if (forcedBars) {
+        // ones (2-3 frames). If the new picture does not confirm them within 30 presents they go. Before that, while the movie's
+        // last picture is still up (its fade), nothing about them changes (tail).
+        const auto release = [] {
           g_bars.seen = 0;
           g_bars.cand0 = g_bars.cand1 = 0;
           g_bars.full = 0;
-          forcedBars = false;
           holdForced = 30;
+        };
+        if (forcedBars) {
+          forcedBars = false;
+          if (tailOn) tail = sidebars::kTailMax;
+          else release();
         }
-        ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
-        if (holdForced > 0 && --holdForced == 0 && g_bars.on && g_bars.seen < sidebars::kAdopt) ForgetBars();
+        if (tail > 0) {
+          if (ReadBars(cols, cols / 8, cols - cols / 8, !fit, true) || --tail == 0) {
+            tail = 0;
+            release();
+          }
+        } else {
+          ReadBars(cols, cols / 8, cols - cols / 8, !fit);  // (a movie's content is never covered)
+          if (holdForced > 0 && --holdForced == 0 && g_bars.on && g_bars.seen < sidebars::kAdopt) ForgetBars();
+        }
       }
       if (g_bars.on && g_bars.shift)
         vp.TopLeftX += std::round(static_cast<float>(g_bars.shift) * static_cast<float>(BarsStep(pw)) * vp.Width / static_cast<float>(pw));
@@ -1339,12 +1360,13 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       if (g_bars.on || g_bars.cols) ForgetBars();
       forcedBars = false;
       holdForced = 0;
+      tail = 0;
     }
     if (static const bool barsLog = std::getenv("HP2_BARS_LOG") != nullptr; barsLog)  // development: the side bars' state per present
       if (FILE* f = std::fopen(".cache/native/bars_log.txt", "a")) {
-        std::fprintf(f, "bars=%d known=%d full=%d on=%d x0=%d x1=%d shift=%d seen=%d full=%d forced=%d hold=%d grid=%d fit=%d\n", bars ? 1 : 0, known ? (knownFull ? 2 : 1) : 0,
-                     knownFull ? 1 : 0, g_bars.on ? 1 : 0, g_bars.x0, g_bars.x1, g_bars.shift, g_bars.seen, g_bars.full, forcedBars ? 1 : 0, holdForced,
-                     gpu::FrontEndGridFull() ? 1 : 0, fit ? 1 : 0);
+        std::fprintf(f, "bars=%d known=%d full=%d on=%d x0=%d x1=%d shift=%d seen=%d full=%d forced=%d hold=%d tail=%d grid=%d fe=%d fit=%d movie=%d\n", bars ? 1 : 0,
+                     known ? (knownFull ? 2 : 1) : 0, knownFull ? 1 : 0, g_bars.on ? 1 : 0, g_bars.x0, g_bars.x1, g_bars.shift, g_bars.seen, g_bars.full, forcedBars ? 1 : 0,
+                     holdForced, tail, gpu::FrontEndGridFull() ? 1 : 0, gpu::FrontEndAnchored() ? 1 : 0, fit ? 1 : 0, movie);
         std::fclose(f);
       }
     g_ctx->RSSetViewports(1, &vp);
@@ -1377,7 +1399,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->PSSetShaderResources(0, 1, &shown);
     g_ctx->Draw(3, 0);
     g_ctx->PSSetShaderResources(0, 1, &none);  // (g_aa is a render target again next frame)
-    if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch, movie != 0);
+    if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch, movie != 0 || tail > 0);
   }
   if (overlay && g_overlay.srv && g_overlay.w == cw && g_overlay.h == ch) {
     D3D11_VIEWPORT vp = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
