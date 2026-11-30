@@ -84,6 +84,9 @@ constexpr double kHiddenShareMin = 1.0 / 32.0;
 // A replacement whose alpha is grossly unlike the original's (another texture's picture under this hash) is not used.
 constexpr double kAlphaDiffLimit = 24.0;
 bool RestoreHiddenColour(Image& img, const std::uint32_t* original);
+// Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
+// becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
+void DropTopLevels(Image& img, std::uint32_t n);
 // PNG files through the Windows Imaging Component, as BGRA with straight alpha (file alpha 0..255). Thread-safe (each
 // call initialises COM for its thread).
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);

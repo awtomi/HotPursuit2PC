@@ -7,6 +7,7 @@
 #include "gs_gpu.h"
 #include "movie_fit.h"
 #include "perf.h"
+#include "shader_cache.h"
 #include "side_bars.h"
 
 #include <windows.h>
@@ -18,6 +19,7 @@
 #include <wincodec.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -417,10 +419,9 @@ float4 PSBars(V i) : SV_Target {
 using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
                                    ID3DBlob**, ID3DBlob**);
 
-bool Compile(CompileFn compile, const char* entry, const char* target, ID3DBlob** out) {
+bool Compile(CompileFn /*compile: the cache loads the compiler itself*/, const char* entry, const char* target, ID3DBlob** out) {
   ID3DBlob* errors = nullptr;
-  const HRESULT hr = compile(kHlsl, sizeof kHlsl - 1, "present.hlsl", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                             out, &errors);
+  const HRESULT hr = shadercache::Compile(kHlsl, sizeof kHlsl - 1, "present.hlsl", entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, out, &errors);
   if (errors) {
     OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
     errors->Release();
@@ -730,6 +731,36 @@ std::recursive_mutex& Lock() {
   static std::recursive_mutex m;
   return m;
 }
+namespace {
+std::atomic<int> g_levelFound{-1};
+// D3D_FEATURE_LEVEL_x_y as a code: 11_0 = 110, 11_1 = 111, 10_1 = 101, 10_0 = 100, 9_3 = 93 (gfx_device.h)
+int LevelCode(D3D_FEATURE_LEVEL l) {
+  switch (l) {
+    case D3D_FEATURE_LEVEL_12_2: return 122;
+    case D3D_FEATURE_LEVEL_12_1: return 121;
+    case D3D_FEATURE_LEVEL_12_0: return 120;
+    case D3D_FEATURE_LEVEL_11_1: return 111;
+    case D3D_FEATURE_LEVEL_11_0: return 110;
+    case D3D_FEATURE_LEVEL_10_1: return 101;
+    case D3D_FEATURE_LEVEL_10_0: return 100;
+    case D3D_FEATURE_LEVEL_9_3: return 93;
+    case D3D_FEATURE_LEVEL_9_2: return 92;
+    default: return 91;
+  }
+}
+// What the GPU gives when 11_0 is not available: ask for the best level it has (no list).
+int ProbeLevel() {
+  ID3D11Device* probe = nullptr;
+  ID3D11DeviceContext* pc = nullptr;
+  D3D_FEATURE_LEVEL got = {};
+  int code = 0;
+  if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &probe, &got, &pc))) code = LevelCode(got);
+  if (pc) pc->Release();
+  if (probe) probe->Release();
+  return code;
+}
+}  // namespace
+int FeatureLevelFound() { return g_levelFound; }
 bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
   static std::mutex creating;
   static ID3D11Device* s_dev = nullptr;
@@ -739,12 +770,16 @@ bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
   if (!tried) {
     tried = true;
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION,
+    const char* fake = std::getenv("HP2_FAKE_FL");  // development: pretend the GPU gives only this level (101 = 10.1; 0 = none)
+    if (fake) {
+      g_levelFound = std::atoi(fake);
+    } else if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION,
                                  &s_dev, nullptr, &s_ctx)) &&
         FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1,
                                  D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx))) {
       s_dev = nullptr;
       s_ctx = nullptr;
+      g_levelFound = ProbeLevel();  // (L11: the player is told why the game runs on the software renderer)
     }
     ID3D11Multithread* mt = nullptr;  // (each call locked inside too: resource creation from both threads)
     if (s_ctx && SUCCEEDED(s_ctx->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt)))) {
@@ -773,6 +808,7 @@ bool Init(HWND__* window) {
   if (!compile) return false;
 
   if (!gfx::Device(&g_dev, &g_ctx)) return false;  // (shared with the GPU renderer of the GS)
+  shadercache::SetDevice(g_dev);                   // (compiled shaders are kept between runs: shader_cache.h)
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
   IDXGIDevice* dxgiDev = nullptr;
   IDXGIAdapter* adapter = nullptr;

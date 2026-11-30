@@ -78,6 +78,30 @@ TEST(mips_down_to_the_texture_size) {
   CHECK_EQ(img.texels[41], 0x80402010u);
 }
 
+TEST(mip_skip_drops_the_top_levels) {
+  texpack::Image img;
+  img.w = 8;
+  img.h = 4;
+  img.scale = 4;
+  img.texels.assign(32, 0x80402010u);
+  texpack::BuildMips(img);  // 8x4, 4x2, 2x1
+  img.texels[32] = 0x11111111u;  // first texel of level 1
+  texpack::DropTopLevels(img, 1);
+  CHECK_EQ(img.levels, 2u);
+  CHECK_EQ(img.w, 4u);
+  CHECK_EQ(img.h, 2u);
+  CHECK_EQ(img.scale, 2u);
+  CHECK_EQ(img.texels.size(), std::size_t{8 + 2});
+  CHECK_EQ(img.texels[0], 0x11111111u);
+  texpack::DropTopLevels(img, 5);  // never below the texture's own size
+  CHECK_EQ(img.levels, 1u);
+  CHECK_EQ(img.scale, 1u);
+  CHECK_EQ(img.w, 2u);
+  CHECK_EQ(img.texels.size(), std::size_t{2});
+  texpack::DropTopLevels(img, 1);  // nothing left to drop
+  CHECK_EQ(img.levels, 1u);
+}
+
 TEST(upscale_keeps_flat_images_and_alpha) {
   const std::vector<std::uint32_t> flat(16, 0x40A0B0C0u);
   for (auto f : {texup::Filter::Nearest, texup::Filter::Lanczos}) {

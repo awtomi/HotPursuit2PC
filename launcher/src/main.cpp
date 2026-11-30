@@ -10,6 +10,7 @@
 //   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
 #include <windows.h>
 #include <dxgi.h>
+#include <d3d11.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <objidl.h>
@@ -34,6 +35,8 @@
 
 #include "controls.h"
 #include "hp2_style.h"
+#include "hw_budget.h"
+#include "hwinfo.h"
 #include "i18n.h"
 #include "overlay.h"
 #include "tasks.h"
@@ -123,6 +126,8 @@ struct App {
   int recommended = 3;  // internal resolution for this screen
   int screenW = 1920, screenH = 1080;
   std::uint64_t vramBytes = 0;  // dedicated video memory of the adapter the game uses (0: unknown, nothing is gated)
+  hw::HwProfile profile;        // what the screen, GPU, CPU and RAM are (the performance preset's recommendation)
+  hw::Recommendation rec{hw::Preset::High, hw::Limit::Screen};
   bool dirty = true;
   POINT lastMouse{-1, -1};
   int hoverTitle = 0;  // 1 minimise, 2 close
@@ -207,8 +212,67 @@ void Toast(std::wstring s) {
   g.dirty = true;
 }
 const wchar_t* kQuality[] = {L"Original (1x)", L"Performance (2x)", L"Balanced (3x)", L"Quality (4x)", L"Ultra (6x)", L"Maximum (8x)", L"Extreme (16x)"};
-std::wstring Recommendation() {
-  return F(L"{0} for your {1} × {2} screen", {T(kQuality[g.recommended]), std::to_wstring(g.screenW), std::to_wstring(g.screenH)});
+const wchar_t* const kPresetNames[] = {L"Minimum", L"Low", L"Medium", L"High", L"Ultra", L"Custom"};  // the last: the options match none
+constexpr int kPresetCustom = hw::kPresetCount;
+// Why the recommendation is what it is: the screen, or the part of this PC that limits it.
+std::wstring Reason(const wchar_t* preset) {
+  using hw::Limit;
+  const hw::HwProfile& p = g.profile;
+  switch (g.rec.limit) {
+    case Limit::FeatureLevel: return F(L"{0}: your graphics card is below Direct3D 11", {preset});
+    case Limit::Gpu: return F(L"{0}: your graphics card has {1} MB of video memory", {preset, std::to_wstring(p.vramDedicated >> 20)});
+    case Limit::Cpu: return F(L"{0}: your processor has {1} cores", {preset, std::to_wstring(p.physicalCores)});
+    case Limit::Ram: return F(L"{0}: your PC has {1} GB of memory", {preset, std::to_wstring((p.ramBytes + (hw::kGiB / 2)) >> 30)});
+    default: return F(L"{0} for your {1} × {2} screen", {preset, std::to_wstring(g.screenW), std::to_wstring(g.screenH)});
+  }
+}
+// The picture quality row's recommendation (the preset's internal resolution).
+std::wstring Recommendation() { return Reason(T(kQuality[g.recommended])); }
+// The performance preset row's recommendation.
+std::wstring PresetRecommendation() { return Reason(T(kPresetNames[static_cast<int>(g.rec.preset)])); }
+
+int TexturesInt(const wchar_t* key, int fallback) { return static_cast<int>(GetPrivateProfileIntW(L"textures", key, fallback, g.ini.c_str())); }
+// The preset the options in force match, or kPresetCustom.
+int CurrentPreset() {
+  const bool pack = TexturesInt(L"replace", 1) != 0;
+  const int skip = TexturesInt(L"mip_skip", 0);
+  for (int p = 0; p < hw::kPresetCount; ++p) {
+    const hw::PresetValues v = hw::PresetFor(static_cast<hw::Preset>(p), g.screenH);
+    if (g.set.resolution == v.resolution && g.set.frameRate == v.frameRate && g.set.antialias == v.antialias && g.set.aniso == v.aniso &&
+        g.set.sharpen == v.sharpen && pack == v.pack && (!v.pack || skip == v.mipSkip))
+      return p;
+  }
+  return kPresetCustom;
+}
+// Writes a preset's options (the in-game menu's settings and the texture pack keys of hp2native.ini).
+void ApplyPreset(hw::Preset preset) {
+  const hw::PresetValues v = hw::PresetFor(preset, g.screenH);
+  g.set.resolution = v.resolution;
+  g.set.frameRate = v.frameRate;
+  g.set.antialias = v.antialias;
+  g.set.aniso = v.aniso;
+  g.set.sharpen = v.sharpen;
+  ui::Save(g.set);
+  WritePrivateProfileStringW(L"textures", L"replace", v.pack ? L"1" : L"0", g.ini.c_str());
+  WritePrivateProfileStringW(L"textures", L"mip_skip", std::to_wstring(v.mipSkip).c_str(), g.ini.c_str());
+}
+// The recommendation from what was read of this PC; the picture quality row's diamond follows its resolution.
+void UpdateRecommendation() {
+  g.profile.screenH = g.screenH;
+  g.rec = hw::Recommend(g.profile);
+  g.recommended = hw::PresetFor(g.rec.preset, g.screenH).resolution;
+}
+// A new installation or "Reset": the recommended picture quality. A PC whose screen alone sets the preset keeps the defaults
+// (only the resolution follows the screen, as before presets existed); a PC limited by its hardware gets the whole preset.
+void ApplyRecommended() {
+  if (g.rec.limit != hw::Limit::Screen) {
+    ApplyPreset(g.rec.preset);
+    return;
+  }
+  g.set.resolution = g.recommended;
+  ui::Save(g.set);
+  WritePrivateProfileStringW(L"textures", L"replace", L"1", g.ini.c_str());
+  WritePrivateProfileStringW(L"textures", L"mip_skip", L"0", g.ini.c_str());
 }
 
 // "Extreme (16x)" needs about 4 GiB of video memory for a race (ADR 0020): under 6 GiB it cannot be chosen here.
@@ -216,21 +280,56 @@ constexpr std::uint64_t kExtremeVram = 6ull << 30;
 constexpr int kExtreme = 6;  // its index in kQuality
 bool ExtremeLocked() { return g.vramBytes && g.vramBytes < kExtremeVram; }
 // The first adapter DXGI lists: the one D3D11CreateDevice(nullptr, ...) gives the game. HP2_LAUNCHER_VRAM_MB overrides it.
+// The highest Direct3D feature level the adapter gives (what D3D11CreateDevice answers with no list of levels), as major * 10 +
+// minor (11.0 = 110): 0 when it creates no device. d3d11.dll is loaded here, so the launcher does not import it.
+int ProbeFeatureLevel(IDXGIAdapter1* adapter) {
+  using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*,
+                                    ID3D11DeviceContext**);
+  const HMODULE d3d = LoadLibraryW(L"d3d11.dll");
+  const auto create = d3d ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(d3d, "D3D11CreateDevice"))) : nullptr;
+  if (!create) return 0;
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL got = {};
+  int code = 0;
+  if (SUCCEEDED(create(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, &got, &ctx)))
+    code = ((static_cast<int>(got) >> 12) & 0xF) * 10 + ((static_cast<int>(got) >> 8) & 0xF);
+  if (ctx) ctx->Release();
+  if (dev) dev->Release();
+  return code;
+}
+// An integer of the environment (tests and screenshots pretend to be another PC), or `fallback`.
+long long EnvInt(const wchar_t* name, long long fallback) {
+  wchar_t env[32];
+  return GetEnvironmentVariableW(name, env, 32) && env[0] ? _wtoi64(env) : fallback;
+}
+// The first adapter DXGI lists: the one D3D11CreateDevice(nullptr, ...) gives the game. HP2_LAUNCHER_VRAM_MB overrides it
+// (HP2_LAUNCHER_CORES, HP2_LAUNCHER_RAM_MB and HP2_LAUNCHER_FL do the same for the processor, the memory and the feature level).
 void ReadVideoMemory() {
   g.vramBytes = 0;
-  if (wchar_t env[32]; GetEnvironmentVariableW(L"HP2_LAUNCHER_VRAM_MB", env, 32) && env[0]) {
-    g.vramBytes = static_cast<std::uint64_t>(_wtoi64(env)) << 20;
-    return;
-  }
+  g.profile = hw::HwProfile{};
+  const bool vramEnv = EnvInt(L"HP2_LAUNCHER_VRAM_MB", -1) >= 0;
   IDXGIFactory1* factory = nullptr;
-  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return;
-  IDXGIAdapter1* adapter = nullptr;
-  if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
-    DXGI_ADAPTER_DESC1 d = {};
-    if (SUCCEEDED(adapter->GetDesc1(&d))) g.vramBytes = d.DedicatedVideoMemory;
-    adapter->Release();
+  if (!vramEnv && SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
+    IDXGIAdapter1* adapter = nullptr;
+    if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
+      DXGI_ADAPTER_DESC1 d = {};
+      if (SUCCEEDED(adapter->GetDesc1(&d))) {
+        g.vramBytes = d.DedicatedVideoMemory;
+        g.profile.softwareAdapter = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || (d.VendorId == 0x1414 && d.DeviceId == 0x8C);  // WARP / Basic Render Driver
+      }
+      g.profile.featureLevel = ProbeFeatureLevel(adapter);
+      adapter->Release();
+    }
   }
-  factory->Release();
+  if (factory) factory->Release();
+  if (vramEnv) g.vramBytes = static_cast<std::uint64_t>(EnvInt(L"HP2_LAUNCHER_VRAM_MB", 0)) << 20;
+  g.profile.vramDedicated = g.vramBytes;
+  g.profile.integrated = g.vramBytes != 0 && g.vramBytes < hw::kGiB;  // (shares the system's memory)
+  g.profile.physicalCores = static_cast<unsigned>(EnvInt(L"HP2_LAUNCHER_CORES", hw::PhysicalCores()));
+  g.profile.ramBytes = static_cast<std::uint64_t>(EnvInt(L"HP2_LAUNCHER_RAM_MB", static_cast<long long>(hw::InstalledRam() >> 20))) << 20;
+  if (const long long fl = EnvInt(L"HP2_LAUNCHER_FL", -1); fl >= 0) g.profile.featureLevel = static_cast<int>(fl);
+  UpdateRecommendation();
 }
 
 void ReadScreen() {
@@ -240,8 +339,9 @@ void ReadScreen() {
     g.screenW = mi.rcMonitor.right - mi.rcMonitor.left;
     g.screenH = mi.rcMonitor.bottom - mi.rcMonitor.top;
   }
-  // The guide's table: 1080p 4x, 1440p 6x, 4K 8x (the picture is rendered above the screen's size and averaged).
-  g.recommended = g.screenH <= 1200 ? 3 : g.screenH <= 1600 ? 4 : 5;
+  // The guide's table: 1080p 4x, 1440p 6x, 4K 8x (the picture is rendered above the screen's size and averaged); the
+  // performance presets lower it for a weak GPU, CPU or little memory (hw_budget.h).
+  UpdateRecommendation();
 }
 
 void StartThumbs();
@@ -622,6 +722,10 @@ struct SettingRow {
   const wchar_t* help;
 };
 const SettingRow kRows[] = {
+    {-3, L"", 0,
+     L"Sets resolution, frame rate, filtering and the texture pack's quality together for a kind of PC. Minimum suits two-core PCs "
+     L"and older graphics, Ultra needs a fast graphics card. The diamond marks what suits this PC; changing any option below by hand "
+     L"shows Custom."},
     {1, L"resolution", 0,
      L"Renders the game at a multiple of the PS2's resolution and averages it down to your screen (supersampling): "
      L"higher is sharper and smoother, and needs a faster graphics card. If the game stutters, choose a lower one."},
@@ -659,6 +763,11 @@ const SettingRow kRows[] = {
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
 int RowValue(int row, int** field, int* count) {
+  if (kRows[row].setting == -3) {  // the performance preset: derived from the options (no field of its own)
+    if (field) *field = nullptr;
+    if (count) *count = hw::kPresetCount + 1;
+    return CurrentPreset();
+  }
   if (kRows[row].setting < 0) {
     int& v = kRows[row].setting == -2 ? g.cfg.classicBackground : g.cfg.afterGame;
     if (field) *field = &v;
@@ -672,14 +781,14 @@ int RowValue(int row, int** field, int* count) {
 }
 
 std::wstring RowLabel(int r) {
-  return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -2 ? L"Launcher Background"
+  return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
 void PaintSettings(Graphics& gr) {
   // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
   // the general options at the right; the explanation of the focused row on a plate along the bottom.
-  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 31;
+  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 29;  // (the performance preset row made the left column one row longer)
   float colY[2] = {150, 150};
   const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General"};
   int focusedRow = -1, lastGroup = -1;
@@ -689,7 +798,7 @@ void PaintSettings(Graphics& gr) {
     float& y = colY[c];
     if (group != lastGroup) {  // a group heading with its rule
       Section(gr, heads[group], x, y, w);
-      y += 30;
+      y += 28;
       lastGroup = group;
     }
     const RectF row(x, y, w, rh - 3);
@@ -704,6 +813,7 @@ void PaintSettings(Graphics& gr) {
     int count = 0;
     const int v = RowValue(r, nullptr, &count);
     std::wstring value = kRows[r].setting == 1    ? kQuality[v]
+                         : kRows[r].setting == -3 ? kPresetNames[v]
                          : kRows[r].setting == -2 ? (v ? L"Classic" : L"Screenshots")
                          : kRows[r].setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                                   : ui::Setting(kRows[r].setting).names[v];
@@ -711,7 +821,7 @@ void PaintSettings(Graphics& gr) {
     // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
     st::Outlined(gr, value, RectF(x + w * 0.38f, y, w * 0.62f - 14, rh - 3), st::ItemFamily(), FontStyleBold, 21,
                  f ? hc::orangeHi : 0xFFEDEFF1, Align::Right, 0.0f);
-    if (kRows[r].setting == 1 && v == g.recommended && !f) {  // a small amber diamond: the choice recommended for this screen
+    if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
       const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
       SolidBrush amber{Color(hc::orangeHi)};
       gr.FillPolygon(&amber, d, 4);
@@ -731,6 +841,9 @@ void PaintSettings(Graphics& gr) {
   if (focusedRow >= 0) {
     Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
     Body(gr, T(kRows[focusedRow].help), RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), 0xFFDADCDE, 17);
+    if (kRows[focusedRow].setting == -3)
+      st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, hc::orangeHi,
+                Align::Right);
     if (kRows[focusedRow].setting == 1) {
       st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, hc::orangeHi,
                 Align::Right);
@@ -1578,6 +1691,12 @@ void ChangeOption(int id, int delta) {
   }
   const int row = id - kSetRow;
   if (row < 0 || row >= kRowCount) return;
+  if (kRows[row].setting == -3) {  // the performance preset: five bundles, Custom is only shown (from it the first / last bundle comes next)
+    const int now = CurrentPreset();
+    const int next = now == kPresetCustom ? (delta > 0 ? 0 : hw::kPresetCount - 1) : (now + delta + hw::kPresetCount) % hw::kPresetCount;
+    ApplyPreset(static_cast<hw::Preset>(next));
+    return;
+  }
   int* field = nullptr;
   int count = 0;
   RowValue(row, &field, &count);
@@ -1641,10 +1760,9 @@ void Activate(int id) {
     case kHomeReport: case kAboutReport: return OpenUrl(kIssuesUrl);
     case kSetReset: {
       g.set = ui::Settings{};
-      g.set.resolution = g.recommended;
       g.cfg.afterGame = 0;
       g.cfg.classicBackground = 0;
-      ui::Save(g.set);
+      ApplyRecommended();  // (saves the settings)
       SaveConfig(g.paths, g.cfg);
       return Toast(L"Settings reset (picture quality as recommended for your screen)");
     }
@@ -1951,8 +2069,7 @@ void JobDone(Job job) {
       g.problem.clear();
       if (g.wizard) {
         if (g.firstSettings) {  // a new installation: the picture quality this screen can show
-          g.set.resolution = g.recommended;
-          ui::Save(g.set);
+          ApplyRecommended();  // (saves the settings)
           g.firstSettings = false;
         }
         g.step = Step::Ready;
@@ -2156,12 +2273,14 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
-  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; };  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
+  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; };  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"setup", false, Step::Welcome, Page::Setup},        {L"about", false, Step::Welcome, Page::About},
       {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
+      {L"settings-lowend", false, Step::Welcome, Page::Settings, 0, 8, -1, 1},
+      {L"settings-oldgpu", false, Step::Welcome, Page::Settings, 0, 8, -1, 2},
       {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
       {L"textures-running", false, Step::Welcome, Page::Textures, 2},
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
@@ -2192,6 +2311,18 @@ int DrawScreens(const fs::path* outDir) {
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
     if (s.page == Page::Settings) g.focus = kSetRow;
     g.vramBytes = static_cast<std::uint64_t>(s.vramGiB) << 30;  // (both states of the 16x choice)
+    const hw::HwProfile savedProfile = g.profile;
+    const hw::Recommendation savedRec = g.rec;
+    const int savedRecommended = g.recommended;
+    if (s.lowEnd) {  // the recommendation for another PC
+      g.profile = hw::HwProfile{};
+      g.profile.vramDedicated = s.lowEnd == 1 ? 128ull << 20 : 1ull << 30;
+      g.profile.integrated = s.lowEnd == 1;
+      g.profile.featureLevel = s.lowEnd == 1 ? 110 : 101;
+      g.profile.physicalCores = s.lowEnd == 1 ? 2 : 8;
+      g.profile.ramBytes = s.lowEnd == 1 ? (4ull << 30) - (200ull << 20) : 16ull << 30;
+      UpdateRecommendation();
+    }
     const int savedRes = g.set.resolution;
     if (s.vramGiB < 6) {  // a small card with 16x already in the ini: shown as is, the quality row focused
       g.set.resolution = kExtreme;
@@ -2215,6 +2346,9 @@ int DrawScreens(const fs::path* outDir) {
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
     g.set.resolution = savedRes;
+    g.profile = savedProfile;
+    g.rec = savedRec;
+    g.recommended = savedRecommended;
     if (g.widgets.empty()) {
       fwprintf(stderr, L"screen %ls has no controls\n", s.name);
       ++failures;

@@ -5,7 +5,7 @@
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
 add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
-                          src/texture_pack.cpp)
+                          src/texture_pack.cpp src/hwinfo.cpp src/shader_cache.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
@@ -19,15 +19,19 @@ if(MSVC)
 endif()
 
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
-add_executable(hp2-texup src/texup_main.cpp src/texture_pack.cpp src/upscale.cpp)
+add_executable(hp2-texup src/texup_main.cpp src/texture_pack.cpp src/upscale.cpp src/hwinfo.cpp)
 target_link_libraries(hp2-texup PRIVATE hp2_build_flags ole32 windowscodecs)
 if(BUILD_TESTING)
-  hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp src/texture_pack.cpp src/upscale.cpp LIBS ole32 windowscodecs)
+  hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp src/texture_pack.cpp src/upscale.cpp src/hwinfo.cpp LIBS ole32 windowscodecs)
   target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_side_bars SOURCES tests/test_side_bars.cpp)
   target_include_directories(test_side_bars PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_movie_fit SOURCES tests/test_movie_fit.cpp)
   target_include_directories(test_movie_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_hw_budget SOURCES tests/test_hw_budget.cpp)
+  target_include_directories(test_hw_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp LIBS d3d11)
+  target_include_directories(test_shader_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
   target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_perf_guard SOURCES tests/test_perf_guard.cpp)  # idle-loop detector, dynamic resolution guard, HD wrap shift (perf round 3)
@@ -37,7 +41,7 @@ endif()
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)
 if(BUILD_TESTING)
   set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
-                          src/texture_pack.cpp src/upscale.cpp)
+                          src/texture_pack.cpp src/upscale.cpp src/hwinfo.cpp src/shader_cache.cpp)
   hp2_add_test(test_gs_texcache SOURCES tests/test_gs_texcache.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
   target_include_directories(test_gs_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

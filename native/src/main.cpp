@@ -37,6 +37,8 @@
 #include "audio.h"
 #include "gs.h"
 #include "gs_gpu.h"
+#include "hw_budget.h"
+#include "hwinfo.h"
 #include "memcard.h"
 #include "perf.h"
 #include "perf_guard.h"
@@ -475,6 +477,7 @@ void StutterTick() {
     second = now;
     lastFlipVblank = g_vblanks;
     fprintf(g_stutter, "HotPursuit2Native 0.4.1 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+    hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
@@ -503,6 +506,7 @@ void StutterTick() {
       sec.swapMs = static_cast<double>(now.swapP - second.swapP) * msPerCycle / per;
       ResolutionGuard(sec);
     }
+    fprintf(g_stutter, "%8s CPU per thread (%% of one core): %s\n", "", hw::ThreadCpuReport().c_str());
     fflush(g_stutter);
     secondStart = g_vblanks;
     second = now;
@@ -2749,6 +2753,12 @@ int wmain(int argc, wchar_t** argv) {
       g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
     Log("HotPursuit2Native 0.4.1 - native runtime, no emulator code.");
+    hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
+    const hw::ProcessHygiene hygiene;  // above-normal priority, no EcoQoS, 1 ms timer resolution until wmain returns (HP2_NO_HYGIENE=1: off)
+    Log("Process: %s; %u physical core(s), %u logical CPU(s), %llu MB RAM (texture caches %llu + %llu MB)",
+        hygiene.Applied() ? "above-normal priority, EcoQoS off, 1 ms timer" : "hygiene off (HP2_NO_HYGIENE)", hw::PhysicalCores(), hw::LogicalCpus(),
+        static_cast<unsigned long long>(hw::InstalledRam() >> 20), static_cast<unsigned long long>(hw::RamCacheBudgets(hw::InstalledRam()).texCache >> 20),
+        static_cast<unsigned long long>(hw::RamCacheBudgets(hw::InstalledRam()).content >> 20));
 
     // ---- the game's executable, from the user's ROM folder ----
     const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);

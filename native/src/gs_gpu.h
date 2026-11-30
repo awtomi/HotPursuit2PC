@@ -85,6 +85,7 @@ std::uint64_t TargetEpoch();
 // is the truth there again).
 void MemoryWritten(const std::vector<std::uint16_t>& pages);
 std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for native.log
+void NoteForLog(const std::string& text);  // a line for native.log with the scale notes (any thread)
 std::string StatsText();  // draws, batches, targets, textures, unsupported cases since the last call
 
 }  // namespace gpu

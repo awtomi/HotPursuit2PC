@@ -1,10 +1,14 @@
 #include "gs.h"
 
 #include "controls.h"
+#include "gfx_device.h"
+#include "i18n.h"
 #include "overlay.h"
 #include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "hw_budget.h"
+#include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
 
@@ -373,15 +377,25 @@ void SyncRect(const Surf& s, int x0, int x1, int y0, int y1, int reason) {
   if (end) WaitForJobs(end, reason);
 }
 
+// Spin windows (L7, hw_budget.h): with 4 or fewer logical CPUs a thread that spins waiting for work takes the core the driver or
+// the presenter needs, so the windows are a tenth of what a bigger CPU gets. HP2_FIXED_SPINS=1: the same on every PC (as before).
+u64 SpinWindow(u64 baseCycles) {
+  static const bool fixed = std::getenv("HP2_FIXED_SPINS") != nullptr;
+  return fixed ? baseCycles : hw::SpinCycles(baseCycles, hw::LogicalCpus());
+}
+int PauseWindow(int basePauses) {
+  static const bool fixed = std::getenv("HP2_FIXED_SPINS") != nullptr;
+  return fixed ? basePauses : hw::PauseSpins(basePauses, hw::LogicalCpus());
+}
+
 // ---- row-parallel rasterisation ------------------------------------------------------------------------
 // Large primitives are split into blocks of rows shared by a pool of worker threads (one per extra core, up to 15)
 // and the calling thread. Small ones run on the calling thread: the hand-off costs more than they do.
 class RowPool {
  public:
   RowPool() {
-    const unsigned n = std::thread::hardware_concurrency();
-    const char* env = std::getenv("HP2_GS_THREADS");
-    const unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : (n > 1 ? n - 1 : 0);
+    const char* env = std::getenv("HP2_GS_THREADS");  // (physical cores: hwinfo.h; HP2_CORES_LOGICAL=1 counts logical CPUs as before)
+    const unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : hw::RowWorkers(hw::PhysicalCores());
     for (unsigned i = 0; i < std::min(want, 15u); ++i) m_workers.emplace_back([this] { Worker(); });
   }
   ~RowPool() {
@@ -426,6 +440,7 @@ class RowPool {
     }
   }
   void Worker() {
+    hw::NameThread(L"row");
     u64 seen = 0;
     for (;;) {
       {
@@ -778,7 +793,28 @@ HMONITOR PickTestMonitor() {
   return m.h;
 }
 
+// L11: no Direct3D 11 device (a GPU of feature level 10.x or older, or none): the game runs on the software renderer (GDI window,
+// original resolution, no in-game menu), and says so once: in native.log and in a message that does not stop the game.
+// HP2_NO_GPU_MESSAGE=1 (and HP2_NO_ACTIVATE test runs) keep the log line and skip the message.
+void ReportNoDirect3D11() {
+  const int level = gfx::FeatureLevelFound();  // -1: a device exists (the swap chain or a shader failed instead); else major * 10 + minor
+  char note[200];
+  if (level < 0) std::snprintf(note, sizeof note, "gpu: the presenter could not start (a device exists); software renderer, original resolution");
+  else if (level == 0) std::snprintf(note, sizeof note, "gpu: no Direct3D 11 device (the GPU gives no feature level); software renderer, original resolution");
+  else std::snprintf(note, sizeof note, "gpu: this GPU gives Direct3D feature level %d.%d, the runtime needs 11.0; software renderer, original resolution", level / 10, level % 10);
+  gpu::NoteForLog(note);
+  static const bool quiet = std::getenv("HP2_NO_GPU_MESSAGE") != nullptr || g_noActivate;
+  if (quiet || level < 0) return;
+  const std::wstring text =
+      level == 0 ? std::wstring(i18n::T(L"No Direct3D 11 graphics device was found. The game will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help."))
+                 : i18n::F(L"This PC's graphics card only supports Direct3D {0}; the game needs Direct3D 11.0. It will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help.",
+                           {std::to_wstring(level / 10) + L"." + std::to_wstring(level % 10)});
+  const std::wstring title = i18n::T(L"Need for Speed: Hot Pursuit 2 - graphics");
+  std::thread([text, title] { MessageBoxW(nullptr, text.c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND); }).detach();
+}
+
 void WindowThread() {
+  hw::NameThread(L"window");  // (the presenter runs here too)
   WNDCLASSW wc = {};
   wc.lpfnWndProc = WndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
@@ -826,6 +862,7 @@ void WindowThread() {
                            nullptr, wc.hInstance, nullptr);
   if (g_noActivate) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
+  if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();
   ApplyDisplayMode(g_hwnd);
   if (g_d3dActive && std::getenv("HP2_MENU")) ui::Toggle();  // development: start with the settings menu open
   const char* shotEnv = std::getenv("HP2_PRESENT_SHOT");     // development: back buffer to .cache/native/present.bmp after N frames
@@ -1128,8 +1165,14 @@ struct TexKeyHash {
 };
 std::unordered_map<TexKey, TexCache, TexKeyHash> g_texCache;
 u64 g_texClock = 0, g_texBytes = 0;
-constexpr u64 kTexBudget = 512ull << 20;  // decoded texels kept (bytes)
-TexContentCache g_contentCache(256ull << 20);  // decoded textures by content (tex_content_cache.h); shares buffers with g_texCache
+// Budgets of the decoded-texture caches, by installed RAM (L4, hw_budget.h: 512/256 MB from 8.5 GB up, 256/128 up to 8 GB,
+// 128/64 up to 4 GB). HP2_FIXED_CACHES=1: 512/256 MB whatever the PC has (the behaviour before).
+hw::CacheBudgets RamBudgets() {
+  static const hw::CacheBudgets b = std::getenv("HP2_FIXED_CACHES") ? hw::RamCacheBudgets(0) : hw::RamCacheBudgets(hw::InstalledRam());
+  return b;
+}
+const u64 kTexBudget = RamBudgets().texCache;  // decoded texels kept (bytes)
+TexContentCache g_contentCache(RamBudgets().content);  // decoded textures by content (tex_content_cache.h); shares buffers with g_texCache
 
 // The pages a texture's rectangle covers (exactly: a range of whole buffer rows also took in render targets next to the
 // texture, which change every frame, so the texture looked changed every frame).
@@ -1751,11 +1794,10 @@ void CountPixels(const Job& j, u64 written) {
 class BandPool {
  public:
   BandPool() {
-    const unsigned n = std::thread::hardware_concurrency();
     const char* env = std::getenv("HP2_GS_THREADS");  // 0 = draw on the game's thread
-    // default: 5/8 of the hardware threads from 12 up (10 of 16: fill test, HP2_GS_FILLTEST, best there; 12 slowed flat fills
-    // and the game's and GS threads share cores with them), else all but the game's and GS threads
-    unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : (n >= 12 ? n * 5 / 8 : n > 3 ? n - 2 : 0);
+    // default (hw::BandWorkers, by physical cores): 5/8 of them from 12 up (10 of 16: fill test, HP2_GS_FILLTEST, best there;
+    // 12 slowed flat fills and the game's and GS threads share cores with them), else all but the game's and GS threads
+    unsigned want = env ? static_cast<unsigned>(std::atoi(env)) : hw::BandWorkers(hw::PhysicalCores());
     want = std::min(want, 16u);
     if (want < 2) want = 0;  // a single worker gains nothing over drawing in place
     m_count = want;
@@ -1817,23 +1859,26 @@ class BandPool {
     return m;
   }
   void WaitDone(u64 target) {
+    static const int pauses = PauseWindow(4000);
     for (unsigned i = 0; i < m_count; ++i)
       for (int spins = 0; m_done[i].v.load(std::memory_order_acquire) < target; ++spins) {
-        if (spins < 4000) _mm_pause();
+        if (spins < pauses) _mm_pause();
         else std::this_thread::yield();
       }
   }
   void Worker(unsigned w) {
+    hw::NameThread(L"band");
     RegisterProfiledThread("workers");
     u64 next = 0;
     const int n = static_cast<int>(m_count);
+    const u64 spinWindow = SpinWindow(kSpinCycles);
     for (;;) {
       u64 pub = m_published.load(std::memory_order_acquire);
       // nothing queued: spin ~0.3 ms (while a frame is being set up the next primitive comes within microseconds, and
       // waking a sleeping worker costs the game's thread a system call), then sleep until the next primitive
       for (u64 since = __rdtsc(); pub == next; pub = m_published.load(std::memory_order_acquire)) {
         if (m_quit.load(std::memory_order_relaxed)) return;
-        if (__rdtsc() - since < kSpinCycles) { _mm_pause(); continue; }
+        if (__rdtsc() - since < spinWindow) { _mm_pause(); continue; }
         const u32 sig = m_signal.load();
         m_sleepers.fetch_add(1);
         if (m_published.load() == next && !m_quit.load()) m_signal.wait(sig);
@@ -1862,9 +1907,18 @@ class BandPool {
   std::atomic<int> m_sleepers{0};
   std::atomic<bool> m_quit{false};
 };
+std::atomic<BandPool*> g_bandPool{nullptr};
 BandPool& Bands() {
   static BandPool pool;
+  g_bandPool.store(&pool);
   return pool;
+}
+// The pool when it exists. It is made by the first primitive that is drawn by the software rasteriser (Queued, NewJob, Submit):
+// with the GPU renderer nothing is, so no worker threads are started (HP2_EAGER_POOLS=1: made at the first question, as before).
+BandPool* BandsIfMade() {
+  static const bool eager = std::getenv("HP2_EAGER_POOLS") != nullptr;
+  if (eager) return &Bands();
+  return g_bandPool.load();
 }
 // Local-to-host transfers (TRXDIR 1): the source rectangle of BITBLTBUF/TRXPOS/TRXREG packed as the GS sends it (32-bit
 // formats 4 bytes a pixel, 24-bit 3, 16-bit 2), made on the GS thread when TRXDIR is written. The race reads 32x32 pixels of
@@ -1921,9 +1975,10 @@ void PrepareReadBack() {
 }
 
 void DrawBarrier() {
-  if (!Bands().Active()) return;
+  BandPool* pool = BandsIfMade();
+  if (!pool || !pool->Active()) return;
   const u64 t0 = __rdtsc();
-  Bands().Barrier();
+  pool->Barrier();
   const u64 dt = __rdtsc() - t0;
   g_stats.waitTicks += dt;
   g_stats.waitByReason[kWaitFull] += dt;
@@ -1931,9 +1986,10 @@ void DrawBarrier() {
 }
 u64 NextJobEnd() { return Bands().NextEnd(); }
 void WaitForJobs(u64 end, int reason) {
-  if (!Bands().Active()) return;
+  BandPool* pool = BandsIfMade();
+  if (!pool || !pool->Active()) return;
   const u64 t0 = __rdtsc();
-  Bands().WaitUntil(end);
+  pool->WaitUntil(end);
   const u64 dt = __rdtsc() - t0;
   g_stats.waitTicks += dt;
   g_stats.waitByReason[reason] += dt;
@@ -1941,7 +1997,14 @@ void WaitForJobs(u64 end, int reason) {
 }
 
 // Where a primitive is set up: its queue slot, or (no workers, or the primitive log wants pixel counts) a local one.
-bool Queued() { return Bands().Active() && !g_primLog; }
+// The worker pools are made only once the software rasteriser has shown a picture (L5): the first primitives of a run come before
+// the first present, where the renderer choice (GPU or software) is made, and they are drawn in place. HP2_EAGER_POOLS=1: at once.
+std::atomic<bool> g_softwareShown{false};
+bool PoolsAllowed() {
+  static const bool eager = std::getenv("HP2_EAGER_POOLS") != nullptr;
+  return eager || g_softwareShown.load(std::memory_order_relaxed);
+}
+bool Queued() { return PoolsAllowed() && Bands().Active() && !g_primLog; }
 Job& NewJob() {
   static Job serial;
   return Queued() ? Bands().Next() : serial;
@@ -1953,7 +2016,7 @@ void Submit(Job& j, const char* kind) {
   if (!Queued()) {
     DrawBarrier();  // (in order with what is queued)
     const u64 before = g_pixelCount.load();
-    if (static_cast<i64>(j.maxx - j.minx + 1) * (j.maxy - j.miny + 1) >= kParallelArea) Pool().Run(j.miny, j.maxy, [&](int y) { CountPixels(j, DrawRows(j, y, y)); });
+    if (PoolsAllowed() && static_cast<i64>(j.maxx - j.minx + 1) * (j.maxy - j.miny + 1) >= kParallelArea) Pool().Run(j.miny, j.maxy, [&](int y) { CountPixels(j, DrawRows(j, y, y)); });
     else CountPixels(j, DrawRows(j, j.miny, j.maxy));
     PrimLogLine(kind, j.p, j.minx, j.maxx, j.miny, j.maxy, g_pixelCount.load() - before);
     return;
@@ -2900,6 +2963,7 @@ void DoPresent() {
       return;
     }  // (else a buffer the GPU did not draw: shown from GS memory as below)
   }
+  g_softwareShown.store(true, std::memory_order_relaxed);  // (the software rasteriser's picture: from now on it may start its worker pools)
   static std::vector<u32> img;  // (after the swap below it holds the previous picture: same size, no new allocation)
   img.resize(static_cast<std::size_t>(w) * h);
   const Surf src = MakeSurf(psm, fbp, fbw);
@@ -3206,17 +3270,20 @@ class GsThread {
   int m_pauses = 0;
   void Pause() {  // the game's thread waiting for the GS (which must see everything queued so far)
     Publish();
-    if (++m_pauses < 2000) _mm_pause();
+    static const int kPauses = PauseWindow(2000);
+    if (++m_pauses < kPauses) _mm_pause();
     else { m_pauses = 0; std::this_thread::yield(); }
   }
   void Run() {
+    hw::NameThread(L"gs");
     RegisterProfiledThread("gs");
     u64 tail = 0;
+    const u64 spinWindow = SpinWindow(kSpinCycles);
     for (;;) {
       u64 pub = m_published.load(std::memory_order_acquire);
       for (u64 since = __rdtsc(); pub == tail; pub = m_published.load(std::memory_order_acquire)) {
         if (m_quit.load()) return;
-        if (__rdtsc() - since < kSpinCycles) { _mm_pause(); continue; }
+        if (__rdtsc() - since < spinWindow) { _mm_pause(); continue; }
         const u32 sig = m_signal.load();
         m_sleeping.store(true);
         if (m_published.load() == tail && !m_quit.load()) m_signal.wait(sig);
