@@ -931,9 +931,9 @@ void PaintHome(Graphics& gr) {
   Section(gr, L"Status", kIn0, 388, 300);
   float y = 416;
   auto cell = [&](const std::wstring& s, int ok) {  // ok: 1 tick, 0 cross, -1 none
-    st::Cell(gr, RectF(kIn0, y, 360, 34), false);
+    st::Cell(gr, RectF(kIn0, y, 400, 34), false);  // 400: "HD textures off · VRAM Auto (3.0 GB)" fits in es/fr/pt/it too
     if (ok >= 0) st::Mark(gr, kIn0 + 10, y + 8, 18, ok == 1);
-    st::Plain(gr, s, RectF(kIn0 + (ok >= 0 ? 38 : 14), y, 316, 34), 16, hc::text);
+    st::Plain(gr, s, RectF(kIn0 + (ok >= 0 ? 38 : 14), y, ok >= 0 ? 356.0f : 380.0f, 34), 16, hc::text);
     y += 36;
   };
   cell(g.cfg.verified ? L"Disc checked" : L"Disc found", 1);
