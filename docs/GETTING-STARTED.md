@@ -220,6 +220,15 @@ The launcher and the in-game settings menu come in English, Spanish, Portuguese 
 The first time, they follow your Windows display language; change it in the launcher under **Settings → Language** or
 in the game with **F1**. The game's own text stays in English: that's how the North American disc ships.
 
+### HD textures
+
+After the game is prepared, the launcher makes HD versions of the game's textures by itself, from your own disc (**HD
+Textures** page, **Generate HD Textures**; one progress bar, you can stop it and play, it continues later). You never need
+to play first. Pick the **Method** on that page: *From Your Disc* (default, best quality), *Real Time* (the game makes HD
+textures while you play, a little processor time, nothing to wait for) or *Both*. **HD Scale** (2x/4x/8x) is the factor; if
+you change it, the button says **Generate Again at Nx**. **Clear HD Textures** (asks twice) deletes only what the launcher can
+make again from your disc; your own files, screenshots and saves are never touched. Real-ESRGAN is optional (see the page).
+
 ### Quitting
 
 **F1 → Quit game** (press it twice to confirm), or **Alt+F4**.

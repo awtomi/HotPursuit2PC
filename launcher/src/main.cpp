@@ -8,7 +8,8 @@
 //   --screenshot <dir>    draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
-//   --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Make HD Textures without a window)
+//   --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Generate HD Textures without a window)
+//   --hdclear-test <textures folder>   (Clear HD Textures without a window or confirmation: tests only)
 //   --texcache-test <textures folder> [--cancel-after-ms N | --cancel-at-progress N]   (Prepare Textures without a window)
 #include <windows.h>
 #include <dxgi.h>
@@ -78,7 +79,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexCollect = 900, kTexFolder, kTexMake, kTexOpen, kTexPrepare, kTexScale, kTexVram, kTexRam,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
 };
@@ -150,8 +151,9 @@ struct App {
   DiscCheck disc;
   std::wstring ini;  // hp2native.ini (the game's settings, next to the launcher)
   fs::path esrgan;   // realesrgan-ncnn-vulkan.exe when found (the HD texture step; empty: built-in filter)
-  bool collect = false;       // the game collects textures while playing
-  int texDumped = 0, texMade = 0, makeScale = 4;  // makeScale: the HD scale of the running / last Make
+  HdState hd;                 // what the textures folder holds (ReadHdState)
+  int makeScale = 4;          // the HD scale of the running / last Generate
+  bool playAfterHd = false;   // Play was pressed while HD textures were being made (asked once)
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
   texcache::Status texCache;  // the prepared textures (ADR 0024)
@@ -400,15 +402,15 @@ int HdScaleSetting() {
   const int v = TexturesInt(L"hd_scale", 4);
   return v == 2 ? 2 : v == 8 && !Hd8Lock() ? 8 : 4;
 }
-// The scale of the pack in the textures folder: from the prepared cache when it is current, else the last run's, else 4 (what
-// every pack the launcher made before the choice has); 0 with no pack.
+// The scale of the HD textures in the textures folder: what the last Generate made (generated.ini), else the prepared cache's
+// (a pack made by hand or by an older version); 0 with none.
 int PackScale() {
-  if (g.texCache.upToDate && g.texCache.MainScale()) return g.texCache.MainScale();
-  if (g.texMade <= 0 && g.texCache.sources == 0) return 0;
-  const int made = TexturesInt(L"made_scale", 0);
-  return made == 2 || made == 4 || made == 8 ? made : g.texCache.MainScale() ? g.texCache.MainScale() : 4;
+  if (g.hd.generated) return g.hd.scale;
+  if (g.texCache.exists && g.texCache.MainScale()) return g.texCache.MainScale();
+  return 0;
 }
-bool UpgradeNeeded() { return PackScale() > 0 && HdScaleSetting() > PackScale(); }
+// The scale setting differs from what was generated: Generate Again at Nx (the files are made again, ADR 0026).
+bool ScaleChanged() { return g.hd.generated && HdScaleSetting() != g.hd.scale; }
 std::wstring VramText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(VramAuto())}); }
 std::wstring RamText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(RamAuto())}); }
 // The preset the options in force match, or kPresetCustom.
@@ -542,9 +544,7 @@ void RefreshDisc() { g.disc = QuickCheck(g.cfg.disc); }
 
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
-  g.collect = CollectTextures(g.paths);
-  g.texDumped = CountTextures(g.paths.textures / L"dump");
-  g.texMade = CountTextures(g.paths.textures / L"replace");
+  g.hd = ReadHdState(g.paths);
   g.texCache = texcache::Check(g.paths.textures);
   if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) {
     g.freeDisk = static_cast<std::uint64_t>(mb) << 20;
@@ -588,8 +588,28 @@ void Launch() {
   }).detach();
 }
 
+// Generate HD Textures (ADR 0026): the button, and automatically after the game is prepared.
+void StartGenerate() {
+  g.texResult.clear();
+  g.prepResult.clear();
+  g.makeScale = HdScaleSetting();
+  StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged(), g.wnd, kJobDone);
+}
+
 void Play() {
-  if (g.game || (g.job.running && g.job.job != Job::CheckPackage)) return;
+  if (g.game) return;
+  if (g.job.running && g.job.job == Job::HdGenerate && g.pkg == Pkg::Ok) {  // HD textures are being made: asks once, then stops it (it resumes later)
+    if (g.armed != kPlay) {
+      g.armed = kPlay;
+      Toast(L"Stop making HD textures and play? It resumes later. Press Play again to confirm.");
+      return;
+    }
+    g.armed = -1;
+    g.playAfterHd = true;
+    g.job.cancel = true;
+    return;
+  }
+  if (g.job.running && g.job.job != Job::CheckPackage) return;
   if (g.pkg == Pkg::Ok) return Launch();
   g.playAfter = true;
   if (g.pkg == Pkg::Checking) return;  // continues when the check ends
@@ -861,7 +881,7 @@ void PaintTicker(Graphics& gr) {
   if (g.job.running && g.job.job != Job::CheckPackage) s = g.job.Status();
   else if (g.wizard) s = L"Your disc is only read. Nothing is downloaded and nothing leaves this PC.";
   else if (g.page == Page::Controls) s = L"Select a box and press a key or button for it. Esc cancels, Delete clears a key.";
-  else if (g.page == Page::Textures) s = L"Collect Textures saves what the game draws: play a few races, then make the HD textures.";
+  else if (g.page == Page::Textures) s = L"Choose how HD textures are made: from your disc (before playing), in real time, or both.";
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
@@ -1307,14 +1327,14 @@ void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar 
   st::Item(gr, pct, RectF(x + w - 120, y + 26, 120, 28), 22, false, Align::Right);
 }
 
-// The optional HD texture step (ADR 0018): the game collects the textures it uses while you play; hp2-texup makes a 4x
-// pack from them here, with Real-ESRGAN when the user has installed it, else the built-in Lanczos filter.
+// The HD Textures page (ADR 0026, which replaces ADR 0018's Collect step): how the HD textures are made - from the player's own
+// disc before playing (Generate HD Textures: hp2-texup reads the disc, makes the textures, prepares them), in real time while
+// playing, or both - with Real-ESRGAN when the user has installed it, else the built-in filter.
 std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
 
 void PaintTextures(Graphics& gr) {
   const float x = kIn0, w = 600, rh = 32;
-  const bool busy = JobIs(Job::Textures);
-  const bool otherJob = g.job.running && g.job.job != Job::CheckPackage && !busy;
+  const bool busy = JobIs(Job::HdGenerate);
   auto row = [&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
     const bool f = Add(id, rc, r, 0, option);
@@ -1324,9 +1344,16 @@ void PaintTextures(Graphics& gr) {
     ZoomItem(gr, id, label, RectF(x + 16, y, 250, rh - 3), 21, f, Align::Left, &value, valueR);  // (16 px inset, as Settings and the rail)
     st::Item(gr, value, valueR, 21, f, Align::Right);
   };
-  Section(gr, L"Collect", x, 154, 300);
-  row(kTexCollect, 0, 180, L"Collect Textures", g.collect ? L"On" : L"Off", true);
-  // Scale and memory (ADR 0025): the HD scale of the next Make, the video memory the pack may take, the RAM caches
+  const int method = g.hd.method;
+  Section(gr, L"Method", x, 154, 300);
+  row(kTexMethod, 0, 180, L"HD Textures", method == 1 ? L"Real Time" : method == 2 ? L"Both" : L"From Your Disc", true);
+  Body(gr, method == 1 ? L"Real Time: the game makes the HD textures while you play, from what it draws. Nothing to wait for; "
+                         L"a little processor time, and the quality is a step below the disc method."
+         : method == 2 ? L"Both: the textures of your disc, made before you play, plus real time for whatever they do not cover."
+                       : L"From Your Disc: the HD textures are made before you play, from the textures on your disc. Best quality; "
+                         L"nothing to do while racing.",
+       RectF(x, 214, w, 48), hc::text, 15);
+  // Scale and memory (ADR 0025): the HD scale of the next Generate, the video memory the textures may take, the RAM caches
   const float hx = x + w + 30, hw = kIn1 - hx;
   Section(gr, L"Scale and Memory", hx, 154, hw);
   auto sideRow = [&](int id, int r, float y, const wchar_t* label, const std::wstring& value) {
@@ -1343,70 +1370,65 @@ void PaintTextures(Graphics& gr) {
   sideRow(kTexRam, 3, 246, L"RAM Caches", RamText(MemoryInt(L"ram_cache_mb")));
   st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282, hw, 20), 14, hc::dim);
   st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302, hw, 20), 14, hc::dim);
-  st::Plain(gr, PackScale() ? F(L"The pack in the folder is {0}x.", {std::to_wstring(PackScale())}) : std::wstring(T(L"No pack made yet.")),
+  st::Plain(gr, PackScale() ? F(L"The textures in the folder are {0}x.", {std::to_wstring(PackScale())}) : std::wstring(T(L"No HD textures made yet.")),
             RectF(hx, 322, hw, 20), 14, hc::dim);
   if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
     st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, hc::orangeHi);
-  Section(gr, L"Upscaler", x, 226, 300);
-  row(kTexFolder, 4, 252, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
+  Section(gr, L"Upscaler", x, 262, 300);
+  row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
                               L"Real-ESRGAN yourself and choose its folder above."
                             : L"Upscaler: Real-ESRGAN for photographic textures (sharper; uses your graphics card), the built-in filter for flat menu and HUD art.",
-       RectF(x, 290, w, 48), hc::text, 15);
-  Section(gr, L"HD Textures", x, 346, 300);
-  // The prepared textures (ADR 0024): the pack decoded, checked and compressed once, after the game has been prepared.
+       RectF(x, 322, w, 48), hc::text, 15);
+  Section(gr, L"HD Textures", x, 376, 300);
+  // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
-  std::wstring counts = F(L"{0} collected  ·  {1} HD textures made", {std::to_wstring(g.texDumped), std::to_wstring(g.texMade)});
-  if (tc.sources > 0)
-    counts += L"  ·  " + (tc.valid && tc.upToDate ? F(L"prepared ({0})", {FormatBytes(tc.bytes)})
-                          : tc.valid               ? F(L"{0} of {1} prepared", {std::to_wstring(tc.current), std::to_wstring(tc.sources)})
-                          : tc.exists              ? std::wstring(T(L"prepared textures need preparing again"))
-                                                   : std::wstring(T(L"not prepared")));
-  st::Plain(gr, counts, RectF(x, 372, kIn1 - x, 26), 16, hc::text);
-  const bool prepBusy = JobIs(Job::TextureCache);
-  const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
-  const bool canMake = !busy && !otherJob && !g.game && !g.paths.texup.empty() && g.texDumped > 0;
-  const bool canPrepare = !anyJob && !g.game && !g.paths.texup.empty() && tc.sources > 0;
-  if (busy || prepBusy) {
-    PaintJob(gr, x, 408, 640);
-    Button(gr, kJobCancel, RectF(x + 680, 400, 180, 40), L"Cancel", 5, 0, 21);
+  std::wstring status;
+  if (method == 1) {
+    status = L"Real time: made while you play";
+  } else if (g.hd.generated) {
+    status = F(L"{0} textures from your disc  ·  {1}x", {std::to_wstring(g.hd.count), std::to_wstring(g.hd.scale)});
+    if (ScaleChanged()) status += L"  ·  " + F(L"not generated for {0}x yet", {std::to_wstring(HdScaleSetting())});
+    else if (tc.valid && tc.upToDate) status += L"  ·  " + F(L"prepared ({0})", {FormatBytes(tc.bytes)});
+    else status += L"  ·  " + std::wstring(T(L"not prepared"));
   } else {
-    const bool again = UpgradeNeeded();
-    Button(gr, kTexMake, RectF(x, 408, 290, 42), again ? F(L"Make Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Make HD Textures")), 5, 0, 21, canMake);
-    Button(gr, kTexOpen, RectF(x + 306, 408, 290, 42), L"Open Textures Folder", 5, 1, 21);
-    if (g.pkg == Pkg::Ok)  // (shown once the game is prepared: the step after it, like preparing the disc)
-      Button(gr, kTexPrepare, RectF(x + 612, 408, 290, 42), L"Prepare Textures", 5, 2, 21, canPrepare);
+    status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";
+  }
+  st::Plain(gr, status, RectF(x, 402, kIn1 - x, 26), 16, hc::text);
+  const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
+  const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1;
+  const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
+  if (busy) {
+    PaintJob(gr, x, 436, 640);
+    Button(gr, kJobCancel, RectF(x + 680, 428, 180, 40), L"Cancel", 5, 0, 21);
+  } else {
+    Button(gr, kTexGenerate, RectF(x, 436, 290, 42),
+           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 5, 0, 21, canGenerate);
+    Button(gr, kTexClear, RectF(x + 306, 436, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 5, 1, 21, canClear);
+    Button(gr, kTexOpen, RectF(x + 612, 436, 290, 42), L"Open Textures Folder", 5, 2, 21);
   }
   std::wstring note;
   ARGB colour = hc::text;
-  if (g.armed == kTexMake && UpgradeNeeded()) {
-    note = F(L"Make HD Textures again at {0}x? Older files go to textures\\archive. Press the button again to confirm.", {std::to_wstring(HdScaleSetting())});
+  if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
+    note = L"Delete the HD textures made from your disc and the prepared copy? Generate makes them again. Your own files, "
+           L"screenshots and saves are not touched. Press the button again to confirm.";
     colour = hc::orangeHi;
-  } else if (!g.prepResult.empty()) {
-    note = g.prepResult;
-    if (g.prepBad) colour = hc::bad;
   } else if (!g.texResult.empty()) {
     note = g.texResult;
     if (g.texBad) colour = hc::bad;
-    if (!g.texBad && tc.sources > 0 && !tc.upToDate && g.pkg == Pkg::Ok)
-      note += L"  " + std::wstring(T(L"Prepare Textures again so the game loads the new ones without stutter."));
-  } else if (g.pkg == Pkg::Ok && tc.sources > 0 && !tc.upToDate) {
-    note = L"Prepare Textures decodes, checks and compresses the HD textures once (a minute or two), so the game loads them "
-           L"at once instead of while you race. Run it again after making more.";
-    colour = hc::dim;
   } else if (g.paths.texup.empty()) {
     note = L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).";
-  } else if (g.texDumped == 0) {
-    note = L"Nothing collected yet. Turn on Collect Textures, play a few races, then come back here.";
+  } else if (method == 1) {
+    note = L"Real time needs nothing here. The textures it makes are kept in textures\\replace\\auto for the next time.";
     colour = hc::dim;
   } else {
-    note = L"This takes seconds with the built-in filter and a few minutes with Real-ESRGAN. Run it again after playing more: "
-           L"finished textures are kept.";
+    note = L"This reads your disc (about a minute), then makes the HD textures: seconds with the built-in filter, longer with "
+           L"Real-ESRGAN. You can stop it and play: it continues where it stopped.";
     colour = hc::dim;
   }
-  if (!busy && !prepBusy) Body(gr, note, RectF(x, 468, 900, 56), colour, 15);
+  if (!busy) Body(gr, note, RectF(x, 496, 900, 56), colour, 15);
   Body(gr, L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is downloaded "
-           L"or sent anywhere.", RectF(x, 548, 900, 60), hc::faint, 14);
+           L"or sent anywhere.", RectF(x, 560, 900, 60), hc::faint, 14);
 }
 
 void PaintSetup(Graphics& gr) {
@@ -2158,9 +2180,12 @@ void ChangeMemory(const wchar_t* key, const int* choices, int n, bool (*ok)(int)
 }
 
 void ChangeOption(int id, int delta) {
-  if (id == kTexCollect) {
-    g.collect = !g.collect;
-    SetCollectTextures(g.paths, g.collect);
+  if (id == kTexMethod) {  // disc -> real time -> both ([textures] hd_method; the game reads it at its next start)
+    const wchar_t* names[] = {L"disc", L"realtime", L"hybrid"};
+    const int next = (g.hd.method + delta + 3) % 3;
+    WritePrivateProfileStringW(L"textures", L"hd_method", names[next], g.ini.c_str());
+    g.hd.method = next;
+    g.armed = -1;
     return;
   }
   if (id == kTexScale) {
@@ -2275,31 +2300,29 @@ void Activate(int id) {
     case kSetupDisc: return ChooseFolder();
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
-    case kTexCollect: return ChangeOption(id, 1);
+    case kTexMethod: return ChangeOption(id, 1);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexOpen: {
       std::error_code ec;
       fs::create_directories(g.paths.textures, ec);
       return OpenFolder(g.paths.textures);
     }
-    case kTexMake: {
-      const bool upgrade = UpgradeNeeded();
-      if (upgrade && g.armed != id) {  // older files are moved to textures\archive: asks first
+    case kTexGenerate:
+      if (g.hd.method == 1 || g.cfg.disc.empty()) return;
+      return StartGenerate();
+    case kTexClear: {  // the one deleting button: asks first, then removes only what Generate can make again
+      if (g.armed != id) {
         g.armed = id;
         return;
       }
       g.armed = -1;
-      g.texResult.clear();
-      g.prepResult.clear();
-      g.makeScale = HdScaleSetting();
-      StartTexturePack(g.job, g.paths, g.esrgan, g.wnd, kJobDone, {}, {}, static_cast<unsigned>(g.makeScale), upgrade);
-      return;
+      std::wstring message;
+      ClearHdTextures(g.paths, message);
+      RefreshTextures();
+      g.texResult = message;
+      g.texBad = false;
+      return Toast(message);
     }
-    case kTexPrepare:
-      g.texResult.clear();
-      g.prepResult.clear();
-      StartTextureCache(g.job, g.paths, g.wnd, kJobDone);
-      return;
     case kAboutProject: return OpenUrl(kRepoUrl);
     case kAboutGuide: return OpenUrl(kGuideUrl);
     case kWizStart:
@@ -2556,12 +2579,17 @@ void JobDone(Job job) {
         Toast(L"All files match the original disc");
       }
       return;
-    case Job::Textures:
+    case Job::HdGenerate:
       RefreshTextures();
       g.texBad = false;
-      if (error.empty()) WritePrivateProfileStringW(L"textures", L"made_scale", std::to_wstring(g.makeScale).c_str(), g.ini.c_str());
+      if (g.playAfterHd) {  // Play was confirmed while it ran: it stopped, the game starts (the generate resumes later)
+        g.playAfterHd = false;
+        g.texResult = L"Stopped to play. The HD textures already made are kept; Generate HD Textures continues where it stopped.";
+        if (g.pkg == Pkg::Ok && !g.game) Launch();
+        return;
+      }
       if (error.empty()) g.texResult = F(L"Done: {0}", {g.job.Status()});
-      else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; run it again to continue.";
+      else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; Generate HD Textures continues where it stopped.";
       else g.texResult = error, g.texBad = true;
       return Toast(g.texResult);
     case Job::TextureCache:
@@ -2583,6 +2611,13 @@ void JobDone(Job job) {
       }
       g.pkg = Pkg::Ok;
       g.problem.clear();
+      g.hd = ReadHdState(g.paths);
+      // After the disc is prepared the HD textures are made by themselves (ADR 0026) unless the method is real time only; the
+      // job can be stopped, and Play asks once before stopping it.
+      if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.cfg.disc.empty() && !g.paths.texup.empty() && !g.job.running) {
+        RefreshTextures();
+        StartGenerate();
+      }
       if (g.wizard) {
         if (g.firstSettings) {  // a new installation: the picture quality this screen can show
           ApplyRecommended();  // (saves the settings)
@@ -2614,6 +2649,10 @@ void GameEnded() {
   g.set = ui::Load();  // changed in the game with F1
   RefreshLists();
   RefreshTextures();
+  // Real time / both: the textures the game made while playing (textures\replace\auto) join the prepared cache, quietly.
+  if (g.hd.method != 0 && g.pkg == Pkg::Ok && !g.job.running && !g.paths.texup.empty() && g.texCache.sources > 0 && !g.texCache.upToDate &&
+      g.cfg.afterGame != 1)
+    StartTextureCache(g.job, g.paths, g.wnd, kJobDone);
   if (g.problem.empty() && g.cfg.afterGame == 1) {
     DestroyWindow(g.wnd);
     return;
@@ -2809,11 +2848,14 @@ int DrawScreens(const fs::path* outDir) {
       {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
       {L"settings-lowend", false, Step::Welcome, Page::Settings, 0, 8, -1, 1},
       {L"settings-oldgpu", false, Step::Welcome, Page::Settings, 0, 8, -1, 2},
-      {L"textures", false, Step::Welcome, Page::Textures},  {L"textures-ready", false, Step::Welcome, Page::Textures, 1},
-      {L"textures-running", false, Step::Welcome, Page::Textures, 2},
-      {L"textures-preparing", false, Step::Welcome, Page::Textures, 3}, {L"textures-prepared", false, Step::Welcome, Page::Textures, 4},
-      {L"textures-memory", false, Step::Welcome, Page::Textures, 4, 8},  // (the Video Memory row focused)
-      {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 4, 2},  // (8x and 4 GB greyed out)
+      {L"textures", false, Step::Welcome, Page::Textures},  // (nothing generated yet)
+      {L"textures-disc", false, Step::Welcome, Page::Textures, 1},         // from your disc, generated and prepared
+      {L"textures-generating", false, Step::Welcome, Page::Textures, 2},   // Generate HD Textures running (with Real-ESRGAN)
+      {L"textures-realtime", false, Step::Welcome, Page::Textures, 3},     // real time method
+      {L"textures-both", false, Step::Welcome, Page::Textures, 4},         // both, generated at 4x while the setting says 8x
+      {L"textures-clear-armed", false, Step::Welcome, Page::Textures, 5},  // the Clear button waiting for its second press
+      {L"textures-memory", false, Step::Welcome, Page::Textures, 1, 8},  // (the Video Memory row focused)
+      {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 1, 2},  // (8x and 4 GB greyed out)
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -2865,28 +2907,31 @@ int DrawScreens(const fs::path* outDir) {
       for (int r = 0; r < kRowCount; ++r)
         if (kRows[r].setting == 1) g.focus = kSetRow + r;
     }
-    g.texDumped = s.tex ? 412 : 0;  // the HD texture page's states: nothing collected / ready / running (no files are read)
-    g.texMade = s.tex == 1 ? 120 : 0;
+    // the HD Textures page's states (no files are read): 1 generated and prepared from the disc, 2 generating, 3 real time,
+    // 4 both (generated at 4x), 5 the Clear button asked for its confirmation
+    g.hd = HdState{};
+    g.hd.method = s.tex == 3 ? 1 : s.tex == 4 ? 2 : 0;
+    g.hd.extracted = s.tex == 1 || s.tex == 4 || s.tex == 5;
+    g.hd.generated = g.hd.extracted;
+    g.hd.scale = g.hd.generated ? 4 : 0;
+    g.hd.count = g.hd.generated ? 3274 : 0;
     g.esrgan = s.tex == 2 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
-    g.texResult = s.tex == 1 ? F(L"Done: {0}", {F(L"{0} made, {1} kept, {2} failed", {L"292", L"120", L"0"})}) : L"";
+    g.texResult.clear();
     g.prepResult.clear();
-    g.texCache = texcache::Status{};  // prepared textures: 1 out of date (game prepared), 3 being prepared, 4 up to date
-    if (s.tex == 1 || s.tex >= 3) {
+    g.armed = s.tex == 5 ? kTexClear : -1;
+    g.texCache = texcache::Status{};
+    if (g.hd.generated) {
       g.pkg = Pkg::Ok;
-      g.texMade = s.tex == 1 ? 120 : 412;
-      g.texCache.exists = g.texCache.valid = true;
-      g.texCache.sources = static_cast<std::uint32_t>(g.texMade);
-      g.texCache.entries = g.texCache.current = s.tex == 1 ? 80 : 412;
-      g.texCache.upToDate = s.tex == 4;
-      g.texCache.bytes = s.tex == 1 ? 260ull << 20 : 905ull << 20;
+      g.texCache.exists = g.texCache.valid = g.texCache.upToDate = true;
+      g.texCache.sources = g.texCache.entries = g.texCache.current = 3274;
+      g.texCache.bytes = 2400ull << 20;
       g.texCache.byScale[2] = g.texCache.entries;  // (a 4x pack)
     }
-    if (s.tex == 4) g.prepResult = F(L"Done: {0}", {F(L"{0} textures prepared ({1}) in {2} s", {L"412", FormatBytes(905ull << 20), L"21"})});
-    if (s.tex == 2 || s.tex == 3) {
+    if (s.tex == 2) {
       g.job.running = true;
-      g.job.job = s.tex == 2 ? Job::Textures : Job::TextureCache;
+      g.job.job = Job::HdGenerate;
       g.job.fraction = 0.4;
-      g.job.SetStatus(s.tex == 2 ? F(L"Making HD textures: {0} of {1}", {L"165", L"412"}) : F(L"Preparing textures: {0} of {1}", {L"165", L"412"}));
+      g.job.SetStatus(F(L"Making HD textures: {0} of {1}", {L"1310", L"3274"}));
     }
     for (int pass = 0; pass < 2; ++pass) {  // the second pass draws the focus chosen by the first
       Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
@@ -2944,14 +2989,16 @@ void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the proce
   }
 }
 
-// --texpack-test <dump> <replace> [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]: the Make HD Textures
-// job (the same StartTexturePack the button runs, its ticker and Cancel) without a window; prints the outcome, exit 0 done,
+// --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]: Generate HD Textures
+// job (the same StartHdGenerate the button runs, its ticker and Cancel) without a window; prints the outcome, exit 0 done,
 // 1 failed, 3 cancelled. Manual test hook.
 // --texcache-test <textures folder> [--cancel-after-ms N | --cancel-at-progress N]: the same for Prepare Textures (ADR 0024).
 int TexpackTest(int argc, wchar_t** argv, bool cache) {
   const Paths paths = FindPaths();
   fs::path esrgan;
   long long afterMs = -1, atProgress = -1;
+  unsigned scale = 2;  // (the test hook's default: quick)
+  bool force = false;
   for (int i = cache ? 3 : 4; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--esrgan" && i + 1 < argc) {
@@ -2961,9 +3008,11 @@ int TexpackTest(int argc, wchar_t** argv, bool cache) {
       if (esrgan.empty()) { std::wprintf(L"Real-ESRGAN not found in that folder\n"); return 2; }
     } else if (a == L"--cancel-after-ms" && i + 1 < argc) afterMs = _wtoi64(argv[++i]);
     else if (a == L"--cancel-at-progress" && i + 1 < argc) atProgress = _wtoi64(argv[++i]);
+    else if (a == L"--scale" && i + 1 < argc) scale = static_cast<unsigned>(_wtoi(argv[++i]));
+    else if (a == L"--force") force = true;
   }
   Progress pr;
-  if (cache ? !StartTextureCache(pr, paths, nullptr, 0, argv[2]) : !StartTexturePack(pr, paths, esrgan, nullptr, 0, argv[2], argv[3])) return 2;
+  if (cache ? !StartTextureCache(pr, paths, nullptr, 0, argv[2]) : !StartHdGenerate(pr, paths, argv[2], esrgan, scale, force, nullptr, 0, argv[3])) return 2;
   const double t0 = Clock();
   bool cancelled = false;
   while (pr.running) {
@@ -2999,7 +3048,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
-  if (argc >= 4 && std::wstring(argv[1]) == L"--texpack-test") return TexpackTest(argc, argv, false);
+  if (argc >= 4 && std::wstring(argv[1]) == L"--hdgen-test") return TexpackTest(argc, argv, false);
+  if (argc >= 3 && std::wstring(argv[1]) == L"--hdclear-test") {
+    std::wstring message;
+    const bool ok = ClearHdTextures(FindPaths(), message, argv[2]);
+    std::wprintf(L"%ls\n", message.c_str());
+    return ok ? 0 : 1;
+  }
   if (argc >= 3 && std::wstring(argv[1]) == L"--texcache-test") return TexpackTest(argc, argv, true);
   if (argc >= 4 && std::wstring(argv[1]) == L"--iso-test") return IsoTest(argv);
   HANDLE single = nullptr;

@@ -58,7 +58,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, Textures, TextureCache };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -86,17 +86,29 @@ bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void*
 // The HD texture pack (ADR 0018): hp2-texup over textures\dump -> textures\replace, made on this PC.
 // realesrgan-ncnn-vulkan.exe (with its models folder) in <launcher folder>\tools\realesrgan or in cfg.esrganFolder; empty: none.
 fs::path FindRealesrgan(const Paths& p, const Config& c);
-bool CollectTextures(const Paths& p);  // [textures] collect in hp2native.ini: the game dumps the textures it uses
-void SetCollectTextures(const Paths& p, bool on);
 int CountTextures(const fs::path& folder);  // .png files in a folder
-// Runs hp2-texup (Real-ESRGAN with `esrgan`, else the built-in Lanczos filter) in a Job object, so Cancel (and closing the
-// launcher) ends it and the upscaler. On success the status holds the summary; incremental (finished textures are kept).
-// dumpFolder/replaceFolder default to textures\dump and textureseplace (the test hook --texpack-test passes its own).
-// After Cancel, hp2-texup's own leftovers in the replace folder (*.png.part, .texup-work*) are removed.
-bool StartTexturePack(Progress& pr, const Paths& p, const fs::path& esrgan, void* window, unsigned done, const fs::path& dumpFolder = {},
-                      const fs::path& replaceFolder = {}, unsigned scale = 4, bool upgrade = false);
-// `scale` 2/4/8 is hp2-texup's --scale; `upgrade` adds --upgrade (files made at a lower scale are made again, the old ones
-// move to texturesrchive\<k>x, never deleted).
+// Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
+// (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
+// built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends
+// it and the upscaler. Resumable: finished textures are kept; `force` (the scale changed) makes them again. After Cancel
+// hp2-texup's own leftovers (*.png.part, .texup-work*, the cache's .part) are removed.
+bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
+                     unsigned done, const fs::path& texturesFolder = {});
+// What the textures folder holds, from textures\replace\disc\generated.ini (written when a generate finished) and
+// hp2native.ini ([textures] hd_method: disc 0, realtime 1, hybrid 2).
+struct HdState {
+  int method = 0;
+  int scale = 0;          // of the generated textures (0: none)
+  int count = 0;
+  bool generated = false;
+  bool extracted = false;  // textures\disc\manifest.ini: the disc was read
+};
+HdState ReadHdState(const Paths& p, const fs::path& texturesFolder = {});
+// Clear HD Textures: removes the files the launcher can make again from the disc (textures\disc, textures\replace\disc,
+// textures\replace\auto, the prepared cache). The owner's explicit exception to the project's "never delete" rule, for this
+// one action and only for those regenerable files; the player's own files, screenshots, saves, hp2native.ini and the disc are
+// never touched. The UI asks for confirmation first. `message` says what was done.
+bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder = {});
 void CleanTexturePackTemp(const fs::path& replace);
 // Prepare Textures (ADR 0024): `hp2-texup --prebuild` makes the prepared texture cache from textures\replace (status from
 // texcache::Check). Cancel leaves an earlier cache as it was. `texturesFolder` defaults to p.textures (tests pass their own).

@@ -637,10 +637,12 @@ TEST(tpk_crop_flag_and_rejections) {
   bad = t[0];
   bad.dataOff = f.size();  // outside the file
   CHECK(!decode_tpk_texture(f, bad, px));
-  const SynthTex p{"P", 64, 64, 6, 6, 0x14, Bytes(2048, 0), Bytes(60, 0)};  // a palette of 15 entries
+  const SynthTex p{"P", 64, 64, 6, 6, 0x14, Bytes(2048, 0), Bytes(64, 0)};
   const Bytes f2 = make_tpk({p}, 0);
-  const auto t2 = parse_tpk(f2, 0);
+  auto t2 = parse_tpk(f2, 0);
   REQUIRE(t2.size() == 1u);
+  CHECK(decode_tpk_texture(f2, t2[0], px));
+  t2[0].palOff = f2.size() - 8;  // the palette runs past the end of the file
   CHECK(!decode_tpk_texture(f2, t2[0], px));
 }
 

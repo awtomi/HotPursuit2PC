@@ -6,6 +6,16 @@ there are no promises about compatibility between them yet.
 Downloads are on the [Releases page](https://github.com/awtomi/HotPursuit2PC/releases). No game files are ever included:
 you need your own disc of the North American PS2 release (SLUS-20362).
 
+## [Unreleased]
+
+### Changed
+
+- **HD textures without playing first.** The *Collect Textures* step is gone. The launcher now reads the textures straight from
+  your disc and makes the HD versions (**Generate HD Textures**, automatic after the game is prepared, one progress bar,
+  resumable), or the game makes them in real time while you play, or both (**Method** on the HD Textures page).
+  **Clear HD Textures** (asked twice) removes only the files the launcher can make again from the disc.
+- Textures smaller than the memory they sit in (car skins, HUD gauges) now match their HD versions reliably.
+
 ## [0.4.1] — 2026-11-29 — Seamless edges, soft smoke
 
 ### Fixed
