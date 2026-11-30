@@ -410,6 +410,7 @@ std::vector<Depth*> g_depthBuffers;
 std::unordered_map<const u32*, GpuTexture> g_textures;
 std::unordered_map<u64, HdTexture> g_hdTextures;
 u64 g_hdBytes = 0;
+u64 g_hdUploads = 0, g_hdUploadNs = 0, g_hdUploadMaxNs = 0;  // replacement uploads since the last perf line (GS thread)
 u64 g_clock = 0;
 // Change counters for the per-primitive memos (GpuTexture in gs.cpp, Add): bumped wherever what they remember can change.
 u64 g_targetEpoch = 1;    // targets / depth buffers created or dropped, a target covering more rows
@@ -713,7 +714,12 @@ void Replace(GpuTexture& e) {
       data[l] = {img->texels.data() + at, bc7 ? (lw + 3) / 4 * 16 : lw * 4, 0};
       at += bc7 ? static_cast<std::size_t>((lw + 3) / 4) * ((lh + 3) / 4) * 4 : static_cast<std::size_t>(lw) * lh;
     }
+    const auto upload0 = std::chrono::steady_clock::now();  // (GS thread time of the upload, ADR 0024 measurements)
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
+    const u64 uploadNs = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - upload0).count());
+    ++g_hdUploads;
+    g_hdUploadNs += uploadNs;
+    g_hdUploadMaxNs = std::max(g_hdUploadMaxNs, uploadNs);
     hd.hd[0] = static_cast<float>(img->scale);
     hd.hd[1] = static_cast<float>(img->levels - 1);
     hd.bytes = static_cast<u64>(at) * 4;
@@ -2554,6 +2560,13 @@ std::string StatsText() {
     out += "; " + std::to_string(g_hdTextures.size()) + " replacements (" + std::to_string(g_hdBytes >> 20) + " MB of " +
            (HdBudget() ? std::to_string(HdBudget() >> 20) + " MB budget" : std::string("no budget")) + ", " + std::to_string(g_hdEvicted) +
            " evicted, " + std::to_string(g_hdEvictedBytes >> 20) + " MB)";
+  if (g_hdUploads) {
+    char up[128];
+    std::snprintf(up, sizeof up, "; HD uploads %llu (%.1f ms, at most %.2f ms)", static_cast<unsigned long long>(g_hdUploads),
+                  static_cast<double>(g_hdUploadNs) / 1e6, static_cast<double>(g_hdUploadMaxNs) / 1e6);
+    out += up;
+    g_hdUploads = g_hdUploadNs = g_hdUploadMaxNs = 0;
+  }
   if (g_pack.hd + g_pack.loading + g_pack.none > g_packReported.hd + g_packReported.loading + g_packReported.none) {
     out += "; pack uploads: " + std::to_string(g_pack.hd - g_packReported.hd) + " HD, " + std::to_string(g_pack.loading - g_packReported.loading) +
            " loading, " + std::to_string(g_pack.none - g_packReported.none) + " without";

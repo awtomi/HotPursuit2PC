@@ -29,6 +29,8 @@ struct Made {
   std::wstring note;
 };
 
+constexpr double kMinPsnr = 30.0;  // a BC7 picture below this (dB, level 0, RGBA) is stored as RGBA8 instead
+
 std::vector<u32> FromFile(const std::vector<u32>& bgra) {  // BGRA (file alpha) -> RGBA (GS alpha), as the game loads it
   std::vector<u32> out(bgra.size());
   for (std::size_t i = 0; i < bgra.size(); ++i) {
@@ -128,6 +130,12 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
       }
     const double mse = se / (static_cast<double>(back.size()) * 4);
     m.psnr = mse > 0 ? 10 * std::log10(255.0 * 255.0 / mse) : 99.0;
+    if (m.psnr < kMinPsnr) {  // (noise-like pictures BC7 cannot hold: kept exact)
+      m.note = name + L": BC7 quality only " + std::to_wstring(static_cast<int>(m.psnr + 0.5)) + L" dB, kept uncompressed";
+      m.psnr = -1;
+      m.e.format = kRgba8;
+      m.data = std::move(img.texels);
+    }
   } else {
     m.data = std::move(img.texels);
   }
