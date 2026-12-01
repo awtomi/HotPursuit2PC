@@ -220,6 +220,9 @@ Config LoadConfig(const Paths& p) {
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
   c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
+  c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
+  c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
+  c.lastVersion = ReadIni(p, L"updates", L"last_version");
   return c;
 }
 
@@ -238,6 +241,9 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
   WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
+  WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
+  WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
+  WriteIni(p, L"updates", L"last_version", c.lastVersion);
 }
 
 DiscCheck QuickCheck(const fs::path& folder) {

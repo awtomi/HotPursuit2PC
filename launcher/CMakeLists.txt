@@ -21,6 +21,7 @@ endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
 add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
+               src/cache_clean.cpp src/cache_clean.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
@@ -28,7 +29,7 @@ add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/iso
                "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs)
+target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
 
 if(BUILD_TESTING)
   # The direct ISO 9660 reader, on a synthetic image built by the test.
@@ -43,6 +44,13 @@ if(BUILD_TESTING)
   # The two profiles (Enhanced, PlayStation 2 Native Edition): the values each forces, what switching keeps.
   hp2_add_test(test_profile SOURCES tests/test_profile.cpp LIBS user32)
   target_include_directories(test_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  # Cache cleanup (only the regenerable folders), the updater's pure parts (canned JSON, no network), older installed versions.
+  hp2_add_test(test_cache_clean SOURCES tests/test_cache_clean.cpp src/cache_clean.cpp)
+  target_include_directories(test_cache_clean PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
+  target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/updater.cpp LIBS winhttp bcrypt)
+  target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")

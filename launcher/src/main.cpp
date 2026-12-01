@@ -41,6 +41,7 @@
 #include <thread>
 #include <vector>
 
+#include "cache_clean.h"
 #include "controls.h"
 #include "dropdown.h"
 #include "gs_scale.h"
@@ -53,7 +54,9 @@
 #include "tex_cache.h"
 #include "theme.h"
 #include "units.h"
+#include "updater.h"
 #include "userdata.h"
+#include "versions.h"
 
 using namespace Gdiplus;
 using namespace launcher;
@@ -66,7 +69,7 @@ constexpr const wchar_t* kVersion = L"0.4.2";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
-constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3;
+constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
@@ -89,6 +92,8 @@ enum : int {
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
+  kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
+  kSetupCaches = 960, kSetupUpdate, kSetupOlder,
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
@@ -148,6 +153,16 @@ struct App {
   ui::Theme theme;         // the look in force (ui::Apply wrote it into hp2style::pal / look)
   bool prompt = false;     // the first-start Performance Mode prompt is up
   int promptFocus = -1;    // the focus to give back when it closes
+  int promptKind = 0;      // 0 Performance Mode, 1 an update is available, 2 older versions are installed
+  // updates and older versions (updater.h, versions.h): the worker threads only fill these and post a message
+  std::mutex updM;
+  update::Release rel;     // the release on offer (updM)
+  std::string updError;    // (updM)
+  bool updManual = false;  // the check was asked for by the player (a "you have the latest" answer is shown)
+  std::atomic<bool> updBusy{false}, updCancel{false};
+  std::thread updWorker;
+  std::vector<versions::Installed> older;
+  std::uint64_t cacheBytes = 0;  // what Clean Caches would free (RefreshCaches)
   struct Drop {            // the open dropdown list, if any (one at a time)
     int id = -1;           // the option row it belongs to (-1: none)
     ui::Dropdown dd;
@@ -362,7 +377,7 @@ void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float 
 
 // A control: registered for input, drawn by the caller with its state.
 bool Add(int id, RectF r, int row, int c, bool option = false) {
-  if (g.prompt && id != kPromptOn && id != kPromptKeep) return false;  // (the first-start prompt takes every input)
+  if (g.prompt && (id < kPromptOn || id > kOldKeep)) return false;  // (the first-start prompt takes every input)
   g.widgets.push_back({id, r, row, c, option});
   return g.focus == id;
 }
@@ -674,6 +689,21 @@ void RefreshLists() {
 }
 
 void RefreshDisc() { g.disc = QuickCheck(g.cfg.disc); }
+void RefreshCaches() { g.cacheBytes = cacheclean::Total(cacheclean::Scan(g.paths.data)); }
+std::string Narrow(const std::wstring& w) {
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<std::size_t>(std::max(n, 0)), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+  return s;
+}
+std::wstring Widen(const std::string& s) {
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<std::size_t>(std::max(n, 0)), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
 
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
@@ -761,7 +791,10 @@ void GoPage(Page p, bool toRail) {
     g.viewer = -1;
     g.shotScroll = 0;
     if (p == Page::Saves || p == Page::Screenshots || p == Page::Home) RefreshLists();
-    if (p == Page::Setup) RefreshDisc();
+    if (p == Page::Setup) {
+      RefreshDisc();
+      RefreshCaches();
+    }
     if (p == Page::Textures) RefreshTextures();
   }
   g.focusRail = toRail;
@@ -1775,8 +1808,13 @@ void PaintSetup(Graphics& gr) {
     Button(gr, kSetupDisc, RectF(kIn0 + 612, 440, 290, 42), L"Change Disc...", 0, 2, 21);
     Button(gr, kSetupFolder, RectF(kIn0, 494, 290, 42), L"Open Game Folder", 1, 0, 21);
     Button(gr, kSetupShortcut, RectF(kIn0 + 306, 494, 290, 42), L"Desktop Shortcut", 1, 1, 21);
+    Button(gr, kSetupCaches, RectF(kIn0 + 612, 494, 290, 42),
+           g.armed == kSetupCaches ? std::wstring(T(L"Press again to clean")) : g.cacheBytes ? F(L"Clean Caches ({0})", {FormatBytes(g.cacheBytes)}) : std::wstring(T(L"Clean Caches")),
+           1, 2, 21, g.cacheBytes != 0);
+    Button(gr, kSetupUpdate, RectF(kIn0, 548, 290, 42), L"Check for Updates", 2, 0, 21, !g.updBusy);
+    Button(gr, kSetupOlder, RectF(kIn0 + 306, 548, 290, 42), L"Older Versions", 2, 1, 21);
   }
-  Body(gr, L"Your disc is only ever read. Nothing is downloaded and nothing leaves this PC.", RectF(kIn0, 580, 800, 30), pal.faint, 14, false);
+  Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, 598, 900, 30), pal.faint, 14, false);
 }
 
 void PaintAbout(Graphics& gr) {
@@ -1977,11 +2015,43 @@ void PaintDrop(Graphics& gr) {
   if (bar) st::ScrollBar(gr, RectF(x + width - 9, d.itemsTop, 5, static_cast<float>(vis) * rowH), d.dd.Scroll(), vis, n);
 }
 
+// The update prompt (three buttons) and the older-versions prompt (two), stacked in a themed box over the dimmed page.
+void PaintUpdatePrompt(Graphics& gr) {
+  const bool isUpdate = g.promptKind == 1;
+  const RectF b(330, isUpdate ? 190.0f : 214.0f, 620, isUpdate ? 340.0f : 292.0f);
+  st::Popup(gr, b);
+  if (hp2style::look.kind != hp2style::LookKind::System) {
+    SolidBrush top{Color(pal.orange)};
+    gr.FillRectangle(&top, b.X, b.Y, b.Width, 3.0f);
+  }
+  if (isUpdate) {
+    std::wstring tag;
+    {
+      std::lock_guard l(g.updM);
+      tag = std::wstring(g.rel.tag.begin(), g.rel.tag.end());
+    }
+    Section(gr, L"Update available", b.X + 28, b.Y + 20, b.Width - 56);
+    Body(gr, F(L"Version {0} is available (you have {1}). Install it now?", {tag, kVersion}), RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
+    st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 40), 14, pal.dim, Align::Left, true);
+    Button(gr, kUpdNow, RectF(b.X + 28, b.Y + 170, 564, 44), L"Install now", 0, 0, 22);
+    Button(gr, kUpdLater, RectF(b.X + 28, b.Y + 220, 564, 44), L"Install later", 1, 0, 22);
+    Button(gr, kUpdSkip, RectF(b.X + 28, b.Y + 270, 564, 44), L"Skip and don't remind me again", 2, 0, 22);
+  } else {
+    Section(gr, L"Older versions found", b.X + 28, b.Y + 20, b.Width - 56);
+    Body(gr, F(L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.",
+               {std::to_wstring(g.older.size()), FormatBytes(versions::TotalBytes(g.older)), FormatBytes(versions::FreeSpace(g.paths.dir))}),
+         RectF(b.X + 28, b.Y + 58, b.Width - 56, 90), pal.body, 18);
+    Button(gr, kOldMove, RectF(b.X + 28, b.Y + 172, 564, 44), L"Move them", 0, 0, 22);
+    Button(gr, kOldKeep, RectF(b.X + 28, b.Y + 222, 564, 44), L"Keep them", 1, 0, 22);
+  }
+}
+
 // The first-start prompt (Performance Mode): a small themed box over the dimmed page.
 void PaintPrompt(Graphics& gr) {
   if (!g.prompt) return;
   SolidBrush scrim{Color(pal.scrim)};
   gr.FillRectangle(&scrim, 0.0f, kTitleH, kW, kH - kTitleH);
+  if (g.promptKind != 0) return PaintUpdatePrompt(gr);
   const RectF b(330, 244, 620, 222);
   st::Popup(gr, b);
   if (hp2style::look.kind != hp2style::LookKind::System) {
@@ -2639,11 +2709,168 @@ void PromptChoose(bool on) {
   SetPerformance(on);
 }
 void OpenPrompt() {
+  g.promptKind = 0;
   g.prompt = true;
   g.promptFocus = g.focus;
   g.focusRail = false;
   g.focus = kPromptKeep;  // (Keep effects is the default)
   g.dirty = true;
+}
+
+// ---- updates and older versions (updater.h, versions.h) ----
+// The prompts of kind 1 and 2 are stacked buttons; the safe answer (later / keep) has the focus when they open.
+void OpenKindPrompt(int kind, int focus) {
+  g.promptKind = kind;
+  g.prompt = true;
+  g.promptFocus = g.focus;
+  g.focusRail = false;
+  g.focus = focus;
+  g.dirty = true;
+}
+void CloseKindPrompt() {
+  g.prompt = false;
+  g.promptKind = 0;
+  g.focus = g.promptFocus;
+  g.dirty = true;
+}
+void JoinUpdateWorker() {
+  g.updCancel = true;
+  if (g.updWorker.joinable()) g.updWorker.join();
+}
+// Looks for a newer release on a thread of its own (the only network use of the launcher; nothing about the player is sent).
+void StartUpdateCheck(bool manual) {
+  if (g.updBusy) return;
+  if (g.updWorker.joinable()) g.updWorker.join();
+  g.updBusy = true;
+  g.updCancel = false;
+  g.updManual = manual;
+  const HWND wnd = g.wnd;
+  g.updWorker = std::thread([wnd] {
+    std::string json, err;
+    update::Release r;
+    const bool ok = update::FetchLatest(json, err) && update::ParseRelease(json, r, err);
+    {
+      std::lock_guard l(g.updM);
+      g.updError = err;
+      if (ok) g.rel = r;
+    }
+    PostMessageW(wnd, kUpdateChecked, ok ? 1 : 0, 0);
+  });
+}
+void OnUpdateChecked(bool ok) {
+  g.updBusy = false;
+  update::Release r;
+  std::string err;
+  {
+    std::lock_guard l(g.updM);
+    r = g.rel;
+    err = g.updError;
+  }
+  if (!ok) {
+    if (g.updManual) Toast(F(L"The update check failed: {0}", {Widen(err)}));
+    return;
+  }
+  if (!update::ShouldOffer(r, Narrow(kVersion), g.updManual ? std::string() : Narrow(g.cfg.skippedUpdate))) {
+    if (g.updManual) Toast(L"You have the latest version.");
+    return;
+  }
+  if (g.prompt) return;  // another prompt is up: it is offered again at the next start
+  OpenKindPrompt(1, kUpdLater);
+}
+// "Install now": downloads the asset, checks its SHA-256 (a release that states none is refused) and only then hands it over.
+void StartUpdateInstall() {
+  if (g.updBusy) return;
+  if (g.updWorker.joinable()) g.updWorker.join();
+  g.updBusy = true;
+  g.updCancel = false;
+  update::Release r;
+  {
+    std::lock_guard l(g.updM);
+    r = g.rel;
+  }
+  const fs::path file = g.paths.data / L"updates" / L"downloads" / Widen(r.name);
+  const HWND wnd = g.wnd;
+  Toast(L"Downloading the update...");
+  g.updWorker = std::thread([wnd, r, file] {
+    std::string err;
+    int code = 0;  // 0 ready, 1 download failed, 2 SHA-256 mismatch, 3 no SHA-256 stated
+    if (!update::Download(r.url, file, nullptr, g.updCancel, err)) code = 1;
+    else if (r.sha256.empty()) code = 3;
+    else if (!update::VerifySha256(file, r.sha256)) code = 2;
+    {
+      std::lock_guard l(g.updM);
+      g.updError = err;
+    }
+    PostMessageW(wnd, kUpdateInstalled, static_cast<WPARAM>(code), 0);
+  });
+}
+void OnUpdateInstalled(int code) {
+  g.updBusy = false;
+  std::wstring name, err;
+  {
+    std::lock_guard l(g.updM);
+    name = Widen(g.rel.name);
+    err = Widen(g.updError);
+  }
+  if (code == 1) return Toast(F(L"The update download failed: {0}", {err}));
+  if (code == 2) return Toast(L"The download does not match its SHA-256: it was not installed.");
+  if (code == 3) return Toast(L"The release does not state a SHA-256: it was not installed.");
+  const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
+  if (file.extension() == L".exe") {  // the installer (installer\hp2.iss): it closes this launcher itself
+    ShellExecuteW(g.wnd, L"open", file.c_str(), nullptr, file.parent_path().c_str(), SW_SHOWNORMAL);
+    return Toast(F(L"Update verified: the installer {0} is starting.", {name}));
+  }
+  OpenFolder(file.parent_path());
+  Toast(F(L"Update verified: unzip {0} next to this folder.", {name}));
+}
+// After an update (a different version than the last run): older versions next to this one are offered for archiving.
+void OfferOlderVersions(bool manual) {
+  g.older = versions::FindOlder(g.paths.dir, Narrow(kVersion));
+  if (g.older.empty()) {
+    if (manual) Toast(L"No older versions found.");
+    return;
+  }
+  if (!g.prompt) OpenKindPrompt(2, kOldKeep);
+}
+void CheckVersionChange() {
+  if (g.cfg.lastVersion == kVersion || g.prompt) return;
+  g.cfg.lastVersion = kVersion;
+  SaveConfig(g.paths, g.cfg);
+  OfferOlderVersions(false);
+}
+void UpdateAnswer(int id) {
+  if (id == kUpdNow) StartUpdateInstall();
+  if (id == kUpdSkip) {
+    {
+      std::lock_guard l(g.updM);
+      g.cfg.skippedUpdate = Widen(g.rel.tag);
+    }
+    SaveConfig(g.paths, g.cfg);
+  }
+  CloseKindPrompt();
+}
+void OlderAnswer(int id) {
+  if (id == kOldMove) {
+    std::wstring problem;
+    const std::uint64_t bytes = versions::TotalBytes(g.older);
+    const int n = versions::Archive(g.paths.dir, g.older, problem);
+    g.older.clear();
+    CloseKindPrompt();
+    Toast(problem.empty() ? F(L"{0} older version(s) moved to _old_versions ({1}).", {std::to_wstring(n), FormatBytes(bytes)}) : problem);
+    return;
+  }
+  CloseKindPrompt();
+}
+void CleanCaches() {
+  if (g.armed != kSetupCaches) {
+    g.armed = kSetupCaches;
+    return;
+  }
+  g.armed = -1;
+  int failed = 0;
+  const std::uint64_t freed = cacheclean::Clean(g.paths.data, cacheclean::Scan(g.paths.data), &failed);
+  RefreshCaches();
+  Toast(failed ? F(L"Some cache files could not be removed ({0} freed).", {FormatBytes(freed)}) : F(L"{0} freed. The caches are made again when needed.", {FormatBytes(freed)}));
 }
 
 // What a dropdown row offers: its items (the text, whether each can be chosen and why not, which one suits this PC) and the current
@@ -2966,6 +3193,11 @@ void Activate(int id) {
     case kTexMethod: case kTexGpu: return OpenDrop(id);
     case kHomePerf: return SetPerformance(!g.perf);
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
+    case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
+    case kOldMove: case kOldKeep: return OlderAnswer(id);
+    case kSetupCaches: return CleanCaches();
+    case kSetupUpdate: return StartUpdateCheck(true);
+    case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexGuide:
       g.guide = true;
@@ -3045,6 +3277,22 @@ void Move(int dRow, int dCol) {
 
 void Input(In in) {
   g.dirty = true;
+  if (g.prompt && g.promptKind != 0) {  // update / older-versions prompt: stacked buttons, Esc / B is the safe answer (later / keep)
+    const Widget* cur = Find(g.focus);
+    switch (in) {
+      case In::Left: case In::Up: Move(-1, 0); break;
+      case In::Right: case In::Down: Move(1, 0); break;
+      case In::Accept:
+        if (cur) {
+          PressFx(cur->id);
+          Activate(cur->id);
+        }
+        break;
+      case In::Back: Activate(g.promptKind == 1 ? kUpdLater : kOldKeep); break;
+      default: break;
+    }
+    return;
+  }
   if (g.prompt) {  // the first-start prompt takes every input: two buttons side by side, Esc / B keeps the effects
     const Widget* cur = Find(g.focus);
     switch (in) {
@@ -3505,7 +3753,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case kJobDone: JobDone(static_cast<Job>(w)); return 0;
     case kGameEnded: GameEnded(); return 0;
     case kThumbsReady: g.dirty = true; return 0;
+    case kUpdateChecked: OnUpdateChecked(w != 0); return 0;
+    case kUpdateInstalled: OnUpdateInstalled(static_cast<int>(w)); return 0;
     case WM_CLOSE:
+      g.updCancel = true;
       if (g.job.running && g.job.job != Job::CheckPackage) g.job.cancel = true;
       DestroyWindow(h);
       return 0;
@@ -3963,6 +4214,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     StartWizard(Step::Welcome);
   }
   if (g.cfg.performance < 0) OpenPrompt();  // the first start: Performance Mode is asked once
+  CheckVersionChange();                     // a different version than the last run: older ones are offered for archiving
+  const wchar_t* noCheck = _wgetenv(L"HP2_NO_UPDATE_CHECK");
+  if (g.cfg.checkUpdates && !g.wizard && !(noCheck && *noCheck == L'1')) StartUpdateCheck(false);
   ShowWindow(g.wnd, show);
   UpdateWindow(g.wnd);
   SetTimer(g.wnd, kTimer, 33, nullptr);
@@ -3974,6 +4228,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   }
   g.job.cancel = true;
   JoinWorker();
+  JoinUpdateWorker();
   ReleaseGdiplusObjects();
   if (single) CloseHandle(single);
   CoUninitialize();

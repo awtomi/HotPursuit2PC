@@ -43,6 +43,9 @@ struct Config {
   int sessions = 0;
   int esrganGpu = 0;            // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
+  int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
+  std::wstring skippedUpdate;   // [updates] skipped_tag: the release tag the player chose "Skip and don't remind me again" for
+  std::wstring lastVersion;     // [updates] last_version: the version that last ran (a change triggers the older-versions prompt)
 };
 Config LoadConfig(const Paths& p);
 void SaveConfig(const Paths& p, const Config& c);

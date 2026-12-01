@@ -20,6 +20,7 @@
 //   Edition, which plays the game as the console showed it. Switch to Enhanced on Home to change it.", "Fixed by PlayStation 2 Native
 //   Edition - switch to Enhanced on Home to change it", "PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to
 //   Enhanced on Home."
+// TODO-i18n (updates, older versions, caches): Portuguese, French, German and Italian of the rows marked in kRows (they show English).
 #include "i18n.h"
 
 #include <windows.h>
@@ -1114,6 +1115,35 @@ const Row kRows[] = {
      L"{0} erzeugte Dateien entfernt ({1} frei). „HD-Texturen erzeugen“ erstellt sie aus deiner Disc neu.",
      L"{0} file generati rimossi ({1} liberati). «Genera texture HD» li ricrea dal tuo disco."},
     {L"Some generated files could not be removed ({0} removed).", L"Algunos archivos generados no se pudieron eliminar ({0} eliminados).", L"Alguns arquivos gerados não puderam ser removidos ({0} removidos).", L"Certains fichiers générés n'ont pas pu être supprimés ({0} supprimés).", L"Einige erzeugte Dateien konnten nicht entfernt werden ({0} entfernt).", L"Alcuni file generati non sono stati rimossi ({0} rimossi)."},
+    // ---- updates, older versions, cache cleanup (launcher; only Spanish is translated so far, the others show English) ----
+    {L"Update available", L"Actualización disponible", L"Update available", L"Update available", L"Update available", L"Update available"},
+    {L"Version {0} is available (you have {1}). Install it now?", L"La versión {0} está disponible (tienes la {1}). ¿Instalarla ahora?", L"Version {0} is available (you have {1}). Install it now?", L"Version {0} is available (you have {1}). Install it now?", L"Version {0} is available (you have {1}). Install it now?", L"Version {0} is available (you have {1}). Install it now?"},
+    {L"The download is checked against its SHA-256 before anything is installed.", L"La descarga se comprueba con su SHA-256 antes de instalar nada.", L"The download is checked against its SHA-256 before anything is installed.", L"The download is checked against its SHA-256 before anything is installed.", L"The download is checked against its SHA-256 before anything is installed.", L"The download is checked against its SHA-256 before anything is installed."},
+    {L"Install now", L"Instalar ahora", L"Install now", L"Install now", L"Install now", L"Install now"},
+    {L"Install later", L"Instalar más tarde", L"Install later", L"Install later", L"Install later", L"Install later"},
+    {L"Skip and don't remind me again", L"Omitir y no volver a recordarme", L"Skip and don't remind me again", L"Skip and don't remind me again", L"Skip and don't remind me again", L"Skip and don't remind me again"},
+    {L"Older versions found", L"Versiones anteriores encontradas", L"Older versions found", L"Older versions found", L"Older versions found", L"Older versions found"},
+    {L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.", L"{0} versión(es) anterior(es) ocupan {1} ({2} libres en este disco). ¿Moverlas a la carpeta _old_versions? No se borra nada.", L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.", L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.", L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.", L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted."},
+    {L"Move them", L"Moverlas", L"Move them", L"Move them", L"Move them", L"Move them"},
+    {L"Keep them", L"Conservarlas", L"Keep them", L"Keep them", L"Keep them", L"Keep them"},
+    {L"{0} older version(s) moved to _old_versions ({1}).", L"{0} versión(es) anterior(es) movida(s) a _old_versions ({1}).", L"{0} older version(s) moved to _old_versions ({1}).", L"{0} older version(s) moved to _old_versions ({1}).", L"{0} older version(s) moved to _old_versions ({1}).", L"{0} older version(s) moved to _old_versions ({1})."},
+    {L"No older versions found.", L"No se encontraron versiones anteriores.", L"No older versions found.", L"No older versions found.", L"No older versions found.", L"No older versions found."},
+    {L"You have the latest version.", L"Tienes la última versión.", L"You have the latest version.", L"You have the latest version.", L"You have the latest version.", L"You have the latest version."},
+    {L"The update check failed: {0}", L"No se pudo buscar actualizaciones: {0}", L"The update check failed: {0}", L"The update check failed: {0}", L"The update check failed: {0}", L"The update check failed: {0}"},
+    {L"Downloading the update...", L"Descargando la actualización...", L"Downloading the update...", L"Downloading the update...", L"Downloading the update...", L"Downloading the update..."},
+    {L"The update download failed: {0}", L"Falló la descarga de la actualización: {0}", L"The update download failed: {0}", L"The update download failed: {0}", L"The update download failed: {0}", L"The update download failed: {0}"},
+    {L"The download does not match its SHA-256: it was not installed.", L"La descarga no coincide con su SHA-256: no se instaló.", L"The download does not match its SHA-256: it was not installed.", L"The download does not match its SHA-256: it was not installed.", L"The download does not match its SHA-256: it was not installed.", L"The download does not match its SHA-256: it was not installed."},
+    {L"The release does not state a SHA-256: it was not installed.", L"La versión no indica un SHA-256: no se instaló.", L"The release does not state a SHA-256: it was not installed.", L"The release does not state a SHA-256: it was not installed.", L"The release does not state a SHA-256: it was not installed.", L"The release does not state a SHA-256: it was not installed."},
+    {L"Update verified: the installer {0} is starting.", L"Actualización verificada: se abre el instalador {0}.", L"Update verified: the installer {0} is starting.", L"Update verified: the installer {0} is starting.", L"Update verified: the installer {0} is starting.", L"Update verified: the installer {0} is starting."},
+    {L"Update verified: unzip {0} next to this folder.", L"Actualización verificada: descomprime {0} junto a esta carpeta.", L"Update verified: unzip {0} next to this folder.", L"Update verified: unzip {0} next to this folder.", L"Update verified: unzip {0} next to this folder.", L"Update verified: unzip {0} next to this folder."},
+    {L"Clean Caches", L"Limpiar cachés", L"Clean Caches", L"Clean Caches", L"Clean Caches", L"Clean Caches"},
+    {L"Clean Caches ({0})", L"Limpiar cachés ({0})", L"Clean Caches ({0})", L"Clean Caches ({0})", L"Clean Caches ({0})", L"Clean Caches ({0})"},
+    {L"Press again to clean", L"Pulsa otra vez para limpiar", L"Press again to clean", L"Press again to clean", L"Press again to clean", L"Press again to clean"},
+    {L"Some cache files could not be removed ({0} freed).", L"Algunos archivos de caché no se pudieron eliminar ({0} liberados).", L"Some cache files could not be removed ({0} freed).", L"Some cache files could not be removed ({0} freed).", L"Some cache files could not be removed ({0} freed).", L"Some cache files could not be removed ({0} freed)."},
+    {L"{0} freed. The caches are made again when needed.", L"{0} liberados. Las cachés se vuelven a crear cuando hacen falta.", L"{0} freed. The caches are made again when needed.", L"{0} freed. The caches are made again when needed.", L"{0} freed. The caches are made again when needed.", L"{0} freed. The caches are made again when needed."},
+    {L"Check for Updates", L"Buscar actualizaciones", L"Check for Updates", L"Check for Updates", L"Check for Updates", L"Check for Updates"},
+    {L"Older Versions", L"Versiones anteriores", L"Older Versions", L"Older Versions", L"Older Versions", L"Older Versions"},
+    {L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", L"Tu disco solo se lee. Lo único que el lanzador pide a internet es el número de la última versión.", L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number."},
 };
 
 std::atomic<int> g_lang{kEnglish};

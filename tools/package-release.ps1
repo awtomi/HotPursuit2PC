@@ -132,3 +132,22 @@ Write-Host ("{0}  ({1} MB)" -f $zip, ((Get-Item -LiteralPath $zip).Length / 1MB)
 Write-Host "SHA-256 $hash"
 Write-Host "Paste this as the LAST line of the release notes:"
 Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $zip), $hash)
+
+# Optional: the Inno Setup 6 installer (installer\hp2.iss), when ISCC.exe is already installed (nothing is installed or downloaded here).
+$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+if (-not $iscc) {
+  foreach ($dir in @((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6'), (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'))) {
+    $c = Join-Path $dir 'ISCC.exe'
+    if (Test-Path -LiteralPath $c) { $iscc = $c; break }
+  }
+}
+if ($iscc) {
+  & $iscc "/DAppVersion=$Version" "/DSourceDir=$out" /Q (Join-Path $repo 'installer\hp2.iss')
+  if ($LASTEXITCODE -ne 0) { throw 'ISCC failed to compile installer\hp2.iss.' }
+  $setup = Join-Path $dist "HotPursuit2PC-v$Version-setup.exe"
+  $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
+  Write-Host $setup
+  Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $setup), $setupHash)
+} else {
+  Write-Host 'Inno Setup 6 (ISCC.exe) not found: installer step skipped.'
+}
