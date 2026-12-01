@@ -23,7 +23,7 @@ struct GenPreset {
   unsigned threads;        // CPU worker threads of the parallel stages (never 0, never above the core count)
   unsigned vramBudgetMb;   // video memory one Real-ESRGAN batch may take
   int jLoad, jProc, jSave; // realesrgan-ncnn-vulkan -j load:proc:save
-  int tile;                // realesrgan-ncnn-vulkan -t (0 = automatic)
+  int tile;                // realesrgan-ncnn-vulkan -t: ALWAYS 0 (automatic), an explicit tile changes the output (ADR 0033)
   unsigned priorityClass;  // kPriority*
 };
 
@@ -58,11 +58,11 @@ inline GenPreset GenPresetFor(GenUsage u, unsigned cores, std::uint64_t vramMb) 
       const unsigned t = cores >= 6 ? std::min(cores * 90 / 100, cores - 2) : cores >= 2 ? cores - 1 : 1;
       return {std::max(1u, t), budget(100), 2, 4, 2, 0, kPriorityNormal};
     }
-    case GenUsage::High: return {share(75), budget(60), 2, 3, 2, 256, kPriorityNormal};
-    case GenUsage::Balanced: return {share(60), budget(40), 1, 2, 2, 200, kPriorityNormal};
-    case GenUsage::Moderate: return {share(45), budget(25), 1, 2, 1, 160, kPriorityBelowNormal};
-    case GenUsage::Low: return {share(30), budget(15), 1, 1, 1, 128, kPriorityBelowNormal};
-    default: return {share(15), budget(8), 1, 1, 1, 96, kPriorityIdle};
+    case GenUsage::High: return {share(75), budget(60), 2, 3, 2, 0, kPriorityNormal};
+    case GenUsage::Balanced: return {share(60), budget(40), 1, 2, 2, 0, kPriorityNormal};
+    case GenUsage::Moderate: return {share(45), budget(25), 1, 2, 1, 0, kPriorityBelowNormal};
+    case GenUsage::Low: return {share(30), budget(15), 1, 1, 1, 0, kPriorityBelowNormal};
+    default: return {share(15), budget(8), 1, 1, 1, 0, kPriorityIdle};
   }
 }
 

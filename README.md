@@ -190,6 +190,7 @@ Known problems of this build: stutter on heavy frames (the embedded core), flat 
 
 </details>
 
+<!-- KOFI-START: uncomment (remove this line and the KOFI-END line) once the Ko-fi link exists
 ## Support the Project
 
 *Need for Speed: Hot Pursuit 2* is my favorite game from childhood. This project started out as something purely personal—I just wanted a clean, native way to launch and play it on modern Windows whenever I felt like it, without having to rely on emulators.
@@ -201,6 +202,7 @@ This is also just the first of many projects to come: giving classics that never
 If you've enjoyed playing *Hot Pursuit 2* with this setup or want to help fuel future preservation and porting projects, any support on Ko-fi is hugely appreciated:
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](<KOFI_LINK_PLACEHOLDER>)
+KOFI-END -->
 
 ## License and credits
 

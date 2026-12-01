@@ -15,8 +15,12 @@
 - Much faster HD texture generation (parallel pipeline, batched Real-ESRGAN) and six Hardware Usage presets, from Maximum (90%) to Background (15%); Balanced is the default.
 - UI Pack manifest and validator for third-party interface art.
 
+<!-- KOFI-START: uncomment (remove this line and the KOFI-END line) once the Ko-fi link exists
 **Support the project**: <KOFI_LINK_PLACEHOLDER>
+KOFI-END -->
 
 ## SHA-256
 
-SHA-256 (`HotPursuit2PC-v0.5.0-win64.zip`): `d0b2641578cc0e2fd0b1cf67bb0793b20b74c60f190c9a729953c15e504e659b`
+SHA-256 (`HotPursuit2PC-v0.5.0-win64.zip`): `e206921b53354044e6fe6ee4531e3836f5686eab0f713aa674ed32fb5e467bb4`
+
+SHA-256 (`HotPursuit2PC-v0.5.0-setup.exe`): `14ba66daff3bde2fe3f4c0e31d236ef35b138ae5f7b652e58cd6310fd28008ba`

@@ -20,7 +20,7 @@ TEST(every_preset_is_valid_on_every_fake_pc) {
         CHECK(p.vramBudgetMb >= 1);
         CHECK(p.vramBudgetMb <= (vram ? vram : hw::kUnknownVramMb));  // never more than the card
         CHECK(p.jLoad >= 1 && p.jProc >= 1 && p.jSave >= 1);
-        CHECK(p.tile >= 0);
+        CHECK(p.tile == 0);
         CHECK(p.priorityClass == hw::kPriorityNormal || p.priorityClass == hw::kPriorityBelowNormal || p.priorityClass == hw::kPriorityIdle);
       }
 }
@@ -68,11 +68,11 @@ TEST(the_tool_settings_and_priority_of_each_preset) {
                       b = hw::GenPresetFor(hw::GenUsage::Balanced, 8, 8192), o = hw::GenPresetFor(hw::GenUsage::Moderate, 8, 8192),
                       l = hw::GenPresetFor(hw::GenUsage::Low, 8, 8192), g = hw::GenPresetFor(hw::GenUsage::Background, 8, 8192);
   CHECK(m.jLoad == 2 && m.jProc == 4 && m.jSave == 2 && m.tile == 0 && m.priorityClass == hw::kPriorityNormal);
-  CHECK(h.jLoad == 2 && h.jProc == 3 && h.jSave == 2 && h.tile == 256 && h.priorityClass == hw::kPriorityNormal);
-  CHECK(b.jLoad == 1 && b.jProc == 2 && b.jSave == 2 && b.tile == 200 && b.priorityClass == hw::kPriorityNormal);
-  CHECK(o.jLoad == 1 && o.jProc == 2 && o.jSave == 1 && o.tile == 160 && o.priorityClass == hw::kPriorityBelowNormal);
-  CHECK(l.jLoad == 1 && l.jProc == 1 && l.jSave == 1 && l.tile == 128 && l.priorityClass == hw::kPriorityBelowNormal);
-  CHECK(g.jLoad == 1 && g.jProc == 1 && g.jSave == 1 && g.tile == 96 && g.priorityClass == hw::kPriorityIdle);
+  CHECK(h.jLoad == 2 && h.jProc == 3 && h.jSave == 2 && h.tile == 0 && h.priorityClass == hw::kPriorityNormal);
+  CHECK(b.jLoad == 1 && b.jProc == 2 && b.jSave == 2 && b.tile == 0 && b.priorityClass == hw::kPriorityNormal);
+  CHECK(o.jLoad == 1 && o.jProc == 2 && o.jSave == 1 && o.tile == 0 && o.priorityClass == hw::kPriorityBelowNormal);
+  CHECK(l.jLoad == 1 && l.jProc == 1 && l.jSave == 1 && l.tile == 0 && l.priorityClass == hw::kPriorityBelowNormal);
+  CHECK(g.jLoad == 1 && g.jProc == 1 && g.jSave == 1 && g.tile == 0 && g.priorityClass == hw::kPriorityIdle);
 }
 
 TEST(the_video_memory_budget_keeps_headroom_and_shrinks_with_the_preset) {

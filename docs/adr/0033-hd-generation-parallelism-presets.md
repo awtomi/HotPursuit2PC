@@ -14,9 +14,13 @@ trade speed for heat, noise or a free machine.
   Balanced (60%, default), Moderate (45%), Low (30%), Background (15%). Each is a pure function of core count and video memory: CPU
   threads, VRAM budget per batch (1 GiB is left for Windows), Real-ESRGAN `-j load:proc:save`, tile `-t`, and process priority
   (normal, below normal, idle).
-- Caveat: an explicit `-t` tile (High and lighter) may change Real-ESRGAN's own output slightly at tile borders compared with its
-  automatic tiling (Maximum uses `-t 0`). That is the tool's behaviour, not ours; only what happens after the tool is guaranteed
-  deterministic.
+- Tile policy (measured 2026-12-01, realesrgan-ncnn-vulkan, realesrgan-x4plus, -s 4 -j 1:2:2, synthetic RGBA textures with gradients,
+  hard edges and alpha): an explicit `-t` changes the output. 256x256 vs `-t 0`: `-t 256` differs in 975,447 bytes (max 38), `-t 128`
+  in 1,448,664 (max 93), `-t 96` max 58, `-t 160` max 104 (alpha too); 512x512: every explicit tile differs, max 161 including
+  alpha. `-t 200` was bit-identical to `-t 0` on this GPU (the tool's automatic choice) but that depends on the card. Decision: all six
+  presets use `-t 0`; hardware load is controlled only by `-j load:proc:save`, the VRAM-sized batches, CPU threads and the Windows
+  priority class, so the generated textures are the same whatever the preset. Unit test `test_hd_gen_usage` enforces `tile == 0`.
+  Caveat: `ToolEstimateBytes` with tile 0 counts the whole texture, a safe over-estimate.
 
 ## Consequences
 Presets are unit-tested as pure functions. The launcher shows the resulting threads and VRAM budget under the dropdown. Changing the

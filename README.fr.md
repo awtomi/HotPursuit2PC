@@ -241,6 +241,7 @@ décisions de conception sont dans [`docs/adr/`](docs/adr/).
 
 C'est un long chemin, donc pas de dates : ce sera prêt quand ce sera prêt.
 
+<!-- KOFI-START: uncomment (remove this line and the KOFI-END line) once the Ko-fi link exists
 ## Soutenir le projet
 
 *Need for Speed: Hot Pursuit 2* est mon jeu d'enfance préféré. Ce projet est né d'une envie purement personnelle : je voulais simplement pouvoir le lancer et y jouer de manière fluide et native sur Windows moderne dès que j'en avais envie, sans dépendre d'émulateurs.
@@ -252,6 +253,7 @@ Ce n'est aussi que le premier d'une longue série de projets à venir : offrir u
 Si vous avez pris plaisir à rejouer à *Hot Pursuit 2* grâce à ce projet ou si vous souhaitez soutenir de futurs projets de préservation et de portage, tout soutien sur Ko-fi est grandement apprécié :
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](<KOFI_LINK_PLACEHOLDER>)
+KOFI-END -->
 
 ## Licence et crédits
 

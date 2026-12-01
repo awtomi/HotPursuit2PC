@@ -19,7 +19,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - **Six languages**: English, Spanish, Brazilian Portuguese, French, German and Italian.
 - **Memory card backups**: back up, export and restore; **speed units**: Auto, KPH or MPH (ADR 0032).
 - **PlayStation 2 Native Edition profile**: 4:3, 1x, 30 fps, no HD textures, no filters; your own settings come back when you leave it (ADR 0030).
+<!-- KOFI-START: uncomment (remove this line and the KOFI-END line) once the Ko-fi link exists
 - **Ko-fi support section** in the READMEs and the launcher's About page.
+KOFI-END -->
 - **HD Textures page**: the Hardware Usage row and its explanation now sit in their own columns and no longer overlap the Real-ESRGAN Guide button.
 
 ### HD textures and tools
