@@ -1212,6 +1212,10 @@ const Row kRows[] = {
     {L"Moderate (45%): leaves over half of your hardware free for heavier multitasking or laptops on battery/AC.", L"Moderado (45 %): deja más de la mitad de tu hardware libre para multitarea exigente o laptops.", L"Moderado (45%): deixa mais da metade do seu hardware livre para multitarefa pesada ou notebooks.", L"Modéré (45 %) : laisse plus de la moitié de votre matériel libre pour le multitâche exigeant ou les ordinateurs portables.", L"Mäßig (45 %): lässt über die Hälfte Ihrer Hardware frei für anspruchsvolles Multitasking oder Laptops.", L"Moderato (45%): lascia oltre metà dell'hardware libero per multitasking impegnativo o laptop."},
     {L"Low (30%): low resource usage to keep heat and fan noise to a minimum.", L"Bajo (30 %): bajo uso de recursos para mantener el calor y el ruido de los ventiladores al mínimo.", L"Baixo (30%): baixo uso de recursos para manter o calor e o ruído das ventoinhas no mínimo.", L"Faible (30 %) : faible utilisation des ressources pour réduire au minimum la chaleur et le bruit des ventilateurs.", L"Niedrig (30 %): geringe Ressourcenauslastung, um Wärme und Lüftergeräusche minimal zu halten.", L"Basso (30%): basso utilizzo delle risorse per ridurre al minimo calore e rumore delle ventole."},
     {L"Background (15%): minimal CPU, VRAM and I/O priority so textures build quietly while you work or play something else.", L"Segundo plano (15 %): prioridad mínima de CPU, VRAM y disco para generar texturas sin que lo notes mientras trabajas o juegas otra cosa.", L"Segundo plano (15%): prioridade mínima de CPU, VRAM e disco para gerar texturas silenciosamente enquanto você trabalha ou joga outra coisa.", L"Arrière-plan (15 %) : priorité minimale CPU, VRAM et disque pour générer les textures discrètement pendant que vous travaillez ou jouez à autre chose.", L"Hintergrund (15 %): minimale CPU-, VRAM- und E/A-Priorität, damit Texturen unbemerkt erstellt werden, während Sie arbeiten oder etwas anderes spielen.", L"Background (15%): priorità minima di CPU, VRAM e disco per generare le texture silenziosamente mentre lavori o giochi ad altro."},
+    {L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Usa 1 hilo de CPU y hasta {1} de memoria de vídeo por lote", L"Usa 1 thread de CPU e até {1} de memória de vídeo por lote", L"Utilise 1 thread CPU et jusqu'à {1} de mémoire vidéo par lot", L"Nutzt 1 CPU-Thread und bis zu {1} Videospeicher pro Stapel", L"Usa 1 thread CPU e fino a {1} di memoria video per lotto"},
+    {L"1 thread", L"1 hilo", L"1 thread", L"1 thread", L"1 CPU-Thread", L"1 thread"},
+    {L"{0} threads", L"{0} hilos", L"{0} threads", L"{0} threads", L"{0} CPU-Threads", L"{0} thread"},
+    {L"Using {0}, GPU: {1}, -j {2}, video memory {3}", L"Usando {0}, GPU: {1}, -j {2}, memoria de vídeo {3}", L"Usando {0}, GPU: {1}, -j {2}, memória de vídeo {3}", L"Utilisation : {0}, GPU : {1}, -j {2}, mémoire vidéo {3}", L"Nutzt {0}, GPU: {1}, -j {2}, Videospeicher {3}", L"In uso: {0}, GPU: {1}, -j {2}, memoria video {3}"},
     {L"Uses {0} CPU threads and up to {1} of video memory per batch", L"Usa {0} hilos de CPU y hasta {1} de memoria de vídeo por lote", L"Usa {0} threads de CPU e até {1} de memória de vídeo por lote", L"Utilise {0} threads CPU et jusqu'à {1} de mémoire vidéo par lot", L"Nutzt {0} CPU-Threads und bis zu {1} Videospeicher pro Stapel", L"Usa {0} thread CPU e fino a {1} di memoria video per lotto"},
 };
 
@@ -1259,5 +1263,7 @@ std::wstring F(const wchar_t* english, std::initializer_list<std::wstring> args)
   }
   return s;
 }
+
+std::wstring Plural(unsigned n, const wchar_t* one, const wchar_t* many, std::initializer_list<std::wstring> args) { return F(n == 1 ? one : many, args); }
 
 }  // namespace i18n

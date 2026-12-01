@@ -50,6 +50,9 @@ struct Config {
 };
 Config LoadConfig(const Paths& p);
 void SaveConfig(const Paths& p, const Config& c);
+// What hp2-texup gets for the Hardware Usage in launcher.ini ("--usage high --threads 12", always explicit). An unknown value is
+// Balanced and `problem` (when given) holds the error text for the log.
+std::wstring HdGenUsageArgs(const Paths& p, unsigned logicalCpus, std::wstring* problem = nullptr);
 
 // ---- the disc ----
 enum class DiscState { Ok, Missing, NotDisc, OtherRegion, WrongVersion };

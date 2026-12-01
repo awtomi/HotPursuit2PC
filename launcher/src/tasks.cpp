@@ -46,6 +46,13 @@ std::wstring Widen(const std::string& s) {
   MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
   return w;
 }
+std::string Narrow(const std::wstring& w) {
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<std::size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+  return s;
+}
 std::wstring Ini(const Paths& p) { return (p.data / L"launcher.ini").wstring(); }
 std::wstring ReadIni(const Paths& p, const wchar_t* section, const wchar_t* key) {
   std::wstring buffer(4096, L'\0');
@@ -202,6 +209,11 @@ Paths FindPaths() {
   p.copiedDisc = p.data / L"disc";
   return p;
 }
+
+namespace {
+hw::GenUsage UsageKind(const Paths& p, std::wstring* problem);
+}
+std::wstring HdGenUsageArgs(const Paths& p, unsigned logicalCpus, std::wstring* problem) { return hw::UsageArgs(UsageKind(p, problem), logicalCpus); }
 
 Config LoadConfig(const Paths& p) {
   Config c;
@@ -600,8 +612,18 @@ void CleanTexturePackTemp(const fs::path& replace) {
 namespace {
 // The Hardware Usage preset of this PC ([textures] hd_gen_usage): CPU threads and process priority for hp2-texup (its Real-ESRGAN
 // batch sizes come from the video memory it finds itself).
-hw::GenUsage UsageKind(const Paths& p) { return hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()); }
-hw::GenPreset UsagePreset(const Paths& p) { return hw::GenPresetFor(UsageKind(p), hw::PhysicalCores(), 0); }
+// A missing key is Balanced (a fresh install); an unknown value is Balanced too but is reported: `problem` gets the text for the log.
+hw::GenUsage UsageKind(const Paths& p, std::wstring* problem = nullptr) {
+  const std::wstring raw = ReadIni(p, L"textures", L"hd_gen_usage");
+  hw::GenUsage k = hw::kDefaultGenUsage;
+  if (!raw.empty() && !hw::TryParseGenUsage(raw.c_str(), k) && problem)
+    *problem = L"ERROR unknown hd_gen_usage \"" + raw + L"\" in launcher.ini [textures]: using balanced";
+  return k;
+}
+// The presets are shares of the LOGICAL processors (16 logical: 14/12/9/7/4/2 threads).
+hw::GenPreset UsagePreset(const Paths& p) { return hw::GenPresetFor(UsageKind(p), hw::LogicalCpus(), 0); }
+// What hp2-texup gets on its command line: the key and the effective thread count, always explicit.
+std::wstring UsageCommandLine(const Paths& p) { return HdGenUsageArgs(p, hw::LogicalCpus()); }
 
 // Runs hp2-texup with `args` in a job object (Cancel, or closing the launcher, ends it and whatever it starts), at the priority
 // of the Hardware Usage preset, its output into <game folder>\<logName> (without the "progress" lines) and line by line to `line`.
@@ -647,9 +669,22 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
   std::error_code logEc;
   fs::create_directories(p.data, logEc);
   std::FILE* log = _wfopen((p.data / logName).c_str(), L"wb");
+  // The log is flushed after every line: a run that is cancelled or killed (hours of generation) still leaves what it said. What the
+  // launcher asked for goes first, an unknown hardware usage in launcher.ini is an error line there.
+  const auto toLog = [&](const std::string& l) {
+    if (!log) return;
+    std::fprintf(log, "%s\n", l.c_str());
+    std::fflush(log);
+  };
+  {
+    std::wstring problem;
+    const hw::GenUsage k = UsageKind(p, &problem);
+    if (!problem.empty()) toLog("launcher: " + Narrow(problem));
+    toLog("launcher: hardware usage " + Narrow(hw::GenUsageKey(k)) + ", " + std::to_string(hw::LogicalCpus()) + " logical processors; args: " + Narrow(args));
+  }
   std::string pending;
   const auto each = [&](const std::string& l) {
-    if (log && l.rfind("progress ", 0) != 0) fprintf(log, "%s\n", l.c_str());
+    if (l.rfind("progress ", 0) != 0) toLog(l);
     line(l);
   };
   char buffer[4096];
@@ -729,13 +764,27 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     unsigned prepared = 0;
     double mb = 0;
     int step = 0;
+    std::wstring hardware;  // "14 threads, GPU: ..., -j 4:4:6, video memory 14336 MB": what hp2-texup reports it uses (telemetry line)
     auto line = [&](const std::string& l) {
       unsigned long long d = 0, t = 0;
+      unsigned thr = 0, vram = 0;
+      int jl = 0, jp = 0, js = 0, gpuIndex = 0, consumed = 0;
       if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
         pr.bytes = d;
         pr.total = t;
         pr.fraction = from + (t ? span * static_cast<double>(d) / static_cast<double>(t) : 0.0);
-        if (step == 1 && t) pr.SetStatus(i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
+        if (step == 1 && t) {
+          std::wstring s = i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)});
+          if (!hardware.empty()) s += L" - " + hardware;
+          pr.SetStatus(s);
+        }
+      } else if (std::sscanf(l.c_str(), "hp2-texup: telemetry threads=%u j=%d:%d:%d vram=%u gpu=%d name=%n", &thr, &jl, &jp, &js, &vram, &gpuIndex, &consumed) == 6 &&
+                 consumed > 0) {
+        hardware = i18n::F(L"Using {0}, GPU: {1}, -j {2}, video memory {3}",
+                           {i18n::Plural(thr, L"1 thread", L"{0} threads", {std::to_wstring(thr)}), Widen(l.substr(static_cast<std::size_t>(consumed))),
+                            std::to_wstring(jl) + L":" + std::to_wstring(jp) + L":" + std::to_wstring(js), FormatBytes(static_cast<std::uint64_t>(vram) << 20)});
+      } else if (l.rfind("summary: ", 0) == 0) {
+        // (the consolidated summary of hp2-texup: for the log only)
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos", &upscaled, &retried, &fellBack) == 3) {
         esrganSummary = true;
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d made, %d kept (already there), %d failed", &made, &kept, &failed) == 3) {
@@ -776,7 +825,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     span = 0.80;
     pr.fraction = from;
     pr.SetStatus(L"Making HD textures");
-    std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + L"--usage " + hw::GenUsageKey(UsageKind(p)) + L" ";
+    std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + UsageCommandLine(p) + L" ";
     args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\" --tool-gpu " + (fastGpu ? L"fast" : L"auto");
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();

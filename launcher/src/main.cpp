@@ -68,7 +68,7 @@ using i18n::T;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"0.5.0";
+constexpr const wchar_t* kVersion = L"0.5.1";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -1638,7 +1638,7 @@ const wchar_t* const kUsageText[hw::kGenUsageCount] = {
     L"Low (30%): low resource usage to keep heat and fan noise to a minimum.",
     L"Background (15%): minimal CPU, VRAM and I/O priority so textures build quietly while you work or play something else."};
 int UsageIndex() { return std::clamp(g.cfg.hdGenUsage, 0, hw::kGenUsageCount - 1); }
-hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage>(k), hw::PhysicalCores(), g.vramBytes >> 20); }
+hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage>(k), hw::LogicalCpus(), g.vramBytes >> 20); }
 
 std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
 
@@ -1693,7 +1693,8 @@ void PaintTextures(Graphics& gr) {
     const int k = UsageIndex();
     row(kTexUsage, 6, 384, L"Hardware Usage", kUsageNames[k], true);
     const auto up = UsageNow(k);
-    Body(gr, F(L"Uses {0} CPU threads and up to {1} of video memory per batch", {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)}),
+    Body(gr, i18n::Plural(up.threads, L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Uses {0} CPU threads and up to {1} of video memory per batch",
+                          {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)}),
          RectF(hx, 404, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
     Body(gr, kUsageText[k], RectF(x, 416, w, 38), pal.dim, 14);  // (left column only: never under the right column)
   }

@@ -46,13 +46,18 @@ inline bool IsD3D12Layer(const Gpu& g, std::wstring* inner = nullptr) {
 
 inline bool Usable(const Gpu& g) { return !IsSoftware(g); }
 
-// First native (not the D3D12 layer) device of the best kind: discrete, else integrated/other. -1: none.
+// Native (not the D3D12 layer) device of the best kind: discrete first (the one with the most video memory, the first on a tie),
+// else integrated/other likewise. -1: none.
 inline int FirstNative(const std::vector<Gpu>& d, bool discreteOnly) {
-  for (int pass = 0; pass < 2; ++pass)
+  for (int pass = 0; pass < 2; ++pass) {
+    int best = -1;
     for (std::size_t i = 0; i < d.size(); ++i) {
       if (!Usable(d[i]) || IsD3D12Layer(d[i])) continue;
-      if (pass == 0 ? d[i].type == kDiscrete : (!discreteOnly && d[i].type != kDiscrete)) return static_cast<int>(i);
+      if (!(pass == 0 ? d[i].type == kDiscrete : (!discreteOnly && d[i].type != kDiscrete))) continue;
+      if (best < 0 || d[i].vramMb > d[static_cast<std::size_t>(best)].vramMb) best = static_cast<int>(i);
     }
+    if (best >= 0) return best;
+  }
   return -1;
 }
 
@@ -61,7 +66,12 @@ inline int ChooseFast(const std::vector<Gpu>& d) { return FirstNative(d, false);
 
 // "Safe" path: never a CPU/software device; the Direct3D 12 layer of a card that also has a native device when there is one;
 // otherwise the first discrete GPU (else the first integrated one). -1: nothing usable.
+// The fastest card wins: among the layers of native cards the discrete one with the most video memory (never an iGPU while a discrete
+// card exists), then the native discrete cards by video memory, then the integrated ones.
 inline int ChooseSafe(const std::vector<Gpu>& d) {
+  int bestLayer = -1;
+  int bestRank = -1;  // discrete 1, other 0
+  unsigned bestVram = 0;
   for (std::size_t i = 0; i < d.size(); ++i) {
     std::wstring inner;
     if (!Usable(d[i]) || !IsD3D12Layer(d[i], &inner) || inner.empty()) continue;
@@ -69,14 +79,21 @@ inline int ChooseSafe(const std::vector<Gpu>& d) {
     for (std::size_t k = 0; k < d.size(); ++k) {
       if (k == i || !Usable(d[k]) || IsD3D12Layer(d[k])) continue;
       const std::wstring have = Lower(d[k].name);
-      if (have == want || have.find(want) != std::wstring::npos || want.find(have) != std::wstring::npos) return static_cast<int>(i);
+      if (have == want || have.find(want) != std::wstring::npos || want.find(have) != std::wstring::npos) {
+        const int rank = d[k].type == kDiscrete ? 1 : 0;
+        const unsigned vram = std::max(d[k].vramMb, d[i].vramMb);
+        if (bestLayer < 0 || rank > bestRank || (rank == bestRank && vram > bestVram)) bestLayer = static_cast<int>(i), bestRank = rank, bestVram = vram;
+        break;
+      }
     }
   }
-  for (std::size_t i = 0; i < d.size(); ++i)
-    if (Usable(d[i]) && d[i].type == kDiscrete) return static_cast<int>(i);
-  for (std::size_t i = 0; i < d.size(); ++i)
-    if (Usable(d[i]) && d[i].type == kIntegrated) return static_cast<int>(i);
-  return -1;
+  if (bestLayer >= 0) return bestLayer;
+  int best = -1;
+  for (const int kind : {kDiscrete, kIntegrated})
+    for (std::size_t i = 0; i < d.size(); ++i)
+      if (Usable(d[i]) && d[i].type == kind && (best < 0 || (d[static_cast<std::size_t>(best)].type == kind && d[i].vramMb > d[static_cast<std::size_t>(best)].vramMb)))
+        best = static_cast<int>(i);
+  return best >= 0 ? best : -1;
 }
 
 // The tool is never given an image smaller than this on a side (it fails on them on affected drivers); Lanczos instead.

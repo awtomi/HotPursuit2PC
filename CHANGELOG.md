@@ -8,6 +8,21 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-01 — Hardware presets that do what they say
+
+### HD textures
+- The six Hardware Usage presets now count the logical processors (16 logical: 14 / 12 / 9 / 7 / 4 / 2 threads) and send `--usage`
+  and `--threads` explicitly to hp2-texup; an unknown value in `launcher.ini` is reported in `texup.log`, never silently Balanced.
+- Real-ESRGAN `-j` per preset (Maximum 4:4:6 ... Background 1:1:1, `-t 0` unchanged), batches of at most 64 textures sorted by size,
+  process priority applied to hp2-texup and the upscaler (Background: idle priority, low I/O, short pauses).
+- Double buffering: the next batch runs on the GPU while the CPU judges, restores and saves the previous one; same bytes as before.
+  The reference Lanczos enlargement is made once per texture. The fastest discrete GPU (most video memory) is chosen by default.
+- `texup.log` is no longer empty: written line by line, with one consolidated summary at the end (phases, threads, GPU, `-j`, memory).
+- The launcher shows the threads, GPU, `-j` and video memory in use while generating.
+
+### Launcher
+- "1 thread" / "1 hilo" / "1 CPU-Thread" ... singular forms in all six languages.
+
 ## [0.5.0] — 2026-12-01 — A launcher of your own, faster HD textures
 
 ### Launcher

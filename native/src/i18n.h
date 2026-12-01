@@ -18,5 +18,8 @@ int Get();
 const wchar_t* T(const wchar_t* english);
 // T() with {0}, {1}, ... replaced by `args`.
 std::wstring F(const wchar_t* english, std::initializer_list<std::wstring> args);
+// F() of `one` when n == 1, else of `many` (two keys: each language words its own singular, "1 hilo" / "{0} hilos"). Both keys take the
+// same `args`.
+std::wstring Plural(unsigned n, const wchar_t* one, const wchar_t* many, std::initializer_list<std::wstring> args);
 
 }  // namespace i18n

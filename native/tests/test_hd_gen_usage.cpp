@@ -67,12 +67,60 @@ TEST(the_tool_settings_and_priority_of_each_preset) {
   const hw::GenPreset m = hw::GenPresetFor(hw::GenUsage::Maximum, 8, 8192), h = hw::GenPresetFor(hw::GenUsage::High, 8, 8192),
                       b = hw::GenPresetFor(hw::GenUsage::Balanced, 8, 8192), o = hw::GenPresetFor(hw::GenUsage::Moderate, 8, 8192),
                       l = hw::GenPresetFor(hw::GenUsage::Low, 8, 8192), g = hw::GenPresetFor(hw::GenUsage::Background, 8, 8192);
-  CHECK(m.jLoad == 2 && m.jProc == 4 && m.jSave == 2 && m.tile == 0 && m.priorityClass == hw::kPriorityNormal);
-  CHECK(h.jLoad == 2 && h.jProc == 3 && h.jSave == 2 && h.tile == 0 && h.priorityClass == hw::kPriorityNormal);
+  CHECK(m.jLoad == 4 && m.jProc == 4 && m.jSave == 6 && m.tile == 0 && m.priorityClass == hw::kPriorityNormal);
+  CHECK(h.jLoad == 3 && h.jProc == 3 && h.jSave == 4 && h.tile == 0 && h.priorityClass == hw::kPriorityNormal);
   CHECK(b.jLoad == 1 && b.jProc == 2 && b.jSave == 2 && b.tile == 0 && b.priorityClass == hw::kPriorityNormal);
   CHECK(o.jLoad == 1 && o.jProc == 2 && o.jSave == 1 && o.tile == 0 && o.priorityClass == hw::kPriorityBelowNormal);
   CHECK(l.jLoad == 1 && l.jProc == 1 && l.jSave == 1 && l.tile == 0 && l.priorityClass == hw::kPriorityBelowNormal);
   CHECK(g.jLoad == 1 && g.jProc == 1 && g.jSave == 1 && g.tile == 0 && g.priorityClass == hw::kPriorityIdle);
+}
+
+TEST(all_six_presets_on_a_16_logical_processor_pc) {
+  struct Want {
+    hw::GenUsage u;
+    unsigned threads;
+    int j[3];
+    unsigned priority;
+    bool background;
+  };
+  const Want want[] = {{hw::GenUsage::Maximum, 14, {4, 4, 6}, hw::kPriorityNormal, false},
+                       {hw::GenUsage::High, 12, {3, 3, 4}, hw::kPriorityNormal, false},
+                       {hw::GenUsage::Balanced, 9, {1, 2, 2}, hw::kPriorityNormal, false},
+                       {hw::GenUsage::Moderate, 7, {1, 2, 1}, hw::kPriorityBelowNormal, false},
+                       {hw::GenUsage::Low, 4, {1, 1, 1}, hw::kPriorityBelowNormal, false},
+                       {hw::GenUsage::Background, 2, {1, 1, 1}, hw::kPriorityIdle, true}};
+  for (const Want& w : want) {
+    const hw::GenPreset p = hw::GenPresetFor(w.u, 16, 16384);
+    CHECK_EQ(p.threads, w.threads);
+    CHECK(p.jLoad == w.j[0] && p.jProc == w.j[1] && p.jSave == w.j[2]);
+    CHECK_EQ(p.priorityClass, w.priority);
+    CHECK_EQ(p.tile, 0);  // -t 0 never changes: an explicit tile changes the output
+    CHECK_EQ(p.backgroundIo, w.background);
+    CHECK_EQ(p.batchPauseMs, w.background ? hw::kBackgroundBatchPauseMs : 0u);
+  }
+  CHECK_EQ(hw::GenPresetFor(hw::GenUsage::Maximum, 1, 0).threads, 1u);
+  CHECK_EQ(hw::GenPresetFor(hw::GenUsage::Maximum, 2, 0).threads, 1u);
+}
+
+TEST(the_command_line_carries_the_preset_explicitly) {
+  const wchar_t* const want[] = {L"--usage maximum --threads 14", L"--usage high --threads 12", L"--usage balanced --threads 9",
+                                 L"--usage moderate --threads 7", L"--usage low --threads 4", L"--usage background --threads 2"};
+  for (int u = 0; u < hw::kGenUsageCount; ++u) CHECK(hw::UsageArgs(static_cast<hw::GenUsage>(u), 16) == want[u]);
+  CHECK(hw::UsageArgs(hw::GenUsage::Background, 1) == L"--usage background --threads 1");
+  hw::GenUsage k = hw::GenUsage::Low;
+  CHECK(!hw::TryParseGenUsage(L"turbo", k));  // strict: unknown, empty and null are errors the caller reports
+  CHECK(!hw::TryParseGenUsage(L"", k));
+  CHECK(!hw::TryParseGenUsage(nullptr, k));
+  CHECK(hw::TryParseGenUsage(L"high", k) && k == hw::GenUsage::High);
+}
+
+TEST(a_batch_never_holds_more_than_64_textures) {
+  const std::vector<std::uint64_t> est(200, 1);
+  const auto b = hw::PlanBatches(est, ~0ull);
+  CHECK_EQ(b.size(), 4u);  // 64 + 64 + 64 + 8
+  for (const auto& [first, last] : b) CHECK(last - first <= hw::kMaxBatchItems);
+  CHECK_EQ(b.back().second, est.size());
+  CHECK_EQ(hw::PlanBatches(est, ~0ull, 1).size(), est.size());
 }
 
 TEST(the_video_memory_budget_keeps_headroom_and_shrinks_with_the_preset) {
