@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "example.steel-blue",
+  "name": "Example UI Pack",
+  "version": "1.0.0",
+  "author": "Example Author",
+  "license": "CC0-1.0",
+  "compatibility": {
+    "game": { "min": "0.4.0", "max": "0.9.99" },
+    "launcher": { "min": "0.5.0" }
+  },
+  "art": [
+    {
+      "path": "art/hud/example-dot.png",
+      "sha256": "c06303dd848a80e9e774747ca5f185ba68129bb55e4842c72ed477340fc8100c",
+      "size": 69,
+      "scale": 1
+    }
+  ]
+}

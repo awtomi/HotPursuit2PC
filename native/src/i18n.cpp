@@ -1,7 +1,5 @@
 // Languages of the port's own text (ADR 0017). See i18n.h. Columns: English, Spanish, Portuguese (Brazil), French,
 // German, Italian. Placeholders {0}, {1}, ... stay as they are. Add a row for every new English string shown to players.
-//
-// TODO-i18n: the resolution notes "PS2 native" and "4K+" notes (launcher/src/main.cpp, built into the label) are not translated yet.
 #include "i18n.h"
 
 #include <windows.h>
@@ -324,6 +322,7 @@ const Row kRows[] = {
     {L"Medium", L"Medio", L"Médio", L"Moyen", L"Mittel", L"Medio"},
     {L"High", L"Alto", L"Alto", L"Élevé", L"Hoch", L"Alto"},
     {L"Light", L"Suave", L"Leve", L"Léger", L"Leicht", L"Leggero"},
+    {L"Light (theme)", L"Claro", L"Claro", L"Clair", L"Hell", L"Chiaro"},  // Appearance: light/dark (launcher shows "Light" in English)
     {L"Strong", L"Fuerte", L"Forte", L"Fort", L"Stark", L"Forte"},
     {L"Classic (PS2)", L"Clásico (PS2)", L"Clássico (PS2)", L"Classique (PS2)", L"Klassisch (PS2)", L"Classica (PS2)"},
     {L"Modern (triggers)", L"Moderno (gatillos)", L"Moderno (gatilhos)", L"Moderne (gâchettes)", L"Modern (Trigger)", L"Moderna (grilletti)"},

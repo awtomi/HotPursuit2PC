@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "uipack.schema.json",
+  "title": "HotPursuit2PC UI Pack manifest",
+  "description": "manifest.json at the root of a UI Pack folder. UI art only (menus, HUD, glyphs, fonts, overlays); game HD textures are a different feature.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "id", "name", "version", "author", "license", "compatibility", "art"],
+  "properties": {
+    "format": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "$ref": "#/$defs/version" },
+    "author": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "license": { "type": "string", "minLength": 1, "maxLength": 80, "description": "SPDX identifier or a short name" },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["game", "launcher"],
+      "properties": {
+        "game": { "$ref": "#/$defs/range" },
+        "launcher": { "$ref": "#/$defs/range" }
+      }
+    },
+    "art": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "size", "scale"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 240,
+            "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))[^/\\\\:*?\"<>|][^\\\\:*?\"<>|]*\\.(png|dds|ttf|otf)$",
+            "description": "Relative to the pack folder, forward slashes, no '..', no drive letter, no absolute path."
+          },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "size": { "type": "integer", "minimum": 1, "maximum": 67108864, "description": "Bytes" },
+          "scale": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Art pixels per original UI pixel" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$" },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min"],
+      "properties": {
+        "min": { "$ref": "#/$defs/version" },
+        "max": { "$ref": "#/$defs/version" }
+      }
+    }
+  }
+}

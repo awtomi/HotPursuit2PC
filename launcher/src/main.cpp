@@ -437,13 +437,15 @@ constexpr int kBaseW = 640, kBaseH = 448;
 static_assert(std::size(kQualityNames) == static_cast<std::size_t>(gpuscale::kScaleCount), "a name for every internal resolution");
 std::wstring ResolutionText(int scale) { return std::to_wstring(kBaseW * scale) + L"×" + std::to_wstring(kBaseH * scale); }
 // "Maximum — 8x (5120×3584)". full adds what the size is known for: "· PS2 native" at 1x, "· 4K+" at the first size of 4K or more.
+// "Light" of the Appearance theme (light/dark). The plain row "Light" is the scanlines intensity (Suave, ...), so the theme has its own key.
+std::wstring ThemeLight() { return i18n::Get() == i18n::kEnglish ? std::wstring(L"Light") : std::wstring(T(L"Light (theme)")); }
 std::wstring QualityLabel(int i, bool full) {
   i = std::clamp(i, 0, gpuscale::kScaleCount - 1);
   const int s = gpuscale::kScales[i];
   std::wstring note;
   if (full) {
-    if (s == 1) note = L" · PS2 native";
-    else if (kBaseW * s >= 3840 && kBaseW * gpuscale::kScales[i - 1] < 3840) note = L" · 4K+";
+    if (s == 1) note = std::wstring(L" · ") + T(L"PS2 native");
+    else if (kBaseW * s >= 3840 && kBaseW * gpuscale::kScales[i - 1] < 3840) note = std::wstring(L" · ") + T(L"4K+");
   }
   return std::wstring(kQualityNames[i]) + L" — " + std::to_wstring(s) + L"x (" + ResolutionText(s) + note + L")";
 }
@@ -1136,7 +1138,7 @@ void PaintProfileSwitch(Graphics& gr, const RectF& box) {
   const float gap = 4, w = (box.Width - gap) / 2;
   const struct { int id; RectF r; const wchar_t* top; const wchar_t* bottom; bool on; } seg[2] = {
       {kHomeEnhanced, RectF(box.X, box.Y, w, box.Height), L"Enhanced", L"", !Ps2On()},
-      {kHomePs2, RectF(box.X + w + gap, box.Y, w, box.Height), L"PlayStation 2", L"Native Edition", Ps2On()}};
+      {kHomePs2, RectF(box.X + w + gap, box.Y, w, box.Height), L"PlayStation 2", L"Native Edition", Ps2On()}};  // both lines go through T() when drawn
   for (int i = 0; i < 2; ++i) {
     const auto& s = seg[i];
     const bool f = Add(s.id, s.r, 0, 1 + i);
@@ -1365,7 +1367,7 @@ void PaintSettings(Graphics& gr) {
                          : setting == -3 ? kPresetNames[v]
                          : setting == -2 ? (v ? L"Classic" : L"Screenshots")
                          : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
-                         : setting == -5 ? (v == 1 ? L"Light" : v == 2 ? L"Dark" : L"Auto")
+                         : setting == -5 ? (v == 1 ? ThemeLight() : v == 2 ? L"Dark" : L"Auto")
                          : setting == -6 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
@@ -2936,7 +2938,7 @@ bool DropFill(int id, Drop& d) {
       for (int k = 0; k < ui::kThemeCount; ++k) add(ui::ThemeAt(static_cast<ui::ThemeKind>(k)).name);
     } else if (setting == -5) {
       add(L"Auto (follows Windows)");
-      add(L"Light");
+      add(ThemeLight());
       add(L"Dark");
     } else if (setting == -6) {
       add(L"Off");
