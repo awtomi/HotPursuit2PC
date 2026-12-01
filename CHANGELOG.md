@@ -8,6 +8,15 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-01 — Steadier GPU use with many small textures
+
+### HD textures
+- Batches are now sized by a budget of input pixels (up to 16 million) and up to 1024 textures, on top of the video memory estimate, so
+  many tiny textures no longer pay the upscaler's fixed per-run cost 64 at a time. The caps scale with the preset's video memory share
+  (lower presets keep smaller batches). Textures are grouped by size; results are bit-identical and `-t 0` is unchanged.
+- The inputs of the next batch are written while the GPU works on the current one (double buffered); finished input folders are removed.
+- The run summary reports the batch count and the average batch size.
+
 ## [0.5.1] — 2026-12-01 — Hardware presets that do what they say
 
 ### HD textures

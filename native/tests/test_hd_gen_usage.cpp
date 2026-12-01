@@ -114,13 +114,41 @@ TEST(the_command_line_carries_the_preset_explicitly) {
   CHECK(hw::TryParseGenUsage(L"high", k) && k == hw::GenUsage::High);
 }
 
-TEST(a_batch_never_holds_more_than_64_textures) {
-  const std::vector<std::uint64_t> est(200, 1);
+TEST(a_batch_never_holds_more_than_the_item_cap) {
+  const std::vector<std::uint64_t> est(2500, 1);
   const auto b = hw::PlanBatches(est, ~0ull);
-  CHECK_EQ(b.size(), 4u);  // 64 + 64 + 64 + 8
+  CHECK_EQ(b.size(), 3u);  // 1024 + 1024 + 452
   for (const auto& [first, last] : b) CHECK(last - first <= hw::kMaxBatchItems);
   CHECK_EQ(b.back().second, est.size());
   CHECK_EQ(hw::PlanBatches(est, ~0ull, 1).size(), est.size());
+}
+
+TEST(the_pixel_budget_bounds_a_batch_and_the_caps_shrink_with_the_preset) {
+  const std::vector<std::uint64_t> est(100, 1), px(100, 1000);
+  const auto b = hw::PlanBatches(est, ~0ull, 1024, &px, 10000);
+  CHECK_EQ(b.size(), 10u);  // 10 items of 1000 px each
+  for (const auto& [first, last] : b) CHECK_EQ(last - first, 10u);
+  const std::vector<std::uint64_t> big = {9000, 9000, 20000, 1};  // an item over the cap goes alone
+  const auto g = hw::PlanBatches(std::vector<std::uint64_t>(4, 1), ~0ull, 1024, &big, 10000);
+  CHECK_EQ(g.size(), 4u);
+  // the caps follow the video memory budget of the preset: lower presets, smaller batches; the full caps from 4 GiB on
+  CHECK_EQ(hw::MaxBatchItemsFor(8192), hw::kMaxBatchItems);
+  CHECK_EQ(hw::MaxBatchPixelsFor(4096), hw::kMaxBatchPixels);
+  for (const std::uint64_t vram : kVramMb) {
+    std::size_t lastItems = ~std::size_t{0};
+    std::uint64_t lastPx = ~0ull;
+    for (int u = 0; u < hw::kGenUsageCount; ++u) {
+      const unsigned mb = hw::GenPresetFor(static_cast<hw::GenUsage>(u), 8, vram).vramBudgetMb;
+      CHECK(hw::MaxBatchItemsFor(mb) <= lastItems);
+      CHECK(hw::MaxBatchPixelsFor(mb) <= lastPx);
+      CHECK(hw::MaxBatchItemsFor(mb) >= hw::kMaxBatchItems / 17);
+      lastItems = hw::MaxBatchItemsFor(mb);
+      lastPx = hw::MaxBatchPixelsFor(mb);
+    }
+  }
+  CHECK_EQ(hw::MaxBatchItemsFor(2048), hw::kMaxBatchItems / 2);
+  CHECK_EQ(hw::MaxBatchPixelsFor(256), hw::kMaxBatchPixels * 63 / 1000);
+  CHECK(hw::MaxBatchItemsFor(0) >= 1);
 }
 
 TEST(the_video_memory_budget_keeps_headroom_and_shrinks_with_the_preset) {

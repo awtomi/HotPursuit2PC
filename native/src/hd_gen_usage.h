@@ -30,7 +30,16 @@ struct GenPreset {
   bool backgroundIo;       // process background mode: low I/O and memory priority too (only Background)
 };
 
-constexpr std::size_t kMaxBatchItems = 64;  // textures per Real-ESRGAN batch, whatever the video memory allows
+constexpr std::size_t kMaxBatchItems = 1024;          // textures per Real-ESRGAN batch at the full budget (many tiny textures: the tool's per-run cost)
+constexpr std::uint64_t kMaxBatchPixels = 16000000;   // input pixels per batch at the full budget
+constexpr unsigned kFullBatchBudgetMb = 4096;         // a video memory budget of this size or more gets the full caps; less scales linearly
+
+// The caps follow the preset's video memory budget: lower presets get proportionally smaller batches (never below 1/16 of the caps).
+inline std::uint64_t BatchScaleMilli(unsigned budgetMb) {
+  return std::clamp<std::uint64_t>(static_cast<std::uint64_t>(budgetMb) * 1000 / kFullBatchBudgetMb, 63, 1000);  // (floor: about 1/16)
+}
+inline std::size_t MaxBatchItemsFor(unsigned budgetMb) { return std::max<std::size_t>(1, kMaxBatchItems * BatchScaleMilli(budgetMb) / 1000); }
+inline std::uint64_t MaxBatchPixelsFor(unsigned budgetMb) { return std::max<std::uint64_t>(1, kMaxBatchPixels * BatchScaleMilli(budgetMb) / 1000); }
 
 inline const wchar_t* GenUsageKey(GenUsage u) {
   static const wchar_t* const k[] = {L"maximum", L"high", L"balanced", L"moderate", L"low", L"background"};
@@ -96,19 +105,25 @@ inline std::uint64_t ToolEstimateBytes(std::uint32_t w, std::uint32_t h, int til
 }
 // Consecutive groups [begin, end) of the items whose estimates add up to at most `budgetBytes` and that hold at most `maxItems`
 // items (every group holds at least one item).
+// `pixels` (optional, same length as `estimates`) = input pixels per item; with `maxPixels` > 0 a group also holds at most that many.
 inline std::vector<std::pair<std::size_t, std::size_t>> PlanBatches(const std::vector<std::uint64_t>& estimates, std::uint64_t budgetBytes,
-                                                                    std::size_t maxItems = kMaxBatchItems) {
+                                                                    std::size_t maxItems = kMaxBatchItems,
+                                                                    const std::vector<std::uint64_t>* pixels = nullptr, std::uint64_t maxPixels = 0) {
   std::vector<std::pair<std::size_t, std::size_t>> r;
   std::size_t begin = 0;
-  std::uint64_t sum = 0;
+  std::uint64_t sum = 0, pxSum = 0;
   if (maxItems == 0) maxItems = 1;
+  const bool usePx = pixels && maxPixels > 0 && pixels->size() == estimates.size();
   for (std::size_t i = 0; i < estimates.size(); ++i) {
-    if (i > begin && (sum + estimates[i] > budgetBytes || i - begin >= maxItems)) {
+    const std::uint64_t px = usePx ? (*pixels)[i] : 0;
+    if (i > begin && (sum + estimates[i] > budgetBytes || i - begin >= maxItems || (usePx && pxSum + px > maxPixels))) {
       r.emplace_back(begin, i);
       begin = i;
       sum = 0;
+      pxSum = 0;
     }
     sum += estimates[i];
+    pxSum += px;
   }
   if (begin < estimates.size()) r.emplace_back(begin, estimates.size());
   return r;

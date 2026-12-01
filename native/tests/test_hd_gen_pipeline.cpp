@@ -6,6 +6,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -148,6 +150,45 @@ TEST(a_failed_or_stalled_tool_stops_the_batches_and_the_rest_uses_lanczos) {
     CHECK(sa.fellBack > 0);
     for (std::size_t k = 0; k < a.n; ++k) CHECK_EQ(a.times[k], 1);  // nothing is lost, nothing is made twice
     for (std::size_t k = 18; k < a.n; ++k) CHECK(a.value[k] == 0);   // (the batches after the failure never ran)
+  }
+}
+
+TEST(inputs_are_written_ahead_and_big_batches_keep_the_results) {
+  for (const std::size_t per : {1u, 5u, 300u}) {
+    Fake ref;
+    ref.n = 400;
+    const hw::PipelineStats rs = hw::RunBatchPipeline(ref.n, Plan(ref.n, 7), ref.Hooks(false, 1, true));  // small batches, no ahead-writing
+    Fake f;
+    f.n = 400;
+    f.sleepy = per == 5;
+    hw::PipelineHooks h = f.Hooks(true, 4, true);
+    std::mutex mx;
+    std::set<std::size_t> prepared;
+    int ahead = 0, bad = 0;
+    const auto gpu = h.gpu;
+    h.prepare = [&](const std::vector<std::size_t>& ids, bool retry) {
+      if (f.sleepy) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      std::lock_guard<std::mutex> lock(mx);
+      prepared.insert(ids.front() + (retry ? 1000000 : 0));
+    };
+    h.gpu = [&](const std::vector<std::size_t>& ids, bool retry) {
+      {
+        std::lock_guard<std::mutex> lock(mx);
+        if (!prepared.count(ids.front() + (retry ? 1000000 : 0))) ++bad;  // every group is prepared before its GPU stage
+        if (f.gpuBusy.load() == false && ids.front() != 0) ++ahead;
+        prepared.erase(ids.front() + (retry ? 1000000 : 0));
+      }
+      return gpu(ids, retry);
+    };
+    const hw::PipelineStats ps = hw::RunBatchPipeline(f.n, Plan(f.n, per), h);
+    CHECK_EQ(bad, 0);
+    CHECK(prepared.empty());  // nothing prepared and left unused (no failure in this run)
+    CHECK(f.result == ref.result);  // bigger batches, retries and ahead-writing: the same bytes per texture
+    CHECK_EQ(ps.upscaled, rs.upscaled);
+    CHECK_EQ(ps.fellBack, rs.fellBack);
+    CHECK_EQ(ps.retried, rs.retried);
+    for (std::size_t k = 0; k < f.n; ++k) CHECK_EQ(f.times[k], 1);
+    (void)ahead;
   }
 }
 

@@ -565,7 +565,8 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring gpuName = L"-";
   unsigned gpuVramMb = 0;
   hw::GenPreset usedPreset = hw::GenPresetFor(usageKind, cores, 0);
-  std::size_t batchCount = 0;
+  std::size_t batchCount = 0, batchItems = 0, batchItemCap = 0;
+  std::uint64_t batchPixelCap = 0;
   if (coverage) {  // (file alpha 128 = GS alpha 64: half opacity)
     const auto share = [](const std::uint32_t* t, std::size_t n) {
       std::size_t k = 0;
@@ -785,14 +786,18 @@ int wmain(int argc, wchar_t** argv) {
     gpuVramMb = vramMb;
     const hw::GenPreset usage = hw::GenPresetFor(usageKind, cores, vramMb);
     usedPreset = usage;
-    std::vector<std::uint64_t> estimates(forTool.size());
+    std::vector<std::uint64_t> estimates(forTool.size()), pixels(forTool.size());
     std::uint64_t maxPixels = 1;
     for (std::size_t k = 0; k < forTool.size(); ++k) {
       estimates[k] = hw::ToolEstimateBytes(forTool[k].w, forTool[k].h, usage.tile);
-      maxPixels = std::max<std::uint64_t>(maxPixels, static_cast<std::uint64_t>(forTool[k].w) * forTool[k].h);
+      pixels[k] = static_cast<std::uint64_t>(forTool[k].w) * forTool[k].h;
+      maxPixels = std::max<std::uint64_t>(maxPixels, pixels[k]);
     }
-    const auto batches = hw::PlanBatches(estimates, static_cast<std::uint64_t>(usage.vramBudgetMb) << 20, hw::kMaxBatchItems);
+    batchItemCap = hw::MaxBatchItemsFor(usage.vramBudgetMb);
+    batchPixelCap = hw::MaxBatchPixelsFor(usage.vramBudgetMb);
+    const auto batches = hw::PlanBatches(estimates, static_cast<std::uint64_t>(usage.vramBudgetMb) << 20, batchItemCap, &pixels, batchPixelCap);
     batchCount = batches.size();
+    batchItems = forTool.size();
     const unsigned toolThreads = hw::StageThreads(threads, maxPixels * 16 * std::max<std::uint64_t>(16, static_cast<std::uint64_t>(scale) * scale), ram);
     std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls), %zu batch(es), usage %ls: %u thread(s), %u MB, -j %d:%d:%d -t %d...\n", forTool.size(),
                  tool.filename().c_str(), model.c_str(), gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool", batches.size(),
@@ -841,15 +846,22 @@ int wmain(int argc, wchar_t** argv) {
     hooks.retryRejected = safeGpu >= 0 && safeGpu != gpu;  // (retry on the Safe device: not when the main pass already was it)
     // GPU stage: one tool run per batch (the batch is sized by the video memory budget: the shaders are not rebuilt per texture); a
     // stall or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
+    // The input folder of a group is named after its first item (unique per pass); the inputs of group N+1 are written (on the worker
+    // threads) while the tool runs group N, so the GPU never waits for the PNG encoding. Each finished group's folder is removed.
+    const auto inDirOf = [&](const std::vector<std::size_t>& ids, bool retry) { return work / ((retry ? L"retry-in-" : L"in-") + std::to_wstring(ids.front())); };
+    hooks.prepare = [&](const std::vector<std::size_t>& ids, bool retry) {
+      const fs::path in = inDirOf(ids, retry);
+      std::error_code pec;
+      fs::create_directories(in, pec);
+      hw::ParallelForIndex(ids.size(), toolThreads, [&](std::size_t i) { writeInput(in, ids[i]); });
+    };
     hooks.gpu = [&](const std::vector<std::size_t>& ids, bool retry) {
       const ULONGLONG t0 = GetTickCount64();
       const std::size_t n = seq++;
-      const fs::path in = work / ((retry ? L"retry-in-" : L"in-") + std::to_wstring(n));
+      const fs::path in = inDirOf(ids, retry);
       const fs::path outDir = retry ? work / (L"retry-out-" + std::to_wstring(n)) : work / L"out";
-      fs::create_directories(in, ec);
       fs::create_directories(outDir, ec);
       for (const std::size_t k : ids) st[k].result = outDir / forTool[k].name;
-      hw::ParallelForIndex(ids.size(), toolThreads, [&](std::size_t i) { writeInput(in, ids[i]); });
       bool stalled = false;
       const bool ok = RunTool(tool, model, retry ? safeGpu : gpu, usage, in, outDir, polled, stalled);
       if (!ok && !retry) std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
@@ -962,8 +974,10 @@ int wmain(int argc, wchar_t** argv) {
         usedPreset.backgroundIo ? L" + background I/O" : L"");
     if (!forTool.empty() || tiny > 0) {
       add(L"summary: GPU %ls (%u MB video memory)", gpuName.c_str(), gpuVramMb);
-      add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB per batch, %zu batch(es) of at most %zu textures, pause %u ms",
-          usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave, usedPreset.tile, usedPreset.vramBudgetMb, batchCount, hw::kMaxBatchItems, usedPreset.batchPauseMs);
+      add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB per batch, pause %u ms", usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave,
+          usedPreset.tile, usedPreset.vramBudgetMb, usedPreset.batchPauseMs);
+      add(L"summary: batches: %zu, %.1f textures on average (caps: %zu textures, %llu input pixels, and the video memory budget)", batchCount,
+          batchCount ? static_cast<double>(batchItems) / static_cast<double>(batchCount) : 0.0, batchItemCap, static_cast<unsigned long long>(batchPixelCap));
     }
     add(L"summary: phases: prepare %.1f s, GPU batches %.1f s, GPU + CPU overlapped pipeline %.1f s, total %.1f s", secPrepare, secGpu, secFinish, totalSec);
     add(L"summary: %d made, %d kept, %d failed, %d upscaled with Real-ESRGAN, %d rejected, %d retried, %d fell back to Lanczos", made, kept, failed, upscaled, rejected, retried, fellBack);

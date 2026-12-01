@@ -25,6 +25,10 @@ enum class GpuRun { Ok, Failed, Stalled };  // Failed: non-zero exit (later batc
 struct PipelineHooks {
   // GPU stage: runs the tool on the items `ids` (retry: on the Safe device). Thread: the caller's.
   std::function<GpuRun(const std::vector<std::size_t>& ids, bool retry)> gpu;
+  // Optional input stage: prepares the inputs of a group (writes the files). Called for group N+1 on a helper thread while the GPU stage
+  // of group N runs (never for a group after a dead tool is known), and inline for the first group of a pass; always finished before
+  // gpu() gets that group. At most one group is prepared ahead (double buffering).
+  std::function<void(const std::vector<std::size_t>& ids, bool retry)> prepare;
   // CPU stage: judges item k's tool result (called on the worker threads; k's own state only).
   std::function<Verdict(std::size_t k, bool retry)> judge;
   // CPU stage: item k is final: Ok = the model's result, otherwise the Lanczos fallback. Called once per item, on a worker thread.
@@ -63,12 +67,16 @@ inline PipelineStats RunBatchPipeline(std::size_t n, const std::vector<std::pair
   // one pass over `groups` of item ids; the rejected ones come back in item order
   const auto pass = [&](const std::vector<std::vector<std::size_t>>& groups, bool retry) {
     std::vector<std::vector<std::size_t>> rejectedOf(groups.size());
-    std::thread worker;
-    bool dead = false;
+    std::thread worker, prep;
+    bool dead = false, preparedAhead = false;
     for (std::size_t b = 0; b < groups.size(); ++b) {
       bool ran = !dead;
       if (ran) {
+        if (h.prepare && !preparedAhead) h.prepare(groups[b], retry);
+        preparedAhead = false;
+        if (h.prepare && b + 1 < groups.size() && h.overlap) prep = std::thread([&, b] { h.prepare(groups[b + 1], retry); });
         const GpuRun r = h.gpu(groups[b], retry);
+        if (prep.joinable()) prep.join(), preparedAhead = true;
         if (r == GpuRun::Stalled) st.stalled = dead = true;
         else if (r == GpuRun::Failed && !retry) st.toolFailed = dead = true;
       }
