@@ -193,11 +193,50 @@ inline bool InKeptRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
+// Strings on a side of the race HUD (the now-playing title) that reach into the dead zone: the run's box decides for all its glyphs.
+// The runs (as KeepRuns) whose box as a whole moves by `want` (-64 left, +64 right) although one of its members alone would not.
+inline int MoveRuns(const HudBox* boxes, int n, HudBox* out, int maxOut, float frameW, float want, int minMembers = 3) {
+  constexpr int kMax = 512;
+  if (n > kMax) n = kMax;
+  int parent[kMax];
+  for (int i = 0; i < n; ++i) parent[i] = i;
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return GlyphSized(boxes[i]); });
+  int count = 0;
+  for (int r = 0; r < n && count < maxOut; ++r) {
+    if (!GlyphSized(boxes[r]) || find(r) != r) continue;
+    HudBox u = boxes[r];
+    int members = 0;
+    bool anyDiffers = false;
+    for (int i = 0; i < n; ++i) {
+      if (!GlyphSized(boxes[i]) || find(i) != r) continue;
+      ++members;
+      if (boxes[i].x0 < u.x0) u.x0 = boxes[i].x0;
+      if (boxes[i].x1 > u.x1) u.x1 = boxes[i].x1;
+      if (boxes[i].y0 < u.y0) u.y0 = boxes[i].y0;
+      if (boxes[i].y1 > u.y1) u.y1 = boxes[i].y1;
+      if (HudEdgeShift(boxes[i].x0, boxes[i].x1, frameW) != want) anyDiffers = true;
+    }
+    if (want != 0.f && members >= minMembers && anyDiffers && HudEdgeShift(u.x0, u.x1, frameW) == want) out[count++] = u;
+  }
+  return count;
+}
+
+// A glyph belongs to a moved run when its centre lies in the run's box (4 columns/rows of slack).
+inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
+  if (!GlyphSized(b)) return false;
+  const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1);
+  for (int i = 0; i < n; ++i)
+    if (cx >= runs[i].x0 - 4.f && cx <= runs[i].x1 + 4.f && cy >= runs[i].y0 - 4.f && cy <= runs[i].y1 + 4.f) return true;
+  return false;
+}
+
 // A right slide-in of the front end (a panel or row bar up to 320 columns wide and 4..60 high, coming from the right and resting
 // at 447): while any part is past the band's edge (448.5: a row bar resting at 448..456 neither pops its clip on and off) it
-// enters from the frame's real right edge instead of being clipped at 447.
+// enters from the frame's real right edge instead of being clipped at 447 (64 columns at least: text glyphs and the Track Select
+// carousel's thumbnails past the band are not slide-ins).
 inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
-  return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && yb - ya <= 60.f && yb - ya >= 4.f;
+  return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && xb - xa >= 64.f && yb - ya <= 60.f && yb - ya >= 4.f;
 }
 
 // The column where an edge strip meets the quad it continues: the band's edge (448 / 64) when the quad reaches past it - it is

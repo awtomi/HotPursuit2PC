@@ -158,6 +158,27 @@ TEST(bars_and_the_mirror_never_join_a_string) {
   CHECK(gpuscale::KeepRuns(boxes, 4, runs, 4, 512.f) == 0);
 }
 
+TEST(side_string_reaching_the_dead_zone_moves_whole) {
+  using gpuscale::HudBox;
+  HudBox L[16], R[16], S[6], C[18], out[4], out2[4];
+  for (int i = 0; i < 16; ++i) L[i] = {84.f + i * 7.5f, 90.f + i * 7.5f, 352.f, 366.f};   // 84..202.5: glyph 0 shifts -64, glyph 15 stays
+  CHECK(gpuscale::MoveRuns(L, 16, out, 4, 512.f, -64.f) == 1);
+  CHECK(out[0].x0 == 84.f && out[0].x1 == 202.5f && out[0].y0 == 352.f && out[0].y1 == 366.f);
+  CHECK(gpuscale::MoveRuns(L, 16, out2, 4, 512.f, 64.f) == 0);
+  CHECK(gpuscale::KeepRuns(L, 16, out2, 4, 512.f) == 0);
+  CHECK(gpuscale::InMovedRun(L[15], out, 1));
+  CHECK(!gpuscale::InMovedRun(HudBox{84.f, 90.f, 372.f, 386.f}, out, 1));    // the next row
+  CHECK(!gpuscale::InMovedRun(HudBox{100.f, 200.f, 352.f, 366.f}, out, 1));  // not glyph-sized
+  for (int i = 0; i < 16; ++i) R[i] = {310.f + i * 7.5f, 316.f + i * 7.5f, 352.f, 366.f};  // 310..428.5: the right side's mirror case
+  CHECK(gpuscale::MoveRuns(R, 16, out, 4, 512.f, 64.f) == 1);
+  CHECK(gpuscale::MoveRuns(R, 16, out, 4, 512.f, -64.f) == 0);
+  for (int i = 0; i < 6; ++i) S[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};     // all glyphs move alike: nothing to do
+  CHECK(gpuscale::MoveRuns(S, 6, out, 4, 512.f, -64.f) == 0);
+  for (int i = 0; i < 18; ++i) C[i] = {110.f + i * 15.f, 122.f + i * 15.f, 150.f, 175.f};  // a centred message: a kept run, never moved
+  CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, -64.f) == 0);
+  CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, 64.f) == 0);
+}
+
 TEST(band_panel_is_the_menu_signal) {
   CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
   CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short
@@ -330,6 +351,10 @@ TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(!gpuscale::IsRightSlideIn(200.f, 448.f, 100.f, 130.f));  // resting inside the band: clipped as before
   CHECK(!gpuscale::IsRightSlideIn(200.f, 520.f, 100.f, 300.f));  // too tall: a panel, not a row
   CHECK(!gpuscale::IsRightSlideIn(50.f, 520.f, 100.f, 130.f));   // starts left of 100
+  CHECK(!gpuscale::IsRightSlideIn(452.f, 474.f, 378.f, 400.f));  // a Track Select carousel thumbnail past the band
+  CHECK(!gpuscale::IsRightSlideIn(440.f, 452.f, 233.f, 248.f));  // a LOCKED text glyph across the edge
+  CHECK(gpuscale::IsRightSlideIn(380.f, 452.f, 100.f, 130.f));   // 72 wide: still a bar
+  CHECK(!gpuscale::IsRightSlideIn(400.f, 452.f, 100.f, 130.f));  // 52 wide
 }
 
 TEST(edge_strip_is_not_allowed_for_big_pictures) {

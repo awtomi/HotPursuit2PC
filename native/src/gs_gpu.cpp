@@ -1762,6 +1762,7 @@ std::uint64_t g_frames = 0;       // presents that followed some drawing
 int g_primsNow = 0;               // primitives since the last present
 std::vector<gpuscale::HudBox> g_hudBoxes;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
+gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
 std::vector<std::uint64_t> g_uiGroupSeen;  // the drawn frame each corner group was last found in (kept 8 frames: the game draws some elements every other frame)
@@ -1900,6 +1901,13 @@ void HudFrameEnd() {
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
   gpuscale::KeptRunsUpdate(g_keptRuns, runs, k, g_frames);
+  static const bool noMoveRuns = std::getenv("HP2_HUD_NOMOVERUNS") != nullptr;  // (a side string's glyphs placed one by one, as before)
+  if (!noMoveRuns)
+    for (int side = 0; side < 2; ++side) {
+      const float want = side == 0 ? -64.f : 64.f;
+      const int km = gpuscale::MoveRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f, want);
+      gpuscale::KeptRunsUpdate(g_movedRuns[side], runs, km, g_frames);
+    }
   g_hudBoxes.clear();
 }
 
@@ -2378,7 +2386,11 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   float d;
-  if (!general) {
+  if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
+    d = -64.f;  // (a side string reaching into the dead zone: its box decides for all its glyphs)
+  } else if (general && gpuscale::InMovedRun(box, g_movedRuns[1].box, g_movedRuns[1].n)) {
+    d = 64.f;
+  } else if (!general) {
     d = gpuscale::HudEdgeShift(static_cast<float>(sx0), static_cast<float>(sx1 + 1), 512.f);
   } else {
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
