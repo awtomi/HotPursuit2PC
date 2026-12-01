@@ -227,7 +227,26 @@ Textures** page, **Generate HD Textures**; one progress bar, you can stop it and
 to play first. Pick the **Method** on that page: *From Your Disc* (default, best quality), *Real Time* (the game makes HD
 textures while you play, a little processor time, nothing to wait for) or *Both*. **HD Scale** (2x/4x/8x) is the factor; if
 you change it, the button says **Generate Again at Nx**. **Clear HD Textures** (asks twice) deletes only what the launcher can
-make again from your disc; your own files, screenshots and saves are never touched. Real-ESRGAN is optional (see the page).
+make again from your disc; your own files, screenshots and saves are never touched. Real-ESRGAN is optional (see below).
+
+#### Sharper HD textures with Real-ESRGAN (optional)
+
+Real-ESRGAN is not included with the game. It is a portable program: no Python, no installer; it runs on your graphics card
+through Vulkan (any recent NVIDIA, AMD or Intel GPU with current drivers).
+
+1. Download it from the official GitHub page, [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases):
+   release **v0.2.5.0**, file `realesrgan-ncnn-vulkan-20220424-windows.zip` (about 45 MB).
+2. Unzip it to any folder of your own (for example `D:\Tools\realesrgan`). The folder must contain
+   `realesrgan-ncnn-vulkan.exe` and its `models` folder.
+3. In the launcher, open the **HD Textures** page, select the **Real-ESRGAN Folder** row and choose that folder. The page
+   then says "Real-ESRGAN found: it will be used".
+4. Press **Generate HD Textures** (or **Generate Again at Nx** if they were already made). Real-ESRGAN is used for the
+   photographic textures (roads, foliage, rock, car paint); flat menu and HUD art and cut-out textures keep the built-in filter.
+
+The built-in filter takes seconds; Real-ESRGAN takes a few minutes, longer at 8x. With Real-ESRGAN, **4x** is the
+recommended HD Scale (8x only for 4K screens; it takes about 17 GB of disk). Licences: Real-ESRGAN BSD 3-Clause (Xintao
+Wang), realesrgan-ncnn-vulkan MIT, ncnn BSD 3-Clause (Tencent); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Nothing is downloaded or sent anywhere by the game or the launcher.
 
 ### Quitting
 

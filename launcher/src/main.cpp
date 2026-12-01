@@ -1427,8 +1427,13 @@ void PaintTextures(Graphics& gr) {
     colour = hc::dim;
   }
   if (!busy) Body(gr, note, RectF(x, 496, 900, 56), colour, 15);
-  Body(gr, L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is downloaded "
-           L"or sent anywhere.", RectF(x, 560, 900, 60), hc::faint, 14);
+  // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
+  Body(gr, g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. To use it, download realesrgan-ncnn-vulkan-20220424-windows.zip "
+                              L"(github.com/xinntao/Real-ESRGAN, Releases, v0.2.5.0), unzip it to any folder and choose that folder above. "
+                              L"Licence: see About. The game and the launcher never download or send anything."
+                            : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
+                              L"downloaded or sent anywhere.",
+       RectF(x, 560, 900, 60), hc::faint, 14);
 }
 
 void PaintSetup(Graphics& gr) {
