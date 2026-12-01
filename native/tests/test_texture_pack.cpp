@@ -443,4 +443,15 @@ TEST(hd_methods_at_run_time) {
   std::filesystem::remove_all(root, ec);  // (this test's own folder)
 }
 
+TEST(glyph_list_text_is_parsed_leniently) {
+  const std::string text = "0123456789ABCDEF\n# a comment\n  fedcba9876543210  \r\nnot a hash at all\n0123456789ABCDEG\n0123456789ABCDE\n\n00000000000000FF";
+  const std::vector<std::uint64_t> got = texpack::ParseGlyphList(text);
+  REQUIRE(got.size() == 3u);
+  CHECK_EQ(got[0], 0x0123456789ABCDEFull);
+  CHECK_EQ(got[1], 0xFEDCBA9876543210ull);
+  CHECK_EQ(got[2], 0xFFull);
+  CHECK(texpack::ParseGlyphList("").empty());
+  CHECK(!texpack::IsGlyphHash(0x0123456789ABCDEFull));  // (nothing was loaded: the list of the running pack is empty here)
+}
+
 MINITEST_MAIN()

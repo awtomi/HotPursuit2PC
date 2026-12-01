@@ -3,6 +3,7 @@
 #include "upscale.h"
 
 #include <cstdint>
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -122,6 +123,80 @@ TEST(deterministic) {
   REQUIRE(texup::UpscaleFewColour(TwoColourGlyph(), 16, 16, 4, a));
   REQUIRE(texup::UpscaleFewColour(TwoColourGlyph(), 16, 16, 4, b));
   CHECK(a == b);
+}
+
+// ---- glyph art (ADR 0027) ----
+namespace {
+constexpr std::uint32_t kFill = 0xFFDEDEDEu, kOutline = 0xFF000000u, kRamp = 0xFF737373u;
+
+// 32 x 24: a white bar (x 8..23, y 8..15) with a one-texel black outline, a grey texel of antialiasing between fill and outline, and a
+// partly transparent rim (alpha 64) around the outline: the shape of the game's font textures.
+std::vector<std::uint32_t> FontGlyph() {
+  std::vector<std::uint32_t> t(32 * 24, 0);
+  const auto at = [&](int x, int y) -> std::uint32_t& { return t[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)]; };
+  for (int y = 5; y < 19; ++y)
+    for (int x = 5; x < 27; ++x) {
+      const int d = std::min(std::min(x - 5, 26 - x), std::min(y - 5, 18 - y));  // 0 rim .. 3 fill
+      at(x, y) = d == 0 ? (64u << 24) | 0x000000u : d == 1 ? kOutline : d == 2 ? kRamp : kFill;
+    }
+  return t;
+}
+}  // namespace
+
+TEST(glyph_gate_accepts_font_art_and_rejects_gradients_foliage_and_smoke) {
+  CHECK(texup::IsGlyph(FontGlyph(), 32, 24));
+  std::vector<std::uint32_t> ramp(32 * 32);  // an opaque gradient: no cut-out
+  for (std::size_t i = 0; i < ramp.size(); ++i) {
+    const std::uint32_t v = static_cast<std::uint32_t>((i % 32) * 8);
+    ramp[i] = 0xFF000000u | (v << 16) | (v << 8) | v;
+  }
+  CHECK(!texup::IsGlyph(ramp, 32, 32));
+  std::vector<std::uint32_t> leaves(32 * 32, 0);  // dark noisy greens on transparent
+  std::uint32_t r = 12345;
+  for (std::size_t i = 0; i < leaves.size(); ++i) {
+    r = r * 1664525u + 1013904223u;
+    if ((r >> 28) < 9) leaves[i] = 0xFF000000u | (((r >> 8) & 0x30u) << 16) | ((40u + ((r >> 12) & 0x3Fu)) << 8) | ((r >> 20) & 0x1Fu);
+  }
+  CHECK(!texup::IsGlyph(leaves, 32, 32));
+  std::vector<std::uint32_t> smoke(32 * 32, 0);  // soft white haze: mostly partly transparent
+  for (std::size_t i = 0; i < smoke.size(); ++i) smoke[i] = ((40u + static_cast<std::uint32_t>(i % 90)) << 24) | 0xE0E0E0u;
+  CHECK(!texup::IsGlyph(smoke, 32, 32));
+  CHECK(!texup::IsGlyph(std::vector<std::uint32_t>(32 * 24, 0), 32, 24));       // empty
+  CHECK(!texup::IsGlyph(std::vector<std::uint32_t>(4 * 4, kFill), 4, 4));        // too small
+}
+
+TEST(glyph_upscale_has_one_pixel_edges_and_no_halo) {
+  std::vector<std::uint32_t> big;
+  REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, 8, big));
+  CHECK_EQ(big.size(), static_cast<std::size_t>(256 * 192));
+  // a row through the middle of the bar: the silhouette alpha ramps, the colours stay inks (fill, outline, merged ramp), nothing brighter
+  // than the fill and nothing outside them at alpha > 0 (no halo of a hidden colour)
+  const std::size_t row = 12 * 8 + 3;
+  int soft = 0, transitions = 0;
+  std::uint32_t prev = big[row * 256];
+  for (std::size_t x = 0; x < 256; ++x) {
+    const std::uint32_t v = big[row * 256 + x];
+    const int a = static_cast<int>(v >> 24);
+    if (a > 8 && a < 247) ++soft;
+    if (a > 8) CHECK(Ch(v, 0) <= 0xDE + 2 && Ch(v, 1) <= 0xDE + 2 && Ch(v, 2) <= 0xDE + 2);
+    if ((v >> 24) != (prev >> 24) || Dist(v, prev) > 24) ++transitions;
+    prev = v;
+  }
+  CHECK(soft <= 2 * 10);        // two silhouette edges, each a few output pixels at most (the rim texel is 8 wide)
+  CHECK(transitions >= 4);      // silhouette in, outline, fill, ... they are there
+  // the fill is the fill colour in the middle of the bar
+  CHECK(Dist(big[row * 256 + 128], kFill) <= 40);
+  CHECK_EQ(big[row * 256 + 2] >> 24, 0u);
+}
+
+TEST(glyph_upscale_is_deterministic_and_refuses_what_is_not_a_glyph) {
+  std::vector<std::uint32_t> a, b;
+  REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, 4, a));
+  REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, 4, b));
+  CHECK(a == b);
+  std::vector<std::uint32_t> keep = {1, 2, 3};
+  CHECK(!texup::UpscaleGlyph(FontGlyph(), 32, 24, 1, keep));  // scale out of range
+  CHECK_EQ(keep.size(), 3u);
 }
 
 MINITEST_MAIN()
