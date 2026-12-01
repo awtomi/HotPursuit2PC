@@ -183,11 +183,11 @@ namespace hc = hp2style::col;
 
 // ------------------------------------------------------------------------------------------------------ focus echo ----
 // The original front end does not zoom the highlighted option: it turns orange at once and a red copy of the lettering, a little
-// wider and taller, fades out behind it (240 ms, ease-out cubic). The real lettering is always drawn on top at its own size, so
+// wider and taller, fades out behind it (260 ms, ease-out cubic; solid red letters, no outline). The real lettering is always drawn on top at its own size, so
 // it stays sharp and nothing moves. Activating (Enter, A, click) also flashes the band lighter (110 ms) and starts the echo
 // again. Each widget has its own state keyed by its id and advanced while painting (dt clamped to 0.1 s), so the keyboard, the
 // controller and the mouse behave the same way.
-constexpr float kEchoTime = 0.24f;
+constexpr float kEchoTime = 0.26f;
 constexpr float kFlashTime = 0.11f;
 constexpr double kPi = 3.14159265358979323846;
 struct Fx {
@@ -280,22 +280,19 @@ void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, 
   const Fx* x = fx.still || s.empty() ? nullptr : FxStep(id, f);
   if (x && x->echoAge < kEchoTime) {
     const float u = x->echoAge / kEchoTime, e = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
-    const BYTE alpha = static_cast<BYTE>(std::clamp(0.75f * (1.0f - e), 0.0f, 1.0f) * 255.0f);
+    const float fade = u < 0.4f ? 1.0f : 1.0f - (u - 0.4f) / 0.6f;
+    const BYTE alpha = static_cast<BYTE>(std::clamp(0.85f * fade, 0.0f, 1.0f) * 255.0f);
     GraphicsPath path(FillModeWinding);
     TextPath(path, s, r, size, a, lean);
     RectF ink;
     path.GetBounds(&ink);
     const float cx = ink.X + ink.Width / 2, cy = ink.Y + ink.Height / 2;
     const GraphicsState saved = gr.Save();
-    gr.SetClip(RectF(r.X - 16, r.Y, r.Width + 32, r.Height), CombineModeIntersect);
+    gr.SetClip(RectF(r.X - 40, r.Y, r.Width + 80, r.Height), CombineModeIntersect);
     gr.TranslateTransform(cx, cy);
-    gr.ScaleTransform(1.0f + 0.25f * e, 1.0f + 0.08f * e);
+    gr.ScaleTransform(1.0f + 0.38f * e, 1.0f + 0.12f * e);
     gr.TranslateTransform(-cx, -cy);
-    const Color red(alpha, 200, 28, 20);  // the copy is as fat as the real lettering with its black outline, so it shows around it
-    Pen pen(red, size * 0.13f);
-    pen.SetLineJoin(LineJoinRound);
-    SolidBrush brush(red);
-    gr.DrawPath(&pen, &path);
+    SolidBrush brush(Color(alpha, 190, 20, 15));  // solid red letterforms, no outline: they stick out past the real lettering
     gr.FillPath(&brush, &path);
     gr.Restore(saved);
   }
