@@ -34,7 +34,7 @@ Theme MakeGame() {
   t.look.edge = 0xFF3C4044;
   t.look.strip = 0xFF2E3943;
   t.look.stripEdge = 0xC8000000;
-  t.look.popup = 0xF0141A22;
+  t.look.popup = 0xFF141A22;
   t.look.popupEdge = hp2style::col::steel;
   return t;
 }

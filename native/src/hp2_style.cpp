@@ -476,7 +476,7 @@ void Progress(Graphics& g, RectF r, double fraction) {
 
 void Popup(Graphics& g, RectF r) {
   if (look.kind == LookKind::System && !look.performance) Shadow(g, r, look.radius);
-  FillBox(g, look.popup, r, look.radius);
+  FillBox(g, look.popup | 0xFF000000u, r, look.radius);  // opaque in every look: rows underneath must not show through
   EdgeBox(g, look.popupEdge, r, look.radius);
 }
 

@@ -78,7 +78,7 @@ struct Look {
   float textScale = 1;       // System: Segoe UI is wider than the condensed face
   Gdiplus::ARGB rowFill = 0xB41E1E1E, rowSel = 0xC8505050, cellFill = 0xC8262626, cellSel = 0xDC464646;
   Gdiplus::ARGB panelFill = 0xA0222222, edge = 0x46C8C8C8, strip = col::steel, stripEdge = 0xC8000000;
-  Gdiplus::ARGB popup = 0xF0161C24, popupEdge = col::steel;  // an open list
+  Gdiplus::ARGB popup = 0xFF161C24, popupEdge = col::steel;  // an open list
   Gdiplus::ARGB tintA = 0, tintB = 0;  // System: the Mica-like background gradient (corner -> corner)
 };
 inline Look look;

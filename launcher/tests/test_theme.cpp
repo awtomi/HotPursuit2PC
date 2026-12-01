@@ -67,6 +67,15 @@ TEST(performance_mode_makes_surfaces_opaque_and_turns_effects_off) {
   CHECK(!Opaque(Resolve(ThemeKind::System, SystemMode::Dark, env, false).look.panelFill));
 }
 
+TEST(the_open_dropdown_list_is_opaque_in_every_theme) {
+  // rows underneath must not show through the list, in Normal mode too (not only in Performance Mode)
+  Env env;
+  for (int k = 0; k < kThemeCount; ++k)
+    for (int m = 0; m < kModeCount; ++m)
+      for (bool perf : {false, true}) CHECK(Opaque(Resolve(static_cast<ThemeKind>(k), static_cast<SystemMode>(m), env, perf).look.popup));
+  CHECK(Opaque(hp2style::Look{}.popup));  // and the default look
+}
+
 TEST(system_theme_follows_the_mode_and_the_accent) {
   Env env;
   env.accent = 0xFF2E7D32;
