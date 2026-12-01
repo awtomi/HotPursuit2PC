@@ -8,6 +8,18 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-01 — One upscaler process per run
+
+### HD textures
+- Real-ESRGAN now starts once per run over a whole folder of textures (up to 4096 textures / 256 million input pixels, scaled down
+  for the lighter presets and limited by RAM) instead of once per batch, so the model and shaders load once and the GPU load is steady
+  with thousands of small textures. Big sets are split into a few runs; the next run's inputs are written while the current one works.
+- The CPU stage (quality check, colour restore, PNG encoding) starts on each result as soon as its file is complete, while the
+  upscaler keeps working on the rest. A file is only read when the upscaler no longer holds it open and it ends with a full PNG.
+- Unchanged: results are bit-identical to 0.5.2, `-t 0`, `-j` per preset, the retry of rejected textures on the Safe device (groups
+  of 16), the Lanczos fallback, the 120 s stall watchdog, cancel, progress by finished textures; Background pauses between chunks.
+- The run summary reports tool runs, processes started, and tool-running time against the pipeline's wall time.
+
 ## [0.5.2] — 2026-12-01 — Steadier GPU use with many small textures
 
 ### HD textures

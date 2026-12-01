@@ -1,5 +1,5 @@
 ; Inno Setup 6 script for HotPursuit2PC.
-; Build:  ISCC.exe /DAppVersion=0.5.2 installer\hp2.iss   (tools\package-release.ps1 does it when ISCC.exe is found)
+; Build:  ISCC.exe /DAppVersion=0.5.3 installer\hp2.iss   (tools\package-release.ps1 does it when ISCC.exe is found)
 ; Input:  the release folder that tools\package-release.ps1 makes, .cache\dist\HotPursuit2PC-v<version>-win64\
 ;         (launcher, game, hp2recomp, hp2-texup, license, notices, read-me). Pass /DSourceDir=<folder> to use another one.
 ; Output: HotPursuit2PC-v<version>-setup.exe next to that folder.
@@ -9,7 +9,7 @@
 ; %LOCALAPPDATA%\HotPursuit2PC (installed.flag, userdata.h) and survives updates and uninstalling.
 
 #ifndef AppVersion
-  #error Pass the version: ISCC.exe /DAppVersion=0.5.2 installer\hp2.iss
+  #error Pass the version: ISCC.exe /DAppVersion=0.5.3 installer\hp2.iss
 #endif
 #ifndef SourceDir
   #define SourceDir "..\.cache\dist\HotPursuit2PC-v" + AppVersion + "-win64"

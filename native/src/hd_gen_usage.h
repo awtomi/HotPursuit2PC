@@ -41,6 +41,19 @@ inline std::uint64_t BatchScaleMilli(unsigned budgetMb) {
 inline std::size_t MaxBatchItemsFor(unsigned budgetMb) { return std::max<std::size_t>(1, kMaxBatchItems * BatchScaleMilli(budgetMb) / 1000); }
 inline std::uint64_t MaxBatchPixelsFor(unsigned budgetMb) { return std::max<std::uint64_t>(1, kMaxBatchPixels * BatchScaleMilli(budgetMb) / 1000); }
 
+// v0.5.3: ONE tool process per "run" over a whole input folder (the tool lists it once and works through it image by image, so its
+// video memory does not grow with the number of images): a run is capped only by sanity limits for the disk and the RAM the tool's
+// loader queue may take, scaled down like the batches for the small presets.
+constexpr std::size_t kMaxRunItems = 4096;
+constexpr std::uint64_t kMaxRunPixels = 256000000;  // input pixels per run at the full budget
+constexpr std::uint64_t kRunPixelRamDivisor = 48;   // and never more than RAM / 48 input pixels (the loader holds ~12 bytes per pixel, 4x safety)
+inline std::size_t MaxRunItemsFor(unsigned budgetMb) { return std::max<std::size_t>(1, kMaxRunItems * BatchScaleMilli(budgetMb) / 1000); }
+inline std::uint64_t MaxRunPixelsFor(unsigned budgetMb, std::uint64_t ramBytes = 0) {
+  std::uint64_t px = std::max<std::uint64_t>(1, kMaxRunPixels * BatchScaleMilli(budgetMb) / 1000);
+  if (ramBytes) px = std::min(px, std::max<std::uint64_t>(1, ramBytes / kRunPixelRamDivisor));
+  return px;
+}
+
 inline const wchar_t* GenUsageKey(GenUsage u) {
   static const wchar_t* const k[] = {L"maximum", L"high", L"balanced", L"moderate", L"low", L"background"};
   return k[static_cast<int>(u)];

@@ -30,6 +30,7 @@
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
 #include "esrgan_policy.h"
 #include "hd_gen_pipeline.h"
+#include "hd_gen_stream.h"
 #include "hd_gen_usage.h"
 #include "hwinfo.h"
 #include "tex_cache.h"
@@ -195,6 +196,8 @@ void SetChildBackgroundIo(HANDLE process) {
   SetProcessInformation(process, ProcessMemoryPriority, &mem, sizeof mem);
 }
 
+std::atomic<int> g_toolSpawns{0};  // tool processes started (summary)
+
 // Runs the upscaler on every PNG of `in`, results into `out` (gpu >= 0: its -g). Its window is hidden; waits for it (calling
 // `tick` about twice a second meanwhile). Watchdog: if no new result file appears for 120 s the tool (our child only) is
 // terminated. `stalled` is set then; false is returned for a stall or a non-zero exit.
@@ -213,6 +216,7 @@ bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const hw:
     std::fwprintf(stderr, L"cannot start %ls (error %lu)\n", tool.c_str(), GetLastError());
     return false;
   }
+  ++g_toolSpawns;
   if (usage.backgroundIo) SetChildBackgroundIo(pi.hProcess);
   std::size_t seen = CountPng(out);
   ULONGLONG last = GetTickCount64();
@@ -567,6 +571,7 @@ int wmain(int argc, wchar_t** argv) {
   hw::GenPreset usedPreset = hw::GenPresetFor(usageKind, cores, 0);
   std::size_t batchCount = 0, batchItems = 0, batchItemCap = 0;
   std::uint64_t batchPixelCap = 0;
+  int runCount = 0;
   if (coverage) {  // (file alpha 128 = GS alpha 64: half opacity)
     const auto share = [](const std::uint32_t* t, std::size_t n) {
       std::size_t k = 0;
@@ -793,13 +798,15 @@ int wmain(int argc, wchar_t** argv) {
       pixels[k] = static_cast<std::uint64_t>(forTool[k].w) * forTool[k].h;
       maxPixels = std::max<std::uint64_t>(maxPixels, pixels[k]);
     }
-    batchItemCap = hw::MaxBatchItemsFor(usage.vramBudgetMb);
-    batchPixelCap = hw::MaxBatchPixelsFor(usage.vramBudgetMb);
-    const auto batches = hw::PlanBatches(estimates, static_cast<std::uint64_t>(usage.vramBudgetMb) << 20, batchItemCap, &pixels, batchPixelCap);
+    // One tool process per run (v0.5.3): the run is capped by the disk/RAM sanity limits only (the tool's video memory does not grow
+    // with the number of images it works through), so a big set is split into a few runs.
+    batchItemCap = hw::MaxRunItemsFor(usage.vramBudgetMb);
+    batchPixelCap = hw::MaxRunPixelsFor(usage.vramBudgetMb, ram);
+    const auto batches = hw::PlanBatches(estimates, ~0ull, batchItemCap, &pixels, batchPixelCap);
     batchCount = batches.size();
     batchItems = forTool.size();
     const unsigned toolThreads = hw::StageThreads(threads, maxPixels * 16 * std::max<std::uint64_t>(16, static_cast<std::uint64_t>(scale) * scale), ram);
-    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls), %zu batch(es), usage %ls: %u thread(s), %u MB, -j %d:%d:%d -t %d...\n", forTool.size(),
+    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls), %zu run(s), usage %ls: %u thread(s), %u MB, -j %d:%d:%d -t %d...\n", forTool.size(),
                  tool.filename().c_str(), model.c_str(), gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool", batches.size(),
                  hw::GenUsageKey(usageKind), threads, usage.vramBudgetMb, usage.jLoad, usage.jProc, usage.jSave, usage.tile);
     // one machine-readable line for the launcher (its status text): effective threads, -j, video memory budget, device
@@ -842,12 +849,34 @@ int wmain(int argc, wchar_t** argv) {
     std::size_t seq = 0;
     hw::PipelineHooks hooks;
     hooks.cpuThreads = toolThreads;
-    hooks.overlap = true;  // GPU batch N+1 runs while the CPU judges, restores and encodes batch N
+    hooks.overlap = true;  // streaming: the CPU judges, restores and encodes each result while the same tool process works on the rest
+    hooks.chunkPauseMs = usage.batchPauseMs;  // (Background: a pause after every consumed chunk of results)
     hooks.retryRejected = safeGpu >= 0 && safeGpu != gpu;  // (retry on the Safe device: not when the main pass already was it)
-    // GPU stage: one tool run per batch (the batch is sized by the video memory budget: the shaders are not rebuilt per texture); a
-    // stall or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
+    // GPU stage: ONE tool process per run over the whole input folder (model and shaders load once per run, not per batch); a stall
+    // or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
     // The input folder of a group is named after its first item (unique per pass); the inputs of group N+1 are written (on the worker
     // threads) while the tool runs group N, so the GPU never waits for the PNG encoding. Each finished group's folder is removed.
+    // The result paths are set before the run starts (the consumer looks at them from the first moment).
+    hooks.begin = [&](const std::vector<std::size_t>& ids, bool retry) {
+      const std::size_t n = seq++;
+      if (n > 0 && usage.batchPauseMs) Sleep(usage.batchPauseMs);  // (Background: the machine breathes between two runs)
+      const fs::path dir = retry ? work / (L"retry-out-" + std::to_wstring(n)) : work / L"out";
+      std::error_code bec;
+      fs::create_directories(dir, bec);
+      for (const std::size_t k : ids) st[k].result = dir / forTool[k].name;
+    };
+    // The files of the pending items that are complete now: named in the folder and (the tool writes in place) not held open by the
+    // writer and ending with the PNG's IEND chunk; never a partially written one.
+    hooks.listReady = [&](const std::vector<std::size_t>& pending, bool, std::vector<char>& ready) {
+      if (pending.empty()) return;
+      std::error_code lec;
+      std::unordered_set<std::wstring> present;
+      for (const auto& f : fs::directory_iterator(st[pending.front()].result.parent_path(), lec)) present.insert(f.path().filename().wstring());
+      for (std::size_t i = 0; i < pending.size(); ++i) {
+        const std::size_t k = pending[i];
+        ready[i] = present.count(forTool[k].name) && hw::PngFileComplete(st[k].result.c_str()) ? 1 : 0;
+      }
+    };
     const auto inDirOf = [&](const std::vector<std::size_t>& ids, bool retry) { return work / ((retry ? L"retry-in-" : L"in-") + std::to_wstring(ids.front())); };
     hooks.prepare = [&](const std::vector<std::size_t>& ids, bool retry) {
       const fs::path in = inDirOf(ids, retry);
@@ -857,17 +886,14 @@ int wmain(int argc, wchar_t** argv) {
     };
     hooks.gpu = [&](const std::vector<std::size_t>& ids, bool retry) {
       const ULONGLONG t0 = GetTickCount64();
-      const std::size_t n = seq++;
       const fs::path in = inDirOf(ids, retry);
-      const fs::path outDir = retry ? work / (L"retry-out-" + std::to_wstring(n)) : work / L"out";
-      fs::create_directories(outDir, ec);
-      for (const std::size_t k : ids) st[k].result = outDir / forTool[k].name;
+      const fs::path outDir = st[ids.front()].result.parent_path();  // (set by begin)
       bool stalled = false;
       const bool ok = RunTool(tool, model, retry ? safeGpu : gpu, usage, in, outDir, polled, stalled);
       if (!ok && !retry) std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
       if (!ok) note(std::wstring(L"the upscaler ") + (stalled ? L"stopped answering" : L"failed") + (retry ? L" (retry pass)" : L""));
-      fs::remove_all(in, ec);  // (only this run's own work files)
-      if (usage.batchPauseMs) Sleep(usage.batchPauseMs);
+      std::error_code rec;
+      fs::remove_all(in, rec);  // (only this run's own work files)
       gpuSeconds += static_cast<double>(GetTickCount64() - t0) / 1000.0;
       return stalled ? hw::GpuRun::Stalled : ok ? hw::GpuRun::Ok : hw::GpuRun::Failed;
     };
@@ -923,6 +949,7 @@ int wmain(int argc, wchar_t** argv) {
     const ULONGLONG pipeStart = GetTickCount64();
     const hw::PipelineStats ps = hw::RunBatchPipeline(forTool.size(), batches, hooks);
     secGpu = gpuSeconds;
+    runCount = ps.runs;
     secFinish = phaseSec(pipeStart);
     upscaled = ps.upscaled;
     fellBack += ps.fellBack;
@@ -974,12 +1001,13 @@ int wmain(int argc, wchar_t** argv) {
         usedPreset.backgroundIo ? L" + background I/O" : L"");
     if (!forTool.empty() || tiny > 0) {
       add(L"summary: GPU %ls (%u MB video memory)", gpuName.c_str(), gpuVramMb);
-      add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB per batch, pause %u ms", usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave,
+      add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB, pause %u ms", usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave,
           usedPreset.tile, usedPreset.vramBudgetMb, usedPreset.batchPauseMs);
-      add(L"summary: batches: %zu, %.1f textures on average (caps: %zu textures, %llu input pixels, and the video memory budget)", batchCount,
+      add(L"summary: runs planned: %zu, %.1f textures on average (caps: %zu textures, %llu input pixels per run)", batchCount,
           batchCount ? static_cast<double>(batchItems) / static_cast<double>(batchCount) : 0.0, batchItemCap, static_cast<unsigned long long>(batchPixelCap));
+      add(L"summary: tool runs %d (main and retry), tool processes started %d", runCount, g_toolSpawns.load());
     }
-    add(L"summary: phases: prepare %.1f s, GPU batches %.1f s, GPU + CPU overlapped pipeline %.1f s, total %.1f s", secPrepare, secGpu, secFinish, totalSec);
+    add(L"summary: phases: prepare %.1f s, tool running (GPU busy) %.1f s of %.1f s streaming pipeline wall time, total %.1f s", secPrepare, secGpu, secFinish, totalSec);
     add(L"summary: %d made, %d kept, %d failed, %d upscaled with Real-ESRGAN, %d rejected, %d retried, %d fell back to Lanczos", made, kept, failed, upscaled, rejected, retried, fellBack);
     if (errors.empty()) add(L"summary: no errors");
     for (const std::wstring& e : errors) add(L"summary: error: %ls", e.c_str());
