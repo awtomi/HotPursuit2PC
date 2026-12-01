@@ -34,6 +34,9 @@ if(BUILD_TESTING)
   # The direct ISO 9660 reader, on a synthetic image built by the test.
   hp2_add_test(test_iso_disc SOURCES tests/test_iso_disc.cpp src/iso_disc.cpp)
   target_include_directories(test_iso_disc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The dropdown control's logic (keys, pad, wheel, mouse, disabled items, placement of the open list).
+  hp2_add_test(test_dropdown SOURCES tests/test_dropdown.cpp)
+  target_include_directories(test_dropdown PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")
