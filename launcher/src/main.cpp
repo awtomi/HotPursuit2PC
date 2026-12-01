@@ -5,7 +5,9 @@
 //
 // Developer switches:
 //   --selftest            draw every screen off-screen, check each has its controls, exit 0/1 (ctest)
-//   --screenshot <dir> [scale]   draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks; scale 1.0 to 3.0, default 1.5)
+//   --screenshot <dir> [scale]   draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks; scale 1.0 to 3.0, default 1.5);
+//                         also <dir>\theme-<look>-<normal|perf>-<screen>.png: every theme in both modes (HP2_LAUNCHER_ENGLISH=1: English whatever the PC's language,
+//                         HP2_SYSTEM_LIGHT=0|1: what System UI's Auto reads)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
 //   --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Generate HD Textures without a window)
@@ -40,6 +42,7 @@
 #include <vector>
 
 #include "controls.h"
+#include "dropdown.h"
 #include "gs_scale.h"
 #include "hp2_style.h"
 #include "hw_budget.h"
@@ -48,6 +51,7 @@
 #include "overlay.h"
 #include "tasks.h"
 #include "tex_cache.h"
+#include "theme.h"
 
 using namespace Gdiplus;
 using namespace launcher;
@@ -72,7 +76,7 @@ enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 // Control ids (unique per screen).
 enum : int {
   kRail = 100,  // + page
-  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport,
+  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomePerf,
   kSetRow = 10,  // + row
   kSetReset = 30,
   kSaveBackup = 40, kSaveFolder, kSaveRow = 500,  // + backup (up to 50)
@@ -82,6 +86,8 @@ enum : int {
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
+  kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
+  kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
 struct Widget {
@@ -90,6 +96,8 @@ struct Widget {
   int row, col;  // keyboard/controller movement; col -1: the page rail
   bool option;   // Left/Right change its value
 };
+
+const Widget* Find(int id);
 
 struct Thumbs {  // screenshots decoded on a thread of their own (a 4K PNG takes a moment)
   std::mutex m;
@@ -132,6 +140,22 @@ struct App {
   int viewer = -1;     // screenshot shown full size
   int shotScroll = 0;  // first visible row
   bool controller = false;
+  bool perf = false;       // Performance Mode in force: no animation, no translucency or other effects (theme.h)
+  ui::Env env;             // what Windows says about light / dark and the accent (read when the launcher starts)
+  ui::Theme theme;         // the look in force (ui::Apply wrote it into hp2style::pal / look)
+  bool prompt = false;     // the first-start Performance Mode prompt is up
+  int promptFocus = -1;    // the focus to give back when it closes
+  struct Drop {            // the open dropdown list, if any (one at a time)
+    int id = -1;           // the option row it belongs to (-1: none)
+    ui::Dropdown dd;
+    std::vector<std::wstring> labels, notes;  // an item's text and the small print at its right (why it is off)
+    std::vector<char> recommended;            // the amber diamond: what suits this PC
+    std::vector<char> off;                    // items that cannot be chosen on this PC
+    RectF list;            // the frame of the list, as last drawn (logical units)
+    float itemsTop = 0, rowH = 27;
+    bool closing = false;  // an item was chosen: the list stays a moment for the press flash
+    double closeAt = 0;
+  } drop;
   int recommended = 3;  // internal resolution for this screen
   int screenW = 1920, screenH = 1080;
   std::uint64_t vramShared = 0;  // the adapter's shared system memory (an integrated GPU's pool)
@@ -174,12 +198,13 @@ struct App {
   int memW = 0, memH = 0;
 };
 App g;
+using Drop = App::Drop;
 
 // ---------------------------------------------------------------------------------------------- drawing helpers ----
 // The look comes from hp2_style (shared with the in-game menu): the game's own front-end style.
 using hp2style::Align;
 namespace st = hp2style;
-namespace hc = hp2style::col;
+using hp2style::pal;  // the live palette (the theme in force writes it)
 
 // ------------------------------------------------------------------------------------------------------ focus echo ----
 // The original front end does not zoom the highlighted option: it turns orange at once and a red copy of the lettering, a little
@@ -203,6 +228,12 @@ struct FxState {
   bool still = false;  // the self-test pictures: no echo, no flash
 } fx;
 
+// The effects the theme in force runs: the red echo (Game UI looks only) and the press flash (every look); Performance Mode runs none.
+bool EchoOn() { return !fx.still && !g.perf && g.theme.echo; }
+bool FlashOn() { return !fx.still && !g.perf; }
+// A colour with another alpha.
+Color Ca(ARGB c, int a) { return Color(static_cast<BYTE>(std::clamp(a, 0, 255)), static_cast<BYTE>(c >> 16), static_cast<BYTE>(c >> 8), static_cast<BYTE>(c)); }
+
 // Once per interface frame.
 void FxBegin() {
   ++fx.frame;
@@ -220,7 +251,7 @@ void PressFx(int id) {
 
 // The press flash of widget `id` in this frame, 0..1 (out and back).
 float FxFlash(int id) {
-  if (fx.still) return 0.0f;
+  if (!FlashOn()) return 0.0f;
   const auto it = fx.items.find(id);
   if (it == fx.items.end() || it->second.pressAge >= kFlashTime) return 0.0f;
   return static_cast<float>(std::sin(kPi * static_cast<double>(it->second.pressAge / kFlashTime)));
@@ -229,7 +260,7 @@ float FxFlash(int id) {
 // An echo or a flash drawn in the last interface frame is still running (WM_TIMER asks for frames).
 bool FxBusy() {
   for (const auto& [id, it] : fx.items)
-    if (it.frame == fx.frame && (it.echoAge < kEchoTime || it.pressAge < kFlashTime)) return true;
+    if (it.frame == fx.frame && ((EchoOn() && it.echoAge < kEchoTime) || it.pressAge < kFlashTime)) return true;
   return false;
 }
 
@@ -277,8 +308,8 @@ void TextPath(GraphicsPath& path, const std::wstring& s, const RectF& r, float s
 // (see above). The echo is a copy scaled about the ink's centre, clipped to the text's row band.
 void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, bool f, ARGB fill, Align a = Align::Left,
               float lean = 0.0f) {
-  const Fx* x = fx.still || s.empty() ? nullptr : FxStep(id, f);
-  if (x && x->echoAge < kEchoTime) {
+  const Fx* x = !FlashOn() || s.empty() ? nullptr : FxStep(id, f);
+  if (x && EchoOn() && x->echoAge < kEchoTime) {
     const float u = x->echoAge / kEchoTime, e = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
     const float fade = u < 0.4f ? 1.0f : 1.0f - (u - 0.4f) / 0.6f;
     const BYTE alpha = static_cast<BYTE>(std::clamp(0.85f * fade, 0.0f, 1.0f) * 255.0f);
@@ -292,7 +323,7 @@ void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, 
     gr.TranslateTransform(cx, cy);
     gr.ScaleTransform(1.0f + 0.38f * e, 1.0f + 0.12f * e);
     gr.TranslateTransform(-cx, -cy);
-    SolidBrush brush(Color(alpha, 190, 20, 15));  // solid red letterforms, no outline: they stick out past the real lettering
+    SolidBrush brush(Ca(pal.echo, alpha));  // solid red letterforms, no outline: they stick out past the real lettering
     gr.FillPath(&brush, &path);
     gr.Restore(saved);
   }
@@ -301,7 +332,7 @@ void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, 
 
 // st::Item with the focus echo: grey, or orange when focused.
 void MenuItem(Graphics& gr, int id, const std::wstring& s, RectF r, float size, bool f, Align a = Align::Left) {
-  MenuText(gr, id, s, r, size, f, f ? hc::orange : hc::text, a);
+  MenuText(gr, id, s, r, size, f, f ? pal.orange : pal.text, a);
 }
 
 // A row's band (st::Row) with the press flash on top: orange turns light gold and back.
@@ -309,7 +340,7 @@ void FxRow(Graphics& gr, int id, RectF r, bool f) {
   st::Row(gr, r, f);
   const float k = FxFlash(id);
   if (k > 0.0f) {
-    SolidBrush b(Color(static_cast<BYTE>(k * 170.0f), 255, 214, 110));
+    SolidBrush b(Ca(pal.flash, static_cast<int>(k * static_cast<float>(pal.flash >> 24))));
     gr.FillRectangle(&b, r);
   }
 }
@@ -328,6 +359,7 @@ void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float 
 
 // A control: registered for input, drawn by the caller with its state.
 bool Add(int id, RectF r, int row, int c, bool option = false) {
+  if (g.prompt && id != kPromptOn && id != kPromptKeep) return false;  // (the first-start prompt takes every input)
   g.widgets.push_back({id, r, row, c, option});
   return g.focus == id;
 }
@@ -339,32 +371,68 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
   FxRow(gr, id, r, f);
   const RectF t(r.X + 16, r.Y, r.Width - 32, r.Height);
   if (enabled) MenuItem(gr, id, label, t, size, f, a);
-  else st::Outlined(gr, label, t, st::ItemFamily(), FontStyleBold, size, hc::faint, a, 0.0f, 0.0f);
+  else st::Outlined(gr, label, t, st::ItemFamily(), FontStyleBold, size, pal.faint, a, 0.0f, 0.0f);
 }
 
 // A small orange heading (like the game's section labels).
 void Section(Graphics& gr, const std::wstring& s, float x, float y, float w) {
-  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, hc::orange, Align::Left, 0.0f, 2.0f);
-  Pen rule(Color(110, 0xE4, 0x7C, 0x08), 1.0f);  // a thin amber rule under the heading groups what follows
+  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, pal.orange, Align::Left, 0.0f, 2.0f);
+  Pen rule(Ca(pal.orange, 110), 1.0f);  // a thin amber rule under the heading groups what follows
   gr.DrawLine(&rule, x, y + 25.5f, x + w, y + 25.5f);
 }
 // Running text.
-void Body(Graphics& gr, const std::wstring& s, RectF r, ARGB c = hc::text, float size = 16, bool wrap = true) {
+void Body(Graphics& gr, const std::wstring& s, RectF r, ARGB c = pal.text, float size = 16, bool wrap = true) {
   st::Plain(gr, s, r, size, c, Align::Left, wrap);
 }
 
 // ----------------------------------------------------------------------------------------------------- state ----
 bool JobIs(Job j) { return g.job.running && g.job.job == j; }
+void CloseDrop() {
+  g.drop.id = -1;
+  g.drop.closing = false;
+  g.drop.dd.Close();
+}
+// The theme and Performance Mode from the launcher.ini choices: resolved, written into the live palette and look, every cache of the
+// old look dropped.
+void ApplyTheme() {
+  g.perf = g.cfg.performance == 1;
+  g.theme = ui::Resolve(static_cast<ui::ThemeKind>(std::clamp(g.cfg.theme, 0, ui::kThemeCount - 1)),
+                        static_cast<ui::SystemMode>(std::clamp(g.cfg.systemMode, 0, ui::kModeCount - 1)), g.env, g.perf);
+  ui::Apply(g.theme);
+  g.bg.reset();  // (the background is drawn once per look and size)
+  fx.items.clear();
+  g.dirty = true;
+}
+void SetPerformance(bool on) {
+  g.cfg.performance = on ? 1 : 0;
+  SaveConfig(g.paths, g.cfg);
+  ApplyTheme();
+}
 void Toast(std::wstring s) {
   g.toast = std::move(s);
   g.toastAt = Clock();
   g.dirty = true;
 }
-const wchar_t* kQuality[] = {L"Original (1x)", L"Performance (2x)", L"Balanced (3x)", L"Quality (4x)", L"Ultra (6x)", L"Maximum (8x)", L"Extreme (16x)"};
+// The internal resolution choices, each with the exact size it renders at: the PS2's 640x448 frame times the scale (computed, never typed).
+const wchar_t* const kQualityNames[] = {L"Original", L"Performance", L"Balanced", L"Quality", L"Ultra", L"Maximum", L"Extreme"};
+constexpr int kBaseW = 640, kBaseH = 448;
+static_assert(std::size(kQualityNames) == static_cast<std::size_t>(gpuscale::kScaleCount), "a name for every internal resolution");
+std::wstring ResolutionText(int scale) { return std::to_wstring(kBaseW * scale) + L"×" + std::to_wstring(kBaseH * scale); }
+// "Maximum — 8x (5120×3584)". full adds what the size is known for: "· PS2 native" at 1x, "· 4K+" at the first size of 4K or more.
+std::wstring QualityLabel(int i, bool full) {
+  i = std::clamp(i, 0, gpuscale::kScaleCount - 1);
+  const int s = gpuscale::kScales[i];
+  std::wstring note;
+  if (full) {
+    if (s == 1) note = L" · PS2 native";
+    else if (kBaseW * s >= 3840 && kBaseW * gpuscale::kScales[i - 1] < 3840) note = L" · 4K+";
+  }
+  return std::wstring(kQualityNames[i]) + L" — " + std::to_wstring(s) + L"x (" + ResolutionText(s) + note + L")";
+}
 const wchar_t* const kPresetNames[] = {L"Minimum", L"Low", L"Medium", L"High", L"Ultra", L"Custom"};  // the last: the options match none
 constexpr int kPresetCustom = hw::kPresetCount;
 // Why the recommendation is what it is: the screen, or the part of this PC that limits it.
-std::wstring Reason(const wchar_t* preset) {
+std::wstring Reason(const std::wstring& preset) {
   using hw::Limit;
   const hw::HwProfile& p = g.profile;
   switch (g.rec.limit) {
@@ -376,7 +444,7 @@ std::wstring Reason(const wchar_t* preset) {
   }
 }
 // The picture quality row's recommendation (the preset's internal resolution).
-std::wstring Recommendation() { return Reason(T(kQuality[g.recommended])); }
+std::wstring Recommendation() { return Reason(QualityLabel(g.recommended, false)); }
 // The performance preset row's recommendation.
 std::wstring PresetRecommendation() { return Reason(T(kPresetNames[static_cast<int>(g.rec.preset)])); }
 
@@ -629,6 +697,7 @@ void Play() {
 
 void GoPage(Page p, bool toRail) {
   g.guide = false;
+  CloseDrop();
   if (p != g.page) {
     g.page = p;
     g.armed = -1;
@@ -851,19 +920,19 @@ void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
 const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"About"};
 
 void PaintTitleBar(Graphics& gr) {
-  SolidBrush dark(Color(0xE6030507));
+  SolidBrush dark{Color(pal.titleBar)};
   gr.FillRectangle(&dark, 0.0f, 0.0f, kW, kTitleH);
-  Chevrons(gr, 14, 9, 15, 0xFFE47C08, 2, 0.35f);
-  st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::ItemFamily(), FontStyleBold, 17, hc::silver, Align::Left, 0.0f, 0.0f);
-  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(152, 0, 200, kTitleH), 13, hc::faint);
+  Chevrons(gr, 14, 9, 15, pal.orange, 2, 0.35f);
+  st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::ItemFamily(), FontStyleBold, 17, pal.silver, Align::Left, 0.0f, 0.0f);
+  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(152, 0, 200, kTitleH), 13, pal.faint);
   const float bw = 46;
   for (int i = 0; i < 2; ++i) {
     const float x = kW - bw * (2 - i);
     if (g.hoverTitle == i + 1) {
-      SolidBrush hb(Color(i == 1 ? 0xFFB3141C : 0x40FFFFFF));
+      SolidBrush hb{Color(i == 1 ? pal.closeHover : pal.titleHover)};
       gr.FillRectangle(&hb, x, 0.0f, bw, kTitleH);
     }
-    Pen p(Color(hc::silver), 1.3f);
+    Pen p(Color(pal.silver), 1.3f);
     const float cx = x + bw / 2, cy = kTitleH / 2;
     if (i == 0) gr.DrawLine(&p, cx - 5, cy, cx + 5, cy);
     else {
@@ -883,7 +952,7 @@ void PaintRail(Graphics& gr) {
     const bool f = Add(kRail + i, r, i, -1);
     FxRow(gr, kRail + i, r, sel || f);  // the page shown keeps its band; only the focus is orange (as in the game, one at a time)
     const RectF t(r.X + 16, r.Y, r.Width - 24, r.Height);
-    MenuText(gr, kRail + i, names[i], t, 25, f, f ? hc::orange : sel ? hc::silver : hc::text);
+    MenuText(gr, kRail + i, names[i], t, 25, f, f ? pal.orange : sel ? pal.silver : pal.text);
   }
 }
 
@@ -896,7 +965,7 @@ void PaintTicker(Graphics& gr) {
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
-  st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::ItemFamily(), FontStyleBold, 19, hc::silver, Align::Left, 0.2f, 2.4f);
+  st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::ItemFamily(), FontStyleBold, 19, pal.silver, Align::Left, 0.2f, 2.4f);
 }
 
 // The legend at the bottom: the buttons of the device in use (a controller when one is connected, else the keyboard).
@@ -913,25 +982,25 @@ void PaintHints(Graphics& gr) {
 void PaintToast(Graphics& gr) {
   const double age = Clock() - g.toastAt;
   if (g.toast.empty() || age > 3.5) return;
-  const float a = static_cast<float>(age > 3.0 ? (3.5 - age) / 0.5 : 1.0);
+  const float a = g.perf ? 1.0f : static_cast<float>(age > 3.0 ? (3.5 - age) / 0.5 : 1.0);  // (Performance Mode: no fade)
   const float w = std::min(940.0f, st::PlainWidth(gr, g.toast, 16) + 48), h = 40, x = kPanelR - w - 16, y = kPanelB - h - 14;
-  SolidBrush b(Color(static_cast<BYTE>(235 * a), 30, 30, 30));
+  SolidBrush b(Ca(pal.toast, static_cast<int>(static_cast<float>(pal.toast >> 24) * a)));
   gr.FillRectangle(&b, x, y, w, h);
-  SolidBrush o(Color(static_cast<BYTE>(255 * a), 0xE4, 0x7C, 0x08));
+  SolidBrush o(Ca(pal.orange, static_cast<int>(255 * a)));
   gr.FillRectangle(&o, x, y + h - 2, w, 2.0f);
-  st::Plain(gr, g.toast, RectF(x + 24, y, w - 30, h), 16, Color::MakeARGB(static_cast<BYTE>(255 * a), 0xC9, 0xCB, 0xCD));
+  st::Plain(gr, g.toast, RectF(x + 24, y, w - 30, h), 16, Ca(pal.toastText, static_cast<int>(255 * a)).GetValue());
 }
 
 // ----------------------------------------------------------------------------------------------------- pages ----
 void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the panel, like the game's video panel
-  if (g.overSlides) return;  // (the slideshow behind the window already shows the screenshots)
+  if (g.overSlides || g.perf) return;  // (the slideshow behind the window already shows the screenshots; Performance Mode draws none)
   std::lock_guard l(g.thumbs.m);
   if (!g.thumbs.hero) return;
   const RectF r(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY);
   const GraphicsState s = gr.Save();
   gr.SetClip(r);
   DrawCover(gr, g.thumbs.hero.get(), r);
-  LinearGradientBrush shade(PointF(r.X, 0), PointF(r.GetRight(), 0), Color(225, 5, 8, 11), Color(70, 5, 8, 11));
+  LinearGradientBrush shade(PointF(r.X, 0), PointF(r.GetRight(), 0), Color(pal.hero), Ca(pal.hero, 70));
   gr.FillRectangle(&shade, r);
   gr.Restore(s);
 }
@@ -948,15 +1017,16 @@ void PaintHome(Graphics& gr) {
     st::Progress(gr, RectF(play.X + 24, play.Y + 64, 540, 16), g.job.fraction);
   } else {
     MenuText(gr, kPlay, needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height),
-             needPrep ? 52.0f : 66.0f, f, f ? hc::orange : hc::text, Align::Left, 0.12f);
-    Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? hc::orange : 0xFF8F959B, 3, 0.3f);
+             needPrep ? 52.0f : 66.0f, f, f ? pal.orange : pal.text, Align::Left, 0.12f);
+    Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : pal.dim, 3, 0.3f);
   }
   Button(gr, kHomeSettings, RectF(kIn0, 276, 290, 44), L"Settings", 1, 0, 23, true, Align::Left);
   Button(gr, kHomeFolder, RectF(kIn0 + 310, 276, 290, 44), L"Game Folder", 1, 1, 23, true, Align::Left);
+  Button(gr, kHomePerf, RectF(kIn0 + 620, 276, 300, 44), g.perf ? L"Performance Mode: On" : L"Performance Mode: Off", 1, 2, 20, true, Align::Left);
   const std::wstring stats = g.cfg.sessions ? F(L"Last played {0}  ·  {1} behind the wheel",
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
                                             : L"Not played yet - have a good race!";
-  Body(gr, stats, RectF(kIn0 + 4, 330, 600, 26), hc::dim, 16, false);
+  Body(gr, stats, RectF(kIn0 + 4, 330, 600, 26), pal.dim, 16, false);
 
   // status, in cells like the game's music list
   Section(gr, L"Status", kIn0, 388, 300);
@@ -964,7 +1034,7 @@ void PaintHome(Graphics& gr) {
   auto cell = [&](const std::wstring& s, int ok) {  // ok: 1 tick, 0 cross, -1 none
     st::Cell(gr, RectF(kIn0, y, 400, 34), false);  // 400: "HD textures off · VRAM Auto (3.0 GB)" fits in es/fr/pt/it too
     if (ok >= 0) st::Mark(gr, kIn0 + 10, y + 8, 18, ok == 1);
-    st::Plain(gr, s, RectF(kIn0 + (ok >= 0 ? 38 : 14), y, ok >= 0 ? 356.0f : 380.0f, 34), 16, hc::text);
+    st::Plain(gr, s, RectF(kIn0 + (ok >= 0 ? 38 : 14), y, ok >= 0 ? 356.0f : 380.0f, 34), 16, pal.text);
     y += 36;
   };
   cell(g.cfg.verified ? L"Disc checked" : L"Disc found", 1);
@@ -978,7 +1048,7 @@ void PaintHome(Graphics& gr) {
     cell(F(L"HD textures {0}  ·  VRAM {1}", {pack ? std::to_wstring(pack) + L"x" : std::wstring(T(L"off")), VramText(MemoryInt(L"hd_vram_mb"))}), -1);
     const int last = static_cast<int>(GetPrivateProfileIntW(L"status", L"draw_scale", 0, g.ini.c_str()));
     if (last > 0 && last < DrawScaleChosen())
-      st::Plain(gr, F(L"(last race: {0}x, lowered automatically)", {std::to_wstring(last)}), RectF(kIn0 + 4, y + 2, 360, 22), 14, hc::orangeHi);
+      st::Plain(gr, F(L"(last race: {0}x, lowered automatically)", {std::to_wstring(last)}), RectF(kIn0 + 4, y + 2, 360, 22), 14, pal.orangeHi);
   }
 
   const float rx = kIn0 + 420, rw = kIn1 - rx;
@@ -986,7 +1056,7 @@ void PaintHome(Graphics& gr) {
     Section(gr, L"Something went wrong", rx, 388, rw);
     st::Cell(gr, RectF(rx, 416, rw, 70), false);
     st::Mark(gr, rx + 10, 428, 18, false);
-    st::Plain(gr, g.problem, RectF(rx + 38, 420, rw - 50, 62), 15, hc::text, Align::Left, true);
+    st::Plain(gr, g.problem, RectF(rx + 38, 420, rw - 50, 62), 15, pal.text, Align::Left, true);
     Button(gr, kHomeLog, RectF(rx, 498, 220, 40), L"Open Log", 2, 0, 20);
     Button(gr, kHomeReport, RectF(rx + 236, 498, 250, 40), L"Report a Problem", 2, 1, 20);
   } else {
@@ -997,7 +1067,7 @@ void PaintHome(Graphics& gr) {
     for (const auto& k : keys) {
       st::Cell(gr, RectF(rx, ky, rw, 34), false);
       st::Item(gr, k[0], RectF(rx + 14, ky, 150, 34), 18, false);
-      st::Plain(gr, k[1], RectF(rx + 170, ky, rw - 180, 34), 16, hc::text);
+      st::Plain(gr, k[1], RectF(rx + 170, ky, rw - 180, 34), 16, pal.text);
       ky += 36;
     }
   }
@@ -1050,6 +1120,13 @@ const SettingRow kRows[] = {
      L"back, and the wheel changes the selected value. The keyboard and the controller still work and take over at once."},
     {-1, L"", 3, L"What happens when you quit the game: come back to this launcher, or close it too."},
     {-2, L"", 3, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
+    {-4, L"", 3,
+     L"The look of the launcher. Game UI Inspired is the style of the game's own menus; Simple Game UI keeps its colours, flat and clean; "
+     L"System UI follows Windows 11, with your accent colour."},
+    {-5, L"", 3, L"Light or dark for System UI. Auto follows Windows (read when the launcher starts). The other two looks are always dark."},
+    {-6, L"", 3,
+     L"Smoother on slow PCs: turns off the animations (focus effects, the screenshot slideshow, fades) and the effects "
+     L"(translucency, glow, shadows). Works with every look."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
@@ -1059,10 +1136,15 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = hw::kPresetCount + 1;
     return CurrentPreset();
   }
-  if (kRows[row].setting < 0) {
-    int& v = kRows[row].setting == -2 ? g.cfg.classicBackground : g.cfg.afterGame;
-    if (field) *field = &v;
+  if (kRows[row].setting == -6) {  // Performance Mode: on / off (the ini holds a third state, "not asked yet", which shows as off)
+    if (field) *field = nullptr;
     if (count) *count = 2;
+    return g.perf ? 1 : 0;
+  }
+  if (kRows[row].setting < 0) {
+    int& v = kRows[row].setting == -2 ? g.cfg.classicBackground : kRows[row].setting == -4 ? g.cfg.theme : kRows[row].setting == -5 ? g.cfg.systemMode : g.cfg.afterGame;
+    if (field) *field = &v;
+    if (count) *count = kRows[row].setting == -4 || kRows[row].setting == -5 ? 3 : 2;
     return v;
   }
   const ui::SettingInfo& s = ui::Setting(kRows[row].setting);
@@ -1073,13 +1155,20 @@ int RowValue(int row, int** field, int* count) {
 
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
+         : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Performance Mode"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
+}
+
+// The arrow at the right end of a dropdown row (up while its list is open).
+void DropArrow(Graphics& gr, int id, const RectF& r, bool focused) {
+  const bool open = g.drop.id == id;
+  st::Arrow(gr, r.GetRight() - 16, r.Y + r.Height / 2, 9, focused || open ? pal.orangeHi : pal.dim, open);
 }
 
 void PaintSettings(Graphics& gr) {
   // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
   // the general options at the right; the explanation of the focused row on a plate along the bottom.
-  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 29;  // (the performance preset row made the left column one row longer)
+  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 26;  // (eleven rows a column, with Theme, Appearance and Performance Mode)
   float colY[2] = {150, 150};
   const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General"};
   int focusedRow = -1, lastGroup = -1;
@@ -1089,60 +1178,62 @@ void PaintSettings(Graphics& gr) {
     float& y = colY[c];
     if (group != lastGroup) {  // a group heading with its rule
       Section(gr, heads[group], x, y, w);
-      y += 28;
+      y += 26;
       lastGroup = group;
     }
     const RectF row(x, y, w, rh - 3);
     const bool f = Add(kSetRow + r, row, r, 0, true);
     if (f) focusedRow = r;
     FxRow(gr, kSetRow + r, row, f);
-    if (f) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
-      SolidBrush bar{Color(hc::orangeHi)};
+    if (f && hp2style::look.kind != hp2style::LookKind::System) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
+      SolidBrush bar{Color(pal.orangeHi)};
       gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
     }
     int count = 0;
     const int v = RowValue(r, nullptr, &count);
-    std::wstring value = kRows[r].setting == 1    ? kQuality[v]
-                         : kRows[r].setting == -3 ? kPresetNames[v]
-                         : kRows[r].setting == -2 ? (v ? L"Classic" : L"Screenshots")
-                         : kRows[r].setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
-                                                  : ui::Setting(kRows[r].setting).names[v];
-    if (f) value = L"\u2039  " + std::wstring(T(value.c_str())) + L"  \u203A";
-    const RectF valueR(x + w * 0.38f, y, w * 0.62f - 14, rh - 3);
-    MenuItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 21, f, Align::Left);
+    const int setting = kRows[r].setting;
+    std::wstring value = setting == 1    ? QualityLabel(v, false)
+                         : setting == -3 ? kPresetNames[v]
+                         : setting == -2 ? (v ? L"Classic" : L"Screenshots")
+                         : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
+                         : setting == -5 ? (v == 1 ? L"Light" : v == 2 ? L"Dark" : L"Auto")
+                         : setting == -6 ? (v ? L"On" : L"Off")
+                         : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
+                                         : ui::Setting(setting).names[v];
+    const RectF valueR(x + w * 0.34f, y, w * 0.66f - 34, rh - 3);
+    MenuItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 20, f, Align::Left);
     // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
-    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 21, f ? hc::orangeHi : 0xFFEDEFF1, Align::Right, 0.0f);
+    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
+    DropArrow(gr, kSetRow + r, row, f);
     if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
       const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
-      SolidBrush amber{Color(hc::orangeHi)};
+      SolidBrush amber{Color(pal.orangeHi)};
       gr.FillPolygon(&amber, d, 4);
     }
     y += rh;
   }
-  Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 36), L"Reset to Defaults", kRowCount, 0, 21, true, Align::Left);
+  Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 32), L"Reset to Defaults", kRowCount, 0, 19, true, Align::Left);
   // the explanation of the focused row
   const RectF plate(kIn0, 530, kIn1 - kIn0, 98);
   {
-    SolidBrush shade(Color(120, 4, 7, 11));
+    SolidBrush shade{Color(pal.shade)};
     gr.FillRectangle(&shade, plate);
     st::Panel(gr, plate);
-    SolidBrush top{Color(hc::orange)};
+    SolidBrush top{Color(pal.orange)};
     gr.FillRectangle(&top, plate.X, plate.Y, plate.Width, 3.0f);
   }
   if (focusedRow >= 0) {
     Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
-    Body(gr, T(kRows[focusedRow].help), RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), 0xFFDADCDE, 17);
+    Body(gr, T(kRows[focusedRow].help), RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
     if (kRows[focusedRow].setting == -3)
-      st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, hc::orangeHi,
+      st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, pal.orangeHi,
                 Align::Right);
     if (kRows[focusedRow].setting == 1) {
-      st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, hc::orangeHi,
+      st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, pal.orangeHi,
                 Align::Right);
-      if (ExtremeLocked())  // (greyed out, with its reason; under Reset in the right column: the left column ends at the plate)
-        st::Plain(gr, T(L"Extreme (16x): needs 6 GB video memory"), RectF(colX[1], colY[1] + 50, colW[1], 24), 15.5f, hc::dim);
     }
   } else {
-    Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), hc::dim, 17);
+    Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
   }
 }
 
@@ -1182,20 +1273,20 @@ void PaintControls(Graphics& gr) {
     const RectF r(ox, 150, ow, 34);
     const bool f = Add(id, r, 0, col, true);
     FxRow(gr, id, r, f);
-    const std::wstring shown = f ? L"‹  " + std::wstring(T(value.c_str())) + L"  ›" : value;
-    const RectF valueR(r.X + 170, r.Y, ow - 184, r.Height);
+    const RectF valueR(r.X + 170, r.Y, ow - 206, r.Height);
     MenuItem(gr, id, label, RectF(r.X + 14, r.Y, 160, r.Height), 20, f, Align::Left);
-    st::Item(gr, shown, valueR, 20, f, Align::Right);
+    st::Item(gr, value, valueR, 20, f, Align::Right);
+    DropArrow(gr, id, r, f);
   };
   option(kCtlPad, x, w / 2 - 10, L"Controller", kPadLayouts[g.ctl.padLayout], 0);
   option(kCtlKeys, x + w / 2 + 10, w / 2 - 10, L"Keyboard", kKeyLayouts[g.ctl.keyLayout], 1);
 
   const float cAction = x, cK1 = x + 330, cK2 = x + 478, cP1 = x + 626, cP2 = x + 776, cw = 140, top = 206, rh = 24.6f;
-  st::Plain(gr, L"Action (the game's Configuration A)", RectF(cAction + 4, 188, 320, 18), 13, hc::dim);
-  st::Plain(gr, L"Key", RectF(cK1, 188, cw, 18), 13, hc::dim, Align::Center);
-  st::Plain(gr, L"Key 2", RectF(cK2, 188, cw, 18), 13, hc::dim, Align::Center);
-  st::Plain(gr, L"Controller", RectF(cP1, 188, cw, 18), 13, hc::dim, Align::Center);
-  st::Plain(gr, L"Controller 2", RectF(cP2, 188, cw, 18), 13, hc::dim, Align::Center);
+  st::Plain(gr, L"Action (the game's Configuration A)", RectF(cAction + 4, 188, 320, 18), 13, pal.dim);
+  st::Plain(gr, L"Key", RectF(cK1, 188, cw, 18), 13, pal.dim, Align::Center);
+  st::Plain(gr, L"Key 2", RectF(cK2, 188, cw, 18), 13, pal.dim, Align::Center);
+  st::Plain(gr, L"Controller", RectF(cP1, 188, cw, 18), 13, pal.dim, Align::Center);
+  st::Plain(gr, L"Controller 2", RectF(cP2, 188, cw, 18), 13, pal.dim, Align::Center);
   const auto keys = g.ctl.Keys();
   const auto pad = g.ctl.Pad();
   auto used = [&](bool isPad, int value) {  // the same key / input on more than one action
@@ -1208,8 +1299,8 @@ void PaintControls(Graphics& gr) {
   for (int a = 0; a < ctl::kActionCount; ++a) {
     const float y = top + a * rh;
     st::Cell(gr, RectF(cAction, y, w, rh - 1.5f), false);
-    st::Plain(gr, ctl::ActionName(a), RectF(cAction + 12, y, 250, rh - 1.5f), 15, hc::text);
-    st::Outlined(gr, ctl::Ps2Button(a), RectF(cAction + 262, y, 60, rh - 1.5f), st::ItemFamily(), FontStyleBold, 15, hc::silver,
+    st::Plain(gr, ctl::ActionName(a), RectF(cAction + 12, y, 250, rh - 1.5f), 15, pal.text);
+    st::Outlined(gr, ctl::Ps2Button(a), RectF(cAction + 262, y, 60, rh - 1.5f), st::ItemFamily(), FontStyleBold, 15, pal.silver,
                  Align::Center, 0.0f, 0.0f);
     const float cols[4] = {cK1, cK2, cP1, cP2};
     for (int c = 0; c < 4; ++c) {
@@ -1221,7 +1312,7 @@ void PaintControls(Graphics& gr) {
       const bool capturing = g.capture.action == a && g.capture.slot == slot && g.capture.pad == isPad;
       st::Cell(gr, r, f || capturing);
       std::wstring text = capturing ? (isPad ? L"press a button" : L"press a key") : isPad ? ctl::SourceName(value) : ctl::KeyName(static_cast<std::uint16_t>(value));
-      const ARGB colr = capturing ? hc::orangeHi : f ? hc::orange : used(isPad, value) > 1 ? hc::bad : value ? hc::text : hc::faint;
+      const ARGB colr = capturing ? pal.orangeHi : f ? pal.orange : used(isPad, value) > 1 ? pal.bad : value ? pal.text : pal.faint;
       st::Plain(gr, text, r, 14.5f, colr, Align::Center, false, f || capturing);
     }
   }
@@ -1229,7 +1320,7 @@ void PaintControls(Graphics& gr) {
   Button(gr, kCtlRestoreKeys, RectF(x, by, w / 2 - 10, 30), L"Restore Default Keyboard", ctl::kActionCount + 1, 0, 19);
   Button(gr, kCtlRestorePad, RectF(x + w / 2 + 10, by, w / 2 - 10, 30), L"Restore Default Controller", ctl::kActionCount + 1, 1, 19);
   if (g.ctl.padLayout == ctl::kModern)  // (what PadPoll does with the A binding while a race is running)
-    Body(gr, L"Modern: A accelerates only in the menus; in a race the right trigger is the throttle.", RectF(x, by + 36, w, 22), hc::dim, 13, false);
+    Body(gr, L"Modern: A accelerates only in the menus; in a race the right trigger is the throttle.", RectF(x, by + 36, w, 22), pal.dim, 13, false);
 }
 
 void PaintSaves(Graphics& gr) {
@@ -1237,12 +1328,12 @@ void PaintSaves(Graphics& gr) {
   Section(gr, L"On the Card", kIn0, 154, lw);
   float y = 182;
   if (g.saves.empty())
-    Body(gr, L"Nothing yet. Saves show up here once the game has saved (career progress, settings).", RectF(kIn0, y, lw, 60), hc::dim);
+    Body(gr, L"Nothing yet. Saves show up here once the game has saved (career progress, settings).", RectF(kIn0, y, lw, 60), pal.dim);
   for (std::size_t i = 0; i < g.saves.size() && i < 9; ++i, y += 40) {
     const SaveEntry& s = g.saves[i];
     st::Cell(gr, RectF(kIn0, y, lw, 38), false);
-    st::Plain(gr, s.name, RectF(kIn0 + 14, y, lw - 180, 38), 16, hc::text, Align::Left, false, true);
-    st::Plain(gr, FormatBytes(s.bytes) + L" · " + FormatAgo(s.time), RectF(kIn0 + lw - 180, y, 166, 38), 14, hc::dim, Align::Right);
+    st::Plain(gr, s.name, RectF(kIn0 + 14, y, lw - 180, 38), 16, pal.text, Align::Left, false, true);
+    st::Plain(gr, FormatBytes(s.bytes) + L" · " + FormatAgo(s.time), RectF(kIn0 + lw - 180, y, 166, 38), 14, pal.dim, Align::Right);
   }
   Button(gr, kSaveBackup, RectF(kIn0, 576, 200, 40), L"Back Up Now", 0, 0, 21, !g.saves.empty());
   Button(gr, kSaveFolder, RectF(kIn0 + 216, 576, 214, 40), L"Open Folder", 0, 1, 21);
@@ -1252,7 +1343,7 @@ void PaintSaves(Graphics& gr) {
   y = 182;
   if (g.backups.empty())
     Body(gr, L"No backups yet. A backup is a copy of the whole card, and restoring one keeps the current card as a backup "
-             L"too - so nothing gets lost.", RectF(bx, y, bw, 80), hc::dim);
+             L"too - so nothing gets lost.", RectF(bx, y, bw, 80), pal.dim);
   for (std::size_t i = 0; i < g.backups.size() && i < 10; ++i, y += 40) {
     const int id = kSaveRow + static_cast<int>(i);
     const RectF r(bx, y, bw, 38);
@@ -1260,7 +1351,7 @@ void PaintSaves(Graphics& gr) {
     st::Cell(gr, r, f);
     MenuItem(gr, id, g.backups[i].name, RectF(bx + 14, y, bw - 250, 38), 18, f);
     st::Plain(gr, f ? (g.armed == id ? L"Press again to restore" : L"Restore") : FormatBytes(g.backups[i].bytes),
-              RectF(bx + bw - 230, y, 216, 38), 15, f ? (g.armed == id ? hc::orangeHi : hc::text) : hc::dim, Align::Right, false, f);
+              RectF(bx + bw - 230, y, 216, 38), 15, f ? (g.armed == id ? pal.orangeHi : pal.text) : pal.dim, Align::Right, false, f);
   }
 }
 
@@ -1268,10 +1359,10 @@ void PaintScreenshots(Graphics& gr) {
   Button(gr, kShotFolder, RectF(kIn1 - 200, 152, 200, 38), L"Open Folder", 0, 0, 20);
   if (g.shots.empty()) {
     Section(gr, L"No screenshots yet", kIn0, 154, 600);
-    Body(gr, L"Press F12 while you play. Your newest one also shows up on the Play page.", RectF(kIn0, 184, 640, 60), hc::dim);
+    Body(gr, L"Press F12 while you play. Your newest one also shows up on the Play page.", RectF(kIn0, 184, 640, 60), pal.dim);
     return;
   }
-  Body(gr, L"Taken with F12 in the game.", RectF(kIn0, 156, 600, 30), hc::dim, 16, false);
+  Body(gr, L"Taken with F12 in the game.", RectF(kIn0, 156, 600, 30), pal.dim, 16, false);
   const int cols = 4, visibleRows = 3;
   const float tw = 212, th = 119.25f, gapX = 16, top = 200, stepY = th + 22;
   std::lock_guard l(g.thumbs.m);
@@ -1286,24 +1377,24 @@ void PaintScreenshots(Graphics& gr) {
     auto it = g.thumbs.ready.find(g.shots[i].wstring());
     if (it != g.thumbs.ready.end()) gr.DrawImage(it->second.get(), RectF(x, y, tw, th));
     else st::Cell(gr, RectF(x, y, tw, th), false);
-    Pen border(Color(f ? hc::orange : 0x66000000), f ? 3.0f : 1.0f);
+    Pen border(Color(f ? pal.orange : 0x66000000), f ? 3.0f : 1.0f);
     gr.DrawRectangle(&border, x, y, tw, th);
     if (f) {
       std::wstring name = g.shots[i].stem().wstring();
       if (name.rfind(L"Hot Pursuit 2 ", 0) == 0) name = name.substr(14);
       st::Cell(gr, RectF(x, y + th - 24, tw, 24), true);
-      st::Plain(gr, name, RectF(x + 8, y + th - 24, tw - 12, 24), 13, hc::text);
+      st::Plain(gr, name, RectF(x + 8, y + th - 24, tw - 12, 24), 13, pal.text);
     }
   }
   const int rows = (static_cast<int>(g.shots.size()) + cols - 1) / cols;
   if (rows > visibleRows)
     st::Plain(gr, F(L"Row {0}-{1} of {2}", {std::to_wstring(g.shotScroll + 1), std::to_wstring(std::min(rows, g.shotScroll + visibleRows)),
                                              std::to_wstring(rows)}),
-              RectF(kIn0, 600, 300, 24), 14, hc::faint);
+              RectF(kIn0, 600, 300, 24), 14, pal.faint);
 }
 
 void PaintViewer(Graphics& gr) {
-  SolidBrush dark(Color(0xF0030507));
+  SolidBrush dark{Ca(pal.titleBar, 0xF0)};
   gr.FillRectangle(&dark, 0.0f, kTitleH, kW, kH - kTitleH);
   const fs::path& p = g.shots[static_cast<std::size_t>(g.viewer)];
   if (g.viewerPath != p.wstring()) {
@@ -1319,7 +1410,7 @@ void PaintViewer(Graphics& gr) {
   }
   st::Plain(gr, F(L"{0}   ·   {1} of {2}   ·   \u2190 \u2192 browse   ·   Esc close",
                   {p.filename().wstring(), std::to_wstring(g.viewer + 1), std::to_wstring(g.shots.size())}),
-            RectF(40, 672, kW - 80, 32), 15, hc::dim, Align::Center);
+            RectF(40, 672, kW - 80, 32), 15, pal.dim, Align::Center);
 }
 
 void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar and status
@@ -1332,7 +1423,7 @@ void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar 
     if (rate > 0 && el > 3)
       s += L"  ·  " + F(L"about {0} left", {FormatDuration(static_cast<std::int64_t>((g.job.total - g.job.bytes) / rate) + 30)});
   }
-  st::Plain(gr, s, RectF(x, y + 28, w - 120, 26), 15, hc::dim);
+  st::Plain(gr, s, RectF(x, y + 28, w - 120, 26), 15, pal.dim);
   wchar_t pct[16];
   swprintf(pct, 16, L"%.0f%%", g.job.fraction * 100);
   st::Item(gr, pct, RectF(x + w - 120, y + 26, 120, 28), 22, false, Align::Right);
@@ -1350,10 +1441,10 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(x, y, w, rh - 3);
     const bool f = Add(id, rc, r, 0, option);
     FxRow(gr, id, rc, f);
-    if (f && option) value = L"‹  " + std::wstring(T(value.c_str())) + L"  ›";
-    const RectF valueR(x + 270, y, w - 286, rh - 3);
+    const RectF valueR(x + 270, y, w - (option ? 308 : 286), rh - 3);
     MenuItem(gr, id, label, RectF(x + 16, y, 250, rh - 3), 21, f, Align::Left);  // (16 px inset, as Settings and the rail)
     st::Item(gr, value, valueR, 21, f, Align::Right);
+    if (option) DropArrow(gr, id, rc, f);
   };
   const int method = g.hd.method;
   Section(gr, L"Method", x, 154, 300);
@@ -1363,7 +1454,7 @@ void PaintTextures(Graphics& gr) {
          : method == 2 ? L"Both: the textures of your disc, made before you play, plus real time for whatever they do not cover."
                        : L"From Your Disc: the HD textures are made before you play, from the textures on your disc. Best quality; "
                          L"nothing to do while racing.",
-       RectF(x, 214, w, 48), hc::text, 15);
+       RectF(x, 214, w, 48), pal.text, 15);
   // Scale and memory (ADR 0025): the HD scale of the next Generate, the video memory the textures may take, the RAM caches
   const float hx = x + w + 30, hw = kIn1 - hx;
   Section(gr, L"Scale and Memory", hx, 154, hw);
@@ -1371,25 +1462,25 @@ void PaintTextures(Graphics& gr) {
     const RectF rc(hx, y, hw, 30);
     const bool f = Add(id, rc, r, 1, true);
     FxRow(gr, id, rc, f);
-    const std::wstring shown = f ? L"‹  " + value + L"  ›" : value;
-    const RectF valueR(hx + 120, y, hw - 136, 30);
+    const RectF valueR(hx + 120, y, hw - 158, 30);
     MenuItem(gr, id, label, RectF(hx + 16, y, 130, 30), 18, f, Align::Left);  // (16 px inset at both ends, as the other rows)
-    st::Item(gr, shown, valueR, 18, f, Align::Right);
+    st::Item(gr, value, valueR, 18, f, Align::Right);
+    DropArrow(gr, id, rc, f);
   };
   sideRow(kTexScale, 1, 180, L"HD Scale", std::to_wstring(HdScaleSetting()) + L"x");
   sideRow(kTexVram, 2, 213, L"Video Memory", VramText(MemoryInt(L"hd_vram_mb")));
   sideRow(kTexRam, 3, 246, L"RAM Caches", RamText(MemoryInt(L"ram_cache_mb")));
-  st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282, hw, 20), 14, hc::dim);
-  st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302, hw, 20), 14, hc::dim);
+  st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282, hw, 20), 14, pal.dim);
+  st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302, hw, 20), 14, pal.dim);
   st::Plain(gr, PackScale() ? F(L"The textures in the folder are {0}x.", {std::to_wstring(PackScale())}) : std::wstring(T(L"No HD textures made yet.")),
-            RectF(hx, 322, hw, 20), 14, hc::dim);
+            RectF(hx, 322, hw, 20), 14, pal.dim);
   if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
-    st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, hc::orangeHi);
+    st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, pal.orangeHi);
   Section(gr, L"Upscaler", x, 262, 300);
   Button(gr, kTexGuide, RectF(hx, 366, hw, 34), L"Real-ESRGAN Guide", 4, 1, 18);
   row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   row(kTexGpu, 5, 318, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
-  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350, w, 34), hc::dim, 14);
+  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350, w, 34), pal.dim, 14);
   Section(gr, L"HD Textures", x, 386, 300);
   // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
@@ -1404,7 +1495,7 @@ void PaintTextures(Graphics& gr) {
   } else {
     status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";
   }
-  st::Plain(gr, status, RectF(x, 410, kIn1 - x, 22), 16, hc::text);
+  st::Plain(gr, status, RectF(x, 410, kIn1 - x, 22), 16, pal.text);
   const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1;
   const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
@@ -1418,23 +1509,23 @@ void PaintTextures(Graphics& gr) {
     Button(gr, kTexOpen, RectF(x + 612, 436, 290, 42), L"Open Textures Folder", 5, 2, 21);
   }
   std::wstring note;
-  ARGB colour = hc::text;
+  ARGB colour = pal.text;
   if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
     note = L"Delete the HD textures made from your disc and the prepared copy? Generate makes them again. Your own files, "
            L"screenshots and saves are not touched. Press the button again to confirm.";
-    colour = hc::orangeHi;
+    colour = pal.orangeHi;
   } else if (!g.texResult.empty()) {
     note = g.texResult;
-    if (g.texBad) colour = hc::bad;
+    if (g.texBad) colour = pal.bad;
   } else if (g.paths.texup.empty()) {
     note = L"hp2-texup.exe was not found next to the launcher. Install the game again (docs/GETTING-STARTED.md).";
   } else if (method == 1) {
     note = L"Real time needs nothing here. The textures it makes are kept in textures\\replace\\auto for the next time.";
-    colour = hc::dim;
+    colour = pal.dim;
   } else {
     note = L"This reads your disc (about a minute), then makes the HD textures: seconds with the built-in filter, longer with "
            L"Real-ESRGAN. You can stop it and play: it continues where it stopped.";
-    colour = hc::dim;
+    colour = pal.dim;
   }
   if (!busy) Body(gr, note, RectF(x, 496, 900, 56), colour, 15);
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
@@ -1443,7 +1534,7 @@ void PaintTextures(Graphics& gr) {
                               L"Licence: see About. The game and the launcher never download or send anything."
                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
                               L"downloaded or sent anywhere.",
-       RectF(x, 560, 900, 60), hc::faint, 14);
+       RectF(x, 560, 900, 60), pal.faint, 14);
 }
 
 // The Real-ESRGAN guide: a panel over the HD Textures page (Esc, B or Close returns). Every text is a translated string; the
@@ -1454,11 +1545,15 @@ void PaintGuide(Graphics& gr) {
   const float cut = 26;  // the angled corners of the game's panels
   const PointF poly[6] = {{box.X + cut, box.Y}, {box.GetRight(), box.Y}, {box.GetRight(), box.GetBottom() - cut},
                           {box.GetRight() - cut, box.GetBottom()}, {box.X, box.GetBottom()}, {box.X, box.Y + cut}};
-  LinearGradientBrush fill(PointF(box.X, box.Y), PointF(box.X, box.GetBottom()), Color(222, 46, 62, 80), Color(222, 26, 34, 46));
-  gr.FillPolygon(&fill, poly, 6);
-  Pen edge(Color(150, 0xE4, 0x7C, 0x08), 1.5f);
-  gr.DrawLines(&edge, poly, 6);
-  gr.DrawLine(&edge, poly[5].X, poly[5].Y, poly[0].X, poly[0].Y);
+  if (hp2style::look.kind == hp2style::LookKind::Game) {
+    LinearGradientBrush fill(PointF(box.X, box.Y), PointF(box.X, box.GetBottom()), Color(pal.boxA), Color(pal.boxB));
+    gr.FillPolygon(&fill, poly, 6);
+    Pen edge(Ca(pal.orange, 150), 1.5f);
+    gr.DrawLines(&edge, poly, 6);
+    gr.DrawLine(&edge, poly[5].X, poly[5].Y, poly[0].X, poly[0].Y);
+  } else {
+    st::Popup(gr, box);  // (the other looks have no angled corners)
+  }
   Section(gr, L"Real-ESRGAN Guide", x, 158, w);
   float y = 192;
   auto text = [&](const std::wstring& s, float indent, ARGB c) {
@@ -1469,24 +1564,24 @@ void PaintGuide(Graphics& gr) {
     y += h + 5;
   };
   text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: from github.com/xinntao/Real-ESRGAN "
-         L"download release v0.2.5.0 \u2192 realesrgan-ncnn-vulkan-20220424-windows.zip. It needs a Vulkan graphics card.", 0, hc::text);
+         L"download release v0.2.5.0 \u2192 realesrgan-ncnn-vulkan-20220424-windows.zip. It needs a Vulkan graphics card.", 0, pal.text);
   y += 4;
   const wchar_t* steps[] = {L"Unzip it anywhere (or into tools\\realesrgan beside the game); keep the models folder next to the .exe.",
                             L"Press Real-ESRGAN Folder and choose that folder.", L"Choose the HD Scale, then the Method.",
                             L"Press Generate HD Textures. You can stop and play; it continues where it stopped.", L"Play."};
   for (int i = 0; i < 5; ++i) {
-    st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::ItemFamily(), FontStyleBold, 20, hc::orange, Align::Left, 0.0f, 2.0f);
-    text(steps[i], 30, hc::text);
+    st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::ItemFamily(), FontStyleBold, 20, pal.orange, Align::Left, 0.0f, 2.0f);
+    text(steps[i], 30, pal.text);
   }
   y += 4;
   text(L"2x is the quickest and smallest. 4x is sharper but takes more time, disk (about 4 GB) and video memory. 8x (about 17 GB; needs "
          L"6 GB video memory and 20 GB free disk, so only if your PC allows it) takes the most. Recommended: internal resolution 8x "
-         L"with 4x Real-ESRGAN textures.", 0, hc::orangeHi);
+         L"with 4x Real-ESRGAN textures.", 0, pal.orangeHi);
   y += 4;
   text(L"Changed the HD Scale? The button becomes Generate Again at Nx. Clear HD Textures (press twice) removes the HD textures made "
-         L"from your disc.", 0, hc::text);
-  text(L"Real-ESRGAN GPU: Safe (Direct3D 12) is slower but avoids black textures; Fast uses the native Vulkan driver.", 0, hc::text);
-  text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, hc::dim);
+         L"from your disc.", 0, pal.text);
+  text(L"Real-ESRGAN GPU: Safe (Direct3D 12) is slower but avoids black textures; Fast uses the native Vulkan driver.", 0, pal.text);
+  text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, pal.dim);
   Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
 }
 
@@ -1496,7 +1591,7 @@ void PaintSetup(Graphics& gr) {
     st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, 40), false);
     st::Item(gr, label, RectF(kIn0 + 14, y, 200, 40), 19, false);
     if (ok >= 0) st::Mark(gr, kIn0 + 214, y + 10, 20, ok == 1);
-    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, kIn1 - kIn0 - 260, 40), 16, hc::text);
+    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, kIn1 - kIn0 - 260, 40), 16, pal.text);
     y += 43;
   };
   const DiscCheck& dc = g.disc;
@@ -1523,7 +1618,7 @@ void PaintSetup(Graphics& gr) {
     Button(gr, kSetupFolder, RectF(kIn0, 494, 290, 42), L"Open Game Folder", 1, 0, 21);
     Button(gr, kSetupShortcut, RectF(kIn0 + 306, 494, 290, 42), L"Desktop Shortcut", 1, 1, 21);
   }
-  Body(gr, L"Your disc is only ever read. Nothing is downloaded and nothing leaves this PC.", RectF(kIn0, 580, 800, 30), hc::faint, 14, false);
+  Body(gr, L"Your disc is only ever read. Nothing is downloaded and nothing leaves this PC.", RectF(kIn0, 580, 800, 30), pal.faint, 14, false);
 }
 
 void PaintAbout(Graphics& gr) {
@@ -1531,7 +1626,7 @@ void PaintAbout(Graphics& gr) {
   float y = 150;
   auto block = [&](const wchar_t* title, const wchar_t* body, float h) {
     Section(gr, title, kIn0, y, w);
-    Body(gr, body, RectF(kIn0, y + 26, w, h), hc::text, 15);
+    Body(gr, body, RectF(kIn0, y + 26, w, h), pal.text, 15);
     y += h + 34;
   };
   block(L"What this is",
@@ -1558,7 +1653,7 @@ void PaintAbout(Graphics& gr) {
   Button(gr, kAboutGuide, RectF(kIn0 + 230, 580, 214, 40), L"Getting Started", 0, 1, 20);
   Button(gr, kAboutReport, RectF(kIn0 + 460, 580, 230, 40), L"Report a Problem", 0, 2, 20);
   Button(gr, kAboutLog, RectF(kIn0 + 706, 580, 214, 40), L"Open Log", 0, 3, 20);
-  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, hc::faint);
+  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
 }
 
 // --------------------------------------------------------------------------------------------------- the wizard ----
@@ -1571,13 +1666,13 @@ void PaintWizard(Graphics& gr) {
     const RectF r(x0 + i * 248.0f, kPanelY, 236, 36);
     st::Cell(gr, r, i == cur);
     st::Outlined(gr, std::to_wstring(i + 1) + L"  " + T(steps[i]), RectF(r.X + 16, r.Y, r.Width - 20, r.Height), st::ItemFamily(),
-                 FontStyleBold, 20, i == cur ? hc::orange : i < cur ? hc::text : hc::faint, Align::Left, 0.0f, 2.0f);
+                 FontStyleBold, 20, i == cur ? pal.orange : i < cur ? pal.text : pal.faint, Align::Left, 0.0f, 2.0f);
   }
   st::Panel(gr, RectF(x0 - 20, 190, x1 - x0 + 40, kPanelB - 190));
   const float ty = 210;
   auto heading = [&](const std::wstring& t, const std::wstring& sub) {
-    st::Outlined(gr, t, RectF(x0, ty, x1 - x0, 50), st::ItemFamily(), FontStyleBold, 40, hc::text, Align::Left, 0.12f);
-    Body(gr, sub, RectF(x0 + 2, ty + 56, x1 - x0 - 120, 60), hc::dim, 16.5f);
+    st::Outlined(gr, t, RectF(x0, ty, x1 - x0, 50), st::ItemFamily(), FontStyleBold, 40, pal.text, Align::Left, 0.12f);
+    Body(gr, sub, RectF(x0 + 2, ty + 56, x1 - x0 - 120, 60), pal.dim, 16.5f);
   };
   switch (g.step) {
     case Step::Welcome:
@@ -1585,7 +1680,7 @@ void PaintWizard(Graphics& gr) {
       Body(gr, L"Let's get Hot Pursuit 2 ready to race on this PC. It takes a few minutes, just once.\n\nYou'll need your own "
                L"disc of the North American release (SLUS-20362) - in a DVD drive, or as an .iso image of your disc. Its files "
                L"are copied and checked, then the game's program is translated for your processor. Nothing is downloaded.",
-           RectF(x0 + 2, ty + 90, 760, 160), hc::text, 17);
+           RectF(x0 + 2, ty + 90, 760, 160), pal.text, 17);
       Button(gr, kWizStart, RectF(x0, 500, 320, 60), L"Let's Go", 0, 0, 34, true, Align::Left);
       break;
     case Step::Disc: {
@@ -1602,20 +1697,20 @@ void PaintWizard(Graphics& gr) {
                  RectF(x0 + 18, y + 2, 720, 34), 26, f);
         st::Plain(gr, F(L"{0}  ·  copies {1} to the game folder (recommended)",
                         {T(d.optical ? L"Your disc or a mounted .iso" : L"A removable drive"), FormatBytes(DiscBytes())}),
-                  RectF(x0 + 20, y + 34, 720, 26), 14.5f, hc::dim);
+                  RectF(x0 + 20, y + 34, 720, 26), 14.5f, pal.dim);
       }
       if (g.drives.empty()) {
         st::Cell(gr, RectF(x0, y, 760, 56), false);
-        st::Plain(gr, L"Looking for the disc in your drives...", RectF(x0 + 18, y, 700, 56), 16, hc::dim);
+        st::Plain(gr, L"Looking for the disc in your drives...", RectF(x0 + 18, y, 700, 56), 16, pal.dim);
         y += 70;
       }
       Button(gr, kWizIso, RectF(x0, y + 6, 520, 46), L"Select an .iso file...", row, 0, 22, true, Align::Left);
       if (!g.cfg.iso.empty())  // the image chosen last time (the dialog opens there)
-        st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 46), 14, hc::faint);
+        st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 46), 14, pal.faint);
       Button(gr, kWizFolder, RectF(x0, y + 58, 520, 46), L"Choose a Folder With the Disc's Files...", row + 1, 0, 22, true, Align::Left);
       if (!g.discError.empty()) {
         st::Mark(gr, x0, y + 122, 20, false);
-        Body(gr, g.discError, RectF(x0 + 30, y + 120, 900, 60), hc::bad, 16);
+        Body(gr, g.discError, RectF(x0 + 30, y + 120, 900, 60), pal.bad, 16);
       }
       break;
     }
@@ -1637,7 +1732,7 @@ void PaintWizard(Graphics& gr) {
         Button(gr, kJobCancel, RectF(x0, 400, 180, 42), L"Cancel", 0, 0, 22);
       } else {
         st::Mark(gr, x0, 324, 20, false);
-        Body(gr, g.job.Error(), RectF(x0 + 30, 320, 900, 60), hc::bad, 16);
+        Body(gr, g.job.Error(), RectF(x0 + 30, 320, 900, 60), pal.bad, 16);
         Button(gr, kWizRetry, RectF(x0, 400, 220, 44), L"Try Again", 0, 0, 24);
       }
       break;
@@ -1647,12 +1742,12 @@ void PaintWizard(Graphics& gr) {
       auto line = [&](const std::wstring& s) {
         st::Cell(gr, RectF(x0, y, 760, 36), false);
         st::Mark(gr, x0 + 10, y + 8, 20, true);
-        st::Plain(gr, s, RectF(x0 + 42, y, 700, 36), 16, hc::text);
+        st::Plain(gr, s, RectF(x0 + 42, y, 700, 36), 16, pal.text);
         y += 38;
       };
       line(L"Disc checked: North America, SLUS-20362");
       line(L"Game prepared for your processor");
-      line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {T(kQuality[g.set.resolution]), g.set.frameRate ? L"60" : L"30",
+      line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), g.set.frameRate ? L"60" : L"30",
                                                            T(ui::Setting(6).names[g.set.aspect]),
                                                            T(g.set.fullscreen ? L"full screen" : L"in a window")}));
       Button(gr, kWizPlay, RectF(x0, 452, 300, 60), L"Play Now", 0, 0, 34, true, Align::Left);
@@ -1660,6 +1755,86 @@ void PaintWizard(Graphics& gr) {
       break;
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------------- dropdowns ----
+// The open list of a dropdown row, over the page: the items with the focus echo on the highlighted one (and the press flash on a
+// chosen one), the chosen item ticked, the amber diamond on what suits this PC, the small print of an item that is off. Below its row
+// when there is room, else above; at most eight rows with a scroll bar for more (ui::LayoutList).
+void PaintDrop(Graphics& gr) {
+  Drop& d = g.drop;
+  if (d.id < 0) return;
+  const Widget* w = Find(d.id);
+  if (!w || (!d.dd.IsOpen() && !d.closing)) {  // the page changed under it
+    CloseDrop();
+    return;
+  }
+  if (d.closing && Clock() >= d.closeAt) {
+    CloseDrop();
+    g.dirty = true;
+    return;
+  }
+  const int n = d.dd.Count();
+  const float pad = 4, rowH = 27;
+  float textW = 0;
+  for (int i = 0; i < n; ++i) {
+    const std::size_t k = static_cast<std::size_t>(i);
+    textW = std::max(textW, st::PlainWidth(gr, d.labels[k], 17, true) + (d.notes[k].empty() ? 0.0f : st::PlainWidth(gr, d.notes[k], 13) + 18));
+  }
+  const float width = std::clamp(textW + 70, std::max(w->r.Width, 240.0f), 640.0f);
+  const float x = std::max(kPanelX + 8, std::min(w->r.GetRight() - width, kPanelR - 8 - width));
+  const ui::DropLayout lay = ui::LayoutList(w->r.Y, w->r.GetBottom(), rowH, n, 8, kPanelY + 4, kTickerY - 8, pad);
+  if (lay.rows != d.dd.Visible()) d.dd.SetVisibleRows(lay.rows);
+  const int vis = d.dd.Visible();
+  d.list = RectF(x, lay.y, width, lay.height);
+  d.itemsTop = lay.y + pad;
+  d.rowH = rowH;
+  st::Popup(gr, d.list);
+  const bool bar = n > vis;
+  for (int r = 0; r < vis; ++r) {
+    const int i = d.dd.ItemAt(r);
+    if (i < 0) break;
+    const std::size_t k = static_cast<std::size_t>(i);
+    const RectF row(x + pad, d.itemsTop + static_cast<float>(r) * rowH, width - 2 * pad - (bar ? 10.0f : 0.0f), rowH);
+    const bool hl = i == d.dd.Highlighted(), chosen = i == d.dd.Selected(), off = d.dd.Disabled(i);
+    if (hl) FxRow(gr, kDropItem + i, row, true);
+    if (chosen) {  // a tick
+      Pen tick(Color(pal.orangeHi), 2.0f);
+      tick.SetStartCap(LineCapRound);
+      tick.SetEndCap(LineCapRound);
+      const PointF t[3] = {{row.X + 12, row.Y + 14}, {row.X + 16, row.Y + 18}, {row.X + 23, row.Y + 9}};
+      gr.DrawLines(&tick, t, 3);
+    }
+    const float noteW = d.notes[k].empty() ? 0.0f : st::PlainWidth(gr, d.notes[k], 13) + 14;
+    MenuText(gr, kDropItem + i, d.labels[k], RectF(row.X + 32, row.Y, row.Width - 40 - noteW, rowH), 19, hl,
+             off ? pal.faint : hl ? pal.orange : chosen ? pal.orangeHi : pal.text);
+    if (noteW > 0) st::Plain(gr, d.notes[k], RectF(row.X + 32, row.Y, row.Width - 40, rowH), 13, pal.faint, Align::Right);
+    else if (d.recommended[k]) {  // the amber diamond
+      const float cx = row.GetRight() - 14, cy = row.Y + rowH / 2;
+      const PointF dm[] = {{cx - 4, cy}, {cx, cy - 4}, {cx + 4, cy}, {cx, cy + 4}};
+      SolidBrush amber{Color(pal.orangeHi)};
+      gr.FillPolygon(&amber, dm, 4);
+    }
+  }
+  if (bar) st::ScrollBar(gr, RectF(x + width - 9, d.itemsTop, 5, static_cast<float>(vis) * rowH), d.dd.Scroll(), vis, n);
+}
+
+// The first-start prompt (Performance Mode): a small themed box over the dimmed page.
+void PaintPrompt(Graphics& gr) {
+  if (!g.prompt) return;
+  SolidBrush scrim{Color(pal.scrim)};
+  gr.FillRectangle(&scrim, 0.0f, kTitleH, kW, kH - kTitleH);
+  const RectF b(330, 244, 620, 222);
+  st::Popup(gr, b);
+  if (hp2style::look.kind != hp2style::LookKind::System) {
+    SolidBrush top{Color(pal.orange)};
+    gr.FillRectangle(&top, b.X, b.Y, b.Width, 3.0f);
+  }
+  Section(gr, L"Performance Mode", b.X + 28, b.Y + 20, b.Width - 56);
+  Body(gr, L"Performance Mode: smoother on slow PCs — turns off animations and effects", RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
+  st::Plain(gr, L"You can change this any time in Settings.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 22), 14, pal.dim);
+  Button(gr, kPromptOn, RectF(b.X + 28, b.Y + 158, 250, 44), L"Turn on", 0, 0, 22);
+  Button(gr, kPromptKeep, RectF(b.X + 300, b.Y + 158, 292, 44), L"Keep effects", 0, 1, 22);
 }
 
 // ------------------------------------------------------------------------------------------------------ frame ----
@@ -1678,7 +1853,7 @@ void PaintUi(Graphics& gr) {
   } else {
     PaintPageTitle(gr, kPageTitles[static_cast<int>(g.page)]);
     if (g.overSlides) {  // over the photos the page needs a darker plate to stay readable
-      SolidBrush plate(Color(150, 4, 7, 11));
+      SolidBrush plate{Color(pal.plate)};
       gr.FillRectangle(&plate, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
     }
     st::Panel(gr, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
@@ -1695,11 +1870,13 @@ void PaintUi(Graphics& gr) {
       case Page::Count: break;
     }
     if (g.viewer >= 0 && g.viewer < static_cast<int>(g.shots.size())) PaintViewer(gr);
+    PaintDrop(gr);
   }
   PaintTitleBar(gr);
   PaintTicker(gr);
   PaintHints(gr);
   PaintToast(gr);
+  PaintPrompt(gr);
   // keep the focus on something that exists
   auto exists = [](int id) { return std::any_of(g.widgets.begin(), g.widgets.end(), [id](const Widget& w) { return w.id == id; }); };
   if (!exists(g.focus)) {
@@ -1846,13 +2023,13 @@ void StopSlides() {
   g.topPx.clear();
 }
 
-bool SlidesOn() { return !g.cfg.classicBackground && sl.cur != nullptr && !sl.dead; }
+bool SlidesOn() { return !g.cfg.classicBackground && !g.perf && sl.cur != nullptr && !sl.dead; }  // (Performance Mode: no slideshow motion)
 
 // Window timer: follows the screenshot list, takes finished images, starts a crossfade when it is time. True when the look changed
 // in a way the interface layer must be rebuilt for (the slideshow appeared or went away).
 bool SlideStep(double now) {
   const bool wasOn = SlidesOn();
-  if (g.cfg.classicBackground || g.shots.empty()) {  // switched off, or nothing to show: back to the classic look
+  if (g.cfg.classicBackground || g.perf || g.shots.empty()) {  // switched off (Performance Mode too), or nothing to show: back to the classic look
     if (sl.cur || sl.pending || sl.askedId || !sl.list.empty() || sl.dead) {
       sl.cur.reset();
       sl.prev.reset();
@@ -2029,7 +2206,7 @@ void BuildTop() {
   tg.Clear(Color(0, 0, 0, 0));
   tg.SetSmoothingMode(SmoothingModeAntiAlias);
   tg.SetPixelOffsetMode(PixelOffsetModeHalf);
-  SolidBrush dark(Color(110, 3, 6, 10));  // darkening so the interface stays readable over any photo
+  SolidBrush dark{Color(pal.wash)};  // darkening so the interface stays readable over any photo
   tg.FillRectangle(&dark, 0, 0, g.cw, g.ch);
   tg.ScaleTransform(g.scale, g.scale);
   PaintBackground(tg, 0.5f);  // the blueprint grid and the vignette of the game's backdrop, translucent, and the steel strips
@@ -2158,7 +2335,7 @@ void ComposeSlideshow(std::uint32_t* dst, bool uiStale) {
     if (b.row[i].size() < rowLen) b.row[i].resize(rowLen);
   }
   if (b.tmp.size() < tmpLen) b.tmp.resize(tmpLen);
-  const __m128i ink = _mm_set1_epi32(static_cast<int>(0xFF05080Bu)), fadeW = _mm_set1_epi16(static_cast<short>(fade));
+  const __m128i ink = _mm_set1_epi32(static_cast<int>(pal.ink | 0xFF000000u)), fadeW = _mm_set1_epi16(static_cast<short>(fade));
   const std::uint32_t* top = g.topPx.data();  // (4 pixels of slack at its end)
   for (int y = 0; y < ch; ++y) {
     for (int i = 0; i < n; ++i) b.s[i].Row(views[i], y, ch, b.row[i].data(), b.tmp.data(), cw);
@@ -2217,7 +2394,7 @@ void Render(HDC target, bool uiStale) {
 }
 
 // ------------------------------------------------------------------------------------------------------ input ----
-enum class In { Up, Down, Left, Right, Accept, Back, PrevPage, NextPage, Start };
+enum class In { Up, Down, Left, Right, Accept, Back, PrevPage, NextPage, Start, Home, End };
 
 const Widget* Find(int id) {
   for (const Widget& w : g.widgets)
@@ -2279,21 +2456,251 @@ void ChangeOption(int id, int delta) {
     ApplyPreset(static_cast<hw::Preset>(next));
     return;
   }
+  if (kRows[row].setting == -6) return SetPerformance(!g.perf);
   int* field = nullptr;
   int count = 0;
   RowValue(row, &field, &count);
   *field = (*field + delta + count) % count;
   if (kRows[row].setting == 1 && *field == kExtreme && ExtremeLocked())  // (greyed out: skipped)
     *field = (*field + delta + count) % count;
-  if (kRows[row].setting < 0) SaveConfig(g.paths, g.cfg);
-  else ui::Save(g.set);
+  if (kRows[row].setting < 0) {
+    SaveConfig(g.paths, g.cfg);
+    if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
+  } else {
+    ui::Save(g.set);
+  }
+}
+
+// The first-start prompt closes with the answer ([launcher] performance in launcher.ini); the focus goes back where it was.
+void PromptChoose(bool on) {
+  g.prompt = false;
+  g.focus = g.promptFocus;
+  SetPerformance(on);
+}
+void OpenPrompt() {
+  g.prompt = true;
+  g.promptFocus = g.focus;
+  g.focusRail = false;
+  g.focus = kPromptKeep;  // (Keep effects is the default)
+  g.dirty = true;
+}
+
+// What a dropdown row offers: its items (the text, whether each can be chosen and why not, which one suits this PC) and the current
+// one; false when the widget is no dropdown. The same values ChangeOption steps through with Left / Right.
+bool DropFill(int id, Drop& d) {
+  d.labels.clear();
+  d.notes.clear();
+  d.recommended.clear();
+  d.off.clear();
+  int cur = 0;
+  auto add = [&](std::wstring label, bool enabled = true, std::wstring note = L"", bool rec = false) {
+    d.labels.push_back(std::move(label));
+    d.notes.push_back(std::move(note));
+    d.off.push_back(enabled ? 0 : 1);
+    d.recommended.push_back(rec ? 1 : 0);
+  };
+  const int row = id - kSetRow;
+  if (id == kTexMethod) {
+    add(L"From Your Disc");
+    add(L"Real Time");
+    add(L"Both");
+    cur = g.hd.method;
+  } else if (id == kTexGpu) {
+    add(L"Safe (Direct3D 12)");
+    add(L"Fast (native Vulkan)");
+    cur = g.cfg.esrganGpu == 1 ? 1 : 0;
+  } else if (id == kTexScale) {
+    const int steps[] = {2, 4, 8};
+    for (int k = 0; k < 3; ++k) {
+      const bool lock = steps[k] == 8 && Hd8Lock();
+      add(std::to_wstring(steps[k]) + L"x", !lock, lock ? std::wstring(Hd8Lock()) : std::wstring());
+      if (steps[k] == HdScaleSetting()) cur = k;
+    }
+  } else if (id == kTexVram || id == kTexRam) {
+    const bool vram = id == kTexVram;
+    const int* choices = vram ? hw::kVramChoicesMb : hw::kRamChoicesMb;
+    const int now = MemoryInt(vram ? L"hd_vram_mb" : L"ram_cache_mb");
+    for (int k = 0; k < 4; ++k) {
+      add(vram ? VramText(choices[k]) : RamText(choices[k]), vram ? VramChoiceOk(choices[k]) : RamChoiceOk(choices[k]), L"");
+      if (choices[k] == now) cur = k;
+    }
+  } else if (id == kCtlPad) {
+    for (const wchar_t* s : kPadLayouts) add(s);
+    cur = g.ctl.padLayout;
+  } else if (id == kCtlKeys) {
+    for (const wchar_t* s : kKeyLayouts) add(s);
+    cur = g.ctl.keyLayout;
+  } else if (row >= 0 && row < kRowCount) {
+    const int setting = kRows[row].setting;
+    int count = 0;
+    cur = RowValue(row, nullptr, &count);
+    if (setting == -3) {  // the five bundles; Custom is only shown (it is what the options in force match when no bundle does)
+      for (int k = 0; k <= hw::kPresetCount; ++k) add(kPresetNames[k], k < hw::kPresetCount, L"", k == static_cast<int>(g.rec.preset));
+    } else if (setting == 1) {
+      for (int k = 0; k < gpuscale::kScaleCount; ++k) {
+        const bool lock = k == kExtreme && ExtremeLocked();
+        add(QualityLabel(k, true), !lock, lock ? L"needs 6 GB video memory" : L"", k == g.recommended);
+      }
+    } else if (setting == -2) {
+      add(L"Screenshots");
+      add(L"Classic");
+    } else if (setting == -4) {
+      for (int k = 0; k < ui::kThemeCount; ++k) add(ui::ThemeAt(static_cast<ui::ThemeKind>(k)).name);
+    } else if (setting == -5) {
+      add(L"Auto (follows Windows)");
+      add(L"Light");
+      add(L"Dark");
+    } else if (setting == -6) {
+      add(L"Off");
+      add(L"On");
+    } else if (setting < 0) {
+      add(L"Show the launcher");
+      add(L"Close the launcher");
+    } else {
+      for (int k = 0; k < count; ++k) add(ui::Setting(setting).names[k]);
+    }
+  } else {
+    return false;
+  }
+  d.dd.Setup(static_cast<int>(d.labels.size()), 8);
+  for (std::size_t k = 0; k < d.off.size(); ++k) d.dd.SetDisabled(static_cast<int>(k), d.off[k] != 0);
+  d.dd.SetSelected(cur);
+  return true;
+}
+
+// Item idx of the dropdown row `id` was chosen: the value is written, as ChangeOption writes it.
+void DropApply(int id, int idx) {
+  g.armed = -1;
+  if (id == kTexMethod) {
+    const wchar_t* names[] = {L"disc", L"realtime", L"hybrid"};
+    idx = std::clamp(idx, 0, 2);
+    WritePrivateProfileStringW(L"textures", L"hd_method", names[idx], g.ini.c_str());
+    g.hd.method = idx;
+    return;
+  }
+  if (id == kTexGpu) {
+    g.cfg.esrganGpu = idx == 1 ? 1 : 0;
+    SaveConfig(g.paths, g.cfg);
+    return;
+  }
+  if (id == kTexScale) {
+    const int steps[] = {2, 4, 8};
+    WritePrivateProfileStringW(L"textures", L"hd_scale", std::to_wstring(steps[std::clamp(idx, 0, 2)]).c_str(), g.ini.c_str());
+    return;
+  }
+  if (id == kTexVram || id == kTexRam) {
+    const bool vram = id == kTexVram;
+    const int* choices = vram ? hw::kVramChoicesMb : hw::kRamChoicesMb;
+    WritePrivateProfileStringW(L"memory", vram ? L"hd_vram_mb" : L"ram_cache_mb", std::to_wstring(choices[std::clamp(idx, 0, 3)]).c_str(), g.ini.c_str());
+    return;
+  }
+  if (id == kCtlPad || id == kCtlKeys) {
+    (id == kCtlPad ? g.ctl.padLayout : g.ctl.keyLayout) = idx;
+    SaveControls();
+    return;
+  }
+  const int row = id - kSetRow;
+  if (row < 0 || row >= kRowCount) return;
+  const int setting = kRows[row].setting;
+  if (setting == -3) {
+    if (idx >= 0 && idx < hw::kPresetCount) ApplyPreset(static_cast<hw::Preset>(idx));
+    return;
+  }
+  if (setting == -6) return SetPerformance(idx == 1);
+  int* field = nullptr;
+  int count = 0;
+  RowValue(row, &field, &count);
+  if (!field) return;
+  *field = std::clamp(idx, 0, count - 1);
+  if (setting < 0) {
+    SaveConfig(g.paths, g.cfg);
+    if (setting == -4 || setting == -5) ApplyTheme();
+  } else {
+    ui::Save(g.set);
+  }
+}
+
+void OpenDrop(int id) {
+  Drop& d = g.drop;
+  if (!DropFill(id, d)) return;
+  d.id = id;
+  d.closing = false;
+  d.list = RectF();
+  d.dd.Open();
+  g.armed = -1;
+  g.dirty = true;
+}
+
+// What an event of the open list does.
+void DropEventHandle(const ui::DropEvent& e) {
+  Drop& d = g.drop;
+  g.dirty = true;
+  switch (e.kind) {
+    case ui::DropEventKind::Committed:
+      DropApply(d.id, e.index);
+      PressFx(kDropItem + e.index);  // the item flashes before the list goes
+      if (g.perf) {
+        CloseDrop();
+      } else {
+        d.closing = true;
+        d.closeAt = Clock() + kFlashTime + 0.05;
+      }
+      break;
+    case ui::DropEventKind::Cancelled: CloseDrop(); break;
+    case ui::DropEventKind::Blocked: {
+      const std::wstring& note = d.notes[static_cast<std::size_t>(e.index)];
+      Toast(note.empty() ? std::wstring(L"Not available on this PC") : F(L"Not available: {0}", {note}));
+      break;
+    }
+    default: break;
+  }
+}
+
+// A key or button while a list is open: Up / Down move, LB / RB (PgUp / PgDn) a page, Home / End the ends, A / Enter chooses, B / Esc cancels.
+void DropKey(In in) {
+  Drop& d = g.drop;
+  if (d.closing) return;
+  using DI = ui::DropInput;
+  switch (in) {
+    case In::Up: return DropEventHandle(d.dd.Input(DI::Up));
+    case In::Down: return DropEventHandle(d.dd.Input(DI::Down));
+    case In::PrevPage: return DropEventHandle(d.dd.Input(DI::PageUp));
+    case In::NextPage: return DropEventHandle(d.dd.Input(DI::PageDown));
+    case In::Home: return DropEventHandle(d.dd.Input(DI::Home));
+    case In::End: return DropEventHandle(d.dd.Input(DI::End));
+    case In::Accept: return DropEventHandle(d.dd.Input(DI::Accept));
+    case In::Back: return DropEventHandle(d.dd.Input(DI::Cancel));
+    default: return;  // (Left / Right / Start do nothing while a list is open)
+  }
+}
+
+// The mouse over an open list: hovering highlights, a click on an item chooses it, a click on the row closes it, a click elsewhere closes it.
+void DropMouse(float x, float y, bool click) {
+  Drop& d = g.drop;
+  if (d.closing) return;
+  const bool inList = d.list.Contains(x, y);
+  int row = -1;
+  if (inList && y >= d.itemsTop && x < d.list.GetRight() - 4) {
+    const int r = static_cast<int>((y - d.itemsTop) / d.rowH);
+    if (r < d.dd.Visible()) row = r;
+  }
+  if (!click) {
+    if (row >= 0 && d.dd.Hover(row).kind == ui::DropEventKind::Moved) g.dirty = true;
+    return;
+  }
+  if (inList) {
+    if (row >= 0) DropEventHandle(d.dd.ClickRow(row));
+    return;
+  }
+  const Widget* w = Find(d.id);
+  DropEventHandle(w && w->r.Contains(x, y) ? d.dd.ClickHeader() : d.dd.ClickOutside());
 }
 
 void JobDone(Job job);
 
 void Activate(int id) {
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
-  if (id >= kSetRow && id < kSetRow + kRowCount) return ChangeOption(id, 1);
+  if (id >= kSetRow && id < kSetRow + kRowCount) return OpenDrop(id);
   if (id >= kSaveRow && id < kSaveRow + 50) {
     if (g.armed != id) {
       g.armed = id;
@@ -2344,8 +2751,12 @@ void Activate(int id) {
       g.set = ui::Settings{};
       g.cfg.afterGame = 0;
       g.cfg.classicBackground = 0;
+      g.cfg.theme = 0;
+      g.cfg.systemMode = 0;
+      g.cfg.performance = 0;
       ApplyRecommended();  // (saves the settings)
       SaveConfig(g.paths, g.cfg);
+      ApplyTheme();
       return Toast(L"Settings reset (picture quality as recommended for your screen)");
     }
     case kSaveBackup: {
@@ -2364,8 +2775,9 @@ void Activate(int id) {
     case kSetupDisc: return ChooseFolder();
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
-    case kTexMethod: return ChangeOption(id, 1);
-    case kTexGpu: return ChangeOption(id, 1);
+    case kTexMethod: case kTexGpu: return OpenDrop(id);
+    case kHomePerf: return SetPerformance(!g.perf);
+    case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexGuide:
       g.guide = true;
@@ -2445,6 +2857,22 @@ void Move(int dRow, int dCol) {
 
 void Input(In in) {
   g.dirty = true;
+  if (g.prompt) {  // the first-start prompt takes every input: two buttons side by side, Esc / B keeps the effects
+    const Widget* cur = Find(g.focus);
+    switch (in) {
+      case In::Left: case In::Up: Move(0, -1); break;
+      case In::Right: case In::Down: Move(0, 1); break;
+      case In::Accept:
+        if (cur) {
+          PressFx(cur->id);
+          PromptChoose(cur->id == kPromptOn);
+        }
+        break;
+      case In::Back: PromptChoose(false); break;
+      default: break;
+    }
+    return;
+  }
   if (g.viewer >= 0) {
     const int n = static_cast<int>(g.shots.size());
     if (in == In::Left) g.viewer = (g.viewer + n - 1) % n;
@@ -2455,6 +2883,7 @@ void Input(In in) {
     }
     return;
   }
+  if (g.drop.id >= 0) return DropKey(in);  // an open list takes the keys and buttons
   if (g.guide && in == In::Back) {  // the guide closes first; the focus returns to its button
     g.guide = false;
     g.focus = kTexGuide;
@@ -2497,6 +2926,7 @@ void Input(In in) {
           return;
         }
         PressFx(cur->id);
+        if (cur->option) return OpenDrop(cur->id);
         return Activate(cur->id);
       }
       return;
@@ -2512,6 +2942,7 @@ void Input(In in) {
 }
 
 void ClickAt(float x, float y, bool click) {
+  if (g.drop.id >= 0) return DropMouse(x, y, click);  // an open list: hover, choose, or close it
   for (const Widget& w : g.widgets) {
     if (!w.r.Contains(x, y)) continue;
     if (!click) {
@@ -2525,7 +2956,7 @@ void ClickAt(float x, float y, bool click) {
     g.focus = w.id;
     g.focusRail = w.col < 0;
     PressFx(w.id);
-    if (w.option) ChangeOption(w.id, x < w.r.X + w.r.Width * 0.55f ? -1 : 1);
+    if (w.option) OpenDrop(w.id);
     else Activate(w.id);
     g.dirty = true;
     return;
@@ -2789,6 +3220,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g.drives = std::move(drives);
       }
       if ((g.job.running && g.job.job != Job::CheckPackage) || Clock() - g.toastAt < 3.6) g.dirty = true;
+      if (g.drop.closing && Clock() >= g.drop.closeAt) {  // the chosen item has flashed: the list goes
+        CloseDrop();
+        g.dirty = true;
+      }
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
       const bool visible = !IsIconic(h) && IsWindowVisible(h);
       const bool zooming = visible && FxBusy();  // a focus echo or press flash is running: one interface frame per tick until it settles
@@ -2841,6 +3276,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     case WM_MOUSEWHEEL:
+      if (g.drop.id >= 0 && !g.drop.closing) {  // an open list scrolls two rows a notch
+        for (int i = 0; i < 2; ++i) g.drop.dd.Input(GET_WHEEL_DELTA_WPARAM(w) < 0 ? ui::DropInput::WheelDown : ui::DropInput::WheelUp);
+        g.dirty = true;
+        return 0;
+      }
       if (!g.wizard && g.page == Page::Screenshots && g.viewer < 0) {
         const int rows = (static_cast<int>(g.shots.size()) + 3) / 4;
         g.shotScroll = std::clamp(g.shotScroll + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1), 0, std::max(0, rows - 3));
@@ -2867,6 +3307,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case VK_RIGHT: Input(In::Right); break;
         case VK_RETURN: case VK_SPACE: Input(In::Accept); break;
         case VK_ESCAPE: case VK_BACK: Input(In::Back); break;
+        case VK_HOME: Input(In::Home); break;
+        case VK_END: Input(In::End); break;
         case VK_PRIOR: Input(In::PrevPage); break;
         case VK_NEXT: case VK_TAB: Input(In::NextPage); break;
         default: break;
@@ -2891,14 +3333,14 @@ HICON MakeIcon(int size) {  // orange chevrons on a steel tile, drawn (no image 
   gr.SetSmoothingMode(SmoothingModeAntiAlias);
   const float s = static_cast<float>(size) / 32.0f;
   gr.ScaleTransform(s, s);
-  LinearGradientBrush bg(PointF(0, 0), PointF(32, 32), Color(hc::steelHi), Color(hc::ink));
+  LinearGradientBrush bg(PointF(0, 0), PointF(32, 32), Color(st::col::steelHi), Color(st::col::ink));
   GraphicsPath p;
   p.AddArc(0.0f, 0.0f, 10.0f, 10.0f, 180, 90);
   p.AddArc(22.0f, 0.0f, 10.0f, 10.0f, 270, 90);
   p.AddArc(22.0f, 22.0f, 10.0f, 10.0f, 0, 90);
   p.AddArc(0.0f, 22.0f, 10.0f, 10.0f, 90, 90);
   gr.FillPath(&bg, &p);
-  Chevrons(gr, 6.5f, 7, 18, hc::orange, 2, 0.35f);
+  Chevrons(gr, 6.5f, 7, 18, st::col::orange, 2, 0.35f);
   HICON icon = nullptr;
   b.GetHICON(&icon);
   return icon;
@@ -2919,8 +3361,82 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
   return false;
 }
 
+// Home, Settings (closed, a dropdown open below its row, one open above its row, the Picture Quality list with the resolutions) and the
+// first-start prompt, in every theme and in Normal and Performance Mode: pictures plus checks that nothing sticks out of the page.
+int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
+  struct Variant { const wchar_t* name; int theme, mode; };
+  const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt"};
+  auto rowOf = [](int setting) {
+    for (int r = 0; r < kRowCount; ++r)
+      if (kRows[r].setting == setting) return r;
+    return 0;
+  };
+  int failures = 0;
+  const int theme0 = g.cfg.theme, mode0 = g.cfg.systemMode, perf0 = g.cfg.performance;
+  g.vramBytes = 8ull << 30;
+  g.freeDisk = 100ull << 30;
+  g.hd = HdState{};
+  g.job.running = false;
+  g.controller = false;
+  g.wizard = false;
+  for (const Variant& v : variants) {
+    for (int perf = 0; perf < 2; ++perf) {
+      g.cfg.theme = v.theme;
+      g.cfg.systemMode = v.mode;
+      g.cfg.performance = perf;
+      ApplyTheme();
+      for (int shot = 0; shot < kShotCount; ++shot) {
+        CloseDrop();
+        g.prompt = false;
+        g.viewer = -1;
+        g.guide = false;
+        g.page = shot == kHome ? Page::Home : Page::Settings;
+        g.focusRail = false;
+        g.focus = shot == kHome ? kPlay : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
+        for (int pass = 0; pass < 2; ++pass) {
+          if (pass == 1 && shot >= kDropBelow && shot <= kResolution) OpenDrop(g.focus);
+          if (pass == 1 && shot == kPrompt) OpenPrompt();
+          Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
+          Graphics gr(&b);
+          PaintAll(gr);
+          if (pass == 1 && outDir) {
+            const std::wstring name = std::wstring(L"theme-") + v.name + (perf ? L"-perf-" : L"-normal-") + shotNames[shot] + L".png";
+            b.Save((*outDir / name).c_str(), &png);
+          }
+        }
+        if (g.widgets.empty()) {
+          fwprintf(stderr, L"theme %ls %ls %ls: no controls\n", v.name, perf ? L"perf" : L"normal", shotNames[shot]);
+          ++failures;
+        }
+        if (g.drop.id >= 0) {  // the list stays inside the page (below the title strip, above the ticker) and inside the window
+          const RectF& l = g.drop.list;
+          if (l.X < kPanelX || l.GetRight() > kPanelR || l.Y < kPanelY || l.GetBottom() > kTickerY) {
+            fwprintf(stderr, L"theme %ls %ls %ls: the list sticks out (%.0f,%.0f %.0fx%.0f)\n", v.name, perf ? L"perf" : L"normal", shotNames[shot], l.X, l.Y, l.Width, l.Height);
+            ++failures;
+          }
+          const Widget* w = Find(g.drop.id);
+          if (w && l.Y < w->r.GetBottom() && l.GetBottom() > w->r.Y) {  // (it must not cover its own row)
+            fwprintf(stderr, L"theme %ls %ls %ls: the list covers its row\n", v.name, perf ? L"perf" : L"normal", shotNames[shot]);
+            ++failures;
+          }
+        }
+      }
+    }
+  }
+  CloseDrop();
+  g.prompt = false;
+  g.cfg.theme = theme0;
+  g.cfg.systemMode = mode0;
+  g.cfg.performance = perf0;
+  ApplyTheme();
+  return failures;
+}
+
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
+  if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; };  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
@@ -3032,6 +3548,7 @@ int DrawScreens(const fs::path* outDir) {
       ++failures;
     }
   }
+  failures += DrawThemeShots(outDir, png);
   for (int r = 0; r < kRowCount; ++r)  // every row's setting index still names its ini key (the settings list grows over time)
     if (kRows[r].setting >= 0 && std::wstring(ui::Setting(kRows[r].setting).key) != kRows[r].key) {
       fwprintf(stderr, L"settings row %d expects key %ls, found %ls\n", r, kRows[r].key, ui::Setting(kRows[r].setting).key);
@@ -3157,6 +3674,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
   g.paths = FindPaths();
   g.cfg = LoadConfig(g.paths);
+  g.env = ui::ReadEnv();  // light / dark and the accent as Windows says now (System UI, Auto)
+  ApplyTheme();
   {
     std::error_code ec;
     wchar_t self[MAX_PATH] = {};
@@ -3238,6 +3757,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   } else {
     StartWizard(Step::Welcome);
   }
+  if (g.cfg.performance < 0) OpenPrompt();  // the first start: Performance Mode is asked once
   ShowWindow(g.wnd, show);
   UpdateWindow(g.wnd);
   SetTimer(g.wnd, kTimer, 33, nullptr);

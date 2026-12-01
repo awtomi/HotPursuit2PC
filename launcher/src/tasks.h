@@ -31,6 +31,9 @@ struct Config {
   std::int64_t verified = 0;    // time the whole disc was checked against the manifest (0 never)
   int afterGame = 0;            // 0 show the launcher again, 1 close it
   int classicBackground = 0;    // 0 slideshow of the screenshots behind the launcher (default), 1 the plain blueprint grid
+  int theme = 0;               // [launcher] theme: 0 game (Game UI Inspired, default), 1 simple (Simple Game UI), 2 system (System UI)
+  int systemMode = 0;           // [launcher] system_mode: 0 auto (what Windows says, read at launcher start), 1 light, 2 dark
+  int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;

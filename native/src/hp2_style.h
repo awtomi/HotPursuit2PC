@@ -38,6 +38,53 @@ constexpr Gdiplus::ARGB red = 0xFFB3141C, white = 0xFFD8D8D8;
 constexpr Gdiplus::ARGB ok = 0xFF7BC86C, bad = 0xFFE0453A;
 }  // namespace col
 
+// The live palette: what the drawing functions and the launcher read. It starts as `col` (the game's own look); the launcher's themes
+// (launcher/src/theme.cpp) rewrite it, the game never does. Beyond the `col` colours it holds the launcher's surfaces.
+struct Palette {
+  Gdiplus::ARGB ink = col::ink, grid = col::grid, gridHi = col::gridHi;
+  Gdiplus::ARGB steelHi = col::steelHi, steel = col::steel, steelLo = col::steelLo;
+  Gdiplus::ARGB silver = col::silver, silverLo = col::silverLo;
+  Gdiplus::ARGB text = col::text, dim = col::dim, faint = col::faint;
+  Gdiplus::ARGB orange = col::orange, orangeHi = col::orangeHi, orangeLo = col::orangeLo;  // the selection colour (the system accent in System UI)
+  Gdiplus::ARGB red = col::red, white = col::white, ok = col::ok, bad = col::bad;
+  Gdiplus::ARGB value = 0xFFEDEFF1;       // the brightest text: the value of an option row
+  Gdiplus::ARGB body = 0xFFDADCDE;        // explanations
+  Gdiplus::ARGB wash = 0x6E03060A;        // darkening over the slideshow
+  Gdiplus::ARGB plate = 0x9604070B;       // a plate under the page over the slideshow
+  Gdiplus::ARGB shade = 0x7804070B;       // under the help plate
+  Gdiplus::ARGB hero = 0xE105080B;        // the hero picture's shade (alpha of the left edge; the right edge is 70)
+  Gdiplus::ARGB titleBar = 0xE6030507;    // the window's own title bar
+  Gdiplus::ARGB titleHover = 0x40FFFFFF;  // minimise hovered
+  Gdiplus::ARGB closeHover = 0xFFB3141C;  // close hovered
+  Gdiplus::ARGB toast = 0xEB1E1E1E;       // a message's plate
+  Gdiplus::ARGB toastText = 0xFFC9CBCD;
+  Gdiplus::ARGB scrim = 0xA0020407;       // dims the page behind a prompt
+  Gdiplus::ARGB echo = 0xFFBE140F;        // the red copy behind a focused text
+  Gdiplus::ARGB flash = 0xFFFFD66E;       // the press flash
+  Gdiplus::ARGB boxA = 0xDE2E3E50, boxB = 0xDE1A222E;  // the guide's box (Game look)
+};
+inline Palette pal;  // (one per program)
+
+// The shape language the drawing functions follow. Game is the game's own look (angled translucent panels, gradients: the default, and what
+// the in-game menu always uses); Simple is flat with the same colours; System is a Windows 11 Fluent-like look. `flat` replaces gradients and
+// translucency with the plain colours below (Simple, System, and Performance Mode of the Game look).
+enum class LookKind { Game, Simple, System };
+struct Look {
+  LookKind kind = LookKind::Game;
+  bool flat = false;
+  bool performance = false;  // no glow, no vignette, no shadow, no shine
+  bool outline = true;       // outlined lettering
+  float radius = 0;          // corner radius of rows, cells, panels
+  float textScale = 1;       // System: Segoe UI is wider than the condensed face
+  Gdiplus::ARGB rowFill = 0xB41E1E1E, rowSel = 0xC8505050, cellFill = 0xC8262626, cellSel = 0xDC464646;
+  Gdiplus::ARGB panelFill = 0xA0222222, edge = 0x46C8C8C8, strip = col::steel, stripEdge = 0xC8000000;
+  Gdiplus::ARGB popup = 0xF0161C24, popupEdge = col::steel;  // an open list
+  Gdiplus::ARGB tintA = 0, tintB = 0;  // System: the Mica-like background gradient (corner -> corner)
+};
+inline Look look;
+// True when the launcher's Game look runs the red focus echo and gold press flash.
+inline bool GameLike() { return look.kind != LookKind::System; }
+
 enum class Align { Left, Center, Right };
 
 // Starts GDI+ once per process (both programs call it before drawing; safe to call again).
@@ -90,5 +137,13 @@ float Legend(Gdiplus::Graphics& g, float x, float y, float h, const std::vector<
 void Mark(Gdiplus::Graphics& g, float x, float y, float size, bool ok);
 // A progress bar in the strip style.
 void Progress(Gdiplus::Graphics& g, Gdiplus::RectF r, double fraction);
+// A list that opens over the page (a dropdown): the look's panel with an edge, and a soft shadow where the look has one.
+void Popup(Gdiplus::Graphics& g, Gdiplus::RectF r);
+// A small triangle (a dropdown's arrow), pointing down or up, centred at (cx, cy).
+void Arrow(Gdiplus::Graphics& g, float cx, float cy, float size, Gdiplus::ARGB c, bool up);
+// A thin scroll bar for a list: the thumb's position and size from the first visible row, the visible rows and the row count.
+void ScrollBar(Gdiplus::Graphics& g, Gdiplus::RectF track, int first, int visible, int count);
+// The page's selection marker for a row or cell: the game's orange underline / left bar, or the System look's accent pill.
+void Selection(Gdiplus::Graphics& g, Gdiplus::RectF r, bool underline);
 
 }  // namespace hp2style

@@ -13,7 +13,7 @@ namespace {
 
 std::once_flag g_started;
 ULONG_PTR g_token = 0;
-std::unique_ptr<FontFamily> g_title, g_item, g_body;
+std::unique_ptr<FontFamily> g_title, g_item, g_body, g_sys;
 std::wstring g_names;
 std::once_flag g_fonts;
 
@@ -35,12 +35,57 @@ void MakeFonts() {
     g_item = Pick({L"Bahnschrift SemiBold Condensed", L"Bahnschrift Condensed", L"Arial Narrow", L"Bahnschrift SemiBold",
                    L"Segoe UI Semibold"});
     g_body = Pick({L"Bahnschrift", L"Segoe UI"});
+    g_sys = Pick({L"Segoe UI Variable Text", L"Segoe UI"});  // the System look's own face
   });
 }
 
 BYTE Scale(ARGB c, float alpha) { return static_cast<BYTE>(std::clamp(static_cast<float>((c >> 24) & 0xFF) * alpha, 0.0f, 255.0f)); }
 Color With(ARGB c, float alpha) {
   return Color(Scale(c, alpha), static_cast<BYTE>(c >> 16), static_cast<BYTE>(c >> 8), static_cast<BYTE>(c));
+}
+
+void RoundPath(GraphicsPath& p, RectF r, float k) {
+  k = std::min(k, std::min(r.Width, r.Height) / 2);
+  p.AddArc(r.X, r.Y, k * 2, k * 2, 180, 90);
+  p.AddArc(r.GetRight() - k * 2, r.Y, k * 2, k * 2, 270, 90);
+  p.AddArc(r.GetRight() - k * 2, r.GetBottom() - k * 2, k * 2, k * 2, 0, 90);
+  p.AddArc(r.X, r.GetBottom() - k * 2, k * 2, k * 2, 90, 90);
+  p.CloseFigure();
+}
+// A filled box, with rounded corners where the look has them.
+void FillBox(Graphics& g, ARGB c, RectF r, float radius, float alpha = 1.0f) {
+  SolidBrush b(With(c, alpha));
+  if (radius > 0.5f) {
+    GraphicsPath p;
+    RoundPath(p, r, radius);
+    g.FillPath(&b, &p);
+  } else {
+    g.FillRectangle(&b, r);
+  }
+}
+void EdgeBox(Graphics& g, ARGB c, RectF r, float radius, float alpha = 1.0f) {
+  Pen pen(With(c, alpha), 1.0f);
+  r.X += 0.5f;
+  r.Y += 0.5f;
+  r.Width -= 1;
+  r.Height -= 1;
+  if (radius > 0.5f) {
+    GraphicsPath p;
+    RoundPath(p, r, radius);
+    g.DrawPath(&pen, &p);
+  } else {
+    g.DrawRectangle(&pen, r);
+  }
+}
+// A soft drop shadow under a box (a few widening translucent layers).
+void Shadow(Graphics& g, RectF r, float radius) {
+  for (int i = 5; i >= 1; --i) {
+    RectF q(r.X - i * 1.6f, r.Y - i * 0.8f + 3, r.Width + i * 3.2f, r.Height + i * 3.2f - 1);
+    SolidBrush b(Color(static_cast<BYTE>(9 - i), 0, 0, 0));
+    GraphicsPath p;
+    RoundPath(p, q, radius + i * 1.6f);
+    g.FillPath(&b, &p);
+  }
 }
 
 StringFormat* Format(Align a, bool wrap) {
@@ -68,17 +113,25 @@ void Startup() {
 
 FontFamily* TitleFamily() { MakeFonts(); return g_title.get(); }
 FontFamily* ItemFamily() { MakeFonts(); return g_item.get(); }
-FontFamily* BodyFamily() { MakeFonts(); return g_body.get(); }
+FontFamily* BodyFamily() { MakeFonts(); return look.kind == LookKind::System ? g_sys.get() : g_body.get(); }
 std::wstring FamilyNames() { MakeFonts(); return g_names; }
 
 void Grid(Graphics& g, RectF area, float cell, float alpha) {
-  SolidBrush bg(With(col::ink, alpha));
+  SolidBrush bg(With(pal.ink, alpha));
   g.FillRectangle(&bg, area);
-  Pen line(With(col::grid, alpha), 1.2f), hi(With(col::gridHi, alpha), 1.4f);
+  if (look.kind == LookKind::System) {  // Mica-like: the surface tinted by the accent, corner to corner; solid in Performance Mode
+    if (!look.performance) {
+      LinearGradientBrush tint(PointF(area.X, area.Y), PointF(area.GetRight(), area.GetBottom()), With(look.tintA, alpha), With(look.tintB, alpha));
+      g.FillRectangle(&tint, area);
+    }
+    return;
+  }
+  Pen line(With(pal.grid, alpha), 1.2f), hi(With(pal.gridHi, alpha), 1.4f);
   int i = 0;
   for (float x = area.X + cell * 0.5f; x < area.GetRight(); x += cell, ++i) g.DrawLine(i % 4 == 0 ? &hi : &line, x, area.Y, x, area.GetBottom());
   i = 0;
   for (float y = area.Y + cell * 0.5f; y < area.GetBottom(); y += cell, ++i) g.DrawLine(i % 4 == 0 ? &hi : &line, area.X, y, area.GetRight(), y);
+  if (look.kind != LookKind::Game || look.performance) return;  // (flat looks and Performance Mode: no vignette)
   // the vignette of the game's backdrop: darker towards the edges
   GraphicsPath p;
   p.AddEllipse(area.X - area.Width * 0.25f, area.Y - area.Height * 0.35f, area.Width * 1.5f, area.Height * 1.7f);
@@ -91,8 +144,20 @@ void Grid(Graphics& g, RectF area, float cell, float alpha) {
 }
 
 void SteelStrip(Graphics& g, RectF r, float alpha) {
-  LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), With(col::steelHi, alpha), With(col::steelLo, alpha));
-  Color stops[4] = {With(col::steelHi, alpha), With(col::steel, alpha), With(0xFF2A3540, alpha), With(col::steelLo, alpha)};
+  if (look.flat) {  // Simple and System: a flat band with thin edges (the Game look's Performance Mode too)
+    FillBox(g, look.strip, r, 0, alpha);
+    if (look.kind == LookKind::System) {
+      Pen edge(With(look.edge, alpha), 1.0f);
+      g.DrawLine(&edge, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
+    } else {
+      Pen top(Color(static_cast<BYTE>(110 * alpha), 220, 230, 240), 1.0f), bottom(With(look.stripEdge, alpha), 1.0f);
+      g.DrawLine(&top, r.X, r.Y + 0.5f, r.GetRight(), r.Y + 0.5f);
+      g.DrawLine(&bottom, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
+    }
+    return;
+  }
+  LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), With(pal.steelHi, alpha), With(pal.steelLo, alpha));
+  Color stops[4] = {With(pal.steelHi, alpha), With(pal.steel, alpha), With(0xFF2A3540, alpha), With(pal.steelLo, alpha)};
   REAL pos[4] = {0, 0.3f, 0.65f, 1};
   b.SetInterpolationColors(stops, pos, 4);
   g.FillRectangle(&b, r);
@@ -107,6 +172,12 @@ void SteelStrip(Graphics& g, RectF r, float alpha) {
 void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family, int style, float size, ARGB fill, Align a,
               float lean, float outline) {
   if (text.empty()) return;
+  if (look.kind == LookKind::System) {  // Segoe UI, upright, no outline: the same layout at a size that matches the condensed face
+    MakeFonts();
+    if (g_sys) family = g_sys.get();
+    size *= look.textScale;
+    lean = 0.0f;
+  }
   const wchar_t* s = i18n::T(text.c_str());  // every drawn string is shown in the chosen language (i18n.h)
   GraphicsPath path(FillModeWinding);  // winding: the fonts' overlapping contours stay filled
   path.AddString(s, -1, family, style, size, r, Format(a, false));
@@ -116,7 +187,7 @@ void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family
     path.Transform(&m);
   }
   const float w = outline >= 0 ? outline : size * 0.13f;
-  if (w > 0) {
+  if (w > 0 && look.outline) {
     Pen pen(Color(static_cast<BYTE>((fill >> 24) & 0xFF), 0, 0, 0), w);
     pen.SetLineJoin(LineJoinRound);
     g.DrawPath(&pen, &path);
@@ -126,6 +197,10 @@ void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family
 }
 
 void Title(Graphics& g, const std::wstring& s, float x, float top, float size) {
+  if (look.kind == LookKind::System) {
+    Plain(g, s, RectF(x, top + size * 0.11f, 1200, size * 1.25f), size * 0.56f, pal.text, Align::Left, false, true);
+    return;
+  }
   RectF r(x, top, 1200, size * 1.25f);
   GraphicsPath path(FillModeWinding);  // winding: the fonts' overlapping contours stay filled
   path.AddString(i18n::T(s.c_str()), -1, TitleFamily(), FontStyleRegular, size, r, Format(Align::Left, false));
@@ -135,18 +210,49 @@ void Title(Graphics& g, const std::wstring& s, float x, float top, float size) {
   Pen pen(Color(255, 0, 0, 0), size * 0.12f);
   pen.SetLineJoin(LineJoinRound);
   g.DrawPath(&pen, &path);
-  LinearGradientBrush fill(PointF(0, top + size * 0.15f), PointF(0, top + size * 1.1f), Color(col::silver), Color(col::silverLo));
+  LinearGradientBrush fill(PointF(0, top + size * 0.15f), PointF(0, top + size * 1.1f), Color(pal.silver), Color(pal.silverLo));
   g.FillPath(&fill, &path);
 }
 
 void Rules(Graphics& g, float x0, float x1, float y, float whiteFrom) {
-  SolidBrush red{Color(col::red)};
+  if (look.kind == LookKind::System) {  // one hairline
+    SolidBrush line{Color(look.edge)};
+    g.FillRectangle(&line, x0, y + 2.0f, x1 - x0, 1.0f);
+    return;
+  }
+  SolidBrush red{Color(pal.red)};
   g.FillRectangle(&red, x0, y, x1 - x0, 2.5f);
-  SolidBrush white{Color(col::white)};
+  SolidBrush white{Color(pal.white)};
   g.FillRectangle(&white, whiteFrom, y + 5.5f, x1 - whiteFrom, 1.2f);
 }
 
+void Selection(Graphics& g, RectF r, bool underline) {
+  SolidBrush o{Color(pal.orange)};
+  if (look.kind == LookKind::System) {  // the accent pill at the left edge
+    const float h = r.Height * 0.56f;
+    GraphicsPath p;
+    RoundPath(p, RectF(r.X + 3.0f, r.Y + (r.Height - h) / 2, 3.0f, h), 1.5f);
+    g.FillPath(&o, &p);
+  } else if (underline) {
+    g.FillRectangle(&o, r.X, r.GetBottom() - 2.0f, r.Width, 2.0f);
+  } else {
+    g.FillRectangle(&o, r.X, r.Y, 3.0f, r.Height);
+  }
+}
+
 void Panel(Graphics& g, RectF r, float alpha) {
+  if (look.flat) {
+    if (look.kind == LookKind::System) {
+      if (!look.performance) Shadow(g, r, look.radius);
+      FillBox(g, look.panelFill, r, look.radius, alpha);
+      EdgeBox(g, look.edge, r, look.radius, alpha);
+    } else {
+      FillBox(g, look.panelFill, r, look.radius, alpha);
+      Pen edge(With(look.edge, alpha), 1.0f);
+      g.DrawLine(&edge, r.X, r.Y, r.GetRight(), r.Y);
+    }
+    return;
+  }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), Color(static_cast<BYTE>(175 * alpha), 34, 34, 34),
                         Color(static_cast<BYTE>(120 * alpha), 30, 32, 34));
   g.FillRectangle(&b, r);
@@ -155,29 +261,37 @@ void Panel(Graphics& g, RectF r, float alpha) {
 }
 
 void Row(Graphics& g, RectF r, bool selected) {
+  if (look.flat) {
+    FillBox(g, selected ? look.rowSel : look.rowFill, r, look.radius);
+    if (selected) Selection(g, r, true);
+    return;
+  }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), selected ? Color(215, 88, 88, 88) : Color(175, 30, 30, 30),
                         selected ? Color(120, 70, 70, 70) : Color(40, 30, 30, 30));
   g.FillRectangle(&b, r);
-  if (selected) {
-    SolidBrush o{Color(col::orange)};
-    g.FillRectangle(&o, r.X, r.GetBottom() - 2.0f, r.Width, 2.0f);
-  }
+  if (selected) Selection(g, r, true);
 }
 
 void Cell(Graphics& g, RectF r, bool selected) {
+  if (look.flat) {
+    FillBox(g, selected ? look.cellSel : look.cellFill, r, look.radius);
+    if (look.kind != LookKind::System) {
+      Pen sep(Color(150, 0, 0, 0), 1.0f);
+      g.DrawLine(&sep, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
+    }
+    if (selected) Selection(g, r, false);
+    return;
+  }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), selected ? Color(220, 70, 70, 70) : Color(200, 38, 38, 38),
                         Color(30, 38, 38, 38));
   g.FillRectangle(&b, r);
   Pen sep(Color(150, 0, 0, 0), 1.0f);
   g.DrawLine(&sep, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
-  if (selected) {
-    SolidBrush o{Color(col::orange)};
-    g.FillRectangle(&o, r.X, r.Y, 3.0f, r.Height);
-  }
+  if (selected) Selection(g, r, false);
 }
 
 void Item(Graphics& g, const std::wstring& s, RectF r, float size, bool selected, Align a) {
-  Outlined(g, s, r, ItemFamily(), FontStyleBold, size, selected ? col::orange : col::text, a, 0.0f);
+  Outlined(g, s, r, ItemFamily(), FontStyleBold, size, selected ? pal.orange : pal.text, a, 0.0f);
 }
 
 void Plain(Graphics& g, const std::wstring& s, RectF r, float size, ARGB c, Align a, bool wrap, bool bold) {
@@ -320,8 +434,8 @@ float Legend(Graphics& g, float x, float y, float h, const std::vector<LegendIte
     cx += 3;
     const float tw = PlainWidth(g, it.text, textSize);
     if (draw) {
-      if (outlined) Outlined(g, it.text, RectF(cx, y, tw + 20, h), ItemFamily(), FontStyleBold, textSize, col::silver, Align::Left, 0.2f, 2.0f);
-      else Plain(g, it.text, RectF(cx, y, tw + 20, h), textSize, col::text);
+      if (outlined) Outlined(g, it.text, RectF(cx, y, tw + 20, h), ItemFamily(), FontStyleBold, textSize, pal.silver, Align::Left, 0.2f, 2.0f);
+      else Plain(g, it.text, RectF(cx, y, tw + 20, h), textSize, pal.text);
     }
     cx += tw + 22;
   }
@@ -331,7 +445,7 @@ float Legend(Graphics& g, float x, float y, float h, const std::vector<LegendIte
 void Mark(Graphics& g, float x, float y, float size, bool ok) {
   SolidBrush b(Color(ok ? 0x337BC86C : 0x33E0453A));
   g.FillEllipse(&b, x, y, size, size);
-  Pen p(Color(ok ? col::ok : col::bad), size * 0.12f);
+  Pen p(Color(ok ? pal.ok : pal.bad), size * 0.12f);
   p.SetStartCap(LineCapRound);
   p.SetEndCap(LineCapRound);
   if (ok) {
@@ -344,15 +458,42 @@ void Mark(Graphics& g, float x, float y, float size, bool ok) {
 }
 
 void Progress(Graphics& g, RectF r, double fraction) {
+  const float w = static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * (r.Width - 4);
+  if (look.kind == LookKind::System) {
+    FillBox(g, look.cellSel, r, r.Height / 2);
+    if (w > 0.5f) FillBox(g, pal.orange, RectF(r.X + 2, r.Y + 2, std::max(w, r.Height - 4), r.Height - 4), (r.Height - 4) / 2);
+    return;
+  }
   SolidBrush back(Color(220, 12, 14, 16));
   g.FillRectangle(&back, r);
-  const float w = static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * (r.Width - 4);
   if (w > 0.5f) {
-    LinearGradientBrush b(PointF(0, r.Y), PointF(0, r.GetBottom()), Color(col::orangeHi), Color(col::orangeLo));
+    LinearGradientBrush b(PointF(0, r.Y), PointF(0, r.GetBottom()), Color(pal.orangeHi), Color(pal.orangeLo));
     g.FillRectangle(&b, r.X + 2, r.Y + 2, w, r.Height - 4);
   }
   Pen edge(Color(160, 120, 130, 140), 1.0f);
   g.DrawRectangle(&edge, r);
+}
+
+void Popup(Graphics& g, RectF r) {
+  if (look.kind == LookKind::System && !look.performance) Shadow(g, r, look.radius);
+  FillBox(g, look.popup, r, look.radius);
+  EdgeBox(g, look.popupEdge, r, look.radius);
+}
+
+void Arrow(Graphics& g, float cx, float cy, float size, ARGB c, bool up) {
+  const float s = size * 0.5f, d = up ? -1.0f : 1.0f;
+  const PointF t[3] = {{cx - s, cy - d * s * 0.5f}, {cx + s, cy - d * s * 0.5f}, {cx, cy + d * s * 0.6f}};
+  SolidBrush b{Color(c)};
+  g.FillPolygon(&b, t, 3);
+}
+
+void ScrollBar(Graphics& g, RectF track, int first, int visible, int count) {
+  if (count <= visible || visible <= 0) return;
+  SolidBrush bg{Color(look.kind == LookKind::System ? look.cellSel : 0x40FFFFFF)};
+  g.FillRectangle(&bg, track);
+  const float h = std::max(14.0f, track.Height * static_cast<float>(visible) / static_cast<float>(count));
+  const float y = track.Y + (track.Height - h) * static_cast<float>(first) / static_cast<float>(count - visible);
+  FillBox(g, pal.orange, RectF(track.X, y, track.Width, h), look.kind == LookKind::System ? track.Width / 2 : 0);
 }
 
 }  // namespace hp2style

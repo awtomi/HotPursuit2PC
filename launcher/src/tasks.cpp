@@ -206,6 +206,12 @@ Config LoadConfig(const Paths& p) {
   c.verified = ReadIniInt(p, L"disc", L"verified");
   c.afterGame = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"after_game"), 0, 1));
   c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
+  {
+    const std::wstring t = ReadIni(p, L"launcher", L"theme"), m = ReadIni(p, L"launcher", L"system_mode"), perf = ReadIni(p, L"launcher", L"performance");
+    c.theme = t == L"simple" ? 1 : t == L"system" ? 2 : 0;
+    c.systemMode = m == L"light" ? 1 : m == L"dark" ? 2 : 0;
+    c.performance = perf == L"on" ? 1 : perf == L"off" ? 0 : -1;
+  }
   c.playedSeconds = ReadIniInt(p, L"stats", L"played_seconds");
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
@@ -220,6 +226,9 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"disc", L"verified", std::to_wstring(c.verified));
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
+  WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
+  WriteIni(p, L"launcher", L"system_mode", c.systemMode == 1 ? L"light" : c.systemMode == 2 ? L"dark" : L"auto");
+  WriteIni(p, L"launcher", L"performance", c.performance == 1 ? L"on" : c.performance == 0 ? L"off" : L"unset");
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));

@@ -1,5 +1,14 @@
 // Languages of the port's own text (ADR 0017). See i18n.h. Columns: English, Spanish, Portuguese (Brazil), French,
 // German, Italian. Placeholders {0}, {1}, ... stay as they are. Add a row for every new English string shown to players.
+//
+// TODO-i18n (v0.5.0, launcher: dropdowns, themes, Performance Mode; shown in English until the batch of translations):
+//   "Theme", "Appearance", "Performance Mode", "Game UI Inspired", "Simple Game UI", "System UI", "Auto (follows Windows)", "Light", "Dark",
+//   "Performance Mode: On", "Performance Mode: Off", "Turn on", "Keep effects", "You can change this any time in Settings.",
+//   "Performance Mode: smoother on slow PCs - turns off animations and effects" (the first-start prompt, with an em dash),
+//   the help of the three new Settings rows ("The look of the launcher. ...", "Light or dark for System UI. ...", "Smoother on slow PCs: ..."),
+//   the internal resolution labels, built from "Original", "Performance", "Balanced", "Quality", "Ultra", "Maximum", "Extreme" and
+//   "{name} - {n}x ({w}x{h})" with the notes "PS2 native" and "4K+" (they replace "Original (1x)" ... "Extreme (16x)"),
+//   "Not available on this PC", "Not available: {0}".
 #include "i18n.h"
 
 #include <windows.h>
