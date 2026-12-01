@@ -164,10 +164,31 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   }
   return floor(sum / taps * 255.0 + 0.5);
 }
-// HOOK (text sharpness, Part B2): alpha/colour edge reconstruction for a magnified 1x glyph texture. t = the bilinear-sampled
-// texel (0..255, premultiplied colour untouched), fw = texels per output pixel, w = hd.w. Identity until the B2 draft is integrated;
-// called only for sharp-bit primitives (hd.w != 0) on the CPU-sampled 1x path.
-float4 ReconstructTextEdge(float4 t, float2 fw, float w) { return t; }
+// Text edge reconstruction (text sharpness B2) for a magnified 1x glyph texture, on the sharp-bit primitives (hd.w != 0) of the
+// CPU-sampled 1x path. Inputs: the four texels of the bilinear footprint (straight colour, alpha in GS units), the smooth bilinear
+// weights wb and the sharpened ones ws, t = the sharp sample as it stands, fw = texels per output pixel. No derivatives: the
+// footprint comes from the known texel scale, so it is valid under any branch. Where the footprint holds an edge (alpha range
+// at least ~0.35 of its peak): the silhouette is the smooth alpha cut around half of the local peak by a smoothstep about hd.w
+// output pixels wide (an antialiased contour instead of the texels' stairs); the colour is the alpha-weighted blend of the
+// footprint with the sharp weights (the fill stays flat, fill/outline boundaries blend over about one output pixel, and the
+// colour of transparent texels never bleeds in: no halo). Elsewhere (soft gradients, interiors, not magnified): t unchanged.
+float4 ReconstructTextEdge(float4 t00, float4 t10, float4 t01, float4 t11, float2 wb, float2 ws, float2 fw, float sharpW, float4 t) {
+  const float4 a = float4(t00.a, t10.a, t01.a, t11.a);
+  const float peak = max(max(a.x, a.y), max(a.z, a.w));
+  const float range = peak - min(min(a.x, a.y), min(a.z, a.w));
+  const float texels = max(fw.x, fw.y);  // texels per output pixel: below 1 the texture is magnified
+  if (texels >= 1.0 || peak < 1.0 || range < 0.35 * peak) return t;
+  const float4 bw = float4((1 - wb.x) * (1 - wb.y), wb.x * (1 - wb.y), (1 - wb.x) * wb.y, wb.x * wb.y);
+  const float4 sw = float4((1 - ws.x) * (1 - ws.y), ws.x * (1 - ws.y), (1 - ws.x) * ws.y, ws.x * ws.y);
+  const float cover = dot(bw, a) / peak;                  // smooth coverage 0..1 of the footprint's strongest alpha
+  const float width = clamp(0.5 * texels * sharpW, 0.04, 0.5);  // one output pixel of the smooth ramp, in coverage units
+  const float edge = smoothstep(0.5 - width, 0.5 + width, cover);
+  const float4 cw = sw * a;                               // colour weights: the sharp weights times alpha (premultiplied blend)
+  const float cs = cw.x + cw.y + cw.z + cw.w;
+  if (cs < 1e-4) return t;
+  const float3 rgb = (cw.x * t00.rgb + cw.y * t10.rgb + cw.z * t01.rgb + cw.w * t11.rgb) / cs;
+  return float4(floor(rgb + 0.5), floor(peak * edge + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -195,12 +216,14 @@ POut PS(VOut i) {
       float2 fl = floor(f);
       int2 p = int2(fl);
       float2 w = floor((f - fl) * 256) / 256;
+      const float2 wb = w;  // (the smooth bilinear weights, for the edge reconstruction)
+      const float2 fw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);  // texels per output pixel
       if (hd.w != 0) {  // HUD, sharp bilinear: nearest inside a texel, a blend hd.w output pixels wide at the texel boundaries
-        const float2 fw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);  // texels per output pixel
         w = saturate((w - 0.5) * max(1.0 / (fw * hd.w), 1.0) + 0.5);  // (hd.w output pixels wide: 1 is nearest-like blocky, larger rounds text smoothly)
       }
-      t = floor(lerp(lerp(Texel(p), Texel(p + int2(1, 0)), w.x), lerp(Texel(p + int2(0, 1)), Texel(p + int2(1, 1)), w.x), w.y));
-      if (hd.w != 0) t = ReconstructTextEdge(t, max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4), hd.w);  // (HOOK, identity for now)
+      const float4 t00 = Texel(p), t10 = Texel(p + int2(1, 0)), t01 = Texel(p + int2(0, 1)), t11 = Texel(p + int2(1, 1));
+      t = floor(lerp(lerp(t00, t10, w.x), lerp(t01, t11, w.x), w.y));
+      if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, w, fw, hd.w, t);
     } else {
       t = Texel(int2(floor(st)));
     }
@@ -2368,9 +2391,10 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // either (smoke, skid marks, glass) has the depth of its place in the scene (measured: <= 0.004 of the range).
   for (int i = 0; i < n; ++i)
     if (g[i].z < 0.99f) return;
-  // (race HUD only: a menu screen - pause and its pages, Starting Grid, Help - keeps the game's plain bilinear, the title's
-  // PRESS START look; HP2_MENU_SHARP=1 brings the sharp filter back there; HP2_HUD_SHARP=0 turns it off everywhere)
-  static const bool menuSharp = std::getenv("HP2_MENU_SHARP") != nullptr;
+  // (menu screens - pause and its pages, Starting Grid, Help - get the sharp filter with the text edge reconstruction too, like the
+  // race HUD; HP2_MENU_SHARP=0 gives them the game's plain bilinear back (the title's PRESS START look); HP2_HUD_SHARP=0 turns the
+  // sharp filter off everywhere. The only place this variable is read.)
+  static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
   if (!g_hudEdges) return;
   float ya2 = g[0].y, yb2 = g[0].y;
