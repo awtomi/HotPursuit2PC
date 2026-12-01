@@ -69,7 +69,7 @@ nenhum emulador no meio.
 
 **Baixe e jogue**, sem ferramentas de compilação:
 
-1. Pegue o **`HotPursuit2PC-v0.4.1-win64.zip`** na **[versão mais recente](https://github.com/awtomi/HotPursuit2PC/releases/latest)** e descompacte onde quiser.
+1. Pegue o **`HotPursuit2PC-v0.4.2-win64.zip`** na **[versão mais recente](https://github.com/awtomi/HotPursuit2PC/releases/latest)** e descompacte onde quiser.
 2. Abra o **`HotPursuit2Launcher.exe`**. Os programas não são assinados, então o Windows pode perguntar antes: *Mais
    informações* → *Executar assim mesmo*.
 3. Coloque **seu próprio disco** no drive (ou monte a sua `.iso`). O launcher copia e verifica o disco e traduz o jogo

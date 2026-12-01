@@ -69,7 +69,7 @@ juego de PS2, convertido en un programa de Windows de verdad: código x64 nativo
 
 **Descarga y juega**, sin herramientas de compilación:
 
-1. Baja **`HotPursuit2PC-v0.4.1-win64.zip`** de la **[última versión](https://github.com/awtomi/HotPursuit2PC/releases/latest)** y descomprímelo donde quieras.
+1. Baja **`HotPursuit2PC-v0.4.2-win64.zip`** de la **[última versión](https://github.com/awtomi/HotPursuit2PC/releases/latest)** y descomprímelo donde quieras.
 2. Abre **`HotPursuit2Launcher.exe`**. Los programas no están firmados, así que Windows puede preguntar antes: *Más
    información* → *Ejecutar de todas formas*.
 3. Pon **tu propio disco** en la unidad (o monta tu `.iso`). El launcher lo copia y lo comprueba, y traduce el juego

@@ -8,13 +8,53 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
-### Changed
+## [0.4.2] — 2026-12-01 — HD textures, smoother menus
 
-- **HD textures without playing first.** The *Collect Textures* step is gone. The launcher now reads the textures straight from
-  your disc and makes the HD versions (**Generate HD Textures**, automatic after the game is prepared, one progress bar,
-  resumable), or the game makes them in real time while you play, or both (**Method** on the HD Textures page).
-  **Clear HD Textures** (asked twice) removes only the files the launcher can make again from the disc.
-- Textures smaller than the memory they sit in (car skins, HUD gauges) now match their HD versions reliably.
+### Launcher and UI
+
+- **HD Textures page**: the launcher can generate HD textures from your disc, let the game make them in real time, or combine both; Clear removes only regenerable files.
+- **Launcher menus**: focused items turn orange instantly, a red echo of the lettering fades out behind them (as in the original menu), activating flashes gold, and mouse hover moves focus.
+- **Real-ESRGAN Guide**: the HD Textures page includes a six-language guide with steps, 2x/4x/8x trade-offs, and fallback advice.
+- **Now-playing banner**: at 16:9, the banner and its panel stay whole, and long song titles remain in the left corner group.
+- **Launcher text fit**: the Real Time description fits its lines in Spanish, Portuguese, and French, and Home status lines no longer end in ellipses.
+- **Launcher slideshow**: the slideshow uses sub-pixel drift, parallax, continuous residual zoom, and a lighter compositor that updates only while motion occurs.
+- **Launcher layout**: the Extreme note sits under Reset, the Textures section gains a 16 px row inset, and option rows use clearer wording.
+- **Disc source**: the launcher can select an .iso file and read it directly without mounting.
+- **Prepare Textures**: after the game is prepared, the launcher can build a BC7 texture cache in the background with progress, cancel, and status.
+- **Home settings**: Home shows internal resolution and HD texture scale, with a Scale and Memory section for video memory and RAM caches.
+- **Performance presets**: launcher presets from Minimum to Ultra recommend settings from your screen, GPU, CPU, and RAM.
+
+### Graphics, widescreen and textures
+
+- **Small textures**: car skins and HUD gauges now match their HD versions reliably when they are smaller than the memory they sit in.
+- **Seamless wrapping**: ordinary pictures are no longer treated as tiling textures, reducing incorrect seamless edge handling.
+- **Cropped textures**: 1x copies now repeat the picture's edge past the crop.
+- **Menu text**: menu screens use the game's plain bilinear text, and HUD soft width scales with internal resolution for 8x/16x displays.
+- **Loading screen**: the loading screen extends its side, and upscaled tiling textures get seamless wrapping.
+- **Title screen 16:9**: the Press Start picture's flat edges continue to the window edges, and side bars remain seamless at the band edge.
+- **EA logo ending**: bars, centering shift, and the movie look are held while the last picture fades.
+- **Pause screen 16:9**: edge strips are filtered like their quad and continued from the band edge.
+- **Texture pack colors**: transparent texels restore the colour underneath, fixing dark polygons in forest dirt.
+- **Race minimap**: the track picture is no longer sampled out of reach (colour-only RGBAQ writes kept Q at 0 after the 0.4.1 Q fix).
+- **Title screen specks**: fixed by checking the crop key before the full GS hash.
+- **Prepared textures**: noisy images below 30 dB stay RGBA8, and BC7 quality appears in the summary.
+
+### Controls
+
+- **Mouse menus**: hover selects, click accepts, right click goes back, and wheel changes values in game menus.
+- **Options and Escape**: Options sub-screens support mouse navigation, and Escape works contextually: Start in races, Back in menus.
+- **Mouse navigation**: wheel notches keep the held selection, dimmed highlights keep their row, lists are detected from aligned lines, and Select+Start no longer reaches the game.
+
+### Fixes and performance
+
+- **Overlay compatibility**: Present is called inside the graphics lock when an overlay hooks Present, fixing RTSS flicker or white textures.
+- **HD upload safety**: HD texture uploads validate sizes against GPU limits, count only valid bytes, and remember failed hashes.
+- **Memory budgets**: HD VRAM and RAM cache budgets are configurable, with automatic mip skipping, LRU eviction, and status reporting.
+- **Auto-resolution**: GPU targets are sized by use, video memory is logged, auto-resolution steps down on severe stalls, and steps back up after 20 calm seconds.
+- **Low-end performance**: the game thread sleeps in idle loops, spin windows scale with CPU count, RAM caches scale with memory, and process hygiene is improved.
+- **Shader cache**: shader bytecode is cached under the executable's cache\shaders folder for faster startup.
+- **Software fallback**: if the GPU supports less than Direct3D 11.0, the game shows a clean message and falls back to software rendering.
+- **Stutter logging**: thread names and per-thread CPU appear in the stutter log, with worker pools only after the software rasteriser shows a picture.
 
 ## [0.4.1] — 2026-11-29 — Seamless edges, soft smoke
 
