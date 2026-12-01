@@ -164,6 +164,10 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   }
   return floor(sum / taps * 255.0 + 0.5);
 }
+// HOOK (text sharpness, Part B2): alpha/colour edge reconstruction for a magnified 1x glyph texture. t = the bilinear-sampled
+// texel (0..255, premultiplied colour untouched), fw = texels per output pixel, w = hd.w. Identity until the B2 draft is integrated;
+// called only for sharp-bit primitives (hd.w != 0) on the CPU-sampled 1x path.
+float4 ReconstructTextEdge(float4 t, float2 fw, float w) { return t; }
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -196,6 +200,7 @@ POut PS(VOut i) {
         w = saturate((w - 0.5) * max(1.0 / (fw * hd.w), 1.0) + 0.5);  // (hd.w output pixels wide: 1 is nearest-like blocky, larger rounds text smoothly)
       }
       t = floor(lerp(lerp(Texel(p), Texel(p + int2(1, 0)), w.x), lerp(Texel(p + int2(0, 1)), Texel(p + int2(1, 1)), w.x), w.y));
+      if (hd.w != 0) t = ReconstructTextEdge(t, max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4), hd.w);  // (HOOK, identity for now)
     } else {
       t = Texel(int2(floor(st)));
     }
