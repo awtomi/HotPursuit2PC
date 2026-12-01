@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 
@@ -127,17 +128,17 @@ TEST(deterministic) {
 
 // ---- glyph art (ADR 0027) ----
 namespace {
-constexpr std::uint32_t kFill = 0xFFDEDEDEu, kOutline = 0xFF000000u, kRamp = 0xFF737373u;
+constexpr std::uint32_t kFill = 0xFFDEDEDEu, kOutline = 0xFF000000u, kRamp = 0xFF555555u;
 
 // 32 x 24: a white bar (x 8..23, y 8..15) with a one-texel black outline, a grey texel of antialiasing between fill and outline, and a
-// partly transparent rim (alpha 64) around the outline: the shape of the game's font textures.
+// partly transparent rim (alpha 64) around the outline (the ramp texel on every fourth texel of its ring): the shape of the game's font textures.
 std::vector<std::uint32_t> FontGlyph() {
   std::vector<std::uint32_t> t(32 * 24, 0);
   const auto at = [&](int x, int y) -> std::uint32_t& { return t[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)]; };
   for (int y = 5; y < 19; ++y)
     for (int x = 5; x < 27; ++x) {
       const int d = std::min(std::min(x - 5, 26 - x), std::min(y - 5, 18 - y));  // 0 rim .. 3 fill
-      at(x, y) = d == 0 ? (64u << 24) | 0x000000u : d == 1 ? kOutline : d == 2 ? kRamp : kFill;
+      at(x, y) = d == 0 ? (64u << 24) | 0x000000u : d == 1 ? kOutline : d == 2 ? (((x + y) % 4 == 0) ? kRamp : kFill) : kFill;
     }
   return t;
 }
@@ -197,6 +198,156 @@ TEST(glyph_upscale_is_deterministic_and_refuses_what_is_not_a_glyph) {
   std::vector<std::uint32_t> keep = {1, 2, 3};
   CHECK(!texup::UpscaleGlyph(FontGlyph(), 32, 24, 1, keep));  // scale out of range
   CHECK_EQ(keep.size(), 3u);
+}
+
+// ---- glyph sampler (text sharpness v3): the kernel the GPU's GlyphSample mirrors ----
+namespace {
+constexpr std::uint32_t kWhite = 0x00FFFFFFu;
+
+// 32 x 32 white coverage art: alpha = the share of the texel inside `inside(x, y)` (16 x 16 sub-samples) times 255.
+template <typename F>
+std::vector<std::uint32_t> Coverage(F inside) {
+  std::vector<std::uint32_t> t(32 * 32, 0);
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 32; ++x) {
+      int n = 0;
+      for (int sy = 0; sy < 16; ++sy)
+        for (int sx = 0; sx < 16; ++sx) n += inside(static_cast<double>(x) + (sx + 0.5) / 16.0, static_cast<double>(y) + (sy + 0.5) / 16.0) ? 1 : 0;
+      t[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = (static_cast<std::uint32_t>(n * 255 / 256) << 24) | kWhite;
+    }
+  return t;
+}
+
+texup::GlyphInks WhiteInk() {
+  texup::GlyphInks ink;
+  ink.mode = 2;
+  for (int k = 0; k < 3; ++k) ink.hi[k] = 255;
+  return ink;
+}
+
+std::vector<std::uint32_t> Render(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, std::uint32_t scale, const texup::GlyphInks& ink,
+                                  float opaque, const int* rect = nullptr) {
+  std::vector<std::uint32_t> out(static_cast<std::size_t>(w) * scale * h * scale);
+  for (std::uint32_t oy = 0; oy < h * scale; ++oy)
+    for (std::uint32_t ox = 0; ox < w * scale; ++ox)
+      out[static_cast<std::size_t>(oy) * w * scale + ox] = texup::GlyphSampleCpu(px, w, h, (static_cast<float>(ox) + 0.5f) / static_cast<float>(scale),
+                                                                              (static_cast<float>(oy) + 0.5f) / static_cast<float>(scale), ink, opaque,
+                                                                              0.375f / static_cast<float>(scale), rect);
+  return out;
+}
+
+// The x (output pixels) where the row's alpha first falls below half of `opaque`, linear between the two pixel centres around it; -1: none.
+double Crossing(const std::vector<std::uint32_t>& img, std::size_t width, std::size_t row, double opaque, std::size_t from) {
+  for (std::size_t x = from + 1; x < width; ++x) {
+    const double a0 = static_cast<double>(img[row * width + x - 1] >> 24), a1 = static_cast<double>(img[row * width + x] >> 24);
+    if (a0 >= 0.5 * opaque && a1 < 0.5 * opaque) return static_cast<double>(x - 1) + 0.5 + (a0 - 0.5 * opaque) / (a0 - a1);
+  }
+  return -1;
+}
+
+// Rows yLo..yHi (texels): the half-alpha crossing against ideal(y in texels) * 8 output pixels, and the row-to-row step against the ideal's.
+template <typename F>
+void CheckEdge(const std::vector<std::uint32_t>& img, double yLo, double yHi, F ideal) {
+  double prev = -1, prevIdeal = 0;
+  for (std::size_t oy = static_cast<std::size_t>(yLo * 8); oy < static_cast<std::size_t>(yHi * 8); ++oy) {
+    const double yTex = (static_cast<double>(oy) + 0.5) / 8.0;
+    const double want = ideal(yTex) * 8.0;
+    const double got = Crossing(img, 256, oy, 255.0, 0);
+    REQUIRE(got >= 0);
+    CHECK(std::abs(got - want) <= 0.8);
+    if (prev >= 0) CHECK(std::abs((got - prev) - (want - prevIdeal)) <= 0.8);
+    prev = got;
+    prevIdeal = want;
+  }
+}
+}  // namespace
+
+TEST(glyph_sampler_diagonal_and_disc_edges_are_smooth_at_8x) {
+  // 45 degree antialiased edge: inside where x + y < 24.3
+  const std::vector<std::uint32_t> diag = Coverage([](double x, double y) { return x + y < 24.3; });
+  const std::vector<std::uint32_t> img = Render(diag, 32, 32, 8, WhiteInk(), 255.0f);
+  CheckEdge(img, 8.0, 16.0, [](double y) { return 24.3 - y; });
+  // a disc of radius 10 texels at (16, 16): the left edge, away from the top and bottom where the edge turns horizontal
+  const std::vector<std::uint32_t> disc = Coverage([](double x, double y) { return (x - 16) * (x - 16) + (y - 16) * (y - 16) < 100.0; });
+  const std::vector<std::uint32_t> big = Render(disc, 32, 32, 8, WhiteInk(), 255.0f);
+  CheckEdge(big, 10.0, 22.0, [](double y) { return 16.0 + std::sqrt(100.0 - (y - 16) * (y - 16)); });
+}
+
+TEST(glyph_sampler_font_has_no_dots_between_the_inks_and_keeps_the_ink_colours) {
+  std::vector<std::uint32_t> big;
+  REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, 8, big));
+  texup::GlyphInks ink;
+  REQUIRE(texup::ClassifyGlyph(FontGlyph(), 32, 24, ink));
+  const std::uint32_t lo = 0xFF000000u | (static_cast<std::uint32_t>(ink.lo[2]) << 16) | (static_cast<std::uint32_t>(ink.lo[1]) << 8) | ink.lo[0];
+  const std::uint32_t hi = 0xFF000000u | (static_cast<std::uint32_t>(ink.hi[2]) << 16) | (static_cast<std::uint32_t>(ink.hi[1]) << 8) | ink.hi[0];
+  const auto stray = [&](std::uint32_t v) { return (v >> 24) >= 247 && Dist(v, lo) > 24 && Dist(v, hi) > 24; };
+  const auto nearLo = [&](std::uint32_t v) { return Dist(v, lo) <= 24; };
+  const auto nearHi = [&](std::uint32_t v) { return Dist(v, hi) <= 24; };
+  int runs = 0;
+  for (int axis = 0; axis < 2; ++axis) {
+    const std::size_t lines = axis == 0 ? 192 : 256, len = axis == 0 ? 256 : 192;
+    for (std::size_t l = 0; l < lines; ++l) {
+      const auto at = [&](std::size_t k) { return axis == 0 ? big[l * 256 + k] : big[k * 256 + l]; };
+      for (std::size_t i = 0; i < len;) {
+        if (!stray(at(i))) { ++i; continue; }
+        std::size_t j = i;
+        while (j < len && stray(at(j))) ++j;
+        ++runs;
+        // a transition run (a few pixels, longer where the boundary runs along the line): between the outline ink and the fill ink, or a
+        // faint wobble (within a third of the inks' contrast) of one ink - never a grey dot
+        CHECK(j - i <= 6);
+        REQUIRE(i > 0 && j < len);
+        const bool across = (nearLo(at(i - 1)) && nearHi(at(j))) || (nearHi(at(i - 1)) && nearLo(at(j)));
+        int wobble = 0;
+        for (std::size_t k = i; k < j; ++k) wobble = std::max(wobble, std::min(Dist(at(k), lo), Dist(at(k), hi)));
+        CHECK(across || wobble <= Dist(lo, hi) / 3);
+        i = j;
+      }
+    }
+  }
+  CHECK(runs > 0);  // there is a fill/outline boundary to check
+}
+
+TEST(glyph_sampler_never_reads_beyond_the_clamp_rect) {
+  std::vector<std::uint32_t> t(32 * 32, 0);  // white art in x 4..11, red art in x 12..15 (another quad's texels)
+  for (int y = 4; y < 20; ++y)
+    for (int x = 4; x < 16; ++x) t[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = x < 12 ? 0xF0FFFFFFu : 0xF00000FFu;
+  const int rect[4] = {0, 0, 11, 31};
+  const texup::GlyphInks ink = WhiteInk();
+  int redWithout = 0;
+  for (float u = 9.0f; u < 15.0f; u += 0.05f)
+    for (float v = 8.0f; v < 16.0f; v += 0.5f) {
+      const std::uint32_t with = texup::GlyphSampleCpu(t, 32, 32, u, v, ink, 240.0f, 0.05f, rect);
+      CHECK((with >> 24) == 0 || (Ch(with, 1) >= 250 && Ch(with, 2) >= 250));  // (white only: no red)
+      const std::uint32_t without = texup::GlyphSampleCpu(t, 32, 32, u, v, ink, 240.0f, 0.05f);
+      if ((without >> 24) != 0 && Ch(without, 1) < 128) ++redWithout;
+    }
+  CHECK(redWithout > 0);  // the control: without the rect the red texels do show
+}
+
+TEST(glyph_classification_finds_the_two_inks_and_survives_gs_alpha) {
+  texup::GlyphInks ink;
+  REQUIRE(texup::ClassifyGlyph(FontGlyph(), 32, 24, ink));
+  CHECK_EQ(ink.mode, 1);
+  for (int k = 0; k < 3; ++k) {
+    CHECK(std::abs(static_cast<int>(ink.lo[k]) - 0) <= 8);
+    CHECK(std::abs(static_cast<int>(ink.hi[k]) - 0xDE) <= 8);
+  }
+  std::vector<std::uint32_t> gs = FontGlyph();  // the GPU's textures hold alpha as GS units (128 opaque): halved, then expanded back
+  for (std::uint32_t& v : gs) v = (v & 0x00FFFFFFu) | (std::min<std::uint32_t>(255, (v >> 25) * 2) << 24);
+  texup::GlyphInks again;
+  CHECK(texup::ClassifyGlyph(gs, 32, 24, again));
+  CHECK_EQ(again.mode, 1);
+  texup::GlyphInks many;
+  std::vector<std::uint32_t> ramp(32 * 32, 0xFF808080u);  // no cut-out: not a glyph
+  CHECK(!texup::ClassifyGlyph(ramp, 32, 32, many));
+  CHECK_EQ(many.mode, 0);
+}
+
+TEST(glyph_sampler_is_deterministic) {
+  const std::vector<std::uint32_t> a = Render(FontGlyph(), 32, 24, 4, WhiteInk(), 255.0f);
+  const std::vector<std::uint32_t> b = Render(FontGlyph(), 32, 24, 4, WhiteInk(), 255.0f);
+  CHECK(a == b);
 }
 
 MINITEST_MAIN()
