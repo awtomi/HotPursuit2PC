@@ -46,6 +46,7 @@
 #include "dropdown.h"
 #include "gs_scale.h"
 #include "hp2_style.h"
+#include "hd_gen_usage.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "i18n.h"
@@ -88,7 +89,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -1625,6 +1626,18 @@ void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar 
 // The HD Textures page (ADR 0026, which replaces ADR 0018's Collect step): how the HD textures are made - from the player's own
 // disc before playing (Generate HD Textures: hp2-texup reads the disc, makes the textures, prepares them), in real time while
 // playing, or both - with Real-ESRGAN when the user has installed it, else the built-in filter.
+// Hardware Usage of the HD generation (hd_gen_usage.h, [textures] hd_gen_usage): six presets, balanced by default.
+const wchar_t* const kUsageNames[hw::kGenUsageCount] = {L"Maximum (90%)", L"High (75%)", L"Balanced (60%)", L"Moderate (45%)", L"Low (30%)", L"Background (15%)"};
+const wchar_t* const kUsageText[hw::kGenUsageCount] = {
+    L"Maximum (90%): fastest generation using nearly full CPU and GPU capacity while keeping safe headroom so Windows stays responsive.",
+    L"High (75%): fast generation while leaving enough CPU and GPU headroom for browsing, video or chat.",
+    L"Balanced (60%): recommended default \u2014 strong speed with moderate temperatures and quiet fans.",
+    L"Moderate (45%): leaves over half of your hardware free for heavier multitasking or laptops on battery/AC.",
+    L"Low (30%): low resource usage to keep heat and fan noise to a minimum.",
+    L"Background (15%): minimal CPU, VRAM and I/O priority so textures build quietly while you work or play something else."};
+int UsageIndex() { return std::clamp(g.cfg.hdGenUsage, 0, hw::kGenUsageCount - 1); }
+hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage>(k), hw::PhysicalCores(), g.vramBytes >> 20); }
+
 std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
 
 void PaintTextures(Graphics& gr) {
@@ -1674,7 +1687,14 @@ void PaintTextures(Graphics& gr) {
   row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   row(kTexGpu, 5, 318, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
   Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350, w, 34), pal.dim, 14);
-  Section(gr, L"HD Textures", x, 386, 300);
+  {  // Hardware Usage: the share of this PC the generation may use (threads, video memory per batch)
+    const int k = UsageIndex();
+    row(kTexUsage, 6, 384, L"Hardware Usage", kUsageNames[k], true);
+    const auto up = UsageNow(k);
+    Body(gr, F(L"Uses {0} CPU threads and up to {1} of video memory per batch", {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)}),
+         RectF(x + w + 10, 382, kIn1 - x - w - 10, 34), pal.dim, 14);
+    Body(gr, kUsageText[k], RectF(x, 416, kIn1 - x, 38), pal.dim, 14);
+  }
   // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
   std::wstring status;
@@ -1688,18 +1708,18 @@ void PaintTextures(Graphics& gr) {
   } else {
     status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";
   }
-  st::Plain(gr, status, RectF(x, 410, kIn1 - x, 22), 16, pal.text);
+  st::Plain(gr, status, RectF(x, 456, kIn1 - x, 22), 16, pal.text);
   const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1;
   const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
   if (busy) {
-    PaintJob(gr, x, 436, 640);
-    Button(gr, kJobCancel, RectF(x + 680, 428, 180, 40), L"Cancel", 5, 0, 21);
+    PaintJob(gr, x, 482, 640);
+    Button(gr, kJobCancel, RectF(x + 680, 474, 180, 40), L"Cancel", 7, 0, 21);
   } else {
-    Button(gr, kTexGenerate, RectF(x, 436, 290, 42),
-           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 5, 0, 21, canGenerate);
-    Button(gr, kTexClear, RectF(x + 306, 436, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 5, 1, 21, canClear);
-    Button(gr, kTexOpen, RectF(x + 612, 436, 290, 42), L"Open Textures Folder", 5, 2, 21);
+    Button(gr, kTexGenerate, RectF(x, 482, 290, 42),
+           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 7, 0, 21, canGenerate);
+    Button(gr, kTexClear, RectF(x + 306, 482, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 7, 1, 21, canClear);
+    Button(gr, kTexOpen, RectF(x + 612, 482, 290, 42), L"Open Textures Folder", 7, 2, 21);
   }
   std::wstring note;
   ARGB colour = pal.text;
@@ -1720,14 +1740,14 @@ void PaintTextures(Graphics& gr) {
            L"Real-ESRGAN. You can stop it and play: it continues where it stopped.";
     colour = pal.dim;
   }
-  if (!busy) Body(gr, note, RectF(x, 496, 900, 56), colour, 15);
+  if (!busy) Body(gr, note, RectF(x, 528, 900, 44), colour, 15);
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
   Body(gr, g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. To use it, download realesrgan-ncnn-vulkan-20220424-windows.zip "
                               L"(github.com/xinntao/Real-ESRGAN, Releases, v0.2.5.0), unzip it to any folder and choose that folder above. "
                               L"Licence: see About. The game and the launcher never download or send anything."
                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
                               L"downloaded or sent anywhere.",
-       RectF(x, 560, 900, 60), pal.faint, 14);
+       RectF(x, 574, 900, 58), pal.faint, 14);
 }
 
 // The Real-ESRGAN guide: a panel over the HD Textures page (Esc, B or Close returns). Every text is a translated string; the
@@ -2654,6 +2674,11 @@ void ChangeOption(int id, int delta) {
     g.armed = -1;
     return;
   }
+  if (id == kTexUsage) {  // Hardware Usage: [textures] hd_gen_usage in launcher.ini (the next Generate uses it)
+    g.cfg.hdGenUsage = (UsageIndex() + delta + hw::kGenUsageCount) % hw::kGenUsageCount;
+    SaveConfig(g.paths, g.cfg);
+    return;
+  }
   if (id == kTexGpu) {  // Safe (Direct3D 12) <-> Fast (native Vulkan): [textures] esrgan_gpu in launcher.ini
     g.cfg.esrganGpu = g.cfg.esrganGpu == 1 ? 0 : 1;
     SaveConfig(g.paths, g.cfg);
@@ -2895,6 +2920,9 @@ bool DropFill(int id, Drop& d) {
     add(L"Real Time");
     add(L"Both");
     cur = g.hd.method;
+  } else if (id == kTexUsage) {
+    for (int k = 0; k < hw::kGenUsageCount; ++k) add(kUsageNames[k], true, L"", k == static_cast<int>(hw::kDefaultGenUsage));
+    cur = UsageIndex();
   } else if (id == kTexGpu) {
     add(L"Safe (Direct3D 12)");
     add(L"Fast (native Vulkan)");
@@ -2970,6 +2998,11 @@ void DropApply(int id, int idx) {
     idx = std::clamp(idx, 0, 2);
     WritePrivateProfileStringW(L"textures", L"hd_method", names[idx], g.ini.c_str());
     g.hd.method = idx;
+    return;
+  }
+  if (id == kTexUsage) {
+    g.cfg.hdGenUsage = std::clamp(idx, 0, hw::kGenUsageCount - 1);
+    SaveConfig(g.paths, g.cfg);
     return;
   }
   if (id == kTexGpu) {
@@ -3192,7 +3225,7 @@ void Activate(int id) {
     case kSetupDisc: return ChooseFolder();
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
-    case kTexMethod: case kTexGpu: return OpenDrop(id);
+    case kTexMethod: case kTexGpu: case kTexUsage: return OpenDrop(id);
     case kHomePerf: return SetPerformance(!g.perf);
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);

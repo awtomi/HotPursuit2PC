@@ -42,6 +42,10 @@ if(BUILD_TESTING)
   target_include_directories(test_movie_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hw_budget SOURCES tests/test_hw_budget.cpp)
   target_include_directories(test_hw_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_hd_gen_usage SOURCES tests/test_hd_gen_usage.cpp)  # Hardware Usage presets of the HD generation (fake hardware), batches, thread pool
+  target_include_directories(test_hd_gen_usage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_hd_gen_parallel SOURCES tests/test_hd_gen_parallel.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)  # parallel stages = sequential bytes
+  target_include_directories(test_hd_gen_parallel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp src/userdata.cpp LIBS d3d11)
   target_include_directories(test_shader_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)

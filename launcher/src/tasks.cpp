@@ -1,6 +1,8 @@
 // The launcher's work behind the screens (ADR 0016). See tasks.h.
 #include "tasks.h"
 
+#include "hd_gen_usage.h"
+#include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
 #include "iso_disc.h"
@@ -220,6 +222,7 @@ Config LoadConfig(const Paths& p) {
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
   c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
+  c.hdGenUsage = static_cast<int>(hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()));
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
@@ -241,6 +244,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
   WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
+  WriteIni(p, L"textures", L"hd_gen_usage", hw::GenUsageKey(static_cast<hw::GenUsage>(std::clamp(c.hdGenUsage, 0, hw::kGenUsageCount - 1))));
   WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
   WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
   WriteIni(p, L"updates", L"last_version", c.lastVersion);
@@ -594,9 +598,14 @@ void CleanTexturePackTemp(const fs::path& replace) {
 }
 
 namespace {
-// Runs hp2-texup with `args` in a job object (Cancel, or closing the launcher, ends it and whatever it starts), below normal
-// priority, its output into <game folder>\<logName> (without the "progress" lines) and line by line to `line`. Returns its
-// exit code; -1 when it could not be started (`startError` then holds the Windows error).
+// The Hardware Usage preset of this PC ([textures] hd_gen_usage): CPU threads and process priority for hp2-texup (its Real-ESRGAN
+// batch sizes come from the video memory it finds itself).
+hw::GenUsage UsageKind(const Paths& p) { return hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()); }
+hw::GenPreset UsagePreset(const Paths& p) { return hw::GenPresetFor(UsageKind(p), hw::PhysicalCores(), 0); }
+
+// Runs hp2-texup with `args` in a job object (Cancel, or closing the launcher, ends it and whatever it starts), at the priority
+// of the Hardware Usage preset, its output into <game folder>\<logName> (without the "progress" lines) and line by line to `line`.
+// Returns its exit code; -1 when it could not be started (`startError` then holds the Windows error).
 int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar_t* logName, const std::function<void(const std::string&)>& line,
              DWORD& startError) {
   SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
@@ -618,7 +627,7 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
   }
   const BOOL started = CreateProcessW(p.texup.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                                      CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, p.dir.c_str(), &si, &pi);
+                                      CREATE_NO_WINDOW | CREATE_SUSPENDED | UsagePreset(p).priorityClass, nullptr, p.dir.c_str(), &si, &pi);
   CloseHandle(writeEnd);
   if (!started) {
     startError = GetLastError();
@@ -757,7 +766,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     // 1. the textures of the disc, at 1x (resumable; skipped when this disc was already read)
     pr.SetStatus(L"Reading your disc");
     step = 0;
-    int code = RunTexup(pr, p, L"--extract \"" + disc.wstring() + L"\" \"" + originals.wstring() + L"\" --progress", L"extract.log", line, startError);
+    int code = RunTexup(pr, p, L"--extract \"" + disc.wstring() + L"\" \"" + originals.wstring() + L"\" --progress --threads " + std::to_wstring(UsagePreset(p).threads), L"extract.log", line, startError);
     if (code == -1) return startFailed();
     if (pr.cancel) return cancelled();
     if (code != 0) return Finish(pr, i18n::F(L"Reading the textures of the disc failed: {0} (details in extract.log)", {Widen(last)}), window, done);
@@ -767,7 +776,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     span = 0.80;
     pr.fraction = from;
     pr.SetStatus(L"Making HD textures");
-    std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ");
+    std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + L"--usage " + hw::GenUsageKey(UsageKind(p)) + L" ";
     args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\" --tool-gpu " + (fastGpu ? L"fast" : L"auto");
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();
@@ -782,7 +791,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     span = 0.15;
     pr.fraction = from;
     pr.SetStatus(L"Preparing");
-    code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress", L"prebuild.log", line, startError);
+    code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress --threads " + std::to_wstring(UsagePreset(p).threads), L"prebuild.log", line, startError);
     if (code == -1) return startFailed();
     if (pr.cancel) return cancelled();
     if (!prepSummary) return Finish(pr, i18n::F(L"Preparing the textures failed: {0} (details in prebuild.log)", {Widen(last)}), window, done);

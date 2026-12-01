@@ -18,6 +18,7 @@ enum GpuType { kOther = 0, kIntegrated = 1, kDiscrete = 2, kVirtual = 3, kCpu = 
 struct Gpu {
   std::wstring name;
   int type = kOther;
+  unsigned vramMb = 0;  // the largest device-local memory heap (0: unknown)
 };
 
 inline std::wstring Lower(std::wstring s) {

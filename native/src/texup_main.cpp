@@ -1,6 +1,12 @@
 // hp2-texup: makes a texture pack from the textures the game dumped (ADR 0018), on the player's PC.
 //   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--upgrade] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>]
 //             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]
+//             [--usage maximum|high|balanced|moderate|low|background] [--threads N]
+// --usage (hd_gen_usage.h, default balanced): the share of this PC's hardware the run may use: CPU threads of the parallel stages
+// (PNG decode/encode, classification, filters, colour restore), the video memory of one Real-ESRGAN batch (the tool is started once
+// per batch, not per texture), its -j load:proc:save and -t tile, and this process's priority class (the tool inherits it).
+// The results are the same bytes whatever the usage and thread count: every texture is made on its own and written under its own
+// name; only the time changes. --threads N overrides the preset's thread count.
 // Each <hash>-<w>x<h>.png of the dump folder becomes the same name in the replace folder at `scale` times the size
 // (existing files are kept unless --force: hand-made replacements are not overwritten).
 //   lanczos  Lanczos-3, premultiplied alpha (default)
@@ -23,6 +29,8 @@
 // result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
 #include "esrgan_policy.h"
+#include "hd_gen_usage.h"
+#include "hwinfo.h"
 #include "tex_cache.h"
 #include "texture_pack.h"
 #include "upscale.h"
@@ -73,10 +81,12 @@ std::vector<esrgan::Gpu> EnumerateGpus() {
   using Destroy = void(__stdcall*)(void*, const void*);
   using Enum = int(__stdcall*)(void*, std::uint32_t*, void**);
   using Props = void(__stdcall*)(void*, void*);
+  using MemProps = void(__stdcall*)(void*, void*);
   const auto create = reinterpret_cast<Create>(GetProcAddress(vk, "vkCreateInstance"));
   const auto destroy = reinterpret_cast<Destroy>(GetProcAddress(vk, "vkDestroyInstance"));
   const auto enumerate = reinterpret_cast<Enum>(GetProcAddress(vk, "vkEnumeratePhysicalDevices"));
   const auto props = reinterpret_cast<Props>(GetProcAddress(vk, "vkGetPhysicalDeviceProperties"));
+  const auto memProps = reinterpret_cast<MemProps>(GetProcAddress(vk, "vkGetPhysicalDeviceMemoryProperties"));
   void* inst = nullptr;
   if (create && destroy && enumerate && props && create(&info, nullptr, &inst) == 0 && inst) {
     std::uint32_t n = 0;
@@ -98,6 +108,21 @@ std::vector<esrgan::Gpu> EnumerateGpus() {
             g.name.resize(static_cast<std::size_t>(wn) - 1);
           }
           g.type = static_cast<int>(type);
+          if (memProps) {  // VkPhysicalDeviceMemoryProperties: typeCount at 0, types[32] (8 bytes each), heapCount at 260, heaps[16] {size u64, flags u32} at 264
+            alignas(8) unsigned char mem[520] = {};
+            memProps(devs[i], mem);
+            std::uint32_t heaps = 0;
+            std::memcpy(&heaps, mem + 260, 4);
+            std::uint64_t best = 0;
+            for (std::uint32_t k = 0; k < heaps && k < 16; ++k) {
+              std::uint64_t size = 0;
+              std::uint32_t flags = 0;
+              std::memcpy(&size, mem + 264 + 16 * k, 8);
+              std::memcpy(&flags, mem + 264 + 16 * k + 8, 4);
+              if (flags & 1) best = std::max(best, size);  // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+            }
+            g.vramMb = static_cast<unsigned>(std::min<std::uint64_t>(best >> 20, 0xFFFFFFFFull));
+          }
           out.push_back(std::move(g));
         }
       }
@@ -140,12 +165,13 @@ constexpr ULONGLONG kToolStallMs = 120000;  // no new result for this long: the 
 // Runs the upscaler on every PNG of `in`, results into `out` (gpu >= 0: its -g). Its window is hidden; waits for it (calling
 // `tick` about twice a second meanwhile). Watchdog: if no new result file appears for 120 s the tool (our child only) is
 // terminated. `stalled` is set then; false is returned for a stall or a non-zero exit.
-bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const fs::path& in, const fs::path& out, const std::function<void()>& tick,
-             bool& stalled) {
+bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const hw::GenPreset& usage, const fs::path& in, const fs::path& out,
+             const std::function<void()>& tick, bool& stalled) {
   stalled = false;
   std::wstring cmd = L"\"" + tool.wstring() + L"\" -i \"" + in.wstring() + L"\" -o \"" + out.wstring() + L"\" -n " + model + L" -s 4 -f png -m \"" +
                      (tool.parent_path() / L"models").wstring() + L"\"";
   if (gpu >= 0) cmd += L" -g " + std::to_wstring(gpu);
+  cmd += L" -j " + std::to_wstring(usage.jLoad) + L":" + std::to_wstring(usage.jProc) + L":" + std::to_wstring(usage.jSave) + L" -t " + std::to_wstring(usage.tile);
   STARTUPINFOW si = {sizeof si};
   PROCESS_INFORMATION pi = {};
   const std::wstring cwd = in.parent_path().wstring();  // (our own work folder, not the tool's)
@@ -428,12 +454,13 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "
-                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress]\n");
+                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
-  std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus", toolGpu;
+  std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus", toolGpu, usageKey;
+  unsigned threadsArg = 0;
   fs::path tool;
   bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false;
   for (int i = 3; i < argc; ++i) {
@@ -444,6 +471,8 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--model" && i + 1 < argc) model = argv[++i];
     else if (a == L"--tool-gpu" && i + 1 < argc) toolGpu = argv[++i];
     else if (a == L"--only" && i + 1 < argc) only = argv[++i];
+    else if (a == L"--usage" && i + 1 < argc) usageKey = argv[++i];
+    else if (a == L"--threads" && i + 1 < argc) threadsArg = static_cast<unsigned>(std::wcstoul(argv[++i], nullptr, 10));
     else if (a == L"--force") force = true;
     else if (a == L"--upgrade") upgrade = true;
     else if (a == L"--mark") mark = true;
@@ -473,6 +502,11 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"--filter %ls needs --tool <path of realesrgan-ncnn-vulkan.exe>\n", filter.c_str());
     return 2;
   }
+  // Hardware usage (hd_gen_usage.h): threads of the parallel stages, the process priority (the upscaler inherits it)
+  const hw::GenUsage usageKind = hw::ParseGenUsage(usageKey.c_str());
+  const unsigned cores = hw::PhysicalCores();
+  const unsigned threads = threadsArg ? threadsArg : hw::GenPresetFor(usageKind, cores, 0).threads;
+  if (!classify && !coverage) SetPriorityClass(GetCurrentProcess(), hw::GenPresetFor(usageKind, cores, 0).priorityClass);
   if (coverage) {  // (file alpha 128 = GS alpha 64: half opacity)
     const auto share = [](const std::uint32_t* t, std::size_t n) {
       std::size_t k = 0;
@@ -553,6 +587,14 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   report(0);
+  // The work list (decided on this thread: the order and the --upgrade archive copies), then the pool makes each texture on its own.
+  // Every texture's result depends on its own pixels only and goes to its own file or slot, so the output is the same whatever the
+  // number of threads and the scheduling (the tests compare it with the one-thread run byte for byte).
+  struct Cand {
+    std::wstring name;
+    fs::path file;
+  };
+  std::vector<Cand> cands;
   for (const auto& f : fs::directory_iterator(in, ec)) {
     const std::wstring name = f.path().filename().wstring();
     std::uint64_t hash = 0;
@@ -576,73 +618,112 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
     }
+    cands.push_back({name, f.path()});
+  }
+  struct Slot {
+    bool toTool = false;
+    Job job;
+    std::wstring text;  // --classify: the line of this texture (printed in order afterwards)
+  };
+  std::vector<Slot> slots(cands.size());
+  std::mutex mx;  // the counters, the progress line
+  const auto bump = [&](int& counter) {
+    std::lock_guard<std::mutex> lock(mx);
+    ++counter;
+  };
+  const auto step = [&] {
+    std::lock_guard<std::mutex> lock(mx);
+    report(++done);
+  };
+  const std::uint64_t ram = hw::InstalledRam();
+  hw::ParallelForIndex(cands.size(), hw::StageThreads(threads, 1024ull * 1024 * scale * scale * 16, ram), [&](std::size_t i) {
+    const std::wstring& name = cands[i].name;
     Job job;
     job.name = name;
-    if (!texpack::ReadPng(f.path().wstring(), job.w, job.h, job.bgra)) {
+    if (!texpack::ReadPng(cands[i].file.wstring(), job.w, job.h, job.bgra)) {
       std::fwprintf(stderr, L"cannot read %ls\n", name.c_str());
-      ++failed;
-      report(++done);
-      continue;
+      bump(failed);
+      step();
+      return;
     }
     texup::KindStats st;
     const texup::Kind kind = texup::Classify(job.bgra, job.w, job.h, &st);
     if (classify) {
-      std::wprintf(L"%ls\t%ls\tequal neighbours %.2f\ttransparent %.2f\tpartly %.2f\t%ls\n", name.c_str(),
-                   kind == texup::Kind::Flat ? L"flat" : L"photo", st.equalNeighbours, st.transparent, st.partial, texup::IsGlyph(job.bgra, job.w, job.h) ? L"glyph" : L"-");
-      continue;
+      wchar_t line[1024];
+      const int n = std::swprintf(line, 1024, L"%ls\t%ls\tequal neighbours %.2f\ttransparent %.2f\tpartly %.2f\t%ls\n", name.c_str(),
+                                  kind == texup::Kind::Flat ? L"flat" : L"photo", st.equalNeighbours, st.transparent, st.partial,
+                                  texup::IsGlyph(job.bgra, job.w, job.h) ? L"glyph" : L"-");
+      if (n > 0) slots[i].text.assign(line, static_cast<std::size_t>(n));
+      return;
     }
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
       if (!esrgan::TooSmallForTool(job.w, job.h)) {  // (the tool fails on images under 16 px on a side: Lanczos for them)
-        forTool.push_back(std::move(job));
-        continue;
+        slots[i].toTool = true;
+        slots[i].job = std::move(job);
+        return;
       }
-      ++tiny;
+      bump(tiny);
     }
     std::vector<std::uint32_t> big;
     // flat art of a few colours (fonts, icons): the vector-style upscaler; not applicable (or another filter): Lanczos as before
     // glyph art (anti-aliased fonts and UI text, ADR 0027) first: merged inks, one crisp transition per edge
     const bool glyph = (filter == L"flat" || filter == L"auto") && texup::IsGlyph(job.bgra, job.w, job.h);
     if (glyph && texup::UpscaleGlyph(job.bgra, job.w, job.h, scale, big)) {
-      ++glyphs;
-      if (finish(name, big, job.w * scale, job.h * scale)) ++made;
-      else ++failed;
-      report(++done);
-      continue;
+      bump(glyphs);
+      if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+      else bump(failed);
+      step();
+      return;
     }
     if ((filter == L"flat" || filter == L"auto") && kind == texup::Kind::Flat && texup::IsFewColourFlat(job.bgra, job.w, job.h) &&
         texup::UpscaleFewColour(job.bgra, job.w, job.h, scale, big)) {
-      ++fewColour;
-      if (finish(name, big, job.w * scale, job.h * scale)) ++made;
-      else ++failed;
-      report(++done);
-      continue;
+      bump(fewColour);
+      if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+      else bump(failed);
+      step();
+      return;
     }
     big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
-    if (finish(name, big, job.w * scale, job.h * scale)) ++made;
-    else ++failed;
-    report(++done);
+    if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+    else bump(failed);
+    step();
+  });
+  for (Slot& sl : slots) {
+    if (!sl.text.empty()) std::wprintf(L"%ls", sl.text.c_str());
+    if (sl.toTool) forTool.push_back(std::move(sl.job));
   }
+  slots.clear();
 
   int upscaled = 0, retried = 0, fellBack = tiny;
   if (!forTool.empty()) {
-    // a work folder of our own next to the results: colour-only inputs, the tool's outputs (removed afterwards)
+    // a work folder of our own next to the results: colour-only inputs (one folder per batch), the tool's outputs (removed afterwards)
     const fs::path work = out / L".texup-work";
-    fs::create_directories(work / L"in", ec);
     fs::create_directories(work / L"out", ec);
-    for (const Job& j : forTool)
-      if (!texpack::WritePng((work / L"in" / j.name).wstring(), j.w, j.h, texup::OpaqueFilled(j.bgra, j.w, j.h))) ++failed;
     // GPU path: "auto" = the Safe device (never a CPU one; the Direct3D 12 layer of a card that has both), a number = that device
     int gpu = -1, safeGpu = -1;
+    const auto devices = EnumerateGpus();
     if (!toolGpu.empty()) {
-      const auto devices = EnumerateGpus();
       safeGpu = esrgan::ChooseSafe(devices);
       gpu = toolGpu == L"auto" ? safeGpu : toolGpu == L"fast" ? esrgan::ChooseFast(devices) : static_cast<int>(std::wcstol(toolGpu.c_str(), nullptr, 10));
       for (std::size_t i = 0; i < devices.size(); ++i)
         std::wprintf(L"hp2-texup: Vulkan device %zu: %ls (%ls)%ls\n", i, devices[i].name.c_str(), GpuTypeName(devices[i].type), static_cast<int>(i) == gpu ? L" <- used" : L"");
     }
-    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls)...\n", forTool.size(), tool.filename().c_str(), model.c_str(),
-                 gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool");
+    // The video memory of the device in use bounds one batch (the usage preset's share of what is left after 1 GiB for Windows)
+    const int vramDevice = gpu >= 0 ? gpu : esrgan::ChooseSafe(devices);
+    const unsigned vramMb = vramDevice >= 0 && static_cast<std::size_t>(vramDevice) < devices.size() ? devices[static_cast<std::size_t>(vramDevice)].vramMb : 0;
+    const hw::GenPreset usage = hw::GenPresetFor(usageKind, cores, vramMb);
+    std::vector<std::uint64_t> estimates(forTool.size());
+    std::uint64_t maxPixels = 1;
+    for (std::size_t k = 0; k < forTool.size(); ++k) {
+      estimates[k] = hw::ToolEstimateBytes(forTool[k].w, forTool[k].h, usage.tile);
+      maxPixels = std::max<std::uint64_t>(maxPixels, static_cast<std::uint64_t>(forTool[k].w) * forTool[k].h);
+    }
+    const auto batches = hw::PlanBatches(estimates, static_cast<std::uint64_t>(usage.vramBudgetMb) << 20);
+    const unsigned toolThreads = hw::StageThreads(threads, maxPixels * 16 * std::max<std::uint64_t>(16, static_cast<std::uint64_t>(scale) * scale), ram);
+    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls), %zu batch(es), usage %ls: %u thread(s), %u MB, -j %d:%d:%d -t %d...\n", forTool.size(),
+                 tool.filename().c_str(), model.c_str(), gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool", batches.size(),
+                 hw::GenUsageKey(usageKind), threads, usage.vramBudgetMb, usage.jLoad, usage.jProc, usage.jSave, usage.tile);
     // (progress while the tool runs: the results it has written so far)
     const std::size_t before = done;
     const auto polled = [&] {
@@ -677,15 +758,29 @@ int wmain(int argc, wchar_t** argv) {
       res[k].rgb = std::move(rgb);
       return Got::Ok;
     };
-    // main pass; a stall or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
-    bool stalled = false;
-    if (!RunTool(tool, model, gpu, work / L"in", work / L"out", polled, stalled))
-      std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
-    std::vector<std::size_t> again;
-    for (std::size_t k = 0; k < forTool.size(); ++k) {
-      res[k].got = judge(k, work / L"out" / forTool[k].name);
-      if (res[k].got == Got::Rejected) again.push_back(k), ++rejected;
+    // the colour-only input of texture k, written whole under a temporary name and renamed (texpack::WritePng)
+    const auto writeInput = [&](const fs::path& dir, std::size_t k) {
+      const Job& j = forTool[k];
+      if (!texpack::WritePng((dir / j.name).wstring(), j.w, j.h, texup::OpaqueFilled(j.bgra, j.w, j.h))) bump(failed);
+    };
+    // main pass, one tool run per batch (the batch is sized by the video memory budget: the shaders are not rebuilt per texture); a stall
+    // or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
+    bool stalled = false, toolFailed = false;
+    for (std::size_t b = 0; b < batches.size() && !toolFailed; ++b) {
+      const auto [first, last] = batches[b];
+      const fs::path batchIn = work / (L"in-" + std::to_wstring(b));
+      fs::create_directories(batchIn, ec);
+      hw::ParallelForIndex(last - first, toolThreads, [&](std::size_t n) { writeInput(batchIn, first + n); });
+      if (!RunTool(tool, model, gpu, usage, batchIn, work / L"out", polled, stalled)) {
+        std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
+        toolFailed = true;
+      }
+      fs::remove_all(batchIn, ec);  // (only this run's own work files)
     }
+    hw::ParallelForIndex(forTool.size(), toolThreads, [&](std::size_t k) { res[k].got = judge(k, work / L"out" / forTool[k].name); });
+    std::vector<std::size_t> again;
+    for (std::size_t k = 0; k < forTool.size(); ++k)
+      if (res[k].got == Got::Rejected) again.push_back(k), ++rejected;
     // retry the rejected ones in batches of at most 16 on the Safe device (not when this pass already was it)
     if (!again.empty() && safeGpu >= 0 && safeGpu != gpu && !stalled) {
       std::wprintf(L"hp2-texup: %zu rejected result(s) again on GPU %d in batches of %zu\n", again.size(), safeGpu, esrgan::kRetryBatch);
@@ -697,24 +792,25 @@ int wmain(int argc, wchar_t** argv) {
         ++n;
         fs::create_directories(rin, ec);
         fs::create_directories(rout, ec);
-        for (std::size_t i = b; i < e; ++i) fs::copy_file(work / L"in" / forTool[again[i]].name, rin / forTool[again[i]].name, fs::copy_options::overwrite_existing, ec);
+        hw::ParallelForIndex(e - b, toolThreads, [&](std::size_t i) { writeInput(rin, again[b + i]); });
         retried += static_cast<int>(e - b);
         bool st = false;
-        RunTool(tool, model, safeGpu, rin, rout, polled, st);
+        RunTool(tool, model, safeGpu, usage, rin, rout, polled, st);
         dead = st;
-        for (std::size_t i = b; i < e; ++i) res[again[i]].got = judge(again[i], rout / forTool[again[i]].name);
+        hw::ParallelForIndex(e - b, toolThreads, [&](std::size_t i) { res[again[b + i]].got = judge(again[b + i], rout / forTool[again[b + i]].name); });
       }
     }
-    for (std::size_t k = 0; k < forTool.size(); ++k) {
+    // the last stage: colour restore, enlargement to the asked scale, alpha, the file
+    hw::ParallelForIndex(forTool.size(), toolThreads, [&](std::size_t k) {
       const Job& j = forTool[k];
       std::uint32_t rw = j.w * 4, rh = j.h * 4;
       std::vector<std::uint32_t> rgb = std::move(res[k].rgb);
       if (res[k].got == Got::Ok) {
-        ++upscaled;
+        bump(upscaled);
       } else {
         std::fwprintf(stderr, L"%ls: %ls: Lanczos instead\n", j.name.c_str(), res[k].got == Got::Missing ? L"no 4x result" : L"result rejected");
         rgb = texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos);
-        ++fellBack;
+        bump(fellBack);
       }
       std::vector<std::uint32_t> big;
       if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
@@ -723,9 +819,9 @@ int wmain(int argc, wchar_t** argv) {
         big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
         if (scale == 2) big = texup::Half(big, rw, rh);
       }
-      if (finish(j.name, big, j.w * scale, j.h * scale)) ++made;
-      else ++failed;
-    }
+      if (finish(j.name, std::move(big), j.w * scale, j.h * scale)) bump(made);
+      else bump(failed);
+    });
     fs::remove_all(work, ec);  // (only this run's own work files)
     done = before + forTool.size();
   }

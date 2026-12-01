@@ -41,6 +41,7 @@ struct Config {
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
+  int hdGenUsage = 2;           // Hardware Usage of the HD generation ([textures] hd_gen_usage): hw::GenUsage index, 2 = balanced (default)
   int esrganGpu = 0;            // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
   int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
