@@ -34,6 +34,7 @@ struct Config {
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
+  int esrganGpu = 0;            // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
 };
 Config LoadConfig(const Paths& p);
@@ -93,7 +94,7 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // it and the upscaler. Resumable: finished textures are kept; `force` (the scale changed) makes them again. After Cancel
 // hp2-texup's own leftovers (*.png.part, .texup-work*, the cache's .part) are removed.
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
-                     unsigned done, const fs::path& texturesFolder = {});
+                     unsigned done, const fs::path& texturesFolder = {}, bool fastGpu = false);
 // What the textures folder holds, from textures\replace\disc\generated.ini (written when a generate finished) and
 // hp2native.ini ([textures] hd_method: disc 0, realtime 1, hybrid 2).
 struct HdState {

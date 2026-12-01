@@ -79,7 +79,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
 };
@@ -602,7 +602,8 @@ void StartGenerate() {
   g.texResult.clear();
   g.prepResult.clear();
   g.makeScale = HdScaleSetting();
-  StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged(), g.wnd, kJobDone);
+  StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged(), g.wnd, kJobDone, {},
+                  g.cfg.esrganGpu == 1);
 }
 
 void Play() {
@@ -1387,11 +1388,9 @@ void PaintTextures(Graphics& gr) {
   Section(gr, L"Upscaler", x, 262, 300);
   Button(gr, kTexGuide, RectF(hx, 366, hw, 34), L"Real-ESRGAN Guide", 4, 1, 18);
   row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
-  Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
-                              L"Real-ESRGAN yourself and choose its folder above."
-                            : L"Upscaler: Real-ESRGAN for photographic textures (sharper; uses your graphics card), the built-in filter for flat menu and HUD art.",
-       RectF(x, 322, w, 48), hc::text, 15);
-  Section(gr, L"HD Textures", x, 376, 300);
+  row(kTexGpu, 5, 318, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
+  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350, w, 34), hc::dim, 14);
+  Section(gr, L"HD Textures", x, 386, 300);
   // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
   std::wstring status;
@@ -1405,7 +1404,7 @@ void PaintTextures(Graphics& gr) {
   } else {
     status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";
   }
-  st::Plain(gr, status, RectF(x, 402, kIn1 - x, 26), 16, hc::text);
+  st::Plain(gr, status, RectF(x, 410, kIn1 - x, 22), 16, hc::text);
   const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1;
   const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
@@ -1469,8 +1468,8 @@ void PaintGuide(Graphics& gr) {
     Body(gr, s, RectF(x + indent, y, avail, h), c, sz);
     y += h + 5;
   };
-  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: download the Windows build "
-         L"from github.com/xinntao/Real-ESRGAN (Releases). It needs a Vulkan graphics card.", 0, hc::text);
+  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: from github.com/xinntao/Real-ESRGAN "
+         L"download release v0.2.5.0 \u2192 realesrgan-ncnn-vulkan-20220424-windows.zip. It needs a Vulkan graphics card.", 0, hc::text);
   y += 4;
   const wchar_t* steps[] = {L"Unzip it anywhere (or into tools\\realesrgan beside the game); keep the models folder next to the .exe.",
                             L"Press Real-ESRGAN Folder and choose that folder.", L"Choose the HD Scale, then the Method.",
@@ -1486,6 +1485,7 @@ void PaintGuide(Graphics& gr) {
   y += 4;
   text(L"Changed the HD Scale? The button becomes Generate Again at Nx. Clear HD Textures (press twice) removes the HD textures made "
          L"from your disc.", 0, hc::text);
+  text(L"Real-ESRGAN GPU: Safe (Direct3D 12) is slower but avoids black textures; Fast uses the native Vulkan driver.", 0, hc::text);
   text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, hc::dim);
   Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
 }
@@ -2247,6 +2247,11 @@ void ChangeOption(int id, int delta) {
     g.armed = -1;
     return;
   }
+  if (id == kTexGpu) {  // Safe (Direct3D 12) <-> Fast (native Vulkan): [textures] esrgan_gpu in launcher.ini
+    g.cfg.esrganGpu = g.cfg.esrganGpu == 1 ? 0 : 1;
+    SaveConfig(g.paths, g.cfg);
+    return;
+  }
   if (id == kTexScale) {
     const int steps[] = {2, 4, 8};
     int i = 1;
@@ -2360,6 +2365,7 @@ void Activate(int id) {
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
     case kTexMethod: return ChangeOption(id, 1);
+    case kTexGpu: return ChangeOption(id, 1);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexGuide:
       g.guide = true;

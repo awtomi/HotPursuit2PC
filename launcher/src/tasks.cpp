@@ -210,6 +210,7 @@ Config LoadConfig(const Paths& p) {
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
   c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
+  c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
   return c;
 }
 
@@ -223,6 +224,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
   WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
+  WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
 }
 
 DiscCheck QuickCheck(const fs::path& folder) {
@@ -677,9 +679,9 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
 }
 
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
-                     unsigned done, const fs::path& texturesFolder) {
+                     unsigned done, const fs::path& texturesFolder, bool fastGpu) {
   if (!Begin(pr, Job::HdGenerate)) return false;
-  g_worker = std::thread([&pr, p, disc, esrgan, scale, force, window, done, texturesFolder] {
+  g_worker = std::thread([&pr, p, disc, esrgan, scale, force, window, done, texturesFolder, fastGpu] {
     const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
     const fs::path originals = root / L"disc", replace = root / L"replace" / L"disc";
     if (p.texup.empty())
@@ -689,7 +691,8 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     // One progress bar over three steps of hp2-texup: reading the disc (5 %), making the textures (80 %), preparing them (15 %).
     double from = 0, span = 0.05;
     std::string last;
-    int made = 0, kept = 0, failed = 0;
+    int made = 0, kept = 0, failed = 0, upscaled = 0, retried = 0, fellBack = 0;
+    bool esrganSummary = false;
     bool madeSummary = false, prepSummary = false;
     unsigned prepared = 0;
     double mb = 0;
@@ -701,6 +704,8 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
         pr.total = t;
         pr.fraction = from + (t ? span * static_cast<double>(d) / static_cast<double>(t) : 0.0);
         if (step == 1 && t) pr.SetStatus(i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)}));
+      } else if (std::sscanf(l.c_str(), "hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos", &upscaled, &retried, &fellBack) == 3) {
+        esrganSummary = true;
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d made, %d kept (already there), %d failed", &made, &kept, &failed) == 3) {
         madeSummary = true;
       } else if (l.rfind("prebuild: ", 0) == 0 && l.find(" prepared (") != std::string::npos) {
@@ -740,7 +745,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     pr.fraction = from;
     pr.SetStatus(L"Making HD textures");
     std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ");
-    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\"";
+    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\" --tool-gpu " + (fastGpu ? L"fast" : L"auto");
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();
     if (pr.cancel) return cancelled();
@@ -767,8 +772,12 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
         std::fclose(f);
       }
     }
-    pr.SetStatus(i18n::F(L"{0} textures prepared ({1}) in {2} s", {std::to_wstring(prepared), FormatBytes(static_cast<std::uint64_t>(mb * 1048576.0)),
-                                                 std::to_wstring(static_cast<int>(Clock() - startedAt + 0.5))}));
+    std::wstring done_ = i18n::F(L"{0} textures prepared ({1}) in {2} s", {std::to_wstring(prepared), FormatBytes(static_cast<std::uint64_t>(mb * 1048576.0)),
+                                                 std::to_wstring(static_cast<int>(Clock() - startedAt + 0.5))});
+    if (esrganSummary)
+      done_ += L"  ·  " + i18n::F(L"{0} upscaled with Real-ESRGAN, {1} retried, {2} fell back to Lanczos",
+                                  {std::to_wstring(upscaled), std::to_wstring(retried), std::to_wstring(fellBack)});
+    pr.SetStatus(done_);
     pr.fraction = 1;
     Finish(pr, L"", window, done);
   });
