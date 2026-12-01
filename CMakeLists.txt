@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(HotPursuit2PC
-  VERSION 0.4.2
+  VERSION 0.5.0
   DESCRIPTION "A native Windows port of NFS Hot Pursuit 2 (PS2, NTSC-U), built from the user's own disc"
   LANGUAGES C CXX)   # C: only for third-party libraries pulled in by engine/
 

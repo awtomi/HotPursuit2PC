@@ -8,6 +8,7 @@
 //   --screenshot <dir> [scale]   draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks; scale 1.0 to 3.0, default 1.5);
 //                         also <dir>\theme-<look>-<normal|perf>-<screen>.png: every theme in both modes (HP2_LAUNCHER_ENGLISH=1: English whatever the PC's language,
 //                         HP2_SYSTEM_LIGHT=0|1: what System UI's Auto reads)
+//                         HP2_LAUNCHER_LANG=0..5: that language (EN ES PT FR DE IT)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
 //   --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Generate HD Textures without a window)
@@ -66,7 +67,7 @@ using i18n::T;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"0.4.2";
+constexpr const wchar_t* kVersion = L"0.5.0";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -1692,8 +1693,8 @@ void PaintTextures(Graphics& gr) {
     row(kTexUsage, 6, 384, L"Hardware Usage", kUsageNames[k], true);
     const auto up = UsageNow(k);
     Body(gr, F(L"Uses {0} CPU threads and up to {1} of video memory per batch", {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)}),
-         RectF(x + w + 10, 382, kIn1 - x - w - 10, 34), pal.dim, 14);
-    Body(gr, kUsageText[k], RectF(x, 416, kIn1 - x, 38), pal.dim, 14);
+         RectF(hx, 404, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
+    Body(gr, kUsageText[k], RectF(x, 416, w, 38), pal.dim, 14);  // (left column only: never under the right column)
   }
   // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
@@ -3924,6 +3925,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
   if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
+  else if (const wchar_t* lg = _wgetenv(L"HP2_LAUNCHER_LANG"); lg && *lg) i18n::Set(_wtoi(lg));  // 0 EN, 1 ES, 2 PT-BR, 3 FR, 4 DE, 5 IT (layout checks)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; };  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},

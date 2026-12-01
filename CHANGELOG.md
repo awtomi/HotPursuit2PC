@@ -8,6 +8,26 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-01 — A launcher of your own, faster HD textures
+
+### Launcher
+
+- **Dropdowns and clear labels**: choices open as dropdowns; resolution and profile labels are translated and easier to read.
+- **Three themes and Performance Mode**: Game UI Inspired, Simple Game UI and System UI (light or dark); Performance Mode drops translucency and animations for slow PCs (ADR 0031).
+- **Updates and installer**: a GitHub updater (install now, later or skip; the download is checked against its SHA-256), an older-versions manager and a Windows installer, per-user or for all users, with your data kept in `%LOCALAPPDATA%` (ADR 0028, 0029).
+- **Cache cleaner**: removes only files that can be made again.
+- **Six languages**: English, Spanish, Brazilian Portuguese, French, German and Italian.
+- **Memory card backups**: back up, export and restore; **speed units**: Auto, KPH or MPH (ADR 0032).
+- **PlayStation 2 Native Edition profile**: 4:3, 1x, 30 fps, no HD textures, no filters; your own settings come back when you leave it (ADR 0030).
+- **Ko-fi support section** in the READMEs and the launcher's About page.
+- **HD Textures page**: the Hardware Usage row and its explanation now sit in their own columns and no longer overlap the Real-ESRGAN Guide button.
+
+### HD textures and tools
+
+- **Faster generation**: a parallel pipeline and batched Real-ESRGAN; output after the tool is bit-identical to before.
+- **Hardware Usage**: six presets from Maximum (90%) to Background (15%), Balanced by default (ADR 0033).
+- **UI Pack manifest** and validator for third-party interface art (ADR 0027).
+
 ## [0.4.2] — 2026-12-01 — HD textures, smoother menus
 
 ### Launcher and UI

@@ -64,7 +64,7 @@
 
 **Download and play**, no build tools needed:
 
-1. Get **`HotPursuit2PC-v0.4.2-win64.zip`** from the **[latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** and unzip it anywhere.
+1. Get **`HotPursuit2PC-v0.5.0-win64.zip`** from the **[latest release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** and unzip it anywhere.
 2. Start **`HotPursuit2Launcher.exe`**. The programs aren't signed, so Windows may ask first: *More info* → *Run anyway*.
 3. Put **your own disc** in the drive (or select your `.iso` in the launcher). The launcher copies and checks it and translates the game **from your copy, on your PC** (about a minute). Then hit **Play**.
 
@@ -170,7 +170,7 @@ The first run builds LLVM (grab a coffee: 15–40 minutes), then the project, an
 pwsh tools/build.ps1 -Preset dev                  # build (optimised, with debug info) + run the tests
 pwsh tools/build.ps1 -Preset release -NoTest      # release build only
 pwsh tools/native-test.ps1 -Until 60 -FastBoot -ShotAt "40"   # scripted run with screenshots (needs a dump in ROM\)
-pwsh tools/package-release.ps1 -Version 0.4.2     # the download: programs, licenses, changelog (no game files)
+pwsh tools/package-release.ps1 -Version 0.5.0     # the download: programs, licenses, changelog (no game files)
 ```
 
 The recompiler needs LLVM (`tools/fetch-llvm.ps1` + `tools/build-llvm.ps1`; Apache 2.0 with LLVM Exceptions); without it everything else still builds and the translator and its tests are skipped. The reference launcher needs the Play! source (`tools/fetch-play.ps1`, BSD 2-Clause). Tests that need a real dump look for it in `ROM\Need for Speed - Hot Pursuit 2 (USA)\` or in the `HP2_ROM_DIR` environment variable, and are skipped otherwise. Debugging switches for the native game are listed in [`CONTRIBUTING.md`](CONTRIBUTING.md#development-switches).
