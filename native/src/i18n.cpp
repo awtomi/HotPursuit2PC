@@ -9,6 +9,17 @@
 //   the internal resolution labels, built from "Original", "Performance", "Balanced", "Quality", "Ultra", "Maximum", "Extreme" and
 //   "{name} - {n}x ({w}x{h})" with the notes "PS2 native" and "4K+" (they replace "Original (1x)" ... "Extreme (16x)"),
 //   "Not available on this PC", "Not available: {0}".
+// TODO-i18n (v0.5.0 wave 3, user data, speed units, profiles; shown in English until the batch of translations):
+//   Memory Card page: "Export Backup", "Open Saves Folder", "Open Data Folder", "Restore From a .zip...", "Backup exported: {0}",
+//   " (the card as it was is kept: {0})", "A restore keeps the card as it was (the last 10 are kept).",
+//   "Memory card backups (.zip)", "Restore a memory card backup" (the file chooser), "The memory card is empty: nothing to export.",
+//   and the zip / restore errors ("That backup does not hold a memory card.", "The zip file is damaged.", "That is not a zip file.", ...).
+//   Speed units: "Speed Units", "Auto (system region)", "KPH", "MPH", the help "Km/h or mph on the speedometer and in the menus. ...".
+//   Profiles (Home): "Enhanced", "PlayStation 2", "Native Edition", "In use", "Switch", the toasts "PlayStation 2 Native Edition: the game as the
+//   console showed it. Your own settings are kept." and "Enhanced: your own settings are back.", on Settings "Fixed by PlayStation 2 Native
+//   Edition, which plays the game as the console showed it. Switch to Enhanced on Home to change it.", "Fixed by PlayStation 2 Native
+//   Edition - switch to Enhanced on Home to change it", "PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to
+//   Enhanced on Home."
 #include "i18n.h"
 
 #include <windows.h>

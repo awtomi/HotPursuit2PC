@@ -12,6 +12,7 @@
 #include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
+#include "userdata.h"
 
 #include <windows.h>
 
@@ -659,10 +660,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case VK_F11: g_settings.fullscreen ^= 1; SettingsChanged(h); return 0;
         case VK_F12:  // screenshot: <folder of the executable>\screenshots (the launcher's gallery)
           if (g_d3dActive) {
-            wchar_t exe[MAX_PATH] = {};
-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
             static std::wstring folder;  // the presenter keeps the pointer until its next Draw
-            folder = (std::filesystem::path(exe).parent_path() / L"screenshots").wstring();
+            folder = (userdata::Root() / L"screenshots").wstring();
             present::RequestScreenshot(folder.c_str());
             g_redraw = true;
           }

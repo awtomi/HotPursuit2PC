@@ -2602,7 +2602,11 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
 // filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
 void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
-  static const bool on = [] { const char* e = std::getenv("HP2_TEXT_SHARP"); return !e || std::atoi(e) != 0; }();
+  // [graphics] text_sharp in hp2native.ini (the launcher's PlayStation 2 Native Edition profile writes 0); HP2_TEXT_SHARP wins
+  static const bool on = [] {
+    if (const char* e = std::getenv("HP2_TEXT_SHARP")) return std::atoi(e) != 0;
+    return GetPrivateProfileIntW(L"graphics", L"text_sharp", 1, ui::IniPath().c_str()) != 0;
+  }();
   // Text sharpness v3: a glyph is also recognised by its content (HP2_GLYPH_AUTO=0: only the pack's list), so no pack is needed.
   static const bool autoGlyph = [] { const char* e = std::getenv("HP2_GLYPH_AUTO"); return !e || std::atoi(e) != 0; }();
   if (!on || tex.target || !tex.pix) return;
@@ -2641,7 +2645,10 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
           px[i] = (src[i] & 0x00FFFFFFu) | (std::min<u32>(255, a * 2) << 24);
         }
         texup::GlyphInks gi;
-        static const bool uiArt = [] { const char* e = std::getenv("HP2_UIART"); return !e || std::atoi(e) != 0; }();
+        static const bool uiArt = [] {
+          if (const char* e = std::getenv("HP2_UIART")) return std::atoi(e) != 0;
+          return GetPrivateProfileIntW(L"graphics", L"text_sharp", 1, ui::IniPath().c_str()) != 0;  // (the same switch: the UI art is part of the text path)
+        }();
         if (texup::ClassifyGlyph(px, w, h, gi, uiArt)) {
           for (int q = 0; q < 3; ++q) {
             ink[static_cast<std::size_t>(q)] = static_cast<float>(gi.lo[q]);

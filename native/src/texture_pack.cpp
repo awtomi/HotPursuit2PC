@@ -7,6 +7,7 @@
 #include "hwinfo.h"
 #include "tex_cache.h"
 #include "upscale.h"
+#include "userdata.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -95,13 +96,7 @@ void Note(const std::wstring& text) {
   if (g_notes.size() < 4000) g_notes += "texture pack: " + utf8 + "\n";
 }
 
-std::wstring ExeFolder() {
-  wchar_t path[MAX_PATH] = {};
-  const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-  std::wstring p(path, n);
-  const auto slash = p.find_last_of(L"\\/");
-  return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1);
-}
+std::wstring DataFolder() { return (userdata::Root() / L"").wstring(); }  // the player's data root, with a trailing separator
 
 void Worker() {
   hw::NameThread(L"texpack");
@@ -163,13 +158,13 @@ void OpenCache(const std::filesystem::path& root) {
 
 void Init() {
   const char* dir = std::getenv("HP2_TEX_DIR");
-  std::filesystem::path root = dir ? std::filesystem::path(dir) : std::filesystem::path(ExeFolder()) / L"textures";
+  std::filesystem::path root = dir ? std::filesystem::path(dir) : userdata::Textures();
   const char* dump = std::getenv("HP2_TEX_DUMP");
   g_dump = dump && *dump && *dump != '0';
   // (no "Collect" setting any more, ADR 0026: dumping is a developer's HP2_TEX_DUMP; an old [textures] collect=1 is ignored)
   g_sync = std::getenv("HP2_TEX_SYNC") != nullptr;
   // The launcher's performance presets: [textures] replace=0 turns the pack off, mip_skip=n drops n levels of every replacement.
-  const std::wstring ini = ExeFolder() + L"hp2native.ini";
+  const std::wstring ini = DataFolder() + L"hp2native.ini";
   {  // the HD method (ADR 0026): disc | realtime | hybrid
     wchar_t m[32] = {};
     GetPrivateProfileStringW(L"textures", L"hd_method", L"disc", m, 32, ini.c_str());

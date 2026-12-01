@@ -9,18 +9,21 @@
 #include <thread>
 #include <vector>
 
+#include "profile.h"
+
 namespace launcher {
 namespace fs = std::filesystem;
 
 // ---- places ----
 struct Paths {
-  fs::path dir;        // the game folder: the launcher's own folder (hp2native.ini, launcher.ini, saves, screenshots, log)
+  fs::path data;       // the player's data root (userdata.h): launcher.ini, hp2native.ini, saves, screenshots, textures, logs; the executable's folder when portable
+  fs::path dir;        // the launcher's own folder (the program files; the game's files are next to it)
   fs::path game;       // HotPursuit2Native.exe
   fs::path recomp;     // hp2recomp.exe (empty: not found)
   fs::path package;    // hp2code.dll
   fs::path texup;      // hp2-texup.exe (empty: not found)
-  fs::path textures;   // <game folder>\textures (HP2_TEX_DIR when set): dump\ is written by the game, replace\ by hp2-texup
-  fs::path copiedDisc; // <dir>\disc: where a disc copied by the launcher goes
+  fs::path textures;   // <data root>\textures (HP2_TEX_DIR when set): dump\ is written by the game, replace\ by hp2-texup
+  fs::path copiedDisc; // <data root>\disc: where a disc copied by the launcher goes
 };
 Paths FindPaths();
 
@@ -33,6 +36,7 @@ struct Config {
   int classicBackground = 0;    // 0 slideshow of the screenshots behind the launcher (default), 1 the plain blueprint grid
   int theme = 0;               // [launcher] theme: 0 game (Game UI Inspired, default), 1 simple (Simple Game UI), 2 system (System UI)
   int systemMode = 0;           // [launcher] system_mode: 0 auto (what Windows says, read at launcher start), 1 light, 2 dark
+  int profile = 0;              // [launcher] profile: 0 enhanced (the player's own settings), 1 ps2 (PlayStation 2 Native Edition)
   int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
@@ -130,12 +134,24 @@ struct SaveEntry {
   std::wstring name;
   std::uint64_t bytes = 0;
   std::int64_t time = 0;  // last change (time_t)
+  fs::path path;          // a backup: its folder (holding mc0) or its .zip
 };
+fs::path SavesFolder(const Paths& p);                // <data root>\saves
 std::vector<SaveEntry> ListSaves(const Paths& p);    // what is on the card (saves\mc0)
-std::vector<SaveEntry> ListBackups(const Paths& p);  // saves\backups\<name>, newest first
-bool BackupSaves(const Paths& p, std::wstring& message);
-// Restores a backup. The card's current contents are first kept as a backup of their own (nothing is deleted).
-bool RestoreSaves(const Paths& p, const std::wstring& backup, std::wstring& message);
+std::vector<SaveEntry> ListBackups(const Paths& p);  // saves\backups\<name> folders and saves\exports\*.zip, newest first
+bool BackupSaves(const Paths& p, std::wstring& message);   // a copy of the card as a folder in saves\backups (a manual backup)
+bool ExportSaves(const Paths& p, std::wstring& message);   // the same as a dated .zip in saves\exports
+// Restores a backup (folder or .zip). The card's current contents are first kept as an automatic backup of their own (the oldest
+// automatic ones beyond ten go); nothing else is deleted.
+bool RestoreSaves(const Paths& p, const fs::path& source, std::wstring& message);
+
+// ---- profiles (profile.h): Enhanced and PlayStation 2 Native Edition ----
+// The values in force now (hp2native.ini), the stored values of a profile (launcher.ini [profile_enhanced] / [profile_ps2]).
+profiles::Values ReadLiveValues();
+bool ReadStoredProfile(const Paths& p, profiles::Kind kind, profiles::Values& out);  // false: never stored
+void StoreProfile(const Paths& p, profiles::Kind kind, const profiles::Values& v);
+// Writes `v` into hp2native.ini: a copy is edited and replaces the file only when its bytes differ (the file is not touched otherwise).
+bool WriteLiveValues(const profiles::Values& v);
 
 // ---- screenshots (F12 in the game) ----
 std::vector<fs::path> ListScreenshots(const Paths& p);  // newest first

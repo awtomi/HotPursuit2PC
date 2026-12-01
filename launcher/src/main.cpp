@@ -52,6 +52,8 @@
 #include "tasks.h"
 #include "tex_cache.h"
 #include "theme.h"
+#include "units.h"
+#include "userdata.h"
 
 using namespace Gdiplus;
 using namespace launcher;
@@ -76,10 +78,10 @@ enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 // Control ids (unique per screen).
 enum : int {
   kRail = 100,  // + page
-  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomePerf,
+  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomePerf, kHomeEnhanced, kHomePs2,
   kSetRow = 10,  // + row
   kSetReset = 30,
-  kSaveBackup = 40, kSaveFolder, kSaveRow = 500,  // + backup (up to 50)
+  kSaveBackup = 40, kSaveFolder, kSaveExport, kSaveImport, kSaveDataFolder, kSaveRow = 500,  // + backup (up to 50)
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
@@ -115,6 +117,7 @@ struct App {
   Paths paths;
   Config cfg;
   ui::Settings set;
+  int speedUnits = 0;          // [game] speed_units in hp2native.ini: 0 auto, 1 kph, 2 mph
   bool firstSettings = false;  // there was no hp2native.ini: the recommended picture quality is applied after setup
   bool wizard = false;
   Step step = Step::Welcome;
@@ -450,6 +453,59 @@ std::wstring PresetRecommendation() { return Reason(T(kPresetNames[static_cast<i
 
 int TexturesInt(const wchar_t* key, int fallback) { return static_cast<int>(GetPrivateProfileIntW(L"textures", key, fallback, g.ini.c_str())); }
 
+// ---- the two profiles (profile.h) and the speed units ----
+bool Ps2On() { return g.cfg.profile == 1; }
+// What a PS2-profile row looks like: the setting is fixed by the profile (greyed; the explanation says why).
+bool RowLocked(int setting) { return Ps2On() && (setting == -3 || (setting >= 0 && profiles::Controlled(ui::Setting(setting).field))); }
+profiles::Values LiveValues() {
+  profiles::Values v;
+  v.set = g.set;
+  v.hdTextures = TexturesInt(L"replace", 1) != 0 ? 1 : 0;
+  v.textSharp = GetPrivateProfileIntW(L"graphics", L"text_sharp", 1, g.ini.c_str()) != 0 ? 1 : 0;
+  return v;
+}
+// Writes the values in force to hp2native.ini (only when its bytes change) and keeps the launcher's copy in step.
+void PutLive(const profiles::Values& v) {
+  g.set = v.set;
+  WriteLiveValues(v);
+}
+// At the launcher's start and before every game start: the PlayStation 2 Native Edition profile is written into hp2native.ini over
+// whatever the in-game menu changed; Enhanced leaves the file as the player has it.
+void EnforceProfile() {
+  if (!Ps2On()) return;
+  const profiles::Values live = LiveValues();
+  const profiles::Values ps2 = profiles::With(live, profiles::Ps2(live));
+  StoreProfile(g.paths, profiles::Kind::Ps2, ps2);
+  PutLive(ps2);
+}
+void SetProfile(profiles::Kind to) {
+  const bool toPs2 = to == profiles::Kind::Ps2;
+  if (toPs2 == Ps2On()) return;
+  profiles::Values live = LiveValues();
+  if (toPs2) {
+    StoreProfile(g.paths, profiles::Kind::Enhanced, live);  // the player's settings are kept as they are
+    live = profiles::With(live, profiles::Ps2(live));
+    StoreProfile(g.paths, profiles::Kind::Ps2, live);
+  } else {
+    profiles::Values saved;
+    if (ReadStoredProfile(g.paths, profiles::Kind::Enhanced, saved)) live = profiles::With(live, saved);
+  }
+  g.cfg.profile = toPs2 ? 1 : 0;
+  PutLive(live);
+  SaveConfig(g.paths, g.cfg);
+  g.dirty = true;
+  Toast(toPs2 ? L"PlayStation 2 Native Edition: the game as the console showed it. Your own settings are kept." : L"Enhanced: your own settings are back.");
+}
+const wchar_t* const kSpeedNames[] = {L"Auto (system region)", L"KPH", L"MPH"};
+void ReadSpeedUnits() {
+  wchar_t v[16] = {};
+  GetPrivateProfileStringW(L"game", L"speed_units", L"auto", v, 16, g.ini.c_str());
+  g.speedUnits = static_cast<int>(units::ParseSpeedUnits(std::wstring(v)));
+}
+void WriteSpeedUnits() {
+  WritePrivateProfileStringW(L"game", L"speed_units", units::IniName(static_cast<units::SpeedUnits>(std::clamp(g.speedUnits, 0, 2))), g.ini.c_str());
+}
+
 // ---- Scale and memory (ADR 0025): the HD texture scale, the video memory the pack may take, the RAM caches ----
 // The same rules as the game (hw_budget.h) decide what this PC allows; an unknown GPU or RAM gates nothing.
 int MemoryInt(const wchar_t* key) { return static_cast<int>(GetPrivateProfileIntW(L"memory", key, 0, g.ini.c_str())); }
@@ -641,6 +697,7 @@ void CheckPackage() {
 
 void Launch() {
   std::wstring error;
+  EnforceProfile();
   HANDLE h = static_cast<HANDLE>(StartGame(g.paths, g.cfg.disc, error));
   g.playAfter = false;
   if (!h) {
@@ -793,6 +850,41 @@ std::wstring PickIsoFile() {  // the system's file chooser filtered to disc imag
       folder->Release();
     }
     if (fs::exists(last, ec)) dlg->SetFileName(last.filename().c_str());
+  }
+  if (SUCCEEDED(dlg->Show(g.wnd))) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dlg->GetResult(&item))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = path;
+        CoTaskMemFree(path);
+      }
+      item->Release();
+    }
+  }
+  dlg->Release();
+  g.dirty = true;
+  return result;
+}
+
+// A memory card backup (.zip) chosen with the system's file chooser, starting in the exports folder; empty when cancelled.
+fs::path PickBackupZip() {
+  fs::path result;
+  IFileOpenDialog* dlg = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+  DWORD opts = 0;
+  dlg->GetOptions(&opts);
+  dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+  const std::wstring zips = T(L"Memory card backups (.zip)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{zips.c_str(), L"*.zip"}, {all.c_str(), L"*.*"}};
+  dlg->SetFileTypes(2, types);
+  dlg->SetTitle(T(L"Restore a memory card backup"));
+  std::error_code ec;
+  const fs::path start = SavesFolder(g.paths) / L"exports";
+  IShellItem* folder = nullptr;
+  if (fs::exists(start, ec) && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+    dlg->SetFolder(folder);
+    folder->Release();
   }
   if (SUCCEEDED(dlg->Show(g.wnd))) {
     IShellItem* item = nullptr;
@@ -1005,6 +1097,33 @@ void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the p
   gr.Restore(s);
 }
 
+// The profile switch beside Play: two segments, the one in force lit in amber. Enhanced is the player's own settings; PlayStation 2
+// Native Edition plays the game as the console showed it (4:3, 30 fps, 1x, no HD textures or filters).
+void PaintProfileSwitch(Graphics& gr, const RectF& box) {
+  const float gap = 4, w = (box.Width - gap) / 2;
+  const struct { int id; RectF r; const wchar_t* top; const wchar_t* bottom; bool on; } seg[2] = {
+      {kHomeEnhanced, RectF(box.X, box.Y, w, box.Height), L"Enhanced", L"", !Ps2On()},
+      {kHomePs2, RectF(box.X + w + gap, box.Y, w, box.Height), L"PlayStation 2", L"Native Edition", Ps2On()}};
+  for (int i = 0; i < 2; ++i) {
+    const auto& s = seg[i];
+    const bool f = Add(s.id, s.r, 0, 1 + i);
+    FxRow(gr, s.id, s.r, f);
+    st::Cell(gr, s.r, s.on);
+    if (s.on && hp2style::look.kind != hp2style::LookKind::System) {  // the profile in force: an amber bar along the top
+      SolidBrush top{Color(pal.orangeHi)};
+      gr.FillRectangle(&top, s.r.X, s.r.Y, s.r.Width, 4.0f);
+    } else if (s.on) {
+      SolidBrush top{Color(pal.orange)};
+      gr.FillRectangle(&top, s.r.X + 10, s.r.GetBottom() - 8, s.r.Width - 20, 3.0f);
+    }
+    const ARGB c = f ? pal.orangeHi : s.on ? pal.text : pal.dim;
+    const bool two = s.bottom[0] != 0;
+    st::Outlined(gr, T(s.top), RectF(s.r.X + 6, s.r.Y + (two ? 14 : 28), s.r.Width - 12, 30), st::ItemFamily(), FontStyleBold, two ? 18.0f : 24.0f, c, Align::Center, 0.0f);
+    if (two) st::Outlined(gr, T(s.bottom), RectF(s.r.X + 6, s.r.Y + 42, s.r.Width - 12, 30), st::ItemFamily(), FontStyleBold, 18.0f, c, Align::Center, 0.0f);
+    st::Plain(gr, s.on ? T(L"In use") : T(L"Switch"), RectF(s.r.X + 6, s.r.GetBottom() - 26, s.r.Width - 12, 20), 13, s.on ? pal.orangeHi : pal.faint, Align::Center);
+  }
+}
+
 void PaintHome(Graphics& gr) {
   HeroInPanel(gr);
   const bool preparing = JobIs(Job::Prepare);
@@ -1020,6 +1139,7 @@ void PaintHome(Graphics& gr) {
              needPrep ? 52.0f : 66.0f, f, f ? pal.orange : pal.text, Align::Left, 0.12f);
     Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : pal.dim, 3, 0.3f);
   }
+  PaintProfileSwitch(gr, RectF(kIn0 + 620, 166, 304, 96));
   Button(gr, kHomeSettings, RectF(kIn0, 276, 290, 44), L"Settings", 1, 0, 23, true, Align::Left);
   Button(gr, kHomeFolder, RectF(kIn0 + 310, 276, 290, 44), L"Game Folder", 1, 1, 23, true, Align::Left);
   Button(gr, kHomePerf, RectF(kIn0 + 620, 276, 300, 44), g.perf ? L"Performance Mode: On" : L"Performance Mode: Off", 1, 2, 20, true, Align::Left);
@@ -1093,6 +1213,9 @@ const SettingRow kRows[] = {
      L"time the game starts."},
     {3, L"fullscreen", 0, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
     {4, L"vsync", 0, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
+    {-7, L"", 0,
+     L"Km/h or mph on the speedometer and in the menus. Auto follows your PC's region (the United Kingdom and the United States "
+     L"use mph). Takes effect the next time the game starts; a profile the game already saved keeps its own choice with Auto."},
     {5, L"filter", 1, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
     {11, L"sharpen", 1, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
     {12, L"scanlines", 1, L"Darkens alternate lines like a CRT television."},
@@ -1141,6 +1264,11 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = 2;
     return g.perf ? 1 : 0;
   }
+  if (kRows[row].setting == -7) {  // speed units: [game] speed_units in hp2native.ini
+    if (field) *field = &g.speedUnits;
+    if (count) *count = 3;
+    return g.speedUnits;
+  }
   if (kRows[row].setting < 0) {
     int& v = kRows[row].setting == -2 ? g.cfg.classicBackground : kRows[row].setting == -4 ? g.cfg.theme : kRows[row].setting == -5 ? g.cfg.systemMode : g.cfg.afterGame;
     if (field) *field = &v;
@@ -1155,7 +1283,7 @@ int RowValue(int row, int** field, int* count) {
 
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
-         : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Performance Mode"
+         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Performance Mode"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
@@ -1163,6 +1291,14 @@ std::wstring RowLabel(int r) {
 void DropArrow(Graphics& gr, int id, const RectF& r, bool focused) {
   const bool open = g.drop.id == id;
   st::Arrow(gr, r.GetRight() - 16, r.Y + r.Height / 2, 9, focused || open ? pal.orangeHi : pal.dim, open);
+}
+
+// A small padlock (the options PlayStation 2 Native Edition fixes).
+void LockIcon(Graphics& gr, float x, float y, ARGB c) {
+  Pen arc(Color(c), 1.6f);
+  gr.DrawArc(&arc, x + 2, y, 8.0f, 9.0f, 180.0f, 180.0f);
+  SolidBrush body{Color(c)};
+  gr.FillRectangle(&body, x, y + 5.0f, 12.0f, 8.0f);
 }
 
 void PaintSettings(Graphics& gr) {
@@ -1198,13 +1334,21 @@ void PaintSettings(Graphics& gr) {
                          : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
                          : setting == -5 ? (v == 1 ? L"Light" : v == 2 ? L"Dark" : L"Auto")
                          : setting == -6 ? (v ? L"On" : L"Off")
+                         : setting == -7 ? kSpeedNames[v]
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                          : ui::Setting(setting).names[v];
     const RectF valueR(x + w * 0.34f, y, w * 0.66f - 34, rh - 3);
-    MenuItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 20, f, Align::Left);
-    // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
-    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
-    DropArrow(gr, kSetRow + r, row, f);
+    const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
+    if (locked) {
+      st::Outlined(gr, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
+      LockIcon(gr, row.GetRight() - 22, y + (rh - 3) / 2 - 7, f ? pal.dim : pal.faint);
+    } else {
+      MenuItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 20, f, Align::Left);
+      // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
+      st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
+      DropArrow(gr, kSetRow + r, row, f);
+    }
     if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
       const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
       SolidBrush amber{Color(pal.orangeHi)};
@@ -1212,7 +1356,12 @@ void PaintSettings(Graphics& gr) {
     }
     y += rh;
   }
-  Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 32), L"Reset to Defaults", kRowCount, 0, 19, true, Align::Left);
+  if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
+    Body(gr, L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.",
+         RectF(colX[1], colY[1] + 4, colW[1], 40), pal.orangeHi, 14);
+  } else {
+    Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 32), L"Reset to Defaults", kRowCount, 0, 19, true, Align::Left);
+  }
   // the explanation of the focused row
   const RectF plate(kIn0, 530, kIn1 - kIn0, 98);
   {
@@ -1224,11 +1373,14 @@ void PaintSettings(Graphics& gr) {
   }
   if (focusedRow >= 0) {
     Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
-    Body(gr, T(kRows[focusedRow].help), RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
-    if (kRows[focusedRow].setting == -3)
+    Body(gr, RowLocked(kRows[focusedRow].setting) ? T(L"Fixed by PlayStation 2 Native Edition, which plays the game as the console showed it. "
+                                                       L"Switch to Enhanced on Home to change it.")
+                                                  : T(kRows[focusedRow].help),
+         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
+    if (kRows[focusedRow].setting == -3 && !RowLocked(-3))
       st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, pal.orangeHi,
                 Align::Right);
-    if (kRows[focusedRow].setting == 1) {
+    if (kRows[focusedRow].setting == 1 && !RowLocked(1)) {
       st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, pal.orangeHi,
                 Align::Right);
     }
@@ -1329,29 +1481,35 @@ void PaintSaves(Graphics& gr) {
   float y = 182;
   if (g.saves.empty())
     Body(gr, L"Nothing yet. Saves show up here once the game has saved (career progress, settings).", RectF(kIn0, y, lw, 60), pal.dim);
-  for (std::size_t i = 0; i < g.saves.size() && i < 9; ++i, y += 40) {
+  for (std::size_t i = 0; i < g.saves.size() && i < 7; ++i, y += 40) {
     const SaveEntry& s = g.saves[i];
     st::Cell(gr, RectF(kIn0, y, lw, 38), false);
     st::Plain(gr, s.name, RectF(kIn0 + 14, y, lw - 180, 38), 16, pal.text, Align::Left, false, true);
     st::Plain(gr, FormatBytes(s.bytes) + L" · " + FormatAgo(s.time), RectF(kIn0 + lw - 180, y, 166, 38), 14, pal.dim, Align::Right);
   }
-  Button(gr, kSaveBackup, RectF(kIn0, 576, 200, 40), L"Back Up Now", 0, 0, 21, !g.saves.empty());
-  Button(gr, kSaveFolder, RectF(kIn0 + 216, 576, 214, 40), L"Open Folder", 0, 1, 21);
+  // the buttons: a backup (folder) or an export (.zip) now, the two folders, a restore from a file
+  const float bw = (lw - 12) / 2;
+  Button(gr, kSaveBackup, RectF(kIn0, 470, bw, 38), L"Back Up Now", 1, 0, 19, !g.saves.empty());
+  Button(gr, kSaveExport, RectF(kIn0 + bw + 12, 470, bw, 38), L"Export Backup", 1, 1, 19, !g.saves.empty());
+  Button(gr, kSaveFolder, RectF(kIn0, 516, bw, 38), L"Open Saves Folder", 2, 0, 19);
+  Button(gr, kSaveDataFolder, RectF(kIn0 + bw + 12, 516, bw, 38), L"Open Data Folder", 2, 1, 19);
+  Button(gr, kSaveImport, RectF(kIn0, 562, lw, 38), L"Restore From a .zip...", 3, 0, 19);
+  Body(gr, L"A restore keeps the card as it was (the last 10 are kept).", RectF(kIn0 + 4, 604, lw, 24), pal.dim, 13, false);
 
-  const float bx = kIn0 + lw + 40, bw = kIn1 - bx;
-  Section(gr, L"Backups", bx, 154, bw);
+  const float bx = kIn0 + lw + 40, bw2 = kIn1 - bx;
+  Section(gr, L"Backups", bx, 154, bw2);
   y = 182;
   if (g.backups.empty())
     Body(gr, L"No backups yet. A backup is a copy of the whole card, and restoring one keeps the current card as a backup "
-             L"too - so nothing gets lost.", RectF(bx, y, bw, 80), pal.dim);
+             L"too - so nothing gets lost.", RectF(bx, y, bw2, 80), pal.dim);
   for (std::size_t i = 0; i < g.backups.size() && i < 10; ++i, y += 40) {
     const int id = kSaveRow + static_cast<int>(i);
-    const RectF r(bx, y, bw, 38);
-    const bool f = Add(id, r, static_cast<int>(i) + 1, 0);
+    const RectF r(bx, y, bw2, 38);
+    const bool f = Add(id, r, static_cast<int>(i) + 1, 2);
     st::Cell(gr, r, f);
-    MenuItem(gr, id, g.backups[i].name, RectF(bx + 14, y, bw - 250, 38), 18, f);
+    MenuItem(gr, id, g.backups[i].name, RectF(bx + 14, y, bw2 - 250, 38), 17, f);
     st::Plain(gr, f ? (g.armed == id ? L"Press again to restore" : L"Restore") : FormatBytes(g.backups[i].bytes),
-              RectF(bx + bw - 230, y, 216, 38), 15, f ? (g.armed == id ? pal.orangeHi : pal.text) : pal.dim, Align::Right, false, f);
+              RectF(bx + bw2 - 230, y, 216, 38), 15, f ? (g.armed == id ? pal.orangeHi : pal.text) : pal.dim, Align::Right, false, f);
   }
 }
 
@@ -2450,6 +2608,7 @@ void ChangeOption(int id, int delta) {
   }
   const int row = id - kSetRow;
   if (row < 0 || row >= kRowCount) return;
+  if (RowLocked(kRows[row].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
   if (kRows[row].setting == -3) {  // the performance preset: five bundles, Custom is only shown (from it the first / last bundle comes next)
     const int now = CurrentPreset();
     const int next = now == kPresetCustom ? (delta > 0 ? 0 : hw::kPresetCount - 1) : (now + delta + hw::kPresetCount) % hw::kPresetCount;
@@ -2463,7 +2622,9 @@ void ChangeOption(int id, int delta) {
   *field = (*field + delta + count) % count;
   if (kRows[row].setting == 1 && *field == kExtreme && ExtremeLocked())  // (greyed out: skipped)
     *field = (*field + delta + count) % count;
-  if (kRows[row].setting < 0) {
+  if (kRows[row].setting == -7) {
+    WriteSpeedUnits();
+  } else if (kRows[row].setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
   } else {
@@ -2553,6 +2714,10 @@ bool DropFill(int id, Drop& d) {
     } else if (setting == -6) {
       add(L"Off");
       add(L"On");
+    } else if (setting == -7) {  // speed units: Auto shows what this PC's region makes of it
+      add(kSpeedNames[0], true, units::Label(units::Resolve(units::SpeedUnits::Auto)));
+      add(kSpeedNames[1]);
+      add(kSpeedNames[2]);
     } else if (setting < 0) {
       add(L"Show the launcher");
       add(L"Close the launcher");
@@ -2607,12 +2772,15 @@ void DropApply(int id, int idx) {
     return;
   }
   if (setting == -6) return SetPerformance(idx == 1);
+  if (RowLocked(setting)) return;
   int* field = nullptr;
   int count = 0;
   RowValue(row, &field, &count);
   if (!field) return;
   *field = std::clamp(idx, 0, count - 1);
-  if (setting < 0) {
+  if (setting == -7) {
+    WriteSpeedUnits();
+  } else if (setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (setting == -4 || setting == -5) ApplyTheme();
   } else {
@@ -2700,7 +2868,10 @@ void JobDone(Job job);
 
 void Activate(int id) {
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
-  if (id >= kSetRow && id < kSetRow + kRowCount) return OpenDrop(id);
+  if (id >= kSetRow && id < kSetRow + kRowCount) {
+    if (RowLocked(kRows[id - kSetRow].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
+    return OpenDrop(id);
+  }
   if (id >= kSaveRow && id < kSaveRow + 50) {
     if (g.armed != id) {
       g.armed = id;
@@ -2708,7 +2879,7 @@ void Activate(int id) {
     }
     g.armed = -1;
     std::wstring msg;
-    RestoreSaves(g.paths, g.backups[static_cast<std::size_t>(id - kSaveRow)].name, msg);
+    RestoreSaves(g.paths, g.backups[static_cast<std::size_t>(id - kSaveRow)].path, msg);
     RefreshLists();
     return Toast(msg);
   }
@@ -2745,7 +2916,9 @@ void Activate(int id) {
       return Toast(L"Controller back to the Classic layout (your custom one is kept)");
     case kHomeSettings: return GoPage(Page::Settings, false);
     case kHomeFolder: case kSetupFolder: return OpenFolder(g.paths.dir);
-    case kHomeLog: case kAboutLog: return OpenFolder(g.paths.game.parent_path());
+    case kHomeLog: case kAboutLog: return OpenFolder(g.paths.data);  // (the logs are in the data folder)
+    case kHomeEnhanced: return SetProfile(profiles::Kind::Enhanced);
+    case kHomePs2: return SetProfile(profiles::Kind::Ps2);
     case kHomeReport: case kAboutReport: return OpenUrl(kIssuesUrl);
     case kSetReset: {
       g.set = ui::Settings{};
@@ -2765,8 +2938,23 @@ void Activate(int id) {
       RefreshLists();
       return Toast(msg);
     }
-    case kSaveFolder: return OpenFolder(g.paths.game.parent_path() / L"saves");
-    case kShotFolder: return OpenFolder(g.paths.game.parent_path() / L"screenshots");
+    case kSaveFolder: return OpenFolder(SavesFolder(g.paths));
+    case kSaveDataFolder: return OpenFolder(g.paths.data);
+    case kSaveExport: {
+      std::wstring msg;
+      ExportSaves(g.paths, msg);
+      RefreshLists();
+      return Toast(msg);
+    }
+    case kSaveImport: {  // a .zip made by Export (or a backup the player has kept elsewhere)
+      const fs::path zip = PickBackupZip();
+      if (zip.empty()) return;
+      std::wstring msg;
+      RestoreSaves(g.paths, zip, msg);
+      RefreshLists();
+      return Toast(msg);
+    }
+    case kShotFolder: return OpenFolder(g.paths.data / L"screenshots");
     case kSetupCheck: StartVerify(g.job, g.cfg.disc, g.wnd, kJobDone); return;
     case kSetupPrepare:
       g.pkg = Pkg::Stale;
@@ -3366,15 +3554,17 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
     return 0;
   };
   int failures = 0;
-  const int theme0 = g.cfg.theme, mode0 = g.cfg.systemMode, perf0 = g.cfg.performance;
+  const int theme0 = g.cfg.theme, mode0 = g.cfg.systemMode, perf0 = g.cfg.performance, profile0 = g.cfg.profile;
+  const ui::Settings set0 = g.set;
+  const int speed0 = g.speedUnits;
   g.vramBytes = 8ull << 30;
   g.freeDisk = 100ull << 30;
   g.hd = HdState{};
@@ -3392,11 +3582,19 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         g.prompt = false;
         g.viewer = -1;
         g.guide = false;
-        g.page = shot == kHome ? Page::Home : Page::Settings;
+        const bool ps2 = shot == kHomePs2Shot || shot == kSettingsPs2;
+        g.cfg.profile = ps2 ? 1 : 0;  // (the pictures of the profile that is not the player's: values and the lock, nothing is saved)
+        g.set = ps2 ? profiles::Ps2(profiles::Values{set0, 1, 1}).set : set0;
+        g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : Page::Settings;
         g.focusRail = false;
-        g.focus = shot == kHome ? kPlay : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
+        g.focus = shot == kHome            ? kPlay
+                  : shot == kHomePs2Shot   ? kHomePs2
+                  : shot == kSavesShot                  ? kSaveExport
+                  : shot == kSpeed                      ? kSetRow + rowOf(-7)
+                  : shot == kSettingsPs2                ? kSetRow + rowOf(1)
+                  : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
         for (int pass = 0; pass < 2; ++pass) {
-          if (pass == 1 && shot >= kDropBelow && shot <= kResolution) OpenDrop(g.focus);
+          if (pass == 1 && ((shot >= kDropBelow && shot <= kResolution) || shot == kSpeed)) OpenDrop(g.focus);
           if (pass == 1 && shot == kPrompt) OpenPrompt();
           Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
           Graphics gr(&b);
@@ -3430,6 +3628,9 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   g.cfg.theme = theme0;
   g.cfg.systemMode = mode0;
   g.cfg.performance = perf0;
+  g.cfg.profile = profile0;
+  g.set = set0;
+  g.speedUnits = speed0;
   ApplyTheme();
   return failures;
 }
@@ -3645,6 +3846,8 @@ int IsoTest(wchar_t** argv) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+  // The player's data root (userdata.h): HP2_LAUNCHER_DIR (tests, pictures) makes its folder the root unless HP2_DATA_DIR says another.
+  if (const wchar_t* d = _wgetenv(L"HP2_LAUNCHER_DIR"); d && *d && !(_wgetenv(L"HP2_DATA_DIR") && *_wgetenv(L"HP2_DATA_DIR"))) _wputenv_s(L"HP2_DATA_DIR", d);
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
@@ -3673,21 +3876,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   hp2style::Startup();
 
   g.paths = FindPaths();
+  {  // an installed build copies the old folder's saves into the data root once (the game does the same; whoever starts first)
+    std::string migration;
+    userdata::MigrateFirstRun(migration);
+  }
   g.cfg = LoadConfig(g.paths);
   g.env = ui::ReadEnv();  // light / dark and the accent as Windows says now (System UI, Auto)
   ApplyTheme();
   {
     std::error_code ec;
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    g.firstSettings = !fs::exists(fs::path(self).parent_path() / L"hp2native.ini", ec);
+    g.firstSettings = !fs::exists(userdata::IniPath(), ec);
   }
   g.set = ui::Load();
   {
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    g.ini = (fs::path(self).parent_path() / L"hp2native.ini").wstring();  // the file the game and its F1 menu use
+    g.ini = userdata::IniPath().wstring();  // the file the game and its F1 menu use (in the data root)
     g.ctl = ctl::Load(g.ini);
+    ReadSpeedUnits();
+    EnforceProfile();  // PlayStation 2 Native Edition: what the in-game menu changed is put back
   }
 
   WNDCLASSEXW wc{sizeof wc};

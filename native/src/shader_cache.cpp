@@ -1,4 +1,5 @@
 #include "shader_cache.h"
+#include "userdata.h"
 
 #include <dxgi.h>
 
@@ -30,11 +31,7 @@ std::uint64_t Fnv(const void* data, std::size_t n, std::uint64_t h) {
 }
 
 std::wstring Folder() {
-  wchar_t path[MAX_PATH] = {};
-  const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-  std::wstring p(path, n);
-  const auto slash = p.find_last_of(L"\\/");
-  return (slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1)) + L"cache\\shaders\\";
+  return (userdata::Root() / L"cache" / L"shaders" / L"").wstring();  // the player's data root (userdata.h)
 }
 
 bool Disabled() {

@@ -4,10 +4,14 @@
 # for this runtime's own state layout by `hp2recomp package`.
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
-add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp
+add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
                           src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
+  hp2_add_test(test_userdata SOURCES tests/test_userdata.cpp src/userdata.cpp)  # data root order, migration copy, zip, rotation, atomic writes
+  target_include_directories(test_userdata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_units SOURCES tests/test_units.cpp src/units.cpp)  # speed units: region table, parsing, auto detection, patch words
+  target_include_directories(test_units PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
   hp2_add_test(test_input_glyphs SOURCES tests/test_input_glyphs.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # legend glyph mapping, device detector
 endif()
@@ -20,7 +24,7 @@ endif()
 
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
 # The prepared texture cache (ADR 0024): `hp2-texup --prebuild` (and the game's --prebuild-textures) makes it from the pack.
-set(HP2_TEXPACK_SOURCES src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp)
+set(HP2_TEXPACK_SOURCES src/userdata.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp)
 add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES})
 target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs)
 if(BUILD_TESTING)
@@ -38,7 +42,7 @@ if(BUILD_TESTING)
   target_include_directories(test_movie_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hw_budget SOURCES tests/test_hw_budget.cpp)
   target_include_directories(test_hw_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp LIBS d3d11)
+  hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp src/userdata.cpp LIBS d3d11)
   target_include_directories(test_shader_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
   target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

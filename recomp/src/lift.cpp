@@ -731,7 +731,19 @@ class FunctionLifter : public VectorCode {
     write(b_.CreateAdd(a, b_.getInt32(8)), hi, 8, next, in_delay_slot);
   }
 
+  // An instruction the runtime may replace (hp2::patches::kSpeedUnitWords): translated as the game has it, then, when the word in
+  // guest memory is another one (the runtime wrote `addiu rt, zero, K`), the register holds that immediate instead.
   void emit(const Insn& in, std::uint32_t pc, bool in_delay_slot) {
+    emit_base(in, pc, in_delay_slot);
+    for (const patches::Word32& w : patches::kSpeedUnitWords)
+      if (w.address == pc) {
+        llvm::Value* word = read(b_.getInt32(pc), 4);
+        llvm::Value* imm = b_.CreateSExt(b_.CreateTrunc(word, b_.getInt16Ty()), i64_);
+        const unsigned reg = patches::WordRegister(w);
+        W(reg, b_.CreateSelect(b_.CreateICmpNE(word, b_.getInt32(w.original)), imm, R(reg)));
+      }
+  }
+  void emit_base(const Insn& in, std::uint32_t pc, bool in_delay_slot) {
     const unsigned rs = in.rs(), rt = in.rt(), rd = in.rd(), sa = in.sa();
     const unsigned fs = rd, ft = rt, fd = sa;
     const std::uint32_t next = pc + 4;

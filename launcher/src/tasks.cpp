@@ -4,6 +4,8 @@
 #include "i18n.h"
 #include "tex_cache.h"
 #include "iso_disc.h"
+#include "overlay.h"
+#include "userdata.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -42,7 +44,7 @@ std::wstring Widen(const std::string& s) {
   MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
   return w;
 }
-std::wstring Ini(const Paths& p) { return (p.dir / L"launcher.ini").wstring(); }
+std::wstring Ini(const Paths& p) { return (p.data / L"launcher.ini").wstring(); }
 std::wstring ReadIni(const Paths& p, const wchar_t* section, const wchar_t* key) {
   std::wstring buffer(4096, L'\0');
   const DWORD n = GetPrivateProfileStringW(section, key, L"", buffer.data(), static_cast<DWORD>(buffer.size()), Ini(p).c_str());
@@ -178,7 +180,8 @@ Paths FindPaths() {
   std::wstring buffer(32768, L'\0');
   buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
   p.dir = fs::path(buffer).parent_path();
-  if (const wchar_t* d = _wgetenv(L"HP2_LAUNCHER_DIR")) p.dir = d;  // tests: a folder of their own
+  if (const wchar_t* d = _wgetenv(L"HP2_LAUNCHER_DIR")) p.dir = d;  // tests: a folder of their own (wWinMain makes it the data root too)
+  p.data = userdata::Root();
   // A game folder holds everything; a build tree has the pieces in their own folders (development).
   auto first = [](std::initializer_list<fs::path> candidates) {
     for (const fs::path& c : candidates)
@@ -193,9 +196,8 @@ Paths FindPaths() {
   p.package = p.game.parent_path() / L"hp2code.dll";
   p.texup = first({p.dir / L"hp2-texup.exe", p.game.parent_path() / L"hp2-texup.exe", exeDir / L"hp2-texup.exe",
                    exeDir.parent_path() / L"native" / L"hp2-texup.exe"});
-  p.textures = p.game.parent_path() / L"textures";
-  if (const wchar_t* t = _wgetenv(L"HP2_TEX_DIR")) p.textures = t;  // as the game reads it
-  p.copiedDisc = p.dir / L"disc";
+  p.textures = userdata::Textures();  // as the game reads it (HP2_TEX_DIR wins)
+  p.copiedDisc = p.data / L"disc";
   return p;
 }
 
@@ -211,6 +213,7 @@ Config LoadConfig(const Paths& p) {
     c.theme = t == L"simple" ? 1 : t == L"system" ? 2 : 0;
     c.systemMode = m == L"light" ? 1 : m == L"dark" ? 2 : 0;
     c.performance = perf == L"on" ? 1 : perf == L"off" ? 0 : -1;
+    c.profile = ReadIni(p, L"launcher", L"profile") == L"ps2" ? 1 : 0;
   }
   c.playedSeconds = ReadIniInt(p, L"stats", L"played_seconds");
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
@@ -229,6 +232,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
   WriteIni(p, L"launcher", L"system_mode", c.systemMode == 1 ? L"light" : c.systemMode == 2 ? L"dark" : L"auto");
   WriteIni(p, L"launcher", L"performance", c.performance == 1 ? L"on" : c.performance == 0 ? L"off" : L"unset");
+  WriteIni(p, L"launcher", L"profile", c.profile == 1 ? L"ps2" : L"enhanced");
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
@@ -470,7 +474,9 @@ bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* wind
       return Finish(pr, i18n::F(L"hp2recomp.exe could not be started (Windows error {0}).", {std::to_wstring(GetLastError())}), window, done);
     }
     // Phases, from its messages: translating (about 10% of the time), compiling (about 90%), linking.
-    std::FILE* log = _wfopen((p.dir / L"prepare.log").c_str(), L"wb");
+    std::error_code logEc;
+    fs::create_directories(p.data, logEc);
+    std::FILE* log = _wfopen((p.data / L"prepare.log").c_str(), L"wb");
     std::string pending, last;
     std::atomic<double> phaseStart{0.0}, phaseEnd{0.08}, phaseBegan{Clock()}, expected{4.0};  // also read by the ticker
     char buffer[4096];
@@ -623,7 +629,9 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
         else TerminateProcess(pi.hProcess, 1);
       }
   });
-  std::FILE* log = _wfopen((p.dir / logName).c_str(), L"wb");
+  std::error_code logEc;
+  fs::create_directories(p.data, logEc);
+  std::FILE* log = _wfopen((p.data / logName).c_str(), L"wb");
   std::string pending;
   const auto each = [&](const std::string& l) {
     if (log && l.rfind("progress ", 0) != 0) fprintf(log, "%s\n", l.c_str());
@@ -675,7 +683,7 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
   HdState s;
   const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
   wchar_t m[32] = {};
-  GetPrivateProfileStringW(L"textures", L"hd_method", L"disc", m, 32, (p.dir / L"hp2native.ini").c_str());
+  GetPrivateProfileStringW(L"textures", L"hd_method", L"disc", m, 32, (p.data / L"hp2native.ini").c_str());
   const std::wstring method = m;
   s.method = method == L"realtime" ? 1 : method == L"hybrid" ? 2 : 0;
   const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
@@ -898,6 +906,7 @@ void JoinWorker() {
 }
 
 void* StartGame(const Paths& p, const fs::path& disc, std::wstring& error) {
+  _wputenv_s(L"HP2_DATA_DIR", p.data.c_str());  // the game uses the launcher's data root (also when the two executables are in different folders)
   STARTUPINFOW si{};
   si.cb = sizeof si;
   PROCESS_INFORMATION pi{};
@@ -912,7 +921,7 @@ void* StartGame(const Paths& p, const fs::path& disc, std::wstring& error) {
 }
 
 std::wstring GameEndProblem(const Paths& p) {
-  std::ifstream log(p.game.parent_path() / L"native.log");
+  std::ifstream log(p.data / L"native.log");
   std::string l, stopped, error;
   while (std::getline(log, l)) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
@@ -925,10 +934,12 @@ std::wstring GameEndProblem(const Paths& p) {
   return Widen(stopped);
 }
 
+fs::path SavesFolder(const Paths& p) { return p.data / L"saves"; }
+
 std::vector<SaveEntry> ListSaves(const Paths& p) {
   std::vector<SaveEntry> out;
   std::error_code ec;
-  for (const auto& d : fs::directory_iterator(p.game.parent_path() / L"saves" / L"mc0", ec)) {
+  for (const auto& d : fs::directory_iterator(SavesFolder(p) / L"mc0", ec)) {
     SaveEntry s{d.path().filename().wstring()};
     s.time = ToTimeT(d.last_write_time(ec));
     if (d.is_directory(ec)) {
@@ -948,57 +959,60 @@ std::vector<SaveEntry> ListSaves(const Paths& p) {
 std::vector<SaveEntry> ListBackups(const Paths& p) {
   std::vector<SaveEntry> out;
   std::error_code ec;
-  for (const auto& d : fs::directory_iterator(p.game.parent_path() / L"saves" / L"backups", ec)) {
+  for (const auto& d : fs::directory_iterator(SavesFolder(p) / L"backups", ec)) {  // folders: manual and automatic backups
     if (!d.is_directory(ec)) continue;
     SaveEntry s{d.path().filename().wstring()};
+    s.path = d.path();
     s.time = ToTimeT(d.last_write_time(ec));
     for (const auto& f : fs::recursive_directory_iterator(d.path(), ec))
       if (f.is_regular_file(ec)) s.bytes += f.file_size(ec);
     out.push_back(s);
   }
-  std::sort(out.begin(), out.end(), [](const SaveEntry& a, const SaveEntry& b) { return a.name > b.name; });
+  for (const auto& d : fs::directory_iterator(SavesFolder(p) / L"exports", ec)) {  // exported .zip files
+    std::wstring ext = d.path().extension().wstring();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+    if (!d.is_regular_file(ec) || ext != L".zip") continue;
+    SaveEntry s{d.path().filename().wstring()};
+    s.path = d.path();
+    s.time = ToTimeT(d.last_write_time(ec));
+    s.bytes = d.file_size(ec);
+    out.push_back(s);
+  }
+  std::sort(out.begin(), out.end(), [](const SaveEntry& a, const SaveEntry& b) { return a.time != b.time ? a.time > b.time : a.name > b.name; });
   return out;
 }
 
 bool BackupSaves(const Paths& p, std::wstring& message) {
-  const fs::path saves = p.game.parent_path() / L"saves";
-  std::error_code ec;
+  const fs::path saves = SavesFolder(p);
   if (ListSaves(p).empty()) {
     message = L"The memory card is empty: nothing to back up.";
     return false;
   }
-  const std::wstring name = Stamp();
-  if (!CopyTree(saves / L"mc0", saves / L"backups" / name / L"mc0", message)) return false;
+  const std::wstring name = userdata::Stamp();
+  if (!userdata::CopyTreeVerified(saves / L"mc0", saves / L"backups" / name / L"mc0", message)) return false;
   message = i18n::F(L"Backup saved: {0}", {name});
   return true;
 }
 
-bool RestoreSaves(const Paths& p, const std::wstring& backup, std::wstring& message) {
-  const fs::path saves = p.game.parent_path() / L"saves";
-  std::error_code ec;
-  const fs::path source = saves / L"backups" / backup / L"mc0";
-  if (!fs::is_directory(source, ec)) {
-    message = L"That backup is empty.";
-    return false;
-  }
-  if (!ListSaves(p).empty()) {  // keep what is on the card now
-    const fs::path keep = saves / L"backups" / (Stamp() + L" (before restoring)");
-    fs::create_directories(keep, ec);
-    fs::rename(saves / L"mc0", keep / L"mc0", ec);
-    if (ec) {
-      message = L"The memory card could not be moved aside: " + Widen(ec.message());
-      return false;
-    }
-  }
-  if (!CopyTree(source, saves / L"mc0", message)) return false;
-  message = i18n::F(L"Restored the backup of {0}", {backup});
+bool ExportSaves(const Paths& p, std::wstring& message) {
+  fs::path zip;
+  if (!userdata::ExportCard(SavesFolder(p), zip, message)) return false;
+  message = i18n::F(L"Backup exported: {0}", {zip.filename().wstring()});
+  return true;
+}
+
+bool RestoreSaves(const Paths& p, const fs::path& source, std::wstring& message) {
+  std::wstring kept;
+  if (!userdata::RestoreCard(SavesFolder(p), source, kept, message)) return false;
+  message = i18n::F(L"Restored the backup of {0}", {source.filename().wstring()});
+  if (!kept.empty()) message += i18n::F(L" (the card as it was is kept: {0})", {kept});
   return true;
 }
 
 std::vector<fs::path> ListScreenshots(const Paths& p) {
   std::vector<std::pair<fs::file_time_type, fs::path>> found;
   std::error_code ec;
-  for (const auto& f : fs::directory_iterator(p.game.parent_path() / L"screenshots", ec)) {
+  for (const auto& f : fs::directory_iterator(p.data / L"screenshots", ec)) {
     std::wstring ext = f.path().extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
     if (f.is_regular_file(ec) && (ext == L".png" || ext == L".bmp" || ext == L".jpg")) found.emplace_back(f.last_write_time(ec), f.path());
@@ -1033,6 +1047,65 @@ std::wstring FormatDuration(std::int64_t seconds) {
   if (seconds < 60) return i18n::T(L"less than a minute");
   const std::int64_t h = seconds / 3600, m = (seconds % 3600) / 60;
   return h ? i18n::F(L"{0} h {1} min", {std::to_wstring(h), std::to_wstring(m)}) : i18n::F(L"{0} min", {std::to_wstring(m)});
+}
+
+// ---- profiles ----
+namespace {
+const wchar_t* ProfileSection(profiles::Kind k) { return k == profiles::Kind::Ps2 ? L"profile_ps2" : L"profile_enhanced"; }
+}  // namespace
+
+profiles::Values ReadLiveValues() {
+  profiles::Values v;
+  v.set = ui::Load();
+  const std::wstring ini = userdata::IniPath().wstring();
+  v.hdTextures = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0 ? 1 : 0;
+  v.textSharp = GetPrivateProfileIntW(L"graphics", L"text_sharp", 1, ini.c_str()) != 0 ? 1 : 0;
+  return v;
+}
+
+bool ReadStoredProfile(const Paths& p, profiles::Kind kind, profiles::Values& out) {
+  const wchar_t* sec = ProfileSection(kind);
+  if (ReadIniInt(p, sec, L"stored") != 1) return false;
+  out = profiles::Values{};
+  for (int i = 0; i < ui::SettingCount(); ++i) {
+    const ui::SettingInfo& s = ui::Setting(i);
+    if (!profiles::Controlled(s.field)) continue;
+    const std::wstring v = ReadIni(p, sec, s.key);
+    if (!v.empty()) out.set.*s.field = std::clamp(_wtoi(v.c_str()), 0, s.count - 1);
+  }
+  const std::wstring hd = ReadIni(p, sec, L"hd_textures"), ts = ReadIni(p, sec, L"text_sharp");
+  if (!hd.empty()) out.hdTextures = _wtoi(hd.c_str()) != 0 ? 1 : 0;
+  if (!ts.empty()) out.textSharp = _wtoi(ts.c_str()) != 0 ? 1 : 0;
+  return true;
+}
+
+void StoreProfile(const Paths& p, profiles::Kind kind, const profiles::Values& v) {
+  const wchar_t* sec = ProfileSection(kind);
+  for (int i = 0; i < ui::SettingCount(); ++i) {
+    const ui::SettingInfo& s = ui::Setting(i);
+    if (profiles::Controlled(s.field)) WriteIni(p, sec, s.key, std::to_wstring(v.set.*s.field));
+  }
+  WriteIni(p, sec, L"hd_textures", std::to_wstring(v.hdTextures));
+  WriteIni(p, sec, L"text_sharp", std::to_wstring(v.textSharp));
+  WriteIni(p, sec, L"stored", L"1");
+}
+
+bool WriteLiveValues(const profiles::Values& v) {
+  const fs::path ini = userdata::IniPath();
+  fs::path temp = ini;
+  temp += L".new";
+  std::error_code ec;
+  fs::create_directories(ini.parent_path(), ec);
+  if (fs::exists(ini, ec)) fs::copy_file(ini, temp, fs::copy_options::overwrite_existing, ec);
+  else fs::remove(temp, ec);
+  if (ec) return false;
+  for (int i = 0; i < ui::SettingCount(); ++i) {
+    const ui::SettingInfo& s = ui::Setting(i);
+    WritePrivateProfileStringW(L"graphics", s.key, std::to_wstring(v.set.*s.field).c_str(), temp.c_str());
+  }
+  WritePrivateProfileStringW(L"textures", L"replace", v.hdTextures ? L"1" : L"0", temp.c_str());
+  WritePrivateProfileStringW(L"graphics", L"text_sharp", v.textSharp ? L"1" : L"0", temp.c_str());
+  return userdata::ReplaceIfChanged(ini, temp);
 }
 
 void OpenFolder(const fs::path& folder) {

@@ -48,6 +48,8 @@
 #include "present.h"
 #include "tex_cache.h"
 #include "texture_pack.h"
+#include "units.h"
+#include "userdata.h"
 #include <set>
 #include <string>
 #include <vector>
@@ -1256,7 +1258,45 @@ void RaiseGsInterrupt() {
 // The two HUD constants are the low halves of `lui` words the translation reads from memory.
 // 60 frames per second: the frame loop's constant (hp2::patches::kFrameRate), written every refresh from the setting, which
 // applies at once.
+// Speed units (units.h, hp2/game_patches.h kSpeedUnitWords): [game] speed_units in hp2native.ini (HP2_UNITS overrides it). The
+// translated code reads two instruction words from guest memory (the profile's default units, the saved profile's): `addiu a2,
+// zero, K` makes K the default (Auto: only the default, so saved profiles keep their choice; the system's region decides K) or, for an
+// explicit km/h / mph, the choice itself, and the options record's byte is written every refresh like the widescreen words.
+bool g_unitsExplicit = false;
+std::uint8_t g_unitsByte = 1;
+void PatchSpeedUnits() {
+  units::SpeedUnits mode = units::SpeedUnits::Auto;
+  if (const char* e = std::getenv("HP2_UNITS")) {
+    mode = units::ParseSpeedUnits(e);
+  } else {
+    wchar_t v[16] = {};
+    GetPrivateProfileStringW(L"game", L"speed_units", L"auto", v, 16, userdata::IniPath().c_str());
+    mode = units::ParseSpeedUnits(std::wstring(v));
+  }
+  const units::SpeedUnits resolved = units::Resolve(mode);
+  const unsigned k = resolved == units::SpeedUnits::Kph ? 1u : 0u;
+  g_unitsExplicit = mode != units::SpeedUnits::Auto;
+  g_unitsByte = static_cast<std::uint8_t>(k);
+  int patched = 0, wanted = 0;
+  for (const hp2::patches::Word32& w : hp2::patches::kSpeedUnitWords) {
+    if (!g_unitsExplicit && &w == &hp2::patches::kSpeedUnitWords[1]) continue;  // (the saved profile's path is left alone in Auto)
+    ++wanted;
+    std::uint32_t* at = reinterpret_cast<std::uint32_t*>(g_ram + Phys(w.address));
+    if (*at != w.original) {
+      Log("Speed units: word at %08X is %08X, expected %08X - not patched", w.address, *at, w.original);
+      continue;
+    }
+    *at = hp2::patches::WordWith(w, k);
+    ++patched;
+  }
+  g_unitsExplicit = g_unitsExplicit && patched == wanted;  // (the byte follows only when its words took)
+  Log("Speed units: setting %ls -> %ls%s; %d of %d code word(s) patched%s", units::IniName(mode), units::Label(resolved),
+      mode == units::SpeedUnits::Auto ? " (this PC's region; saved profiles keep their choice)" : " (explicit choice)", patched, wanted,
+      g_unitsExplicit ? ", options byte written each refresh" : "");
+}
+
 void ApplyGamePatches() {
+  if (g_unitsExplicit) g_ram[hp2::patches::kSpeedUnitByte] = g_unitsByte;
   static const bool wide = [] {
     const bool w = gs::Widescreen();
     gs::SetWidePicture(w);
@@ -2103,9 +2143,7 @@ void PadPoll() {
   }();
   // The layouts (controls.h, hp2native.ini next to the executable): read once; the F1 menu switches the controller's.
   static const ctl::Config controls = [] {
-    wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    return ctl::Load((std::filesystem::path(exe).parent_path() / L"hp2native.ini").wstring());
+    return ctl::Load(userdata::IniPath().wstring());
   }();
   std::uint16_t pressed = 0;  // 1 = pressed, in the PS2 bit order
   std::uint8_t pressure[16] = {};  // per PS2 bit position: how far it is pressed (keys and buttons 255; triggers by travel)
@@ -2816,7 +2854,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc >= 2 && std::wstring(argv[1]) == L"--prebuild-textures") {  // the prepared texture cache (ADR 0024); no game, no log
       const wchar_t* dir = _wgetenv(L"HP2_TEX_DIR");
-      return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : exe_dir / L"textures");
+      return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : userdata::Textures());
     }
     fs::path rom = exe_dir.parent_path() / L"rom", dll = exe_dir / L"hp2code.dll";
     double seconds = 0;
@@ -2840,8 +2878,10 @@ int wmain(int argc, wchar_t** argv) {
       wchar_t self[MAX_PATH] = {};
       GetModuleFileNameW(nullptr, self, MAX_PATH);
       const std::wstring stem = std::filesystem::path(self).stem().wstring();
-      g_log = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
-      g_stutter = _wfopen((exe_dir / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
+      std::error_code dataEc;
+      fs::create_directories(userdata::Root(), dataEc);  // the player's data root (userdata.h): logs, settings, saves, screenshots, textures
+      g_log = _wfopen((userdata::Root() / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
+      g_stutter = _wfopen((userdata::Root() / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
     }
     Log("HotPursuit2Native 0.4.2 - native runtime, no emulator code.");
     hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
@@ -2860,16 +2900,19 @@ int wmain(int argc, wchar_t** argv) {
     for (const ElfSegment& seg : elf.segments())
       if (seg.loadable() && seg.filesz) memcpy(g_ram + Phys(seg.vaddr), elf.file().data() + seg.offset, seg.filesz);
     Log("Executable loaded: %ls (entry %08X)", (rom / L"SLUS_203.62").c_str(), elf.entry());
+    PatchSpeedUnits();
     {
       std::string error;
       gs::SetInterruptCallback(&RaiseGsInterrupt);
       g_disc = hp2::VirtualDisc::Open(rom.wstring(), error);
       if (!g_disc) fail("cannot open the disc from the ROM folder: {}", error);
       Log("Disc: %s", g_disc->Description().c_str());
-      {  // memory card: <folder of the executable>\saves\mc0
-        wchar_t exe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        const std::filesystem::path saves = std::filesystem::path(exe).parent_path() / L"saves";
+      {  // memory card: <data root>\saves\mc0 (userdata.h; the executable's folder when portable)
+        Log("Data root: %s%s", userdata::Root().string().c_str(), userdata::Root() == userdata::ExeDir() ? " (portable)" : "");
+        std::string migration;
+        userdata::MigrateFirstRun(migration);  // an installed build copies the old folder's saves once (never moves them)
+        for (std::size_t from = 0, to; (to = migration.find(char(10), from)) != std::string::npos; from = to + 1) Log("%s", migration.substr(from, to - from).c_str());
+        const std::filesystem::path saves = userdata::Saves();
         mc::SetRoot(saves);
         Log("Memory card: %s", (saves / L"mc0").string().c_str());
       }

@@ -44,6 +44,24 @@ inline constexpr DataWord kWidescreenWords[] = {
     {0x00330188u, 0x00000000u, 0x44555555u},  // HUD: 0 -> 853.33 (640 * 4/3)
 };
 
+// A whole 32-bit instruction word. The words are written into guest memory by the runtime, and the translation reads them back
+// at run time (the lifter emits, after each of them, "when the word in memory is not the original, the register is `addiu`'s
+// immediate from it"), so the code that is translated once still follows what the runtime writes.
+struct Word32 {
+  std::uint32_t address, original, base;  // `base | K` is written (K: the 16-bit immediate)
+};
+// Speed units. 0x001EE0A0 fills the options record at 0x0031AB84 (the profile's default): its units byte (+1; 1 km/h, 0 mph) is
+//   001EE0C8  beq a0, zero, 0x1EE0D4     ; no saved profile: the delay slot's a2 is the default
+//   001EE0CC  daddu a2, v1, zero         -> addiu a2, zero, K   (the default)
+//   001EE0D0  lbu a2, -23152(gp)         -> addiu a2, zero, K   (the saved profile's choice: only for an explicit km/h / mph)
+inline constexpr Word32 kSpeedUnitDefault = {0x001EE0CCu, 0x0060302Du, 0x24060000u};
+inline constexpr Word32 kSpeedUnitSaved = {0x001EE0D0u, 0x9386A590u, 0x24060000u};
+inline constexpr Word32 kSpeedUnitWords[] = {kSpeedUnitDefault, kSpeedUnitSaved};
+inline constexpr std::uint32_t kSpeedUnitByte = 0x0031AB85u;  // in the options record: 1 km/h, 0 mph
+constexpr std::uint32_t WordWith(const Word32& w, unsigned k) { return w.base | (k & 0xFFFFu); }
+// What a patched word makes the translated code do: register `rt` of `addiu rt, zero, K`.
+constexpr unsigned WordRegister(const Word32& w) { return (w.base >> 16) & 31u; }
+
 // The frame loop waits until the vertical blank counter has advanced by 2 (30 frames per second); 1 gives 60.
 inline constexpr Immediate kFrameRate = {0x00113E2Cu, 0x0002u, 0x0001u};  // sltiu v0, v0, 2 -> 1
 

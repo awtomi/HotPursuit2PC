@@ -24,7 +24,7 @@ add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/iso
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
-               "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp" "${PROJECT_SOURCE_DIR}/native/src/texture_pack.cpp"
+               "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp" "${PROJECT_SOURCE_DIR}/native/src/texture_pack.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -40,6 +40,9 @@ if(BUILD_TESTING)
   # The three themes, Performance Mode, the system light / dark choice and accent.
   hp2_add_test(test_theme SOURCES tests/test_theme.cpp src/theme.cpp LIBS dwmapi advapi32)
   target_include_directories(test_theme PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  # The two profiles (Enhanced, PlayStation 2 Native Edition): the values each forces, what switching keeps.
+  hp2_add_test(test_profile SOURCES tests/test_profile.cpp LIBS user32)
+  target_include_directories(test_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")
