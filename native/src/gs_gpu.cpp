@@ -18,6 +18,7 @@
 #include "screen_state.h"
 #include "shader_cache.h"
 #include "texture_pack.h"
+#include "upscale.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -27,6 +28,7 @@
 #include <dxgi1_4.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -63,6 +65,8 @@ cbuffer C : register(b0) {
   float4 blendf;  // FIX / 128, TA0, TA1, AEM
   uint4 misc;     // FBA, 16-bit target, source part is C (reverse subtract), source is a GPU target (alpha stored as a / 128)
   float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, anisotropic taps (negative: the GPU's sampler, L10), HUD sharp bilinear (1 on)
+  float4 ink0;    // glyph sampling: outline ink rgb (0..255), opaque alpha (GS units)
+  float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only)
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -164,6 +168,7 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   }
   return floor(sum / taps * 255.0 + 0.5);
 }
+)" R"(  // (a second literal piece: MSVC caps one at 16 KB)
 // Text edge reconstruction (text sharpness B2, ADR 0027) for a magnified 1x glyph texture, on the sharp-bit primitives (hd.w != 0) of the
 // CPU-sampled 1x path. Inputs: the four texels of the bilinear footprint (straight colour, alpha in GS units), the smooth bilinear
 // weights wb, t = the sharp sample as it stands, fw = texels per internal pixel, sharpW = hd.w (the HUD blend, internal pixels). No
@@ -210,6 +215,40 @@ float4 ReconstructTextEdge(float4 t00, float4 t10, float4 t01, float4 t11, float
   }
   return float4(floor(rgb + 0.5), floor(min(opq * edge, peak) + 0.5));
 }
+// Glyph sampling (text sharpness v3): a 4 x 4 cubic B-spline (C2: no texel-shaped isolines) field of the alpha, capped at the glyph's
+// opaque alpha (ink0.w, GS units) and cut by a smoothstep about one output pixel wide; the colour is the position between the two inks
+// (ink1.w == 1) cut the same way, or the alpha-weighted B-spline mean (ink1.w == 2). Taps clamp to r (the quad's texel range): nothing of
+// the texture beyond the picture is read. GlyphSampleCpu (upscale.cpp) mirrors this line by line.
+float4 BS(float t) {
+  const float t2 = t * t, t3 = t2 * t, s = 1 - t;
+  return float4(s * s * s, 3 * t3 - 6 * t2 + 4, -3 * t3 + 3 * t2 + 3 * t + 1, t3) / 6;
+}
+float4 GlyphSample(float2 st, float2 fw, int4 r) {
+  const float2 f = st - 0.5;
+  const float2 fl = floor(f), fr = f - fl;
+  const int2 b = int2(fl) - 1;
+  const float4 wx = BS(fr.x), wy = BS(fr.y);
+  const float3 d = ink1.rgb - ink0.rgb;
+  const float dd = max(dot(d, d), 1.0);
+  float A = 0, Sw = 0, S = 0;
+  float3 C = 0;
+  [unroll] for (int j = 0; j < 4; ++j) {
+    [unroll] for (int i = 0; i < 4; ++i) {
+      const int2 p = clamp(b + int2(i, j), r.xy, r.zw);
+      const float4 t = Texel(p);
+      const float wa = wx[i] * wy[j] * min(t.a, ink0.w);
+      A += wa;
+      Sw += wa;
+      S += wa * saturate(dot(t.rgb - ink0.rgb, d) / dd);
+      C += wa * t.rgb;
+    }
+  }
+  if (Sw < 1e-3) return 0;
+  const float hw = clamp(0.375 * max(fw.x, fw.y) * max(1.0, hd.w * 0.25), 0.01, 0.45);
+  const float cov = smoothstep(0.5 - hw, 0.5 + hw, A / ink0.w);
+  const float3 rgb = ink1.w == 1 ? lerp(ink0.rgb, ink1.rgb, smoothstep(0.5 - hw, 0.5 + hw, S / Sw)) : C / Sw;
+  return float4(floor(rgb + 0.5), floor(cov * ink0.w + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -229,6 +268,10 @@ POut PS(VOut i) {
       } else {
         t = TargetTexel(int2(floor(U)));
       }
+    } else if (hd.w != 0 && ink1.w != 0 && hd.x == 0) {  // glyph texture: B-spline field cut about one output pixel wide
+      const float2 gfw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
+      const int4 gr = int4(floor(i.lim.xy - 0.5), ceil(i.lim.zw - 0.5));
+      t = GlyphSample(st, gfw, gr);
     } else if (hd.x > 0) {
       if (hd.z < 0 && wrap.x <= 1 && wrap.y <= 1) t = HdHardware(st, dx, dy);  // (L10; region wraps keep the shader's filter)
       else t = HdSample(st, dx, dy);
@@ -313,6 +356,8 @@ struct Consts {
   float blendf[4];
   u32 misc[4];
   float hd[4];
+  float ink0[4];
+  float ink1[4];
 };
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
@@ -356,7 +401,9 @@ struct GpuTexture {
   std::shared_ptr<const u32[]> cropKeep;
   u64 fullHash = 0;
   u32 fullW = 0, fullH = 0;
-  bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash)
+  bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash), or classified by content
+  float ink[8] = {};      // glyph inks: outline rgb, opaque alpha (GS units), fill rgb, mode (0 none, 1 two inks, 2 alpha cut only)
+  bool glyphChecked = false;
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
@@ -486,6 +533,7 @@ std::map<u64, ID3D11DepthStencilState*> g_depths;
 std::vector<Target*> g_targets;
 std::vector<Depth*> g_depthBuffers;
 std::unordered_map<const u32*, GpuTexture> g_textures;
+std::unordered_map<u64, std::array<float, 8>> g_glyphInks;  // glyph inks by texel content hash (text sharpness v3: a re-uploaded texture is not classified again)
 std::unordered_map<u64, HdTexture> g_hdTextures;
 std::unordered_set<u64> g_hdFailed;  // replacements whose upload failed: not decoded again at every use
 u64 g_hdBytes = 0;
@@ -1355,6 +1403,15 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
       // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)
       c.hd[3] = (st.scissor & kHudSharpBit) ? std::max(1.0f, soft * static_cast<float>(g_scale) / 4.0f) : 0.0f;
+      if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
+        const auto gt = g_textures.find(tex.pix.get());
+        if (gt != g_textures.end() && gt->second.glyph && gt->second.ink[7] > 0) {
+          for (int q = 0; q < 4; ++q) {
+            c.ink0[q] = gt->second.ink[q];
+            c.ink1[q] = gt->second.ink[4 + q];
+          }
+        }
+      }
     }
   }
   // alpha test and what failing pixels still update (AFAIL)
@@ -2464,14 +2521,54 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 // filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
 void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   static const bool on = [] { const char* e = std::getenv("HP2_TEXT_SHARP"); return !e || std::atoi(e) != 0; }();
-  if (!on || tex.target || !tex.pix || !texpack::Active() || !texpack::AnyGlyphs()) return;
+  // Text sharpness v3: a glyph is also recognised by its content (HP2_GLYPH_AUTO=0: only the pack's list), so no pack is needed.
+  static const bool autoGlyph = [] { const char* e = std::getenv("HP2_GLYPH_AUTO"); return !e || std::atoi(e) != 0; }();
+  if (!on || tex.target || !tex.pix) return;
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
   if (!UiFrameNow() && zlo < 0.99f) return;
   float hd[4];
   GetTexture(tex, hd);  // (the entry Add would make a moment later: the flag is known from the texture's first primitive)
   const auto it = g_textures.find(tex.pix.get());
-  if (it != g_textures.end() && it->second.glyph) st.scissor |= kHudSharpBit;
+  if (it == g_textures.end()) return;
+  GpuTexture& e = it->second;
+  if (!e.glyphChecked) {  // first look: the inks (glyph art: 8-bit alpha = GS alpha * 2, the classifier's units)
+    e.glyphChecked = true;
+    const bool listed = e.glyph;
+    const bool cropped = e.cropKeep && e.w != 0 && e.h != 0;
+    const u32 w = cropped ? e.w : tex.w, h = cropped ? e.h : tex.h;
+    const u32* src = cropped ? e.cropKeep.get() : tex.pix.get();
+    if ((listed || autoGlyph) && !tex.noPack && w != 0 && h != 0 && src) {
+      const u64 key = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
+      const auto known = g_glyphInks.find(key);
+      std::array<float, 8> ink = {};
+      if (known != g_glyphInks.end()) {
+        ink = known->second;
+      } else {
+        const std::size_t count = static_cast<std::size_t>(w) * h;
+        std::vector<std::uint32_t> px(count);
+        u32 maxA = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+          const u32 a = src[i] >> 24;
+          maxA = std::max(maxA, a);
+          px[i] = (src[i] & 0x00FFFFFFu) | (std::min<u32>(255, a * 2) << 24);
+        }
+        texup::GlyphInks gi;
+        if (texup::ClassifyGlyph(px, w, h, gi)) {
+          for (int q = 0; q < 3; ++q) {
+            ink[static_cast<std::size_t>(q)] = static_cast<float>(gi.lo[q]);
+            ink[static_cast<std::size_t>(4 + q)] = static_cast<float>(gi.hi[q]);
+          }
+          ink[3] = static_cast<float>(std::min<u32>(128, std::max<u32>(maxA, 1)));
+          ink[7] = static_cast<float>(gi.mode);
+        }
+        if (g_glyphInks.size() < 4096) g_glyphInks[key] = ink;
+      }
+      std::copy(ink.begin(), ink.end(), e.ink);
+      e.glyph = listed || e.ink[7] > 0;
+    }
+  }
+  if (e.glyph) st.scissor |= kHudSharpBit;
 }
 
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }

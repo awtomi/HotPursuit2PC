@@ -68,4 +68,21 @@ bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint3
 // merged inks, so the silhouette and the fill/outline boundary are each one crisp transition; no halo. false = not a glyph / bad size.
 bool UpscaleGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out);
 
+// The inks of a glyph texture (alpha in 8-bit file units, 240+ solid; channel-symmetric: byte 0 is whatever channel the caller keeps there).
+// mode 1: two inks (lo = darkest ink holding >= 5 % of the visible texels, the outline; hi = brightest ink holding >= 10 % with a channel
+// >= 176, the fill) that together hold >= 85 % of the visible texels; mode 2: other glyph art (alpha cut only, colour follows the texels);
+// mode 0: not a glyph.
+struct GlyphInks {
+  int mode = 0;
+  std::uint8_t lo[3]{}, hi[3]{};
+};
+bool ClassifyGlyph(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, GlyphInks& out);
+// The per-pixel kernel of the glyph renderer (the GPU's GlyphSample mirrors it): the 4 x 4 cubic B-spline (C2) field of the alpha (capped
+// at `opaque`) around texel coordinate (u, v) (texel centres at +0.5), cut by a smoothstep of half width `hw` at 0.5 of `opaque`; colour in
+// mode 1 is the B-spline field of the position between the two inks cut the same way, in mode 2 the alpha-weighted B-spline mean. Taps are
+// clamped to the texture or, when `rect` (x0, y0, x1, y1 inclusive) is given, to it. Returns a packed texel (alpha in the top byte), 0 where
+// nothing is near.
+std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, const GlyphInks& ink,
+                             float opaque, float hw, const int* rect = nullptr);
+
 }  // namespace texup

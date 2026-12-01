@@ -360,10 +360,19 @@ bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, st
 
 namespace {
 // The vector-style render of a palette-indexed image (see UpscaleFewColour).
+void BSpline(float t, float wgt[4]) {
+  const float t2 = t * t, t3 = t2 * t, s = 1.0f - t;
+  wgt[0] = s * s * s / 6.0f;
+  wgt[1] = (3.0f * t3 - 6.0f * t2 + 4.0f) / 6.0f;
+  wgt[2] = (-3.0f * t3 + 3.0f * t2 + 3.0f * t + 1.0f) / 6.0f;
+  wgt[3] = t3 / 6.0f;
+}
+
+// spline: the coverage masks are 4 x 4 cubic B-spline fields (C2, no texel-shaped isolines) cut 0.375 / scale wide; otherwise bilinear, 0.5 / scale.
 void RenderFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, const FewPalette& pal,
-               const std::vector<std::int8_t>& idx, std::vector<std::uint32_t>& out) {
+               const std::vector<std::int8_t>& idx, std::vector<std::uint32_t>& out, bool spline = false) {
   const std::size_t ow = static_cast<std::size_t>(w) * scale, oh = static_cast<std::size_t>(h) * scale;
-  const float width = 0.5f / static_cast<float>(scale);  // (the mask changes by 1 / scale across one output pixel: a transition of 2 * width is that wide)
+  const float width = (spline ? 0.375f : 0.5f) / static_cast<float>(scale);  // (the mask changes by 1 / scale across one output pixel: a transition of 2 * width is that wide)
   std::vector<std::uint32_t> res(ow * oh, 0);
   for (std::size_t oy = 0; oy < oh; ++oy) {
     const float v = (static_cast<float>(oy) + 0.5f) / static_cast<float>(scale) - 0.5f;
@@ -373,13 +382,20 @@ void RenderFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uin
       const float u = (static_cast<float>(ox) + 0.5f) / static_cast<float>(scale) - 0.5f;
       const int x0 = static_cast<int>(std::floor(u));
       const float fx = u - static_cast<float>(x0);
-      float m[kFewMax] = {};  // per colour: bilinear coverage (texel alpha relative to the colour's own opacity)
-      for (int k = 0; k < 4; ++k) {
-        const int sx = std::clamp(x0 + (k & 1), 0, static_cast<int>(w) - 1), sy = std::clamp(y0 + (k >> 1), 0, static_cast<int>(h) - 1);
+      float m[kFewMax] = {};  // per colour: coverage (texel alpha relative to the colour's own opacity)
+      float bx[4] = {}, by[4] = {};
+      if (spline) {
+        BSpline(fx, bx);
+        BSpline(fy, by);
+      }
+      const int taps = spline ? 16 : 4, side = spline ? 4 : 2, first = spline ? -1 : 0;
+      for (int k = 0; k < taps; ++k) {
+        const int tx = k % side, ty = k / side;
+        const int sx = std::clamp(x0 + first + tx, 0, static_cast<int>(w) - 1), sy = std::clamp(y0 + first + ty, 0, static_cast<int>(h) - 1);
         const std::size_t at = static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx);
         const int p = idx[at];
         if (p < 0) continue;
-        const float wt = ((k & 1) ? fx : 1.0f - fx) * ((k >> 1) ? fy : 1.0f - fy);
+        const float wt = spline ? bx[tx] * by[ty] : (tx ? fx : 1.0f - fx) * (ty ? fy : 1.0f - fy);
         m[p] += wt * std::min(1.0f, static_cast<float>(bgra[at] >> 24) / static_cast<float>(pal.alpha[static_cast<std::size_t>(p)]));
       }
       float total = 0;
@@ -426,7 +442,8 @@ constexpr double kGlyphMaxSoft = 0.35;    // of the visible texels, at most this
 
 }  // namespace
 
-bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+bool ClassifyGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out) {
+  out = GlyphInks{};
   if (w < 8 || h < 8 || w > kGlyphMaxSide || h > kGlyphMaxSide || bgra.size() < static_cast<std::size_t>(w) * h) return false;
   std::size_t clear = 0, visible = 0, soft = 0;
   const std::size_t count = static_cast<std::size_t>(w) * h;
@@ -455,19 +472,111 @@ bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint3
   if (static_cast<double>(near) < kGlyphMinNear * static_cast<double>(visible)) return false;
   // text is drawn in a bright fill (white, yellow, orange) over a dark outline: some ink holding a tenth of the visible texels is bright;
   // dark foliage, tyres and shadows are not
+  int hi = -1, lo = -1;
+  const auto bright = [&](std::size_t u) { return pal.c[0][u] + pal.c[1][u] + pal.c[2][u]; };
   for (int p = 0; p < pal.n; ++p) {
     const std::size_t u = static_cast<std::size_t>(p);
-    if (static_cast<double>(share[u]) >= kGlyphMinInkShare * static_cast<double>(visible) && std::max({pal.c[0][u], pal.c[1][u], pal.c[2][u]}) >= kGlyphBright) return true;
+    if (static_cast<double>(share[u]) >= kGlyphMinInkShare * static_cast<double>(visible) && std::max({pal.c[0][u], pal.c[1][u], pal.c[2][u]}) >= kGlyphBright &&
+        (hi < 0 || bright(u) > bright(static_cast<std::size_t>(hi))))
+      hi = p;
   }
-  return false;
+  if (hi < 0) return false;
+  for (int p = 0; p < pal.n; ++p) {
+    const std::size_t u = static_cast<std::size_t>(p);
+    if (p != hi && static_cast<double>(share[u]) >= 0.05 * static_cast<double>(visible) && (lo < 0 || bright(u) < bright(static_cast<std::size_t>(lo)))) lo = p;
+  }
+  const std::size_t uh = static_cast<std::size_t>(hi);
+  for (std::size_t k = 0; k < 3; ++k) {
+    out.hi[k] = static_cast<std::uint8_t>(std::clamp(pal.c[k][uh], 0, 255));
+    out.lo[k] = out.hi[k];
+  }
+  out.mode = 2;
+  if (lo >= 0) {
+    const std::size_t ul = static_cast<std::size_t>(lo);
+    for (std::size_t k = 0; k < 3; ++k) out.lo[k] = static_cast<std::uint8_t>(std::clamp(pal.c[k][ul], 0, 255));
+    if (static_cast<double>(share[ul] + share[uh]) >= 0.85 * static_cast<double>(visible)) out.mode = 1;
+  }
+  return true;
+}
+
+bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  GlyphInks ink;
+  return ClassifyGlyph(bgra, w, h, ink);
+}
+
+namespace {
+constexpr float kGlyphSplineHalf = 0.375f;  // cut half width in output pixels (the GPU scales it by the texels per output pixel)
+
+float Smooth(float e0, float e1, float x) {
+  const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+}  // namespace
+
+std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, const GlyphInks& ink,
+                             float opaque, float hw, const int* rect) {
+  if (w == 0 || h == 0 || ink.mode == 0 || opaque <= 0.0f || px.size() < static_cast<std::size_t>(w) * h) return 0;
+  const int x0 = rect ? rect[0] : 0, y0 = rect ? rect[1] : 0;
+  const int x1 = rect ? rect[2] : static_cast<int>(w) - 1, y1 = rect ? rect[3] : static_cast<int>(h) - 1;
+  const float fu = u - 0.5f, fv = v - 0.5f;
+  const float flx = std::floor(fu), fly = std::floor(fv);
+  float wx[4], wy[4];
+  BSpline(fu - flx, wx);
+  BSpline(fv - fly, wy);
+  const int bx = static_cast<int>(flx) - 1, by = static_cast<int>(fly) - 1;
+  float d[3], dd = 0;
+  for (int k = 0; k < 3; ++k) {
+    d[k] = static_cast<float>(ink.hi[k]) - static_cast<float>(ink.lo[k]);
+    dd += d[k] * d[k];
+  }
+  dd = std::max(dd, 1.0f);
+  float A = 0, Sw = 0, S = 0, C[3] = {};
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 4; ++i) {
+      const int sx = std::clamp(std::clamp(bx + i, x0, x1), 0, static_cast<int>(w) - 1);
+      const int sy = std::clamp(std::clamp(by + j, y0, y1), 0, static_cast<int>(h) - 1);
+      const std::uint32_t t = px[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
+      const float wa = wx[i] * wy[j] * std::min(static_cast<float>(t >> 24), opaque);
+      A += wa;
+      Sw += wa;
+      float dot = 0;
+      for (int k = 0; k < 3; ++k) {
+        const float c = static_cast<float>((t >> (8 * k)) & 0xFF);
+        dot += (c - static_cast<float>(ink.lo[k])) * d[k];
+        C[k] += wa * c;
+      }
+      S += wa * std::clamp(dot / dd, 0.0f, 1.0f);
+    }
+  if (Sw < 1e-3f) return 0;
+  const float cov = Smooth(0.5f - hw, 0.5f + hw, A / opaque);
+  const float mix = Smooth(0.5f - hw, 0.5f + hw, S / Sw);
+  float rgb[3];
+  for (int k = 0; k < 3; ++k) rgb[k] = ink.mode == 1 ? static_cast<float>(ink.lo[k]) + d[k] * mix : C[k] / Sw;
+  const auto byte = [](float x) { return static_cast<std::uint32_t>(std::clamp(std::floor(x + 0.5f), 0.0f, 255.0f)); };
+  return (byte(cov * opaque) << 24) | (byte(rgb[2]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[0]);
 }
 
 bool UpscaleGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {
   if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
+  GlyphInks ink;
+  ClassifyGlyph(bgra, w, h, ink);
   FewPalette pal;
   std::vector<std::int8_t> idx;
   if (!BuildFew(bgra, w, h, kGlyphMaxInks, pal, idx, kGlyphRadius)) return false;
-  RenderFew(bgra, w, h, scale, pal, idx, out);
+  if (ink.mode != 1) {  // other inks: the per-colour shares on the same B-spline weights
+    RenderFew(bgra, w, h, scale, pal, idx, out, true);
+    return true;
+  }
+  float opaque = 1.0f;
+  for (const std::uint32_t t : bgra) opaque = std::max(opaque, static_cast<float>(t >> 24));
+  const std::size_t ow = static_cast<std::size_t>(w) * scale, oh = static_cast<std::size_t>(h) * scale;
+  const float hw = kGlyphSplineHalf / static_cast<float>(scale);
+  std::vector<std::uint32_t> res(ow * oh, 0);
+  for (std::size_t oy = 0; oy < oh; ++oy)
+    for (std::size_t ox = 0; ox < ow; ++ox)
+      res[oy * ow + ox] = GlyphSampleCpu(bgra, w, h, (static_cast<float>(ox) + 0.5f) / static_cast<float>(scale),
+                                         (static_cast<float>(oy) + 0.5f) / static_cast<float>(scale), ink, opaque, hw);
+  out = std::move(res);
   return true;
 }
 
