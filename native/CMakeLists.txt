@@ -28,6 +28,8 @@ if(BUILD_TESTING)
   target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_tex_cache SOURCES tests/test_tex_cache.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)  # BC7, cache round trip, staleness, restore
   target_include_directories(test_tex_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_flat_upscale SOURCES tests/test_flat_upscale.cpp src/upscale.cpp)  # few-colour flat art gate and narrow-edge upscaler
+  target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_esrgan_policy SOURCES tests/test_esrgan_policy.cpp)
   target_include_directories(test_esrgan_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_side_bars SOURCES tests/test_side_bars.cpp)

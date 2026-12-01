@@ -1,5 +1,5 @@
 // hp2-texup: makes a texture pack from the textures the game dumped (ADR 0018), on the player's PC.
-//   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--upgrade] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>]
+//   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--upgrade] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>]
 //             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]
 // Each <hash>-<w>x<h>.png of the dump folder becomes the same name in the replace folder at `scale` times the size
 // (existing files are kept unless --force: hand-made replacements are not overwritten).
@@ -8,7 +8,8 @@
 //            by its path; models from <its folder>\models). It sees colour only: transparent texels are first filled from
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
 //            Its 4x results are halved for --scale 2 and doubled with Lanczos for --scale 8. All textures go through it in one run (one model load).
-//   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
+//   flat     lanczos, except flat art of at most 8 colours (fonts, icons, logos): vector-style few-colour upscaler (no tool needed)
+//   auto     esrgan for photographic textures; for flat ones the few-colour upscaler when they qualify, else lanczos; see --classify
 // --tool-gpu auto|fast|N: the tool's -g. auto = the Safe device (the Direct3D 12 layer of the card when it has a native one too,
 // never a CPU device: on some newer GPUs/drivers the native Vulkan device writes black images), fast = the native discrete GPU,
 // N = that device number (--list-gpus shows them). Results the brightness guard rejects are retried on the Safe device in batches
@@ -426,7 +427,7 @@ int wmain(int argc, wchar_t** argv) {
     return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : fs::path(self).parent_path() / L"textures");
   }
   if (argc < 3) {
-    std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>] "
+    std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "
                           L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress]\n");
     return 2;
   }
@@ -454,8 +455,8 @@ int wmain(int argc, wchar_t** argv) {
       return 2;
     }
   }
-  if (filter != L"lanczos" && filter != L"nearest" && filter != L"esrgan" && filter != L"auto") {
-    std::fwprintf(stderr, L"--filter must be lanczos, nearest, esrgan or auto\n");
+  if (filter != L"lanczos" && filter != L"nearest" && filter != L"flat" && filter != L"esrgan" && filter != L"auto") {
+    std::fwprintf(stderr, L"--filter must be lanczos, nearest, flat, esrgan or auto\n");
     return 2;
   }
   const bool ml = filter == L"esrgan" || filter == L"auto";
@@ -529,7 +530,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     return false;
   };
-  int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0;
+  int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0;
   std::vector<Job> forTool;
   // --progress: the textures that need work (the rest are kept), counted first
   std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
@@ -597,7 +598,17 @@ int wmain(int argc, wchar_t** argv) {
       }
       ++tiny;
     }
-    auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
+    std::vector<std::uint32_t> big;
+    // flat art of a few colours (fonts, icons): the vector-style upscaler; not applicable (or another filter): Lanczos as before
+    if ((filter == L"flat" || filter == L"auto") && kind == texup::Kind::Flat && texup::IsFewColourFlat(job.bgra, job.w, job.h) &&
+        texup::UpscaleFewColour(job.bgra, job.w, job.h, scale, big)) {
+      ++fewColour;
+      if (finish(name, big, job.w * scale, job.h * scale)) ++made;
+      else ++failed;
+      report(++done);
+      continue;
+    }
+    big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
     if (finish(name, big, job.w * scale, job.h * scale)) ++made;
     else ++failed;
@@ -710,7 +721,9 @@ int wmain(int argc, wchar_t** argv) {
     done = before + forTool.size();
   }
   if (!forTool.empty() || tiny > 0)
-    std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos\n", upscaled, retried, fellBack);
+    std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);
+  else if (fewColour > 0)
+    std::wprintf(L"hp2-texup: %d few-colour flat texture(s) upscaled with the vector-style filter\n", fewColour);
   report(total);
   if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   return failed ? 1 : 0;

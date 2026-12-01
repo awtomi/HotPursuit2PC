@@ -2,6 +2,7 @@
 #include "upscale.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 
@@ -264,6 +265,150 @@ void Mark(std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, st
   for (std::uint32_t y = 0; y < h; ++y)
     for (std::uint32_t x = 0; x < w; ++x)
       if (x < thickness || y < thickness || x + thickness >= w || y + thickness >= h) bgra[static_cast<std::size_t>(y) * w + x] = 0xFFFF00FFu;
+}
+
+// ---- few-colour flat art ----
+namespace {
+
+constexpr int kFewMax = 8;
+constexpr std::uint32_t kFewAlphaCut = 16;  // texels below this are not part of the art
+constexpr int kFewRadius = 16;              // per channel: texels this close share one palette colour
+constexpr std::uint64_t kFewMaxOut = 64'000'000;
+
+using Chan8 = std::array<int, kFewMax>;
+
+struct FewPalette {
+  int n = 0;
+  Chan8 c[3] = {};   // palette colours: 0 blue, 1 green, 2 red
+  Chan8 alpha = {};  // the colour's own opacity (its largest texel alpha): coverage = texel alpha / this
+};
+
+int Channel8(std::uint32_t v, int c) { return static_cast<int>((v >> (c * 8)) & 0xFF); }
+
+int NearestColour(std::uint32_t v, int n, const Chan8* c) {
+  int best = 0;
+  std::int64_t bestD = INT64_MAX;
+  for (int p = 0; p < n; ++p) {
+    std::int64_t d = 0;
+    for (int k = 0; k < 3; ++k) {
+      const std::int64_t e = Channel8(v, k) - c[k][static_cast<std::size_t>(p)];
+      d += e * e;
+    }
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+// Greedy scan-order clustering (deterministic), then every visible texel goes to the nearest cluster mean. idx: palette index or -1.
+bool BuildFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours, FewPalette& pal, std::vector<std::int8_t>& idx) {
+  pal = FewPalette{};
+  if (w == 0 || h == 0 || maxColours < 1 || bgra.size() < static_cast<std::size_t>(w) * h) return false;
+  maxColours = std::min(maxColours, kFewMax);
+  const std::size_t count = static_cast<std::size_t>(w) * h;
+  Chan8 seed[3] = {};
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t v = bgra[i];
+    if ((v >> 24) < kFewAlphaCut) continue;
+    bool found = false;
+    for (int p = 0; p < pal.n && !found; ++p) {
+      found = true;
+      for (int k = 0; k < 3; ++k) found = found && std::abs(Channel8(v, k) - seed[k][static_cast<std::size_t>(p)]) <= kFewRadius;
+    }
+    if (found) continue;
+    if (pal.n >= maxColours) return false;
+    for (int k = 0; k < 3; ++k) seed[k][static_cast<std::size_t>(pal.n)] = Channel8(v, k);
+    ++pal.n;
+  }
+  if (pal.n == 0) return false;
+  std::int64_t sum[3][kFewMax] = {}, members[kFewMax] = {};
+  for (std::size_t i = 0; i < count; ++i) {  // the mean of each seed's texels
+    const std::uint32_t v = bgra[i];
+    if ((v >> 24) < kFewAlphaCut) continue;
+    const std::size_t p = static_cast<std::size_t>(NearestColour(v, pal.n, seed));
+    for (int k = 0; k < 3; ++k) sum[k][p] += Channel8(v, k);
+    ++members[p];
+  }
+  for (std::size_t p = 0; p < static_cast<std::size_t>(pal.n); ++p)
+    for (int k = 0; k < 3; ++k) pal.c[k][p] = members[p] ? static_cast<int>((sum[k][p] + members[p] / 2) / members[p]) : seed[k][p];
+  idx.assign(count, -1);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t v = bgra[i];
+    if ((v >> 24) < kFewAlphaCut) continue;
+    const int p = NearestColour(v, pal.n, pal.c);
+    idx[i] = static_cast<std::int8_t>(p);
+    pal.alpha[static_cast<std::size_t>(p)] = std::max(pal.alpha[static_cast<std::size_t>(p)], static_cast<int>(v >> 24));
+  }
+  return true;
+}
+
+// smoothstep(0.5 - width, 0.5 + width, x): a transition 2 * width wide in the units of x.
+float Narrow(float x, float width) {
+  const float t = std::clamp((x - (0.5f - width)) / (2.0f * width), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+}  // namespace
+
+bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours) {
+  FewPalette pal;
+  std::vector<std::int8_t> idx;
+  return BuildFew(bgra, w, h, maxColours, pal, idx);
+}
+
+bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {
+  if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
+  FewPalette pal;
+  std::vector<std::int8_t> idx;
+  if (!BuildFew(bgra, w, h, kFewMax, pal, idx)) return false;
+  const std::size_t ow = static_cast<std::size_t>(w) * scale, oh = static_cast<std::size_t>(h) * scale;
+  const float width = 0.5f / static_cast<float>(scale);  // (the mask changes by 1 / scale across one output pixel: a transition of 2 * width is that wide)
+  std::vector<std::uint32_t> res(ow * oh, 0);
+  for (std::size_t oy = 0; oy < oh; ++oy) {
+    const float v = (static_cast<float>(oy) + 0.5f) / static_cast<float>(scale) - 0.5f;
+    const int y0 = static_cast<int>(std::floor(v));
+    const float fy = v - static_cast<float>(y0);
+    for (std::size_t ox = 0; ox < ow; ++ox) {
+      const float u = (static_cast<float>(ox) + 0.5f) / static_cast<float>(scale) - 0.5f;
+      const int x0 = static_cast<int>(std::floor(u));
+      const float fx = u - static_cast<float>(x0);
+      float m[kFewMax] = {};  // per colour: bilinear coverage (texel alpha relative to the colour's own opacity)
+      for (int k = 0; k < 4; ++k) {
+        const int sx = std::clamp(x0 + (k & 1), 0, static_cast<int>(w) - 1), sy = std::clamp(y0 + (k >> 1), 0, static_cast<int>(h) - 1);
+        const std::size_t at = static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx);
+        const int p = idx[at];
+        if (p < 0) continue;
+        const float wt = ((k & 1) ? fx : 1.0f - fx) * ((k >> 1) ? fy : 1.0f - fy);
+        m[p] += wt * std::min(1.0f, static_cast<float>(bgra[at] >> 24) / static_cast<float>(pal.alpha[static_cast<std::size_t>(p)]));
+      }
+      float total = 0;
+      int best = 0;
+      for (int p = 0; p < pal.n; ++p) {
+        total += m[p];
+        if (m[p] > m[best]) best = p;
+      }
+      if (total <= 1e-6f) continue;  // (nowhere near the art: transparent black, as the source)
+      const float cover = Narrow(std::min(total, 1.0f), width);
+      float wsum = 0, cc[3] = {}, ca = 0;
+      for (int p = 0; p < pal.n; ++p) {  // colour: the shares cut the same narrow way, so two colours meet over about one output pixel
+        const float s = Narrow(m[p] / total, width);
+        wsum += s;
+        for (int k = 0; k < 3; ++k) cc[k] += s * static_cast<float>(pal.c[k][static_cast<std::size_t>(p)]);
+        ca += s * static_cast<float>(pal.alpha[static_cast<std::size_t>(p)]);
+      }
+      if (wsum <= 1e-6f) {  // (no colour clearly leads: the strongest one)
+        for (int k = 0; k < 3; ++k) cc[k] = static_cast<float>(pal.c[k][static_cast<std::size_t>(best)]);
+        ca = static_cast<float>(pal.alpha[static_cast<std::size_t>(best)]);
+        wsum = 1.0f;
+      }
+      const auto byte = [wsum](float x) { return static_cast<std::uint32_t>(std::clamp(std::lround(x / wsum), 0L, 255L)); };
+      res[oy * ow + ox] = (byte(cover * ca) << 24) | (byte(cc[2]) << 16) | (byte(cc[1]) << 8) | byte(cc[0]);
+    }
+  }
+  out = std::move(res);
+  return true;
 }
 
 }  // namespace texup

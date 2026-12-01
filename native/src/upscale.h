@@ -49,4 +49,15 @@ struct KindStats {
 };
 Kind Classify(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, KindStats* stats = nullptr);
 
+// Few-colour flat art (fonts, icons, logos): true when the texels with alpha >= 16 hold at most `maxColours` (1..8) distinct colours
+// once near-duplicates (within 16 per channel: dither, compression noise) are merged; alpha is coverage, not a colour. Empty
+// (everything transparent) is not applicable.
+bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours = 8);
+// Vector-style enlargement of such art (`scale` 2..8): each palette colour's coverage mask (alpha-weighted, 1x) is enlarged
+// bilinearly, then cut with a NARROW smoothstep (about one output pixel wide) for the silhouette and for the colour-to-colour
+// boundaries; every output colour is a palette colour (or a blend of two across about one output pixel), never an interpolation
+// with the hidden colour under transparent texels, so there are no halos. Straight BGRA out, (w*scale) x (h*scale).
+// false = not applicable (not few-colour, bad size): `out` untouched, the caller keeps Lanczos. Deterministic.
+bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out);
+
 }  // namespace texup
