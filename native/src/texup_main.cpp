@@ -9,6 +9,10 @@
 //            their neighbours, and alpha is upscaled with Lanczos (a model would sharpen faint smoke haze into edges).
 //            Its 4x results are halved for --scale 2 and doubled with Lanczos for --scale 8. All textures go through it in one run (one model load).
 //   auto     esrgan for photographic textures, lanczos for flat ones (menu art, fonts, line drawings); see --classify
+// --tool-gpu auto|fast|N: the tool's -g. auto = the Safe device (the Direct3D 12 layer of the card when it has a native one too,
+// never a CPU device: on some newer GPUs/drivers the native Vulkan device writes black images), fast = the native discrete GPU,
+// N = that device number (--list-gpus shows them). Results the brightness guard rejects are retried on the Safe device in batches
+// of 16, then Lanczos; images under 16 px never go to the tool; a tool that writes nothing new for 120 s is stopped (the rest: Lanczos).
 // --upgrade: files in the replace folder at a lower scale than --scale are made again; the old ones are moved (never deleted)
 // to <replace folder>\..\archive\<k>x.
 // --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
@@ -17,6 +21,7 @@
 // --progress prints "progress <done> <total>" lines (flushed) as textures complete, for a front end (the launcher). Every
 // result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
+#include "esrgan_policy.h"
 #include "tex_cache.h"
 #include "texture_pack.h"
 #include "upscale.h"
@@ -47,11 +52,99 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// Runs the upscaler on every PNG of `in`, results into `out`. Its window is hidden; waits for it (calling `tick` about
-// twice a second meanwhile).
-bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& in, const fs::path& out, const std::function<void()>& tick) {
+// The Vulkan devices in vkEnumeratePhysicalDevices order (= ncnn's -g index). vulkan-1.dll is loaded at run time and only an
+// instance is made (no device): an empty list when Vulkan is not there.
+std::vector<esrgan::Gpu> EnumerateGpus() {
+  std::vector<esrgan::Gpu> out;
+  HMODULE vk = LoadLibraryW(L"vulkan-1.dll");
+  if (!vk) return out;
+  struct InstanceInfo {  // VkInstanceCreateInfo
+    std::uint32_t sType = 1;
+    const void* next = nullptr;
+    std::uint32_t flags = 0;
+    const void* app = nullptr;
+    std::uint32_t layers = 0;
+    const char* const* layerNames = nullptr;
+    std::uint32_t exts = 0;
+    const char* const* extNames = nullptr;
+  } info;
+  using Create = int(__stdcall*)(const InstanceInfo*, const void*, void**);
+  using Destroy = void(__stdcall*)(void*, const void*);
+  using Enum = int(__stdcall*)(void*, std::uint32_t*, void**);
+  using Props = void(__stdcall*)(void*, void*);
+  const auto create = reinterpret_cast<Create>(GetProcAddress(vk, "vkCreateInstance"));
+  const auto destroy = reinterpret_cast<Destroy>(GetProcAddress(vk, "vkDestroyInstance"));
+  const auto enumerate = reinterpret_cast<Enum>(GetProcAddress(vk, "vkEnumeratePhysicalDevices"));
+  const auto props = reinterpret_cast<Props>(GetProcAddress(vk, "vkGetPhysicalDeviceProperties"));
+  void* inst = nullptr;
+  if (create && destroy && enumerate && props && create(&info, nullptr, &inst) == 0 && inst) {
+    std::uint32_t n = 0;
+    if (enumerate(inst, &n, nullptr) == 0 && n > 0 && n < 64) {
+      std::vector<void*> devs(n);
+      if (enumerate(inst, &n, devs.data()) >= 0) {
+        for (std::uint32_t i = 0; i < n; ++i) {
+          alignas(8) unsigned char buf[2048] = {};  // VkPhysicalDeviceProperties (824 bytes): deviceType at 16, deviceName[256] at 20
+          props(devs[i], buf);
+          std::uint32_t type = 0;
+          std::memcpy(&type, buf + 16, 4);
+          char name[257] = {};
+          std::memcpy(name, buf + 20, 256);
+          esrgan::Gpu g;
+          const int wn = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
+          if (wn > 1) {
+            g.name.assign(static_cast<std::size_t>(wn), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, name, -1, g.name.data(), wn);
+            g.name.resize(static_cast<std::size_t>(wn) - 1);
+          }
+          g.type = static_cast<int>(type);
+          out.push_back(std::move(g));
+        }
+      }
+    }
+    destroy(inst, nullptr);
+  }
+  FreeLibrary(vk);
+  return out;
+}
+
+const wchar_t* GpuTypeName(int t) {
+  return t == esrgan::kDiscrete ? L"discrete" : t == esrgan::kIntegrated ? L"integrated" : t == esrgan::kVirtual ? L"virtual" : t == esrgan::kCpu ? L"cpu" : L"other";
+}
+
+// --list-gpus: the Vulkan devices, in the order ncnn numbers them, and what each path would use.
+int ListGpus() {
+  const auto d = EnumerateGpus();
+  const int safe = esrgan::ChooseSafe(d), fast = esrgan::ChooseFast(d);
+  if (d.empty()) std::wprintf(L"no Vulkan devices (vulkan-1.dll missing or no driver)\n");
+  for (std::size_t i = 0; i < d.size(); ++i)
+    std::wprintf(L"%zu\t%ls\t%ls%ls%ls%ls\n", i, d[i].name.c_str(), GpuTypeName(d[i].type), esrgan::IsSoftware(d[i]) ? L"\t(software: never used)" : L"",
+                 static_cast<int>(i) == safe ? L"\t<- auto / Safe" : L"", static_cast<int>(i) == fast ? L"\t<- Fast" : L"");
+  std::wprintf(L"auto (Safe) picks: %ls\nFast picks: %ls\n", safe >= 0 ? std::to_wstring(safe).c_str() : L"none (-g is not passed)",
+               fast >= 0 ? std::to_wstring(fast).c_str() : L"none (-g is not passed)");
+  return 0;
+}
+
+std::size_t CountPng(const fs::path& p) {
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) {
+    std::size_t n = 0;
+    for (const auto& f : fs::directory_iterator(p, ec)) n += f.path().extension() == L".png" ? 1 : 0;
+    return n;
+  }
+  return fs::exists(p, ec) ? 1 : 0;
+}
+
+constexpr ULONGLONG kToolStallMs = 120000;  // no new result for this long: the tool is stopped
+
+// Runs the upscaler on every PNG of `in`, results into `out` (gpu >= 0: its -g). Its window is hidden; waits for it (calling
+// `tick` about twice a second meanwhile). Watchdog: if no new result file appears for 120 s the tool (our child only) is
+// terminated. `stalled` is set then; false is returned for a stall or a non-zero exit.
+bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const fs::path& in, const fs::path& out, const std::function<void()>& tick,
+             bool& stalled) {
+  stalled = false;
   std::wstring cmd = L"\"" + tool.wstring() + L"\" -i \"" + in.wstring() + L"\" -o \"" + out.wstring() + L"\" -n " + model + L" -s 4 -f png -m \"" +
                      (tool.parent_path() / L"models").wstring() + L"\"";
+  if (gpu >= 0) cmd += L" -g " + std::to_wstring(gpu);
   STARTUPINFOW si = {sizeof si};
   PROCESS_INFORMATION pi = {};
   const std::wstring cwd = in.parent_path().wstring();  // (our own work folder, not the tool's)
@@ -59,13 +152,26 @@ bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& in
     std::fwprintf(stderr, L"cannot start %ls (error %lu)\n", tool.c_str(), GetLastError());
     return false;
   }
-  while (WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT) tick();
+  std::size_t seen = CountPng(out);
+  ULONGLONG last = GetTickCount64();
+  while (WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT) {
+    tick();
+    const std::size_t now = CountPng(out);
+    if (now != seen) seen = now, last = GetTickCount64();
+    else if (GetTickCount64() - last > kToolStallMs) {
+      std::fwprintf(stderr, L"%ls produced no new result for %llu s: stopped (the rest uses Lanczos)\n", tool.filename().c_str(), kToolStallMs / 1000);
+      TerminateProcess(pi.hProcess, 1);
+      WaitForSingleObject(pi.hProcess, 5000);
+      stalled = true;
+      break;
+    }
+  }
   DWORD code = 1;
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
-  if (code != 0) std::fwprintf(stderr, L"%ls ended with code %lu\n", tool.filename().c_str(), code);
-  return code == 0;
+  if (!stalled && code != 0) std::fwprintf(stderr, L"%ls ended with code %lu\n", tool.filename().c_str(), code);
+  return !stalled && code == 0;
 }
 
 struct Job {
@@ -310,6 +416,7 @@ int RunExtract(int argc, wchar_t** argv) {
 
 int wmain(int argc, wchar_t** argv) {
   if (argc >= 2 && std::wstring(argv[1]) == L"--extract") return RunExtract(argc, argv);
+  if (argc >= 2 && std::wstring(argv[1]) == L"--list-gpus") return ListGpus();
   // hp2-texup --prebuild [<textures folder>] [--rgba8] [--threads N] [--progress] [--check]: the prepared texture cache
   // (ADR 0024) from <textures folder>\replace (default: HP2_TEX_DIR, else the textures folder next to this program).
   if (argc >= 2 && std::wstring(argv[1]) == L"--prebuild") {
@@ -320,12 +427,12 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|esrgan|auto] [--tool <exe>] "
-                          L"[--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress]\n");
+                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
-  std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus";
+  std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus", toolGpu;
   fs::path tool;
   bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false;
   for (int i = 3; i < argc; ++i) {
@@ -334,6 +441,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--filter" && i + 1 < argc) filter = argv[++i];
     else if (a == L"--tool" && i + 1 < argc) tool = argv[++i];
     else if (a == L"--model" && i + 1 < argc) model = argv[++i];
+    else if (a == L"--tool-gpu" && i + 1 < argc) toolGpu = argv[++i];
     else if (a == L"--only" && i + 1 < argc) only = argv[++i];
     else if (a == L"--force") force = true;
     else if (a == L"--upgrade") upgrade = true;
@@ -351,6 +459,10 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   const bool ml = filter == L"esrgan" || filter == L"auto";
+  if (!toolGpu.empty() && toolGpu != L"auto" && toolGpu != L"fast" && toolGpu.find_first_not_of(L"0123456789") != std::wstring::npos) {
+    std::fwprintf(stderr, L"--tool-gpu must be auto, fast or a device number\n");
+    return 2;
+  }
   if (scale != 2 && scale != 4 && scale != 8) {
     std::fwprintf(stderr, L"--scale must be 2, 4 or 8\n");
     return 2;
@@ -417,7 +529,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     return false;
   };
-  int made = 0, kept = 0, failed = 0, rejected = 0;
+  int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0;
   std::vector<Job> forTool;
   // --progress: the textures that need work (the rest are kept), counted first
   std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
@@ -479,8 +591,11 @@ int wmain(int argc, wchar_t** argv) {
       continue;
     }
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
-      forTool.push_back(std::move(job));
-      continue;
+      if (!esrgan::TooSmallForTool(job.w, job.h)) {  // (the tool fails on images under 16 px on a side: Lanczos for them)
+        forTool.push_back(std::move(job));
+        continue;
+      }
+      ++tiny;
     }
     auto big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
@@ -489,6 +604,7 @@ int wmain(int argc, wchar_t** argv) {
     report(++done);
   }
 
+  int upscaled = 0, retried = 0, fellBack = tiny;
   if (!forTool.empty()) {
     // a work folder of our own next to the results: colour-only inputs, the tool's outputs (removed afterwards)
     const fs::path work = out / L".texup-work";
@@ -496,53 +612,89 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(work / L"out", ec);
     for (const Job& j : forTool)
       if (!texpack::WritePng((work / L"in" / j.name).wstring(), j.w, j.h, texup::OpaqueFilled(j.bgra, j.w, j.h))) ++failed;
-    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls)...\n", forTool.size(), tool.filename().c_str(), model.c_str());
-    // (the tool stops at an image it cannot handle: what it wrote is kept, the rest goes through it one image at a time)
-    const auto result = [&](const Job& j, std::uint32_t& rw, std::uint32_t& rh, std::vector<std::uint32_t>& rgb) {
-      return texpack::ReadPng((work / L"out" / j.name).wstring(), rw, rh, rgb) && rw == j.w * 4 && rh == j.h * 4;
-    };
+    // GPU path: "auto" = the Safe device (never a CPU one; the Direct3D 12 layer of a card that has both), a number = that device
+    int gpu = -1, safeGpu = -1;
+    if (!toolGpu.empty()) {
+      const auto devices = EnumerateGpus();
+      safeGpu = esrgan::ChooseSafe(devices);
+      gpu = toolGpu == L"auto" ? safeGpu : toolGpu == L"fast" ? esrgan::ChooseFast(devices) : static_cast<int>(std::wcstol(toolGpu.c_str(), nullptr, 10));
+      for (std::size_t i = 0; i < devices.size(); ++i)
+        std::wprintf(L"hp2-texup: Vulkan device %zu: %ls (%ls)%ls\n", i, devices[i].name.c_str(), GpuTypeName(devices[i].type), static_cast<int>(i) == gpu ? L" <- used" : L"");
+    }
+    std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls)...\n", forTool.size(), tool.filename().c_str(), model.c_str(),
+                 gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool");
     // (progress while the tool runs: the results it has written so far)
     const std::size_t before = done;
     const auto polled = [&] {
       if (!progress) return;
-      std::size_t n = 0;
-      std::error_code pec;
-      for (const auto& f : fs::directory_iterator(work / L"out", pec)) n += f.path().extension() == L".png" ? 1 : 0;
-      report(before + std::min(n, forTool.size()));
+      report(before + std::min(CountPng(work / L"out"), forTool.size()));
     };
-    if (!RunTool(tool, model, work / L"in", work / L"out", polled)) {
-      int again = 0;
-      for (const Job& j : forTool) {
-        std::uint32_t rw = 0, rh = 0;
-        std::vector<std::uint32_t> rgb;
-        if (result(j, rw, rh, rgb)) continue;
-        ++again;
-        RunTool(tool, model, work / L"in" / j.name, work / L"out" / j.name, polled);
-      }
-      std::wprintf(L"hp2-texup: %d texture(s) again one at a time\n", again);
-    }
-    for (const Job& j : forTool) {
+    // The model sometimes writes black (or nearly black) images and still succeeds (149 of 402 in one run, drawn as black
+    // hillsides): its result must keep the brightness of a plain Lanczos enlargement, or it is not used.
+    enum class Got { Ok, Missing, Rejected };
+    struct Outcome {
+      Got got = Got::Missing;
+      std::vector<std::uint32_t> rgb;  // the model's 4x colour
+    };
+    std::vector<Outcome> res(forTool.size());
+    const auto judge = [&](std::size_t k, const fs::path& file) {
+      const Job& j = forTool[k];
       std::uint32_t rw = 0, rh = 0;
       std::vector<std::uint32_t> rgb;
-      if (!result(j, rw, rh, rgb)) {
-        std::fwprintf(stderr, L"no 4x result for %ls\n", j.name.c_str());
-        ++failed;
-        continue;
-      }
-      // The model sometimes writes black (or nearly black) images and still succeeds (149 of 402 in one run, drawn as
-      // black hillsides): its result must keep the brightness of a plain Lanczos enlargement, or that is used instead.
+      if (!texpack::ReadPng(file.wstring(), rw, rh, rgb) || rw != j.w * 4 || rh != j.h * 4) return Got::Missing;
       const std::vector<std::uint32_t> plain = texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos);
       const auto brightness = [&](const std::vector<std::uint32_t>& img) {
-        double s = 0, n = 0;
+        double sum = 0, n = 0;
         for (std::size_t i = 0; i < img.size(); ++i)
-          if (plain[i] >> 24) s += ((img[i] >> 16) & 0xFF) + ((img[i] >> 8) & 0xFF) + (img[i] & 0xFF), n += 3;
-        return n ? s / n : 0.0;
+          if (plain[i] >> 24) sum += ((img[i] >> 16) & 0xFF) + ((img[i] >> 8) & 0xFF) + (img[i] & 0xFF), n += 3;
+        return n ? sum / n : 0.0;
       };
       const double want = brightness(plain), got = brightness(rgb);
       if (want > 16 && (got < want * 0.6 || got > want * 1.6 + 16)) {
-        std::fwprintf(stderr, L"model result for %ls rejected (brightness %.0f, expected about %.0f): Lanczos instead\n", j.name.c_str(), got, want);
-        rgb = plain;
-        ++rejected;
+        std::fwprintf(stderr, L"model result for %ls rejected (brightness %.0f, expected about %.0f)\n", j.name.c_str(), got, want);
+        return Got::Rejected;
+      }
+      res[k].rgb = std::move(rgb);
+      return Got::Ok;
+    };
+    // main pass; a stall or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
+    bool stalled = false;
+    if (!RunTool(tool, model, gpu, work / L"in", work / L"out", polled, stalled))
+      std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
+    std::vector<std::size_t> again;
+    for (std::size_t k = 0; k < forTool.size(); ++k) {
+      res[k].got = judge(k, work / L"out" / forTool[k].name);
+      if (res[k].got == Got::Rejected) again.push_back(k), ++rejected;
+    }
+    // retry the rejected ones in batches of at most 16 on the Safe device (not when this pass already was it)
+    if (!again.empty() && safeGpu >= 0 && safeGpu != gpu && !stalled) {
+      std::wprintf(L"hp2-texup: %zu rejected result(s) again on GPU %d in batches of %zu\n", again.size(), safeGpu, esrgan::kRetryBatch);
+      bool dead = false;
+      int n = 0;
+      for (const auto& [b, e] : esrgan::Batches(again.size())) {
+        if (dead) break;
+        const fs::path rin = work / (L"retry-in-" + std::to_wstring(n)), rout = work / (L"retry-out-" + std::to_wstring(n));
+        ++n;
+        fs::create_directories(rin, ec);
+        fs::create_directories(rout, ec);
+        for (std::size_t i = b; i < e; ++i) fs::copy_file(work / L"in" / forTool[again[i]].name, rin / forTool[again[i]].name, fs::copy_options::overwrite_existing, ec);
+        retried += static_cast<int>(e - b);
+        bool st = false;
+        RunTool(tool, model, safeGpu, rin, rout, polled, st);
+        dead = st;
+        for (std::size_t i = b; i < e; ++i) res[again[i]].got = judge(again[i], rout / forTool[again[i]].name);
+      }
+    }
+    for (std::size_t k = 0; k < forTool.size(); ++k) {
+      const Job& j = forTool[k];
+      std::uint32_t rw = j.w * 4, rh = j.h * 4;
+      std::vector<std::uint32_t> rgb = std::move(res[k].rgb);
+      if (res[k].got == Got::Ok) {
+        ++upscaled;
+      } else {
+        std::fwprintf(stderr, L"%ls: %ls: Lanczos instead\n", j.name.c_str(), res[k].got == Got::Missing ? L"no 4x result" : L"result rejected");
+        rgb = texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Lanczos);
+        ++fellBack;
       }
       std::vector<std::uint32_t> big;
       if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
@@ -557,6 +709,8 @@ int wmain(int argc, wchar_t** argv) {
     fs::remove_all(work, ec);  // (only this run's own work files)
     done = before + forTool.size();
   }
+  if (!forTool.empty() || tiny > 0)
+    std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos\n", upscaled, retried, fellBack);
   report(total);
   if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   return failed ? 1 : 0;
