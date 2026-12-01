@@ -5,7 +5,7 @@
 //
 // Developer switches:
 //   --selftest            draw every screen off-screen, check each has its controls, exit 0/1 (ctest)
-//   --screenshot <dir>    draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks)
+//   --screenshot <dir> [scale]   draw every screen into <dir>\launcher-<screen>.png and exit (docs, visual checks; scale 1.0 to 3.0, default 1.5)
 //   --setup-from <dir>    run the setup from <dir> as if it were a DVD drive: copy, check, prepare (tests)
 //   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
 //   --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Generate HD Textures without a window)
@@ -79,7 +79,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
 };
@@ -113,6 +113,7 @@ struct App {
   Page page = Page::Home;
   int focus = -1;
   bool focusRail = true;
+  bool guide = false;  // the Real-ESRGAN guide is open on the HD Textures page
   std::vector<Widget> widgets;  // of the last drawn frame
   Progress job;
   Pkg pkg = Pkg::Unknown;
@@ -629,6 +630,7 @@ void Play() {
 }
 
 void GoPage(Page p, bool toRail) {
+  g.guide = false;
   if (p != g.page) {
     g.page = p;
     g.armed = -1;
@@ -1386,6 +1388,7 @@ void PaintTextures(Graphics& gr) {
   if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
     st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, hc::orangeHi);
   Section(gr, L"Upscaler", x, 262, 300);
+  Button(gr, kTexGuide, RectF(hx, 366, hw, 34), L"Real-ESRGAN Guide", 4, 1, 18);
   row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
   Body(gr, g.esrgan.empty() ? L"Upscaler: the built-in Lanczos filter (smooth, nothing to install). For sharper results install "
                               L"Real-ESRGAN yourself and choose its folder above."
@@ -1445,6 +1448,49 @@ void PaintTextures(Graphics& gr) {
                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
                               L"downloaded or sent anywhere.",
        RectF(x, 560, 900, 60), hc::faint, 14);
+}
+
+// The Real-ESRGAN guide: a panel over the HD Textures page (Esc, B or Close returns). Every text is a translated string; the
+// steps are numbered by the code and the heights follow the text (a language may need more lines).
+void PaintGuide(Graphics& gr) {
+  const float x = kIn0 + 16, w = kIn1 - kIn0 - 32;
+  const RectF box(kIn0 - 8, 146, kIn1 - kIn0 + 8, 478);
+  const float cut = 26;  // the angled corners of the game's panels
+  const PointF poly[6] = {{box.X + cut, box.Y}, {box.GetRight(), box.Y}, {box.GetRight(), box.GetBottom() - cut},
+                          {box.GetRight() - cut, box.GetBottom()}, {box.X, box.GetBottom()}, {box.X, box.Y + cut}};
+  LinearGradientBrush fill(PointF(box.X, box.Y), PointF(box.X, box.GetBottom()), Color(222, 46, 62, 80), Color(222, 26, 34, 46));
+  gr.FillPolygon(&fill, poly, 6);
+  Pen edge(Color(150, 0xE4, 0x7C, 0x08), 1.5f);
+  gr.DrawLines(&edge, poly, 6);
+  gr.DrawLine(&edge, poly[5].X, poly[5].Y, poly[0].X, poly[0].Y);
+  Section(gr, L"Real-ESRGAN Guide", x, 158, w);
+  float y = 192;
+  auto text = [&](const std::wstring& s, float indent, ARGB c) {
+    const float sz = 15, avail = w - indent;
+    const int lines = std::max(1, static_cast<int>(std::ceil(st::PlainWidth(gr, s, sz) / (avail - 8))));
+    const float h = lines * (sz + 6) + 2;
+    Body(gr, s, RectF(x + indent, y, avail, h), c, sz);
+    y += h + 5;
+  };
+  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: download the Windows build "
+         L"from github.com/xinntao/Real-ESRGAN (Releases). It needs a Vulkan graphics card.", 0, hc::text);
+  y += 4;
+  const wchar_t* steps[] = {L"Unzip it anywhere (or into tools\\realesrgan beside the game); keep the models folder next to the .exe.",
+                            L"Press Real-ESRGAN Folder and choose that folder.", L"Choose the HD Scale, then the Method.",
+                            L"Press Generate HD Textures. You can stop and play; it continues where it stopped.", L"Play."};
+  for (int i = 0; i < 5; ++i) {
+    st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::ItemFamily(), FontStyleBold, 20, hc::orange, Align::Left, 0.0f, 2.0f);
+    text(steps[i], 30, hc::text);
+  }
+  y += 4;
+  text(L"2x is the quickest and smallest. 4x is sharper but takes more time, disk (about 4 GB) and video memory. 8x (about 17 GB; needs "
+         L"6 GB video memory and 20 GB free disk, so only if your PC allows it) takes the most. Recommended: internal resolution 8x "
+         L"with 4x Real-ESRGAN textures.", 0, hc::orangeHi);
+  y += 4;
+  text(L"Changed the HD Scale? The button becomes Generate Again at Nx. Clear HD Textures (press twice) removes the HD textures made "
+         L"from your disc.", 0, hc::text);
+  text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, hc::dim);
+  Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
 }
 
 void PaintSetup(Graphics& gr) {
@@ -1646,7 +1692,7 @@ void PaintUi(Graphics& gr) {
       case Page::Controls: PaintControls(gr); break;
       case Page::Saves: PaintSaves(gr); break;
       case Page::Screenshots: PaintScreenshots(gr); break;
-      case Page::Textures: PaintTextures(gr); break;
+      case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
       case Page::Setup: PaintSetup(gr); break;
       case Page::About: PaintAbout(gr); break;
       case Page::Count: break;
@@ -2318,6 +2364,15 @@ void Activate(int id) {
     case kJobCancel: g.job.cancel = true; return;
     case kTexMethod: return ChangeOption(id, 1);
     case kTexFolder: return ChooseEsrganFolder();
+    case kTexGuide:
+      g.guide = true;
+      g.focusRail = false;
+      g.focus = kGuideClose;
+      return;
+    case kGuideClose:
+      g.guide = false;
+      g.focus = kTexGuide;
+      return;
     case kTexOpen: {
       std::error_code ec;
       fs::create_directories(g.paths.textures, ec);
@@ -2395,6 +2450,11 @@ void Input(In in) {
       g.focus = kShot + g.viewer;
       g.viewer = -1;
     }
+    return;
+  }
+  if (g.guide && in == In::Back) {  // the guide closes first; the focus returns to its button
+    g.guide = false;
+    g.focus = kTexGuide;
     return;
   }
   if (in != In::Accept) g.armed = -1;
@@ -2872,6 +2932,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures-realtime", false, Step::Welcome, Page::Textures, 3},     // real time method
       {L"textures-both", false, Step::Welcome, Page::Textures, 4},         // both, generated at 4x while the setting says 8x
       {L"textures-clear-armed", false, Step::Welcome, Page::Textures, 5},  // the Clear button waiting for its second press
+      {L"textures-guide", false, Step::Welcome, Page::Textures, 6},        // the Real-ESRGAN guide open
       {L"textures-memory", false, Step::Welcome, Page::Textures, 1, 8},  // (the Video Memory row focused)
       {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 1, 2},  // (8x and 4 GB greyed out)
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
@@ -2937,6 +2998,7 @@ int DrawScreens(const fs::path* outDir) {
     g.texResult.clear();
     g.prepResult.clear();
     g.armed = s.tex == 5 ? kTexClear : -1;
+    g.guide = s.tex == 6;
     g.texCache = texcache::Status{};
     if (g.hd.generated) {
       g.pkg = Pkg::Ok;
@@ -2957,6 +3019,7 @@ int DrawScreens(const fs::path* outDir) {
       PaintAll(gr);
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
+    g.guide = false;
     g.set.resolution = savedRes;
     g.profile = savedProfile;
     g.rec = savedRec;
@@ -3138,9 +3201,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   ReadVideoMemory();
 
   if (selftest || screenshot) {
-    g.cw = static_cast<int>(kW * (screenshot ? 1.5f : 1.0f));
-    g.ch = static_cast<int>(kH * (screenshot ? 1.5f : 1.0f));
-    g.scale = screenshot ? 1.5f : 1.0f;
+    const float shotScale = screenshot && argc >= 4 ? std::clamp(static_cast<float>(_wtof(argv[3])), 1.0f, 3.0f) : 1.5f;
+    g.cw = static_cast<int>(kW * (screenshot ? shotScale : 1.0f));
+    g.ch = static_cast<int>(kH * (screenshot ? shotScale : 1.0f));
+    g.scale = screenshot ? shotScale : 1.0f;
     RefreshLists();
     if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
     g.drives = FindDiscDrives();
