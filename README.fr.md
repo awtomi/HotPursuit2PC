@@ -241,6 +241,18 @@ décisions de conception sont dans [`docs/adr/`](docs/adr/).
 
 C'est un long chemin, donc pas de dates : ce sera prêt quand ce sera prêt.
 
+## Soutenir le projet
+
+*Need for Speed: Hot Pursuit 2* est mon jeu d'enfance préféré. Ce projet est né d'une envie purement personnelle : je voulais simplement pouvoir le lancer et y jouer de manière fluide et native sur Windows moderne dès que j'en avais envie, sans dépendre d'émulateurs.
+
+Depuis, je continue de le peaufiner et de l'améliorer en permanence pour offrir une expérience véritablement native.
+
+Ce n'est aussi que le premier d'une longue série de projets à venir : offrir une vraie expérience native aux classiques qui n'ont jamais eu de bonne version PC, améliorer des portages PC existants et créer des outils qui suscitent l'intérêt de la communauté.
+
+Si vous avez pris plaisir à rejouer à *Hot Pursuit 2* grâce à ce projet ou si vous souhaitez soutenir de futurs projets de préservation et de portage, tout soutien sur Ko-fi est grandement apprécié :
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](<KOFI_LINK_PLACEHOLDER>)
+
 ## Licence et crédits
 
 Le code et la documentation de ce dépôt sont publiés sous [licence MIT](LICENSE).
