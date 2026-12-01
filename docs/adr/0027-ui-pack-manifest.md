@@ -23,6 +23,19 @@ Validation order (first failure aborts, reason returned, built-in art stays):
 5. Declared size equals the file size (cheap), for all entries, before any hashing.
 6. SHA-256 (BCrypt) of every file equals the manifest.
 
+## Hardening (2026-12-01)
+- Strict keys: an unknown key at the root, in `compatibility`, in a range or in an art entry rejects the pack (matches the schema's
+  `additionalProperties: false`).
+- Reserved Windows device names (CON, PRN, AUX, NUL, COM0-9, LPT0-9, superscript-digit variants, CONIN$, CONOUT$) are refused in any
+  path segment, case-insensitive, with or without extension or trailing spaces (`con.png`, `art/COM1.tar.png`).
+- Limits: <= 64 members per JSON object (so the duplicate-key scan is bounded), <= 32768 JSON values in total, <= 4096 art entries;
+  duplicate art paths are detected with a hash set (linear).
+- TOCTOU contract: `Validate()` is a pre-flight check, not a guarantee for later reads. The future loader MUST get each file via
+  `LoadVerified(path, size, sha256, bytes)` (reads once into memory, hashes that same buffer, returns only that buffer) or hold the
+  file open without write sharing and hash what it reads. It must never hash by path and then re-open by path.
+- Tests cover symlink/junction escape (skipped with a note if the OS denies creating links), unknown keys, missing `size`, `scale` out
+  of range, case-insensitive duplicates, oversize manifest, device names and the member/node caps.
+
 No external dependencies: the JSON reader is local to `uipack.cpp` (the launcher updater's reader is ad hoc for GitHub responses and
 lives in another binary; sharing it would need restructuring). The SHA-256 helper has the same shape as `updater.h` `Sha256File`.
 

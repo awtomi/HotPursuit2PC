@@ -8,8 +8,10 @@
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <unordered_set>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -57,6 +59,7 @@ class Reader {
   }
   bool Value(Json& v, int depth) {
     if (depth > 16) return Fail("nested too deeply");
+    if (++nodes_ > kMaxJsonNodes) return Fail("too many JSON values");
     Ws();
     if (p_ >= t_.size()) return Fail("unexpected end");
     const char c = t_[p_];
@@ -165,7 +168,8 @@ class Reader {
       if (p_ >= t_.size() || t_[p_] != '"') return Fail("expected a key");
       std::string key;
       if (!String(key)) return false;
-      if (v.Find(key)) return Fail("duplicate key");
+      if (v.o.size() >= kMaxObjectMembers) return Fail("too many members in an object");
+      if (v.Find(key)) return Fail("duplicate key");  // bounded: at most kMaxObjectMembers^2/2 comparisons per object
       Ws();
       if (p_ >= t_.size() || t_[p_] != ':') return Fail("expected :");
       ++p_;
@@ -180,10 +184,26 @@ class Reader {
   }
   std::string_view t_;
   std::size_t p_ = 0;
+  std::size_t nodes_ = 0;
   std::string err_;
 };
 
 // ---- field helpers ----
+// Strict: every key of `o` must be one of `allowed` (aligned with additionalProperties:false in the schema).
+bool OnlyKeys(const Json& o, std::initializer_list<const char*> allowed, const char* where, std::string& err) {
+  for (const auto& kv : o.o) {
+    bool known = false;
+    for (const char* k : allowed) known = known || kv.first == k;
+    if (!known) {
+      std::string shown = kv.first.substr(0, 40);
+      for (char& c : shown) if (static_cast<unsigned char>(c) < 0x20) c = '?';
+      err = std::string("unknown key \"") + shown + "\" in " + where;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Str(const Json& o, const char* key, std::size_t maxLen, std::string& out, std::string& err, bool required = true) {
   const Json* j = o.Find(key);
   if (!j) {
@@ -226,6 +246,7 @@ bool ReadRange(const Json& root, const char* key, Range& r, std::string& err) {
     return false;
   }
   std::string mn, mx;
+  if (!OnlyKeys(*j, {"min", "max"}, (std::string("compatibility.") + key).c_str(), err)) return false;
   if (!Str(*j, "min", 32, mn, err) || !ParseVersion(mn, r.min)) {
     if (err.empty()) err = std::string("compatibility.") + key + ".min is not a x.y.z version";
     return false;
@@ -247,6 +268,22 @@ bool ReadRange(const Json& root, const char* key, Range& r, std::string& err) {
 bool InRange(const Range& r, const Version& v) { return Compare(v, r.min) >= 0 && (!r.hasMax || Compare(v, r.max) <= 0); }
 
 std::string VersionText(const Version& v) { return std::to_string(v.major) + "." + std::to_string(v.minor) + "." + std::to_string(v.patch); }
+
+// Windows treats CON, PRN, AUX, NUL, COM1-9, LPT1-9 (and the superscript-digit forms) as devices in any folder, with any extension
+// ("con.png", "COM1.tar.png"), and ignores trailing spaces before the dot. Also CONIN$/CONOUT$.
+bool IsReservedDeviceName(std::string_view seg) {
+  const std::size_t dot = seg.find('.');
+  std::string stem(seg.substr(0, dot));
+  while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+  std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$") return true;
+  if (stem.size() == 4 && (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0) && stem[3] >= '0' && stem[3] <= '9')
+    return true;  // COM0/LPT0 are rejected too (stricter than needed, harmless)
+  if (stem.size() == 5 && (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0) && stem[3] == '\xC2' &&
+      (stem[4] == '\xB9' || stem[4] == '\xB2' || stem[4] == '\xB3'))
+    return true;
+  return false;
+}
 
 }  // namespace
 
@@ -286,6 +323,7 @@ bool PathIsSafe(std::string_view rel) {
     if (end == std::string_view::npos) end = rel.size();
     const std::string_view seg = rel.substr(start, end - start);
     if (seg.empty() || seg == "." || seg == ".." || seg.back() == '.' || seg.back() == ' ') return false;
+    if (IsReservedDeviceName(seg)) return false;
     start = end + 1;
   }
   const std::size_t dot = rel.rfind('.');
@@ -310,6 +348,10 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error) {
     return false;
   }
   Manifest m;
+  if (!OnlyKeys(root, {"format", "id", "name", "version", "author", "license", "compatibility", "art"}, "manifest", error)) return false;
+  if (const Json* comp = root.Find("compatibility"); comp && comp->kind == Json::Kind::Object &&
+                                                     !OnlyKeys(*comp, {"game", "launcher"}, "compatibility", error))
+    return false;
   const Json* fmt = root.Find("format");
   if (!fmt || fmt->kind != Json::Kind::Number || fmt->n != 1) {
     error = "\"format\" must be 1";
@@ -333,12 +375,14 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error) {
     error = "\"art\" must be a non-empty list";
     return false;
   }
+  std::unordered_set<std::string> seen;
   for (const Json& e : art->a) {
     if (e.kind != Json::Kind::Object) {
       error = "every art entry must be an object";
       return false;
     }
     Replacement r;
+    if (!OnlyKeys(e, {"path", "sha256", "size", "scale"}, "an art entry", error)) return false;
     if (!Str(e, "path", 240, r.path, error) || !Str(e, "sha256", 64, r.sha256, error)) return false;
     if (!PathIsSafe(r.path)) {
       error = "unsafe art path: " + r.path;
@@ -360,14 +404,11 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error) {
     }
     r.size = static_cast<std::uint64_t>(size->n);
     r.scale = static_cast<int>(scale->n);
-    for (const Replacement& p : m.art) {
-      std::string a = p.path, b = r.path;
-      std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      if (a == b) {
-        error = "duplicate art path: " + r.path;
-        return false;
-      }
+    std::string lower = r.path;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!seen.insert(std::move(lower)).second) {
+      error = "duplicate art path: " + r.path;
+      return false;
     }
     m.art.push_back(std::move(r));
   }
@@ -412,6 +453,65 @@ bool Sha256File(const fs::path& file, std::string& hexLower) {
     hexLower.push_back(kHex[b >> 4]);
     hexLower.push_back(kHex[b & 15]);
   }
+  return true;
+}
+
+bool Sha256Bytes(const void* data, std::size_t size, std::string& hexLower) {
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_HASH_HANDLE h = nullptr;
+  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
+  bool ok = BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) >= 0;
+  const UCHAR* p = static_cast<const UCHAR*>(data);
+  while (ok && size > 0) {
+    const ULONG n = static_cast<ULONG>(std::min<std::size_t>(size, 1u << 24));
+    ok = BCryptHashData(h, const_cast<PUCHAR>(p), n, 0) >= 0;
+    p += n;
+    size -= n;
+  }
+  UCHAR digest[32] = {};
+  ok = ok && BCryptFinishHash(h, digest, sizeof digest, 0) >= 0;
+  if (h) BCryptDestroyHash(h);
+  BCryptCloseAlgorithmProvider(alg, 0);
+  if (!ok) return false;
+  static const char* kHex = "0123456789abcdef";
+  hexLower.clear();
+  for (const UCHAR b : digest) {
+    hexLower.push_back(kHex[b >> 4]);
+    hexLower.push_back(kHex[b & 15]);
+  }
+  return true;
+}
+
+bool LoadVerified(const fs::path& file, std::uint64_t size, const std::string& sha256, std::vector<std::uint8_t>& bytes, std::string& error) {
+  bytes.clear();
+  error.clear();
+  if (size == 0 || size > kMaxFileBytes || !IsHex64(sha256)) {
+    error = "bad size or SHA-256 expectation";
+    return false;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) {
+    error = "not a plain file";
+    return false;
+  }
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    error = "cannot open";
+    return false;
+  }
+  std::vector<std::uint8_t> buf(static_cast<std::size_t>(size) + 1);  // one extra byte: detects a file that grew since Validate
+  in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+  if (static_cast<std::uint64_t>(in.gcount()) != size) {
+    error = "size differs from the manifest";
+    return false;
+  }
+  buf.resize(static_cast<std::size_t>(size));
+  std::string hex;
+  if (!Sha256Bytes(buf.data(), buf.size(), hex) || hex != sha256) {
+    error = "SHA-256 differs from the manifest";
+    return false;
+  }
+  bytes = std::move(buf);
   return true;
 }
 

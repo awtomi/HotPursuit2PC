@@ -39,9 +39,13 @@ struct Manifest {
 constexpr std::size_t kMaxManifestBytes = 1u << 20;
 constexpr std::size_t kMaxReplacements = 4096;
 constexpr std::uint64_t kMaxFileBytes = 64ull << 20;
+constexpr std::size_t kMaxObjectMembers = 64;  // per JSON object (keeps the duplicate-key check bounded)
+constexpr std::size_t kMaxJsonNodes = 32768;   // total JSON values in one manifest
 
 // Relative path rules: non-empty, <= 240 chars, '/' separators only, no "." or ".." or empty segment, no drive/colon, no leading
-// slash, no control characters, extension png/dds/ttf/otf.
+// slash, no control characters, no Windows reserved device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, superscript digits, CONIN$,
+// CONOUT$; case-insensitive, with or without extension) in any segment, extension png/dds/ttf/otf.
+// Unknown keys anywhere in the manifest are rejected (strict, same as the schema's additionalProperties:false).
 bool PathIsSafe(std::string_view rel);
 
 // Parses and checks the manifest text alone (schema: docs/ui-pack/uipack.schema.json). No file access.
@@ -56,5 +60,15 @@ bool Sha256File(const std::filesystem::path& file, std::string& hexLower);
 // The whole check, read-only: reads <dir>/manifest.json, validates it, checks versions, then for every replacement confirms the
 // file is a regular file inside <dir> with the declared size and SHA-256. On false, `out` is empty and `error` says why.
 bool Validate(const std::filesystem::path& dir, const Version& game, const Version& launcher, Manifest& out, std::string& error);
+
+// SHA-256 of a memory buffer as 64 lowercase hex digits.
+bool Sha256Bytes(const void* data, std::size_t size, std::string& hexLower);
+
+// LOAD CONTRACT (TOCTOU): Validate() is a pre-flight check only; a file can change between it and the real load. The future loader
+// MUST NOT trust Validate() for the bytes it uses: it must obtain each file through LoadVerified() (read once into memory, hash that
+// very buffer, use only that buffer), or hold the file open without write sharing and hash what it reads. Never re-open by path
+// after hashing.
+bool LoadVerified(const std::filesystem::path& file, std::uint64_t size, const std::string& sha256, std::vector<std::uint8_t>& bytes,
+                  std::string& error);
 
 }  // namespace uipack

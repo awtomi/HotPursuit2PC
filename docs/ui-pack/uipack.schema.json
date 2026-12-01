@@ -35,7 +35,7 @@
             "type": "string",
             "maxLength": 240,
             "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))[^/\\\\:*?\"<>|][^\\\\:*?\"<>|]*\\.(png|dds|ttf|otf)$",
-            "description": "Relative to the pack folder, forward slashes, no '..', no drive letter, no absolute path."
+            "description": "Relative to the pack folder, forward slashes, no '..', no drive letter, no absolute path, no Windows reserved device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9) in any segment (enforced by the validator, not by this pattern)."
           },
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "size": { "type": "integer", "minimum": 1, "maximum": 67108864, "description": "Bytes" },
