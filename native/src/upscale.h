@@ -85,4 +85,23 @@ bool ClassifyGlyph(const std::vector<std::uint32_t>& px, std::uint32_t w, std::u
 std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, const GlyphInks& ink,
                              float opaque, float hw, const int* rect = nullptr);
 
+// A screen-space 2D primitive (menu text, HUD labels), told from its geometry alone: flat in depth (every vertex at the same z, a
+// 3D surface slopes), in the UI's depth bands (menu text near 0, the HUD at the far end) and, for STQ primitives (`useQ`), without
+// perspective (the same Q everywhere). The frozen 3D world drawn under a menu (foliage, trees) fails this whatever the frame is.
+inline bool IsScreenSpaceUi(const float* z, const float* q, int n, bool useQ) {
+  if (n < 3) return false;
+  float lo = z[0], hi = z[0];
+  for (int i = 1; i < n; ++i) lo = z[i] < lo ? z[i] : lo, hi = z[i] > hi ? z[i] : hi;
+  if (hi - lo > 1e-3f) return false;
+  if (!(hi <= 0.01f || lo >= 0.99f)) return false;
+  if (useQ) {
+    if (q[0] == 0.f) return false;
+    for (int i = 1; i < n; ++i) {
+      const float d = q[i] - q[0];
+      if ((d < 0 ? -d : d) > 1e-5f * (q[0] < 0 ? -q[0] : q[0])) return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace texup

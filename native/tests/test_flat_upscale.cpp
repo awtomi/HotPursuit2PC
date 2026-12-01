@@ -344,6 +344,71 @@ TEST(glyph_classification_finds_the_two_inks_and_survives_gs_alpha) {
   CHECK_EQ(many.mode, 0);
 }
 
+// A gradient-filled outlined glyph (an orange HUD label): alpha-defined silhouette (a disc of radius 10), a dark outline ring, a fill that
+// shades from light orange at the top to dark orange at the bottom. The few-ink test fails on the gradient: mode 2 (alpha cut, colour follows).
+namespace {
+std::vector<std::uint32_t> OrangeGradientDisc() {
+  std::vector<std::uint32_t> t = Coverage([](double x, double y) { return (x - 16) * (x - 16) + (y - 16) * (y - 16) < 100.0; });
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 32; ++x) {
+      std::uint32_t& v = t[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)];
+      const double d = std::sqrt((x + 0.5 - 16) * (x + 0.5 - 16) + (y + 0.5 - 16) * (y + 0.5 - 16));
+      std::uint32_t r = 20, g = 20, b = 20;  // outline
+      if (d < 8.0) {
+        const double k = (y - 6) / 20.0;  // 0 at the top .. 1 at the bottom of the disc
+        r = 255;
+        g = static_cast<std::uint32_t>(230.0 - 170.0 * std::clamp(k, 0.0, 1.0));
+        b = static_cast<std::uint32_t>(90.0 - 70.0 * std::clamp(k, 0.0, 1.0));
+      }
+      v = (v & 0xFF000000u) | (r << 16) | (g << 8) | b;
+    }
+  return t;
+}
+}  // namespace
+
+TEST(glyph_gradient_fill_outlined_art_is_mode_2_with_smooth_silhouette_and_no_dots) {
+  const std::vector<std::uint32_t> src = OrangeGradientDisc();
+  texup::GlyphInks ink;
+  REQUIRE(texup::ClassifyGlyph(src, 32, 32, ink));
+  CHECK_EQ(ink.mode, 2);
+  const std::vector<std::uint32_t> big = Render(src, 32, 32, 8, ink, 255.0f);
+  CheckEdge(big, 10.0, 22.0, [](double y) { return 16.0 + std::sqrt(100.0 - (y - 16) * (y - 16)); });
+  // no dots: where output pixel and neighbours are opaque, the colour never jumps (a gradient and a blurred outline step, nothing else)
+  int jumps = 0, opaque = 0;
+  for (std::size_t y = 1; y < 255; ++y)
+    for (std::size_t x = 1; x < 255; ++x) {
+      const std::uint32_t v = big[y * 256 + x];
+      if ((v >> 24) < 247) continue;
+      ++opaque;
+      for (const std::size_t n : {(y - 1) * 256 + x, (y + 1) * 256 + x, y * 256 + x - 1, y * 256 + x + 1})
+        if ((big[n] >> 24) >= 247 && Dist(v, big[n]) > 40) ++jumps;
+    }
+  CHECK(opaque > 1000);
+  CHECK_EQ(jumps, 0);
+  // the gradient survives: the top of the fill is lighter (more green) than its bottom
+  CHECK(Ch(big[(12 * 8) * 256 + 16 * 8], 1) > Ch(big[(20 * 8) * 256 + 16 * 8], 1) + 40);
+}
+
+TEST(glyph_classification_text_like_colours_only_for_the_silhouette_route) {
+  std::vector<std::uint32_t> green(32 * 32, 0);  // a cut-out disc of mid greens: no dark outline, no bright fill
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 32; ++x)
+      if ((x - 16) * (x - 16) + (y - 16) * (y - 16) < 100) green[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = 0xFF000000u | (static_cast<std::uint32_t>(70 + (x * 7 + y * 13) % 50) << 8);
+  texup::GlyphInks gi;
+  CHECK(!texup::ClassifyGlyph(green, 32, 32, gi));
+}
+
+TEST(screen_space_ui_prim_is_decided_by_its_geometry) {
+  const float flatLo[3] = {0.004f, 0.004f, 0.004f}, flatHi[3] = {1.f, 1.f, 1.f}, q1[3] = {1.f, 1.f, 1.f};
+  CHECK(texup::IsScreenSpaceUi(flatLo, q1, 3, true));   // menu text
+  CHECK(texup::IsScreenSpaceUi(flatHi, q1, 3, true));   // HUD
+  const float slope[3] = {0.004f, 0.006f, 0.004f}, mid[3] = {0.5f, 0.5f, 0.5f}, persp[3] = {1.f, 0.7f, 0.9f};
+  CHECK(!texup::IsScreenSpaceUi(slope, q1, 3, true));   // a surface sloping in depth
+  CHECK(!texup::IsScreenSpaceUi(mid, q1, 3, true));     // the frozen world: flat but mid-depth
+  CHECK(!texup::IsScreenSpaceUi(flatLo, persp, 3, true));  // perspective Q: a 3D surface
+  CHECK(texup::IsScreenSpaceUi(flatLo, persp, 3, false));  // (UV primitives carry no Q)
+}
+
 TEST(glyph_sampler_is_deterministic) {
   const std::vector<std::uint32_t> a = Render(FontGlyph(), 32, 24, 4, WhiteInk(), 255.0f);
   const std::vector<std::uint32_t> b = Render(FontGlyph(), 32, 24, 4, WhiteInk(), 255.0f);

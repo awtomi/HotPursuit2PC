@@ -2527,6 +2527,11 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
   if (!UiFrameNow() && zlo < 0.99f) return;
+  {  // the primitive itself must be screen-space 2D (flat depth in the UI bands, no perspective): the frozen world under a menu is not
+    float zs[6], qs[6];
+    for (int i = 0; i < n && i < 6; ++i) zs[i] = g[i].z, qs[i] = g[i].q;
+    if (!texup::IsScreenSpaceUi(zs, qs, n, n == 3 && !((st.prim >> 8) & 1))) return;
+  }
   float hd[4];
   GetTexture(tex, hd);  // (the entry Add would make a moment later: the flag is known from the texture's first primitive)
   const auto it = g_textures.find(tex.pix.get());
@@ -2566,6 +2571,13 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       }
       std::copy(ink.begin(), ink.end(), e.ink);
       e.glyph = listed || e.ink[7] > 0;
+      static const char* logPath = std::getenv("HP2_GLYPH_LOG");  // diagnostics: each texture's first look and its classification
+      if (logPath && w <= 512 && h <= 512) {
+        if (std::FILE* f = std::fopen(logPath, "a")) {
+          std::fprintf(f, "glyph %016llX %ux%u mode %d listed %d zlo %.4f ui %d\n", static_cast<unsigned long long>(key), w, h, static_cast<int>(e.ink[7]), listed ? 1 : 0, zlo, UiFrameNow() ? 1 : 0);
+          std::fclose(f);
+        }
+      }
     }
   }
   if (e.glyph) st.scissor |= kHudSharpBit;

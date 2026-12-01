@@ -442,8 +442,51 @@ constexpr double kGlyphMaxSoft = 0.35;    // of the visible texels, at most this
 
 }  // namespace
 
+namespace {
+// Alpha-defined silhouette art whose colours are a gradient (an orange label with a dark outline): the few-ink test fails, but the
+// glyph renderer's mode 2 (alpha cut + alpha-weighted B-spline colour) draws it smoothly and keeps the gradient. Accepts only text-like
+// colours among the solid texels: a bright fill (some channel >= 130, a fifth of them) inside a dark outline (all channels <= 90, 8 %).
+constexpr int kSilFill = 130, kSilDark = 90;
+constexpr double kSilMinFill = 0.20, kSilMinDark = 0.08;
+
+bool SilhouetteGlyph(const std::vector<std::uint32_t>& bgra, std::size_t count, GlyphInks& out) {
+  std::size_t solid = 0, fill = 0, dark = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    if ((bgra[i] >> 24) < kGlyphSolidAlpha) continue;
+    ++solid;
+    const int m = std::max({Channel8(bgra[i], 0), Channel8(bgra[i], 1), Channel8(bgra[i], 2)});
+    fill += m >= kSilFill ? 1 : 0;
+    dark += m <= kSilDark ? 1 : 0;
+  }
+  if (solid == 0 || static_cast<double>(fill) < kSilMinFill * static_cast<double>(solid) || static_cast<double>(dark) < kSilMinDark * static_cast<double>(solid)) return false;
+  out = GlyphInks{};
+  out.mode = 2;
+  return true;
+}
+}  // namespace
+
+static bool ClassifyInks(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out);
+
 bool ClassifyGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out) {
   out = GlyphInks{};
+  if (ClassifyInks(bgra, w, h, out)) return true;
+  out = GlyphInks{};
+  if (w < 8 || h < 8 || w > kGlyphMaxSide || h > kGlyphMaxSide || bgra.size() < static_cast<std::size_t>(w) * h) return false;
+  const std::size_t count = static_cast<std::size_t>(w) * h;
+  std::size_t clear = 0, visible = 0, soft = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t a = bgra[i] >> 24;
+    clear += a < kFewAlphaCut ? 1 : 0;
+    visible += a >= kFewAlphaCut ? 1 : 0;
+    soft += a >= kFewAlphaCut && a < kGlyphSolidAlpha ? 1 : 0;
+  }
+  if (static_cast<double>(clear) < kGlyphMinClear * static_cast<double>(count) || static_cast<double>(visible) < kGlyphMinVisible * static_cast<double>(count) ||
+      static_cast<double>(soft) > kGlyphMaxSoft * static_cast<double>(visible))
+    return false;
+  return SilhouetteGlyph(bgra, count, out);
+}
+
+static bool ClassifyInks(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out) {
   if (w < 8 || h < 8 || w > kGlyphMaxSide || h > kGlyphMaxSide || bgra.size() < static_cast<std::size_t>(w) * h) return false;
   std::size_t clear = 0, visible = 0, soft = 0;
   const std::size_t count = static_cast<std::size_t>(w) * h;
