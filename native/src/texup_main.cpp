@@ -530,7 +530,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     return false;
   };
-  int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0;
+  int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0, glyphs = 0;
   std::vector<Job> forTool;
   // --progress: the textures that need work (the rest are kept), counted first
   std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
@@ -587,8 +587,8 @@ int wmain(int argc, wchar_t** argv) {
     texup::KindStats st;
     const texup::Kind kind = texup::Classify(job.bgra, job.w, job.h, &st);
     if (classify) {
-      std::wprintf(L"%ls\t%ls\tequal neighbours %.2f\ttransparent %.2f\tpartly %.2f\n", name.c_str(),
-                   kind == texup::Kind::Flat ? L"flat" : L"photo", st.equalNeighbours, st.transparent, st.partial);
+      std::wprintf(L"%ls\t%ls\tequal neighbours %.2f\ttransparent %.2f\tpartly %.2f\t%ls\n", name.c_str(),
+                   kind == texup::Kind::Flat ? L"flat" : L"photo", st.equalNeighbours, st.transparent, st.partial, texup::IsGlyph(job.bgra, job.w, job.h) ? L"glyph" : L"-");
       continue;
     }
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
@@ -600,6 +600,15 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::vector<std::uint32_t> big;
     // flat art of a few colours (fonts, icons): the vector-style upscaler; not applicable (or another filter): Lanczos as before
+    // glyph art (anti-aliased fonts and UI text, ADR 0027) first: merged inks, one crisp transition per edge
+    const bool glyph = (filter == L"flat" || filter == L"auto") && texup::IsGlyph(job.bgra, job.w, job.h);
+    if (glyph && texup::UpscaleGlyph(job.bgra, job.w, job.h, scale, big)) {
+      ++glyphs;
+      if (finish(name, big, job.w * scale, job.h * scale)) ++made;
+      else ++failed;
+      report(++done);
+      continue;
+    }
     if ((filter == L"flat" || filter == L"auto") && kind == texup::Kind::Flat && texup::IsFewColourFlat(job.bgra, job.w, job.h) &&
         texup::UpscaleFewColour(job.bgra, job.w, job.h, scale, big)) {
       ++fewColour;
@@ -719,6 +728,27 @@ int wmain(int argc, wchar_t** argv) {
     }
     fs::remove_all(work, ec);  // (only this run's own work files)
     done = before + forTool.size();
+  }
+  if (!classify && (filter == L"flat" || filter == L"auto")) {
+    // The glyph list (ADR 0027): the hashes of the glyph textures (made now or kept from before), one per line, for the runtime's text
+    // path. <replace folder>/glyphs.txt; --only limits it like everything else.
+    std::vector<std::uint64_t> list;
+    for (const auto& f : fs::directory_iterator(in, ec)) {
+      const std::wstring name = f.path().filename().wstring();
+      std::uint64_t hash = 0;
+      if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
+      if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
+      std::uint32_t gw = 0, gh = 0;
+      std::vector<std::uint32_t> px;
+      if (texpack::ReadPng(f.path().wstring(), gw, gh, px) && texup::IsGlyph(px, gw, gh)) list.push_back(hash);
+    }
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+    if (std::FILE* gf = _wfopen((out / L"glyphs.txt").c_str(), L"wb")) {
+      for (const std::uint64_t hash : list) std::fprintf(gf, "%016llX\n", static_cast<unsigned long long>(hash));
+      std::fclose(gf);
+      std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
+    }
   }
   if (!forTool.empty() || tiny > 0)
     std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);

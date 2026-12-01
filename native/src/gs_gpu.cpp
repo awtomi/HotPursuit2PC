@@ -164,30 +164,51 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   }
   return floor(sum / taps * 255.0 + 0.5);
 }
-// Text edge reconstruction (text sharpness B2) for a magnified 1x glyph texture, on the sharp-bit primitives (hd.w != 0) of the
+// Text edge reconstruction (text sharpness B2, ADR 0027) for a magnified 1x glyph texture, on the sharp-bit primitives (hd.w != 0) of the
 // CPU-sampled 1x path. Inputs: the four texels of the bilinear footprint (straight colour, alpha in GS units), the smooth bilinear
-// weights wb and the sharpened ones ws, t = the sharp sample as it stands, fw = texels per output pixel. No derivatives: the
-// footprint comes from the known texel scale, so it is valid under any branch. Where the footprint holds an edge (alpha range
-// at least ~0.35 of its peak): the silhouette is the smooth alpha cut around half of the local peak by a smoothstep about hd.w
-// output pixels wide (an antialiased contour instead of the texels' stairs); the colour is the alpha-weighted blend of the
-// footprint with the sharp weights (the fill stays flat, fill/outline boundaries blend over about one output pixel, and the
-// colour of transparent texels never bleeds in: no halo). Elsewhere (soft gradients, interiors, not magnified): t unchanged.
-float4 ReconstructTextEdge(float4 t00, float4 t10, float4 t01, float4 t11, float2 wb, float2 ws, float2 fw, float sharpW, float4 t) {
+// weights wb, t = the sharp sample as it stands, fw = texels per internal pixel, sharpW = hd.w (the HUD blend, internal pixels). No
+// derivatives: the footprint comes from the known texel scale, so it is valid under any branch. Where the footprint holds an edge (alpha
+// range at least ~0.35 of its peak) both the silhouette and the colour are LEVEL SETS of the smooth bilinear field cut by a smoothstep
+// about one output pixel wide (a sharpened per-axis weight, as before, draws a staircase on every diagonal): the silhouette is the
+// smooth alpha around half of the local peak; the colour is the smooth luminance between the footprint's darkest and brightest visible
+// texel (the fill/outline boundary), the alpha-weighted blend where the footprint is one ink, so the colour of transparent texels never
+// bleeds in (no halo). Elsewhere (soft gradients, interiors, not magnified): t unchanged.
+float4 ReconstructTextEdge(float4 t00, float4 t10, float4 t01, float4 t11, float2 wb, float2 fw, float sharpW, float4 t) {
   const float4 a = float4(t00.a, t10.a, t01.a, t11.a);
   const float peak = max(max(a.x, a.y), max(a.z, a.w));
   const float range = peak - min(min(a.x, a.y), min(a.z, a.w));
-  const float texels = max(fw.x, fw.y);  // texels per output pixel: below 1 the texture is magnified
+  const float texels = max(fw.x, fw.y);  // texels per internal pixel: below 1 the texture is magnified
   if (texels >= 1.0 || peak < 1.0 || range < 0.35 * peak) return t;
   const float4 bw = float4((1 - wb.x) * (1 - wb.y), wb.x * (1 - wb.y), (1 - wb.x) * wb.y, wb.x * wb.y);
-  const float4 sw = float4((1 - ws.x) * (1 - ws.y), ws.x * (1 - ws.y), (1 - ws.x) * ws.y, ws.x * ws.y);
-  const float cover = dot(bw, a) / peak;                  // smooth coverage 0..1 of the footprint's strongest alpha
-  const float width = clamp(0.5 * texels * sharpW, 0.04, 0.5);  // one output pixel of the smooth ramp, in coverage units
+  // smooth coverage of the footprint's strongest alpha, but never relative to less than 100 (GS units, 128 = opaque): the faint ramp
+  // texels of an outline's antialiasing are not a shape of their own (they drew crisp dashes outside the outline)
+  const float opq = max(peak, 100.0);
+  const float cover = dot(bw, a) / opq;
+  // (sharpW is tuned for a 4K picture: about a quarter of it is one output pixel in internal pixels at 4x..8x)
+  const float width = clamp(0.5 * texels * max(1.0, sharpW * 0.25), 0.02, 0.5);
   const float edge = smoothstep(0.5 - width, 0.5 + width, cover);
-  const float4 cw = sw * a;                               // colour weights: the sharp weights times alpha (premultiplied blend)
+  const float4 cw = bw * a;  // colour weights: the smooth weights times alpha (premultiplied blend)
   const float cs = cw.x + cw.y + cw.z + cw.w;
   if (cs < 1e-4) return t;
-  const float3 rgb = (cw.x * t00.rgb + cw.y * t10.rgb + cw.z * t01.rgb + cw.w * t11.rgb) / cs;
-  return float4(floor(rgb + 0.5), floor(peak * edge + 0.5));
+  const float3 smoothRgb = (cw.x * t00.rgb + cw.y * t10.rgb + cw.z * t01.rgb + cw.w * t11.rgb) / cs;
+  const float3 lum = float3(0.299, 0.587, 0.114);
+  const float4 L = float4(dot(t00.rgb, lum), dot(t10.rgb, lum), dot(t01.rgb, lum), dot(t11.rgb, lum));
+  const float4 hidden = step(a, 0.5 * peak.xxxx) * 1.0e4;  // (texels that are mostly transparent do not vote)
+  const float4 Lv = L + hidden, Lh = L - hidden;
+  float lo = Lv.x, hi = Lh.x;
+  float3 cLo = t00.rgb, cHi = t00.rgb;
+  if (Lv.y < lo) { lo = Lv.y; cLo = t10.rgb; }
+  if (Lv.z < lo) { lo = Lv.z; cLo = t01.rgb; }
+  if (Lv.w < lo) { lo = Lv.w; cLo = t11.rgb; }
+  if (Lh.y > hi) { hi = Lh.y; cHi = t10.rgb; }
+  if (Lh.z > hi) { hi = Lh.z; cHi = t01.rgb; }
+  if (Lh.w > hi) { hi = Lh.w; cHi = t11.rgb; }
+  float3 rgb = smoothRgb;
+  if (hi - lo >= 120.0) {  // (a footprint with a true ink pair: a lesser spread is antialiasing ramp texels next to an ink, left smooth)
+    const float s = saturate((dot(smoothRgb, lum) - lo) / (hi - lo));
+    rgb = lerp(cLo, cHi, smoothstep(0.5 - width, 0.5 + width, s));
+  }
+  return float4(floor(rgb + 0.5), floor(min(opq * edge, peak) + 0.5));
 }
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
@@ -223,7 +244,7 @@ POut PS(VOut i) {
       }
       const float4 t00 = Texel(p), t10 = Texel(p + int2(1, 0)), t01 = Texel(p + int2(0, 1)), t11 = Texel(p + int2(1, 1));
       t = floor(lerp(lerp(t00, t10, w.x), lerp(t01, t11, w.x), w.y));
-      if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, w, fw, hd.w, t);
+      if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, fw, hd.w, t);
     } else {
       t = Texel(int2(floor(st)));
     }
@@ -335,6 +356,7 @@ struct GpuTexture {
   std::shared_ptr<const u32[]> cropKeep;
   u64 fullHash = 0;
   u32 fullW = 0, fullH = 0;
+  bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash)
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
@@ -1047,6 +1069,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
     e.w = e.fullW = t.w;
     e.h = e.fullH = t.h;
     e.dumpWait = !texpack::Dump(e.hash, t.pix, t.w, t.h, g_clock);
+    e.glyph = texpack::IsGlyphHash(e.fullHash);
     static const bool trace = std::getenv("HP2_TEX_TRACE") != nullptr;
     if (cropped) {  // a texture smaller than its GS texture: the hash of its picture (ADR 0026)
       if (trace && texpack::Has(e.fullHash) && g_traceNotes.size() < 2000) {
@@ -1056,6 +1079,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
         g_traceNotes += line;
       }
       e.hash = crop.hash;
+      e.glyph = e.glyph || texpack::IsGlyphHash(crop.hash);
       e.w = crop.w;
       e.h = crop.h;
       e.padW = t.w;
@@ -2434,6 +2458,22 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 }
 }  // namespace
 
+// ADR 0027: a glyph texture (the pack's glyphs.txt: anti-aliased fonts and UI text), with or without its replacement, is drawn through the
+// sharp text path wherever it is on a screen: a menu / front-end frame or the far end of the depth range (the race HUD), whatever the
+// primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
+// filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
+void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
+  static const bool on = [] { const char* e = std::getenv("HP2_TEXT_SHARP"); return !e || std::atoi(e) != 0; }();
+  if (!on || tex.target || !tex.pix || !texpack::Active() || !texpack::AnyGlyphs()) return;
+  float zlo = g[0].z;
+  for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
+  if (!UiFrameNow() && zlo < 0.99f) return;
+  float hd[4];
+  GetTexture(tex, hd);  // (the entry Add would make a moment later: the flag is known from the texture's first primitive)
+  const auto it = g_textures.find(tex.pix.get());
+  if (it != g_textures.end() && it->second.glyph) st.scissor |= kHudSharpBit;
+}
+
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }
 bool FrontEndAnchored() { return g_feShown.load() && g_hudEdges.load(); }
 
@@ -2451,6 +2491,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
+  TextSharp(s2, tex, g, 3);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
@@ -2478,6 +2519,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);
+  TextSharp(s2, tex, g, 6);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
   FlushStrips(tex, s2);

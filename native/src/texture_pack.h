@@ -52,6 +52,13 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
            std::unique_ptr<Image>& out, std::uint32_t padW = 0, std::uint32_t padH = 0);
 // A replacement file exists for the hash (it may still be loading or have failed to load).
 bool Has(std::uint64_t hash);
+// Glyph list (ADR 0027): hp2-texup writes the hashes of the anti-aliased font / UI-text textures it found to glyphs.txt in the replace
+// folder (or one of its sub-folders, or the pack root), one 16-digit hexadecimal hash per line. The renderer draws such textures, with
+// or without a replacement, through the sharp text path on screens (HP2_TEXT_SHARP=0 turns that off). Read once at start-up.
+bool IsGlyphHash(std::uint64_t hash);
+bool AnyGlyphs();
+// The hashes of a glyph list's text: one per line, '#' lines and anything that is not a 16-digit hexadecimal number are skipped.
+std::vector<std::uint64_t> ParseGlyphList(const std::string& text);
 
 // ---- the three HD methods (ADR 0026) ----
 enum class Method { Disc, Realtime, Hybrid };

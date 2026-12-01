@@ -60,4 +60,12 @@ bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, st
 // false = not applicable (not few-colour, bad size): `out` untouched, the caller keeps Lanczos. Deterministic.
 bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out);
 
+// Glyph art (ADR 0027): anti-aliased font and UI-text textures, 8..1024 on a side: cut-out (>= 10 % fully transparent), the antialiasing a
+// thin rim (at most 35 % of the visible texels partly transparent: smoke and glows are not glyphs), and holding at most 5 inks once the antialiasing ramp between them is merged (palette radius 56 per channel). The runtime draws such
+// textures, with or without their replacement, through the sharp text path wherever they appear (glyphs.txt of the pack).
+bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
+// Enlargement of glyph art (`scale` 2..8): UpscaleFewColour's per-ink coverage masks and narrow (about one output pixel) cuts, over the
+// merged inks, so the silhouette and the fill/outline boundary are each one crisp transition; no halo. false = not a glyph / bad size.
+bool UpscaleGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out);
+
 }  // namespace texup

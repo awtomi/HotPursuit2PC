@@ -63,6 +63,7 @@ std::wstring g_dumpDir;
 std::mutex g_mutex;  // g_entries, g_dumped, the queue
 std::unordered_map<u64, Entry> g_entries;  // replacements found in the folder
 std::unordered_set<u64> g_dumped;
+std::unordered_set<u64> g_glyphs;  // glyph list (ADR 0027), immutable after Init
 std::unordered_map<u64, u64> g_firstUse;  // dump mode: hash -> the refresh it was first used in (not written yet)
 std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
@@ -222,7 +223,21 @@ void Init() {
       if (ParseName(f.path().filename().wstring(), hash)) g_dumped.insert(hash);
     }
   }
-  g_active = g_dump || !g_entries.empty() || g_auto;
+  if (replace) {  // the glyph list: next to the replacements (replace\glyphs.txt, replace\<sub-folder>\glyphs.txt) or in the pack's root
+    std::vector<std::filesystem::path> lists = {root / L"glyphs.txt", root / L"replace" / L"glyphs.txt"};
+    for (const auto& d : std::filesystem::directory_iterator(root / L"replace", ec))
+      if (d.is_directory(ec)) lists.push_back(d.path() / L"glyphs.txt");
+    for (const auto& l : lists) {
+      std::FILE* f = _wfopen(l.c_str(), L"rb");
+      if (!f) continue;
+      std::string text;
+      char buf[4096];
+      for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+      std::fclose(f);
+      for (const u64 h : ParseGlyphList(text)) g_glyphs.insert(h);
+    }
+  }
+  g_active = g_dump || !g_entries.empty() || g_auto || !g_glyphs.empty();
   if (g_active) {
     g_worker = std::thread(Worker);
     g_worker.detach();  // (it lives as long as the process; pending dumps of the last moments may be lost)
@@ -497,6 +512,35 @@ bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba
     }
   });
   return true;
+}
+
+bool IsGlyphHash(std::uint64_t hash) { return !g_glyphs.empty() && g_glyphs.count(hash) != 0; }
+bool AnyGlyphs() { return !g_glyphs.empty(); }
+
+std::vector<std::uint64_t> ParseGlyphList(const std::string& text) {
+  std::vector<std::uint64_t> out;
+  std::size_t at = 0;
+  while (at < text.size()) {
+    std::size_t end = text.find('\n', at);
+    if (end == std::string::npos) end = text.size();
+    std::size_t a = at, b = end;
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    while (a < b && blank(text[a])) ++a;
+    while (b > a && blank(text[b - 1])) --b;
+    if (b - a == 16) {
+      u64 v = 0;
+      bool ok = true;
+      for (std::size_t i = a; i < b && ok; ++i) {
+        const char c = text[i];
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        ok = d >= 0;
+        v = (v << 4) | static_cast<u64>(d & 15);
+      }
+      if (ok) out.push_back(v);
+    }
+    at = end + 1;
+  }
+  return out;
 }
 
 bool Has(std::uint64_t hash) {

@@ -303,7 +303,7 @@ int NearestColour(std::uint32_t v, int n, const Chan8* c) {
 }
 
 // Greedy scan-order clustering (deterministic), then every visible texel goes to the nearest cluster mean. idx: palette index or -1.
-bool BuildFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours, FewPalette& pal, std::vector<std::int8_t>& idx) {
+bool BuildFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours, FewPalette& pal, std::vector<std::int8_t>& idx, int radius = kFewRadius) {
   pal = FewPalette{};
   if (w == 0 || h == 0 || maxColours < 1 || bgra.size() < static_cast<std::size_t>(w) * h) return false;
   maxColours = std::min(maxColours, kFewMax);
@@ -315,7 +315,7 @@ bool BuildFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint
     bool found = false;
     for (int p = 0; p < pal.n && !found; ++p) {
       found = true;
-      for (int k = 0; k < 3; ++k) found = found && std::abs(Channel8(v, k) - seed[k][static_cast<std::size_t>(p)]) <= kFewRadius;
+      for (int k = 0; k < 3; ++k) found = found && std::abs(Channel8(v, k) - seed[k][static_cast<std::size_t>(p)]) <= radius;
     }
     if (found) continue;
     if (pal.n >= maxColours) return false;
@@ -358,11 +358,10 @@ bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, st
   return BuildFew(bgra, w, h, maxColours, pal, idx);
 }
 
-bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {
-  if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
-  FewPalette pal;
-  std::vector<std::int8_t> idx;
-  if (!BuildFew(bgra, w, h, kFewMax, pal, idx)) return false;
+namespace {
+// The vector-style render of a palette-indexed image (see UpscaleFewColour).
+void RenderFew(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, const FewPalette& pal,
+               const std::vector<std::int8_t>& idx, std::vector<std::uint32_t>& out) {
   const std::size_t ow = static_cast<std::size_t>(w) * scale, oh = static_cast<std::size_t>(h) * scale;
   const float width = 0.5f / static_cast<float>(scale);  // (the mask changes by 1 / scale across one output pixel: a transition of 2 * width is that wide)
   std::vector<std::uint32_t> res(ow * oh, 0);
@@ -408,6 +407,76 @@ bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, s
     }
   }
   out = std::move(res);
+}
+
+// Glyph art: font and UI-text textures whose antialiasing is a ramp between a few inks (fill, outline, shadow) and a coverage ramp in
+// alpha. The ramp's in-between greys merge into the nearest ink (wide palette radius), so the fill/outline boundary becomes one
+// crisp transition instead of a stack of one-texel bands.
+constexpr int kGlyphRadius = 56;
+constexpr int kGlyphMaxInks = 5;
+constexpr std::uint32_t kGlyphMaxSide = 1024;
+constexpr double kGlyphMinClear = 0.10;   // cut-out art: at least this share of fully transparent texels
+constexpr double kGlyphMinVisible = 0.01;  // and something there
+constexpr std::uint32_t kGlyphSolidAlpha = 240;
+constexpr int kGlyphInkTolerance = 20;     // per channel
+constexpr int kGlyphBright = 176;          // an ink this bright (largest channel) ...
+constexpr double kGlyphMinInkShare = 0.10; // ... holding at least this share of the visible texels marks text
+constexpr double kGlyphMinNear = 0.80;     // share of the visible texels within the tolerance of their ink
+constexpr double kGlyphMaxSoft = 0.35;    // of the visible texels, at most this share is partly transparent (16..239)
+
+}  // namespace
+
+bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  if (w < 8 || h < 8 || w > kGlyphMaxSide || h > kGlyphMaxSide || bgra.size() < static_cast<std::size_t>(w) * h) return false;
+  std::size_t clear = 0, visible = 0, soft = 0;
+  const std::size_t count = static_cast<std::size_t>(w) * h;
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t a = bgra[i] >> 24;
+    clear += a < kFewAlphaCut ? 1 : 0;
+    visible += a >= kFewAlphaCut ? 1 : 0;
+    soft += a >= kFewAlphaCut && a < kGlyphSolidAlpha ? 1 : 0;
+  }
+  if (static_cast<double>(clear) < kGlyphMinClear * static_cast<double>(count) || static_cast<double>(visible) < kGlyphMinVisible * static_cast<double>(count)) return false;
+  // the antialiasing ramp is a thin rim: a texture mostly see-through (smoke, glows, soft sprites) is not glyph art
+  if (static_cast<double>(soft) > kGlyphMaxSoft * static_cast<double>(visible)) return false;
+  FewPalette pal;
+  std::vector<std::int8_t> idx;
+  if (!BuildFew(bgra, w, h, kGlyphMaxInks, pal, idx, kGlyphRadius)) return false;
+  // inks are flat: nearly every visible texel sits close to its ink (the antialiasing ramp between two inks is a thin minority);
+  // foliage, wheels and other shaded art merge into a few inks only through the wide radius and fail here
+  std::size_t near = 0, share[kFewMax] = {};
+  for (std::size_t i = 0; i < count; ++i) {
+    if (idx[i] < 0) continue;
+    ++share[idx[i]];
+    int worst = 0;
+    for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(Channel8(bgra[i], k) - pal.c[k][static_cast<std::size_t>(idx[i])]));
+    near += worst <= kGlyphInkTolerance ? 1 : 0;
+  }
+  if (static_cast<double>(near) < kGlyphMinNear * static_cast<double>(visible)) return false;
+  // text is drawn in a bright fill (white, yellow, orange) over a dark outline: some ink holding a tenth of the visible texels is bright;
+  // dark foliage, tyres and shadows are not
+  for (int p = 0; p < pal.n; ++p) {
+    const std::size_t u = static_cast<std::size_t>(p);
+    if (static_cast<double>(share[u]) >= kGlyphMinInkShare * static_cast<double>(visible) && std::max({pal.c[0][u], pal.c[1][u], pal.c[2][u]}) >= kGlyphBright) return true;
+  }
+  return false;
+}
+
+bool UpscaleGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {
+  if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
+  FewPalette pal;
+  std::vector<std::int8_t> idx;
+  if (!BuildFew(bgra, w, h, kGlyphMaxInks, pal, idx, kGlyphRadius)) return false;
+  RenderFew(bgra, w, h, scale, pal, idx, out);
+  return true;
+}
+
+bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {
+  if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
+  FewPalette pal;
+  std::vector<std::int8_t> idx;
+  if (!BuildFew(bgra, w, h, kFewMax, pal, idx)) return false;
+  RenderFew(bgra, w, h, scale, pal, idx, out);
   return true;
 }
 
