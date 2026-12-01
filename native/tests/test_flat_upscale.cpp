@@ -415,4 +415,122 @@ TEST(glyph_sampler_is_deterministic) {
   CHECK(a == b);
 }
 
+// ---- UI art (mode 3): logos and button legends ----
+namespace {
+constexpr int kLw = 64, kLh = 48, kUiScale = 8;
+double GlowAlpha(double x, double y) {  // the analytic soft glow (centre 50,24 radius 12; peak 200)
+  const double r = std::sqrt((x - 50.0) * (x - 50.0) + (y - 24.0) * (y - 24.0));
+  return r >= 12.0 ? 0.0 : 100.0 * (1.0 + std::cos(3.14159265358979 * r / 12.0));
+}
+std::uint32_t Pack(int a, int r, int g, int b) {
+  return (static_cast<std::uint32_t>(a) << 24) | (static_cast<std::uint32_t>(b) << 16) | (static_cast<std::uint32_t>(g) << 8) | static_cast<std::uint32_t>(r);
+}
+// A logo: blue band (x 4..35, y 12..35) with a chrome gradient letter (x 12..27, y 16..31; 255 down to 190) and a red soft glow beside it.
+std::vector<std::uint32_t> Logo() {
+  std::vector<std::uint32_t> t(static_cast<std::size_t>(kLw) * kLh, 0);
+  for (int y = 0; y < kLh; ++y)
+    for (int x = 0; x < kLw; ++x) {
+      std::uint32_t& px = t[static_cast<std::size_t>(y) * kLw + static_cast<std::size_t>(x)];
+      if (x >= 4 && x < 36 && y >= 12 && y < 36) px = Pack(255, 30, 60, 200);
+      if (x >= 12 && x < 28 && y >= 16 && y < 32) {
+        const int g = 255 - (y - 16) * 65 / 15;
+        px = Pack(255, g, g, g);
+      }
+      const int ga = static_cast<int>(std::floor(GlowAlpha(x + 0.5, y + 0.5) + 0.5));
+      if (x >= 38 && ga > 0) px = Pack(ga, 220, 40, 40);
+    }
+  return t;
+}
+std::uint32_t UiAt(const std::vector<std::uint32_t>& px, double u, double v) {
+  return texup::UiArtSampleCpu(px, kLw, kLh, static_cast<float>(u), static_cast<float>(v), 255.0f, 0.375f / kUiScale);
+}
+std::vector<std::uint32_t> UiRender(const std::vector<std::uint32_t>& px) {
+  std::vector<std::uint32_t> out(static_cast<std::size_t>(kLw) * kUiScale * kLh * kUiScale);
+  for (int oy = 0; oy < kLh * kUiScale; ++oy)
+    for (int ox = 0; ox < kLw * kUiScale; ++ox)
+      out[static_cast<std::size_t>(oy) * kLw * kUiScale + static_cast<std::size_t>(ox)] = UiAt(px, (ox + 0.5) / kUiScale, (oy + 0.5) / kUiScale);
+  return out;
+}
+// Output-pixel position where channel `ch` (0 red, 3 alpha) along row y crosses `level`, linear between pixel centres; -1 none.
+double ChanCross(const std::vector<std::uint32_t>& img, int y, int from, int to, int ch, double level) {
+  const auto val = [&](int x) { return static_cast<double>((img[static_cast<std::size_t>(y) * kLw * kUiScale + static_cast<std::size_t>(x)] >> (8 * ch)) & 0xFF); };
+  const bool up = val(to) > val(from);
+  for (int x = from; x != to; x += up ? 1 : -1) {
+    const double a = val(x), b = val(x + (up ? 1 : -1));
+    if ((a - level) * (b - level) <= 0 && a != b) return x + 0.5 + (up ? 1 : -1) * (level - a) / (b - a);
+  }
+  return -1;
+}
+}  // namespace
+
+TEST(ui_art_classified_as_mode_3) {
+  std::vector<std::uint32_t> rich = Logo();  // shaded art (many colours): not a few-ink glyph
+  for (int y = 0; y < kLh; ++y)
+    for (int x = 0; x < kLw; ++x) {
+      std::uint32_t& p = rich[static_cast<std::size_t>(y) * kLw + static_cast<std::size_t>(x)];
+      if ((p >> 24) == 255) p = Pack(255, (x * 37 + y * 11) % 256, (x * 5 + y * 29) % 256, (x * 17 + y * 3) % 256);
+    }
+  texup::GlyphInks ink;
+  CHECK(!texup::ClassifyGlyph(rich, kLw, kLh, ink));  // (not without the UI gate's say-so)
+  CHECK(texup::ClassifyGlyph(rich, kLw, kLh, ink, true));
+  CHECK(ink.mode == 3);
+  std::vector<std::uint32_t> opaqueOnly(static_cast<std::size_t>(kLw) * kLh, Pack(255, 90, 120, 60));
+  texup::GlyphInks none;
+  CHECK(!texup::ClassifyGlyph(opaqueOnly, kLw, kLh, none, true));  // a full picture (no cut-out) is not UI art
+}
+
+TEST(ui_art_silhouette_and_internal_edge_are_crisp) {
+  const std::vector<std::uint32_t> img = UiRender(Logo());
+  // silhouette: the band's left edge is at texel x = 4 (output 32); the 50 % crossing sits within 0.8 output px of it, in about one pixel
+  const double s50 = ChanCross(img, 24 * kUiScale + 4, 16, 64, 3, 127.5);
+  CHECK(s50 > 0 && std::abs(s50 - 32.0) <= 0.8);
+  const double s10 = ChanCross(img, 24 * kUiScale + 4, 16, 64, 3, 25.5), s90 = ChanCross(img, 24 * kUiScale + 4, 16, 64, 3, 229.5);
+  CHECK(s10 > 0 && s90 > 0 && s90 - s10 <= 1.5);
+  // internal letter / band edge (texel x = 12, output 96), red channel: 30 on the band, the letter's grey (>= 190) beside it
+  const int row = 24 * kUiScale + 4;
+  const double lo = 30.0, hi = static_cast<double>(img[static_cast<std::size_t>(row) * kLw * kUiScale + 120] & 0xFF);
+  const double e10 = ChanCross(img, row, 64, 120, 0, lo + 0.1 * (hi - lo)), e90 = ChanCross(img, row, 64, 120, 0, lo + 0.9 * (hi - lo));
+  CHECK(e10 > 0 && e90 > 0 && e90 - e10 <= 1.5);
+  CHECK(std::abs((e10 + e90) / 2 - 96.0) <= 1.0);
+}
+
+TEST(ui_art_chrome_gradient_is_monotonic_and_not_banded) {
+  const std::vector<std::uint32_t> img = UiRender(Logo());
+  int prev = 256;
+  for (int y = 18 * kUiScale; y < 30 * kUiScale; ++y) {  // two texels in from the letter's edges
+    const int g = static_cast<int>(img[static_cast<std::size_t>(y) * kLw * kUiScale + 20 * kUiScale + 4] & 0xFF);
+    CHECK(g <= prev);
+    CHECK(prev - g <= 2 || prev == 256);  // no steps: it falls by at most 2 per output pixel
+    prev = g;
+  }
+}
+
+TEST(ui_art_glow_stays_smooth_and_keeps_its_colour) {
+  const std::vector<std::uint32_t> img = UiRender(Logo());
+  for (int oy = 14 * kUiScale; oy < 34 * kUiScale; ++oy)
+    for (int ox = 40 * kUiScale; ox < 62 * kUiScale; ++ox) {
+      const std::uint32_t p = img[static_cast<std::size_t>(oy) * kLw * kUiScale + static_cast<std::size_t>(ox)];
+      const double ref = GlowAlpha((ox + 0.5) / kUiScale, (oy + 0.5) / kUiScale);
+      CHECK(std::abs(static_cast<double>(p >> 24) - ref) <= 0.10 * 255.0);
+      if ((p >> 24) > 20) CHECK((p & 0xFF) >= 200 && ((p >> 8) & 0xFF) <= 60);  // red stays red: no darkening toward the hidden black
+    }
+}
+
+TEST(ui_art_has_no_dots_and_is_deterministic) {
+  const std::vector<std::uint32_t> a = UiRender(Logo()), b = UiRender(Logo());
+  CHECK(a == b);
+  const int W = kLw * kUiScale, H = kLh * kUiScale;
+  int dots = 0;
+  for (int y = 1; y < H - 1; ++y)
+    for (int x = 1; x < W - 1; ++x) {
+      if ((a[static_cast<std::size_t>(y) * W + static_cast<std::size_t>(x)] >> 24) < 60) continue;
+      bool lone = true;
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+          if ((dx || dy) && (a[static_cast<std::size_t>(y + dy) * W + static_cast<std::size_t>(x + dx)] >> 24) >= 60) lone = false;
+      dots += lone ? 1 : 0;
+    }
+  CHECK(dots == 0);
+}
+
 MINITEST_MAIN()

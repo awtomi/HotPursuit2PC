@@ -76,7 +76,8 @@ struct GlyphInks {
   int mode = 0;
   std::uint8_t lo[3]{}, hi[3]{};
 };
-bool ClassifyGlyph(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, GlyphInks& out);
+// `uiArt`: also accept any other cut-out art as mode 3 (UI art: logos, button legends), for callers that already know the primitive is screen-space UI.
+bool ClassifyGlyph(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, GlyphInks& out, bool uiArt = false);
 // The per-pixel kernel of the glyph renderer (the GPU's GlyphSample mirrors it): the 4 x 4 cubic B-spline (C2) field of the alpha (capped
 // at `opaque`) around texel coordinate (u, v) (texel centres at +0.5), cut by a smoothstep of half width `hw` at 0.5 of `opaque`; colour in
 // mode 1 is the B-spline field of the position between the two inks cut the same way, in mode 2 the alpha-weighted B-spline mean. Taps are
@@ -84,6 +85,13 @@ bool ClassifyGlyph(const std::vector<std::uint32_t>& px, std::uint32_t w, std::u
 // nothing is near.
 std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, const GlyphInks& ink,
                              float opaque, float hw, const int* rect = nullptr);
+// Mode 3 (UI art: logos, button legends; GlyphInks::mode 3): cut-out art of any colours, soft glows allowed, on a screen-space UI primitive.
+// Per-pixel kernel (the GPU's UiArtSample mirrors it): alpha is a Catmull-Rom field held to the central 2x2 range, replaced by a crisp
+// B-spline cut where the local alpha contrast is high (hard silhouettes crisp, glows smooth); colour is Catmull-Rom (held to the central
+// visible texels), turned into a crisp local two-tone where the 4 x 4 taps are strongly bimodal in luminance (letters on a band, outlines).
+// Same units and taps/rect clamping as GlyphSampleCpu.
+std::uint32_t UiArtSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, float opaque, float hw,
+                             const int* rect = nullptr);
 
 // A screen-space 2D primitive (menu text, HUD labels), told from its geometry alone: flat in depth (every vertex at the same z, a
 // 3D surface slopes), in the UI's depth bands (menu text near 0, the HUD at the far end) and, for STQ primitives (`useQ`), without

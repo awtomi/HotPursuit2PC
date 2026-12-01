@@ -467,7 +467,16 @@ bool SilhouetteGlyph(const std::vector<std::uint32_t>& bgra, std::size_t count, 
 
 static bool ClassifyInks(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out);
 
-bool ClassifyGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out) {
+// Mode 3 (UI art: logos, button legends): any cut-out art on a UI primitive, soft glows allowed. The caller's gate (screen-space UI)
+// keeps the 3D world out; here only the cut-out shape is required.
+static bool UiArtGlyph(std::size_t clear, std::size_t visible, std::size_t count, GlyphInks& out) {
+  if (static_cast<double>(clear) < kGlyphMinClear * static_cast<double>(count) || static_cast<double>(visible) < kGlyphMinVisible * static_cast<double>(count)) return false;
+  out = GlyphInks{};
+  out.mode = 3;
+  return true;
+}
+
+bool ClassifyGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out, bool uiArt) {
   out = GlyphInks{};
   if (ClassifyInks(bgra, w, h, out)) return true;
   out = GlyphInks{};
@@ -481,9 +490,11 @@ bool ClassifyGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std:
     soft += a >= kFewAlphaCut && a < kGlyphSolidAlpha ? 1 : 0;
   }
   if (static_cast<double>(clear) < kGlyphMinClear * static_cast<double>(count) || static_cast<double>(visible) < kGlyphMinVisible * static_cast<double>(count) ||
-      static_cast<double>(soft) > kGlyphMaxSoft * static_cast<double>(visible))
-    return false;
-  return SilhouetteGlyph(bgra, count, out);
+      static_cast<double>(soft) > kGlyphMaxSoft * static_cast<double>(visible)) {
+    return uiArt && UiArtGlyph(clear, visible, count, out);  // (glows and flares: more soft texels than text has)
+  }
+  if (SilhouetteGlyph(bgra, count, out)) return true;
+  return uiArt && UiArtGlyph(clear, visible, count, out);
 }
 
 static bool ClassifyInks(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, GlyphInks& out) {
@@ -597,6 +608,121 @@ std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t
   for (int k = 0; k < 3; ++k) rgb[k] = ink.mode == 1 ? static_cast<float>(ink.lo[k]) + d[k] * mix : C[k] / Sw;
   const auto byte = [](float x) { return static_cast<std::uint32_t>(std::clamp(std::floor(x + 0.5f), 0.0f, 255.0f)); };
   return (byte(cov * opaque) << 24) | (byte(rgb[2]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[0]);
+}
+
+namespace {
+void CatmullRom(float t, float w[4]) {
+  const float t2 = t * t, t3 = t2 * t;
+  w[0] = 0.5f * (-t3 + 2 * t2 - t);
+  w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+  w[2] = 0.5f * (-3 * t3 + 4 * t2 + t);
+  w[3] = 0.5f * (t3 - t2);
+}
+float Lum(const float* c) { return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]; }
+}  // namespace
+
+// Mode 3 (UI art), mirrored by the GPU's UiArtSample: see upscale.h.
+std::uint32_t UiArtSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t w, std::uint32_t h, float u, float v, float opaque, float hw,
+                             const int* rect) {
+  if (w == 0 || h == 0 || opaque <= 0.0f || px.size() < static_cast<std::size_t>(w) * h) return 0;
+  const int x0 = rect ? rect[0] : 0, y0 = rect ? rect[1] : 0;
+  const int x1 = rect ? rect[2] : static_cast<int>(w) - 1, y1 = rect ? rect[3] : static_cast<int>(h) - 1;
+  const float fu = u - 0.5f, fv = v - 0.5f;
+  const float flx = std::floor(fu), fly = std::floor(fv);
+  float bx[4], by[4], cx[4], cy[4];
+  BSpline(fu - flx, bx);
+  BSpline(fv - fly, by);
+  CatmullRom(fu - flx, cx);
+  CatmullRom(fv - fly, cy);
+  const int ox = static_cast<int>(flx) - 1, oy = static_cast<int>(fly) - 1;
+  float a[16], c[16][3], L[16], wb[16], wc[16];
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 4; ++i) {
+      const int sx = std::clamp(std::clamp(ox + i, x0, x1), 0, static_cast<int>(w) - 1);
+      const int sy = std::clamp(std::clamp(oy + j, y0, y1), 0, static_cast<int>(h) - 1);
+      const std::uint32_t t = px[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
+      const int k = j * 4 + i;
+      a[k] = std::min(static_cast<float>(t >> 24), opaque);
+      for (int q = 0; q < 3; ++q) c[k][q] = static_cast<float>((t >> (8 * q)) & 0xFF);
+      L[k] = Lum(c[k]);
+      wb[k] = bx[i] * by[j];
+      wc[k] = cx[i] * cy[j];
+    }
+  float aS = 0, aC = 0;
+  for (int k = 0; k < 16; ++k) {
+    aS += wb[k] * a[k];
+    aC += wc[k] * a[k];
+  }
+  if (aS < 1e-3f * opaque) return 0;
+  // central 2x2 (taps 5, 6, 9, 10): alpha range and visible colour range
+  const int cen[4] = {5, 6, 9, 10};
+  float amin = a[5], amax = a[5];
+  for (const int k : cen) amin = std::min(amin, a[k]), amax = std::max(amax, a[k]);
+  aC = std::clamp(aC, amin, amax);
+  const float e = (amax - amin) / opaque;
+  const float cut = Smooth(0.5f - hw, 0.5f + hw, aS / opaque) * opaque;
+  const float alpha = aC + (cut - aC) * Smooth(0.6f, 0.9f, e);
+  // colour: Catmull-Rom of the alpha-weighted colour, held inside the central visible texels' range
+  float cn[3] = {1e9f, 1e9f, 1e9f}, cxm[3] = {-1e9f, -1e9f, -1e9f};
+  int nvis = 0;
+  for (const int k : cen)
+    if (a[k] >= 0.06f * opaque) {
+      ++nvis;
+      for (int q = 0; q < 3; ++q) cn[q] = std::min(cn[q], c[k][q]), cxm[q] = std::max(cxm[q], c[k][q]);
+    }
+  if (nvis == 0)
+    for (const int k : cen)
+      for (int q = 0; q < 3; ++q) cn[q] = std::min(cn[q], c[k][q]), cxm[q] = std::max(cxm[q], c[k][q]);
+  float sb = 0, sc = 0, cbs[3] = {}, ccr[3] = {}, m = 0;
+  for (int k = 0; k < 16; ++k) {
+    const float wab = wb[k] * a[k], wac = wc[k] * a[k];
+    sb += wab;
+    sc += wac;
+    m += wab * L[k];
+    for (int q = 0; q < 3; ++q) cbs[q] += wab * c[k][q], ccr[q] += wac * c[k][q];
+  }
+  m /= sb;
+  float cC[3];
+  for (int q = 0; q < 3; ++q) {
+    cbs[q] /= sb;
+    cC[q] = std::abs(sc) > 0.05f * sb ? std::clamp(ccr[q] / sc, cn[q], cxm[q]) : cbs[q];
+  }
+  // local two-tone: the taps split at the mean luminance
+  float sh = 0, sl = 0, ch[3] = {}, cl[3] = {}, Lh = 0, Ll = 0, vtot = 0;
+  for (int k = 0; k < 16; ++k) {
+    const float wab = wb[k] * a[k];
+    vtot += wab * (L[k] - m) * (L[k] - m);
+    if (L[k] >= m) {
+      sh += wab, Lh += wab * L[k];
+      for (int q = 0; q < 3; ++q) ch[q] += wab * c[k][q];
+    } else {
+      sl += wab, Ll += wab * L[k];
+      for (int q = 0; q < 3; ++q) cl[q] += wab * c[k][q];
+    }
+  }
+  float rgb[3];
+  for (int q = 0; q < 3; ++q) rgb[q] = cC[q];
+  if (sh > 1e-4f * sb && sl > 1e-4f * sb) {
+    Lh /= sh;
+    Ll /= sl;
+    float vin = 0;
+    for (int k = 0; k < 16; ++k) {
+      const float wab = wb[k] * a[k];
+      const float g = L[k] >= m ? Lh : Ll;
+      vin += wab * (L[k] - g) * (L[k] - g);
+    }
+    const float bimod = vtot > 1e-3f * sb ? 1.0f - vin / vtot : 0.0f;
+    const float k2 = (Lh - Ll) / 255.0f;
+    const float sm = Smooth(0.5f - hw, 0.5f + hw, (m - Ll) / std::max(Lh - Ll, 1.0f));
+    const float blend = Smooth(0.25f, 0.5f, k2) * Smooth(0.7f, 0.9f, bimod);
+    for (int q = 0; q < 3; ++q) {
+      const float lo = cl[q] / sl, hi = ch[q] / sh;
+      const float two = lo + (hi - lo) * sm;
+      rgb[q] = cC[q] + (two - cC[q]) * blend;
+    }
+  }
+  const auto byte = [](float x) { return static_cast<std::uint32_t>(std::clamp(std::floor(x + 0.5f), 0.0f, 255.0f)); };
+  return (byte(alpha) << 24) | (byte(rgb[2]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[0]);
 }
 
 bool UpscaleGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, std::uint32_t scale, std::vector<std::uint32_t>& out) {

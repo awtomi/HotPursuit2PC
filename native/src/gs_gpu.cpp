@@ -66,7 +66,7 @@ cbuffer C : register(b0) {
   uint4 misc;     // FBA, 16-bit target, source part is C (reverse subtract), source is a GPU target (alpha stored as a / 128)
   float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, anisotropic taps (negative: the GPU's sampler, L10), HUD sharp bilinear (1 on)
   float4 ink0;    // glyph sampling: outline ink rgb (0..255), opaque alpha (GS units)
-  float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only)
+  float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -249,6 +249,88 @@ float4 GlyphSample(float2 st, float2 fw, int4 r) {
   const float3 rgb = ink1.w == 1 ? lerp(ink0.rgb, ink1.rgb, smoothstep(0.5 - hw, 0.5 + hw, S / Sw)) : C / Sw;
   return float4(floor(rgb + 0.5), floor(cov * ink0.w + 0.5));
 }
+)" R"(  // (a third literal piece)
+// UI art (mode 3: logos, button legends), UiArtSampleCpu (upscale.cpp) mirrors this line by line: Catmull-Rom alpha and colour held to the
+// central 2x2 texels, a crisp B-spline cut where the local alpha contrast is high, a crisp local two-tone where the taps are bimodal.
+float4 CR(float t) {
+  const float t2 = t * t, t3 = t2 * t;
+  return float4(-t3 + 2 * t2 - t, 3 * t3 - 5 * t2 + 2, -3 * t3 + 4 * t2 + t, t3 - t2) * 0.5;
+}
+float4 UiArtSample(float2 st, float2 fw, int4 r) {
+  const float2 f = st - 0.5;
+  const float2 fl = floor(f), fr = f - fl;
+  const int2 b = int2(fl) - 1;
+  const float4 bx = BS(fr.x), by = BS(fr.y), cx = CR(fr.x), cy = CR(fr.y);
+  const float3 lumw = float3(0.299, 0.587, 0.114);
+  const float op = ink0.w;
+  float a[16], L[16], wb[16], wc[16];
+  float3 c[16];
+  [unroll] for (int j = 0; j < 4; ++j) {
+    [unroll] for (int i = 0; i < 4; ++i) {
+      const int k = j * 4 + i;
+      const float4 t = Texel(clamp(b + int2(i, j), r.xy, r.zw));
+      a[k] = min(t.a, op);
+      c[k] = t.rgb;
+      L[k] = dot(t.rgb, lumw);
+      wb[k] = bx[i] * by[j];
+      wc[k] = cx[i] * cy[j];
+    }
+  }
+  float aS = 0, aC = 0;
+  [unroll] for (int k = 0; k < 16; ++k) { aS += wb[k] * a[k]; aC += wc[k] * a[k]; }
+  if (aS < 1e-3 * op) return 0;
+  float amin = a[5], amax = a[5];
+  amin = min(min(amin, a[6]), min(a[9], a[10]));
+  amax = max(max(amax, a[6]), max(a[9], a[10]));
+  aC = clamp(aC, amin, amax);
+  const float hw = clamp(0.375 * max(fw.x, fw.y) * max(1.0, hd.w * 0.25), 0.01, 0.45);
+  const float e = (amax - amin) / op;
+  const float cut = smoothstep(0.5 - hw, 0.5 + hw, aS / op) * op;
+  const float alpha = lerp(aC, cut, smoothstep(0.6, 0.9, e));
+  float3 cn = 1.0e9, cxm = -1.0e9;
+  float3 cn2 = 1.0e9, cxm2 = -1.0e9;
+  const int cen[4] = {5, 6, 9, 10};
+  [unroll] for (int q = 0; q < 4; ++q) {
+    const int k = cen[q];
+    cn2 = min(cn2, c[k]);
+    cxm2 = max(cxm2, c[k]);
+    if (a[k] >= 0.06 * op) { cn = min(cn, c[k]); cxm = max(cxm, c[k]); }
+  }
+  if (cn.x > 1.0e8) { cn = cn2; cxm = cxm2; }
+  float sb = 0, sc = 0, m = 0;
+  float3 cbs = 0, ccr = 0;
+  [unroll] for (int k = 0; k < 16; ++k) {
+    const float wab = wb[k] * a[k], wac = wc[k] * a[k];
+    sb += wab; sc += wac; m += wab * L[k];
+    cbs += wab * c[k]; ccr += wac * c[k];
+  }
+  m /= sb;
+  cbs /= sb;
+  const float3 cC = abs(sc) > 0.05 * sb ? clamp(ccr / sc, cn, cxm) : cbs;
+  float sh = 0, sl = 0, Lh = 0, Ll = 0, vtot = 0;
+  float3 ch = 0, cl = 0;
+  [unroll] for (int k = 0; k < 16; ++k) {
+    const float wab = wb[k] * a[k];
+    vtot += wab * (L[k] - m) * (L[k] - m);
+    if (L[k] >= m) { sh += wab; Lh += wab * L[k]; ch += wab * c[k]; }
+    else { sl += wab; Ll += wab * L[k]; cl += wab * c[k]; }
+  }
+  float3 rgb = cC;
+  if (sh > 1e-4 * sb && sl > 1e-4 * sb) {
+    Lh /= sh; Ll /= sl;
+    float vin = 0;
+    [unroll] for (int k = 0; k < 16; ++k) {
+      const float g = L[k] >= m ? Lh : Ll;
+      vin += wb[k] * a[k] * (L[k] - g) * (L[k] - g);
+    }
+    const float bimod = vtot > 1e-3 * sb ? 1.0 - vin / vtot : 0.0;
+    const float k2 = (Lh - Ll) / 255.0;
+    const float sm = smoothstep(0.5 - hw, 0.5 + hw, (m - Ll) / max(Lh - Ll, 1.0));
+    const float blend = smoothstep(0.25, 0.5, k2) * smoothstep(0.7, 0.9, bimod);
+    rgb = lerp(cC, lerp(cl / sl, ch / sh, sm), blend);
+  }
+  return float4(floor(clamp(rgb, 0, 255) + 0.5), floor(clamp(alpha, 0, 255) + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -271,7 +353,7 @@ POut PS(VOut i) {
     } else if (hd.w != 0 && ink1.w != 0 && hd.x == 0) {  // glyph texture: B-spline field cut about one output pixel wide
       const float2 gfw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
       const int4 gr = int4(floor(i.lim.xy - 0.5), ceil(i.lim.zw - 0.5));
-      t = GlyphSample(st, gfw, gr);
+      t = ink1.w == 3 ? UiArtSample(st, gfw, gr) : GlyphSample(st, gfw, gr);
     } else if (hd.x > 0) {
       if (hd.z < 0 && wrap.x <= 1 && wrap.y <= 1) t = HdHardware(st, dx, dy);  // (L10; region wraps keep the shader's filter)
       else t = HdSample(st, dx, dy);
@@ -2559,7 +2641,8 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
           px[i] = (src[i] & 0x00FFFFFFu) | (std::min<u32>(255, a * 2) << 24);
         }
         texup::GlyphInks gi;
-        if (texup::ClassifyGlyph(px, w, h, gi)) {
+        static const bool uiArt = [] { const char* e = std::getenv("HP2_UIART"); return !e || std::atoi(e) != 0; }();
+        if (texup::ClassifyGlyph(px, w, h, gi, uiArt)) {
           for (int q = 0; q < 3; ++q) {
             ink[static_cast<std::size_t>(q)] = static_cast<float>(gi.lo[q]);
             ink[static_cast<std::size_t>(4 + q)] = static_cast<float>(gi.hi[q]);
