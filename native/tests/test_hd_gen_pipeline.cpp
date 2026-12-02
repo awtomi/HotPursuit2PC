@@ -169,6 +169,32 @@ TEST(without_a_retry_device_the_rejected_ones_use_lanczos_at_once) {
   for (std::size_t k = 0; k < a.n; ++k) CHECK_EQ(a.times[k], 1);
 }
 
+// v0.5.4 "auto" probe: with retryMissing a failed/stalled native run is redone on the Safe device (the retry pass): nothing falls back
+TEST(auto_probe_fallback_redoes_a_failed_or_stalled_native_run_on_the_safe_device) {
+  for (const int mode : {0, 1})
+    for (const bool stream : {false, true}) {
+      Fake a;
+      a.n = 50;
+      (mode ? a.stallAtBatch : a.failAtBatch) = 2;
+      hw::PipelineHooks h = a.Hooks(true, 4, true, stream);
+      h.retryMissing = true;
+      const hw::PipelineStats s = hw::RunBatchPipeline(a.n, Plan(a.n, 6), h);
+      CHECK(mode ? s.stalled : s.toolFailed);
+      for (std::size_t k = 0; k < a.n; ++k) CHECK_EQ(a.times[k], 1);
+      int bad = 0;  // only what the Safe device itself gets wrong (k % 21 == 3) is left to Lanczos
+      for (std::size_t k = 0; k < a.n; ++k) bad += k % 21 == 3 ? 1 : 0;
+      CHECK_EQ(s.fellBack, bad);
+      CHECK_EQ(s.upscaled, 50 - bad);
+      CHECK(s.retried > 0);
+    }
+  // an explicit device choice (retryMissing off): the old behaviour, the rest is Lanczos
+  Fake e;
+  e.n = 50;
+  e.failAtBatch = 2;
+  const hw::PipelineStats se = hw::RunBatchPipeline(e.n, Plan(e.n, 6), e.Hooks(true, 4, true));
+  CHECK(se.fellBack > 4);
+}
+
 TEST(a_failed_or_stalled_tool_stops_the_batches_and_the_rest_uses_lanczos) {
   for (const int mode : {0, 1}) {
     Fake a, b;

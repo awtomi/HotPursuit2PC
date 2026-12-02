@@ -48,6 +48,7 @@ struct PipelineHooks {
   unsigned chunkPauseMs = 0;  // streaming: pause after each consumed chunk of results (Background: lets the machine breathe)
   bool overlap = true;       // false: the sequential reference (GPU, then CPU, batch by batch)
   bool retryRejected = true; // a second pass on the Safe device for the rejected results
+  bool retryMissing = false; // "auto" probe: results the main pass did not produce (tool failed/stalled/crashed) are retried too
   std::size_t retryBatch = esrgan::kRetryBatch;
 };
 
@@ -67,7 +68,7 @@ inline PipelineStats RunBatchPipeline(std::size_t n, const std::vector<std::pair
     if (ran) v[i] = h.judge(ids[i], retry);
     if (!retry && v[i] == Verdict::Rejected) rejectedCount.fetch_add(1);
     // final now: a good result, a missing one (Lanczos), or any verdict of a pass that has no retry after it
-    if (v[i] == Verdict::Ok || v[i] == Verdict::Missing || retry || !h.retryRejected) {
+    if (v[i] == Verdict::Ok || (v[i] == Verdict::Missing && !(h.retryMissing && h.retryRejected && !retry)) || retry || !h.retryRejected) {
       h.finish(ids[i], v[i]);
       done[ids[i]] = 1;
       (v[i] == Verdict::Ok ? upscaled : fellBack).fetch_add(1);
@@ -75,7 +76,7 @@ inline PipelineStats RunBatchPipeline(std::size_t n, const std::vector<std::pair
   };
   const auto collectRejected = [&](const std::vector<std::size_t>& ids, const std::vector<Verdict>& v, std::vector<std::size_t>& rejected) {
     for (std::size_t i = 0; i < ids.size(); ++i)
-      if (!done[ids[i]] && v[i] == Verdict::Rejected) rejected.push_back(ids[i]);
+      if (!done[ids[i]] && (v[i] == Verdict::Rejected || v[i] == Verdict::Missing)) rejected.push_back(ids[i]);
   };
   const auto cpuStage = [&](const std::vector<std::size_t>& ids, bool ran, bool retry, std::vector<std::size_t>& rejected) {
     std::vector<Verdict> v(ids.size(), Verdict::Missing);
@@ -165,7 +166,7 @@ inline PipelineStats RunBatchPipeline(std::size_t n, const std::vector<std::pair
   // Rejected results are deferred while a retry can follow (the stall is only known on the caller's thread); what no retry
   // pass takes is finished with the Lanczos fallback below.
   const std::vector<std::size_t> pending = pass(mainGroups, false);
-  if (!pending.empty() && h.retryRejected && !st.stalled) {
+  if (!pending.empty() && h.retryRejected && (!st.stalled || h.retryMissing)) {
     std::vector<std::vector<std::size_t>> groups;
     for (const auto& [b, e] : esrgan::Batches(pending.size(), h.retryBatch)) groups.emplace_back(pending.begin() + static_cast<std::ptrdiff_t>(b), pending.begin() + static_cast<std::ptrdiff_t>(e));
     st.retried = static_cast<int>(pending.size());

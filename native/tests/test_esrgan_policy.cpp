@@ -74,4 +74,93 @@ TEST(retry_batches_hold_at_most_16) {
   CHECK_EQ(b[2].second, 37u);
 }
 
+TEST(auto_prefers_the_native_discrete_gpu_over_d3d12_igpu_and_cpu) {
+  CHECK_EQ(esrgan::ChooseAuto(Tomi()), 0);
+  const std::vector<Gpu> mixed = {{L"Microsoft Basic Render Driver", esrgan::kCpu},
+                                  {L"Microsoft Direct3D12 (NVIDIA GeForce RTX 5070 Ti)", esrgan::kDiscrete, 16000},
+                                  {L"Intel(R) UHD Graphics", esrgan::kIntegrated, 2000},
+                                  {L"NVIDIA GeForce RTX 5070 Ti", esrgan::kDiscrete, 16000}};
+  CHECK_EQ(esrgan::ChooseAuto(mixed), 3);
+  CHECK_EQ(esrgan::ChooseAuto(mixed, true), 1);  // a failed probe before: the Safe device
+  const std::vector<Gpu> two = {{L"AMD Radeon RX 6600", esrgan::kDiscrete, 8000}, {L"NVIDIA GeForce RTX 4090", esrgan::kDiscrete, 24000}};
+  CHECK_EQ(esrgan::ChooseAuto(two), 1);  // the fastest (most memory) native discrete
+}
+
+TEST(auto_without_a_native_discrete_gpu_keeps_the_safe_choice) {
+  const std::vector<Gpu> igpu = {{L"AMD Radeon(TM) Graphics", esrgan::kIntegrated}, {L"Microsoft Basic Render Driver", esrgan::kCpu}};
+  CHECK_EQ(esrgan::ChooseAuto(igpu), 0);
+  const std::vector<Gpu> onlyCpu = {{L"llvmpipe (LLVM 15)", esrgan::kCpu}};
+  CHECK_EQ(esrgan::ChooseAuto(onlyCpu), -1);
+  const std::vector<Gpu> layerOnly = {{L"Microsoft Direct3D12 (NVIDIA GeForce RTX 4060)", esrgan::kDiscrete}, {L"Intel(R) UHD Graphics", esrgan::kIntegrated}};
+  CHECK_EQ(esrgan::ChooseAuto(layerOnly), esrgan::ChooseSafe(layerOnly));
+  CHECK_EQ(esrgan::ChooseSafe(Tomi()), 1);  // explicit Safe unchanged
+  CHECK_EQ(esrgan::ChooseFast(Tomi()), 0);  // explicit fast unchanged
+}
+
+TEST(probe_failure_rules) {
+  CHECK(esrgan::NativeProbeFailed(true, false, 0, 100));    // the tool failed
+  CHECK(esrgan::NativeProbeFailed(false, true, 0, 100));    // stalled
+  CHECK(esrgan::NativeProbeFailed(false, false, 25, 100));  // a quarter black
+  CHECK(!esrgan::NativeProbeFailed(false, false, 3, 100));  // isolated rejects
+  CHECK(!esrgan::NativeProbeFailed(false, false, 0, 100));
+  CHECK(!esrgan::NativeProbeFailed(false, false, 0, 0));
+}
+
+TEST(verdict_persistence_roundtrip_and_no_write_when_unchanged) {
+  Gpu g{L"NVIDIA GeForce RTX 5070 Ti", esrgan::kDiscrete, 16000, 123456};
+  const std::wstring key = esrgan::VerdictKey(L"PC=1", g);
+  CHECK(key.find(L'=') == std::wstring::npos);
+  Gpu newer = g;
+  newer.driver = 123457;
+  CHECK(esrgan::VerdictKey(L"PC=1", newer) != key);  // another driver: probed again
+  esrgan::Verdicts v;
+  CHECK(!esrgan::VerdictIsBad(v, key));
+  CHECK(esrgan::SetVerdict(v, key, L"bad:the tool failed"));
+  CHECK(!esrgan::SetVerdict(v, key, L"bad:the tool failed"));  // unchanged: the caller does not write
+  const std::wstring text = esrgan::FormatVerdicts(v);
+  const esrgan::Verdicts back = esrgan::ParseVerdicts(text);
+  CHECK(esrgan::VerdictIsBad(back, key));
+  CHECK(!esrgan::VerdictIsBad(back, esrgan::VerdictKey(L"PC=1", newer)));
+  CHECK(esrgan::FormatVerdicts(back) == text);  // byte-identical: unchanged content is not rewritten
+  esrgan::Verdicts w = back;
+  CHECK(esrgan::SetVerdict(w, key, L"good"));
+  CHECK(!esrgan::VerdictIsBad(w, key));
+  CHECK(esrgan::ParseVerdicts(L"junk line\r\n=x\r\n").empty());
+}
+
+TEST(verdict_store_sanitizes_dedups_and_looks_up_with_the_same_key_form) {
+  // non-ASCII GPU name: the key is sanitized once, so store, file roundtrip and lookup agree
+  Gpu g{L"NVIDIA GeForce RTX 5070 Ti \u00e9\u4e2d", esrgan::kDiscrete, 16000, 7};
+  const std::wstring key = esrgan::VerdictKey(L"PC", g);
+  CHECK(key.find(L'\u00e9') == std::wstring::npos);
+  esrgan::Verdicts v;
+  CHECK(esrgan::SetVerdict(v, key, L"bad:x"));
+  CHECK(esrgan::SetVerdict(v, L"PC|a=b\nc|1", L"good"));  // '=' and LF in a raw key: sanitized, never splits the line
+  const esrgan::Verdicts back = esrgan::ParseVerdicts(esrgan::FormatVerdicts(v));
+  CHECK(esrgan::VerdictIsBad(back, key));
+  CHECK(esrgan::VerdictIsBad(back, L"PC|NVIDIA GeForce RTX 5070 Ti \u00e9\u4e2d|7"));  // a raw (unsanitized) key still finds it
+  CHECK_EQ(back.size(), static_cast<std::size_t>(2));
+  // empty key refused; comments and blank lines dropped; duplicate keys: the last wins
+  CHECK(!esrgan::SetVerdict(v, L"", L"bad"));
+  const esrgan::Verdicts d = esrgan::ParseVerdicts(L"; c\n# c\n\nk=bad:one\nk=good\r\nj=a\rb\n");
+  CHECK_EQ(d.size(), static_cast<std::size_t>(2));
+  CHECK(!esrgan::VerdictIsBad(d, L"k"));
+  // a value with an embedded CR/LF stays on one line
+  esrgan::Verdicts w;
+  CHECK(esrgan::SetVerdict(w, L"k", L"bad:line1\nline2\r"));
+  CHECK(esrgan::FormatVerdicts(w) == L"k=bad:line1_line2_\n");
+}
+
+TEST(no_safe_device_never_indexes_and_a_lone_native_card_does_not_probe) {
+  // nothing usable: no Safe device (-1) and no native auto device, so hp2-texup never builds a probe key or indexes devices[-1]
+  const std::vector<Gpu> none = {{L"Microsoft Basic Render Driver", esrgan::kCpu}};
+  CHECK_EQ(esrgan::ChooseSafe(none), -1);
+  CHECK_EQ(esrgan::ChooseAuto(none), -1);
+  CHECK_EQ(esrgan::ChooseSafe({}), -1);
+  // a lone native discrete card is its own Safe device (nativeAuto == safeGpu): no probe, no fallback
+  const std::vector<Gpu> lone = {{L"NVIDIA GeForce RTX 5070 Ti", esrgan::kDiscrete}};
+  CHECK_EQ(esrgan::ChooseSafe(lone), esrgan::ChooseAuto(lone));
+  CHECK(esrgan::NativeProbeFailed(true, false, 0, 10));
+}
+
 MINITEST_MAIN()

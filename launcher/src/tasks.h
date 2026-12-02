@@ -38,6 +38,8 @@ struct Config {
   int systemMode = 0;           // [launcher] system_mode: 0 auto (what Windows says, read at launcher start), 1 light, 2 dark
   int profile = 0;              // [launcher] profile: 0 enhanced (the player's own settings), 1 ps2 (PlayStation 2 Native Edition)
   int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
+  int uiScale = 100;            // [launcher] ui_scale: Interface Scale in percent (75, 90, 100, 110, 125, 150; ui_scale.h)
+  int cinematic = 1;            // [launcher] cinematic: 1 slow looping camera movement over the background pictures, 0 still
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;

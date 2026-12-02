@@ -33,8 +33,8 @@ void MakeFonts() {
   std::call_once(g_fonts, [] {
     g_title = Pick({L"Arial Black", L"Bahnschrift SemiBold", L"Segoe UI Black"});
     g_item = Pick({L"Bahnschrift SemiBold Condensed", L"Bahnschrift Condensed", L"Arial Narrow", L"Bahnschrift SemiBold",
-                   L"Segoe UI Semibold"});
-    g_body = Pick({L"Bahnschrift", L"Segoe UI"});
+                   L"Segoe UI Variable Display", L"Segoe UI Semibold"});
+    g_body = Pick({L"Bahnschrift", L"Segoe UI Variable Text", L"Segoe UI"});
     g_sys = Pick({L"Segoe UI Variable Text", L"Segoe UI"});  // the System look's own face
   });
 }

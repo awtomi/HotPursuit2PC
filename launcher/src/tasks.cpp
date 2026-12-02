@@ -5,6 +5,7 @@
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
+#include "ui_scale.h"
 #include "iso_disc.h"
 #include "overlay.h"
 #include "userdata.h"
@@ -222,6 +223,8 @@ Config LoadConfig(const Paths& p) {
   c.verified = ReadIniInt(p, L"disc", L"verified");
   c.afterGame = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"after_game"), 0, 1));
   c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
+  c.uiScale = ReadIni(p, L"launcher", L"ui_scale").empty() ? uiscale::kDefault : uiscale::Clamp(ReadIniInt(p, L"launcher", L"ui_scale"));
+  c.cinematic = ReadIni(p, L"launcher", L"cinematic") == L"0" ? 0 : 1;
   {
     const std::wstring t = ReadIni(p, L"launcher", L"theme"), m = ReadIni(p, L"launcher", L"system_mode"), perf = ReadIni(p, L"launcher", L"performance");
     c.theme = t == L"simple" ? 1 : t == L"system" ? 2 : 0;
@@ -247,6 +250,8 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"disc", L"verified", std::to_wstring(c.verified));
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
+  WriteIni(p, L"launcher", L"ui_scale", std::to_wstring(uiscale::Clamp(c.uiScale)));
+  WriteIni(p, L"launcher", L"cinematic", c.cinematic ? L"1" : L"0");
   WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
   WriteIni(p, L"launcher", L"system_mode", c.systemMode == 1 ? L"light" : c.systemMode == 2 ? L"dark" : L"auto");
   WriteIni(p, L"launcher", L"performance", c.performance == 1 ? L"on" : c.performance == 0 ? L"off" : L"unset");

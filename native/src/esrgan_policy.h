@@ -19,6 +19,7 @@ struct Gpu {
   std::wstring name;
   int type = kOther;
   unsigned vramMb = 0;  // the largest device-local memory heap (0: unknown)
+  unsigned driver = 0;  // VkPhysicalDeviceProperties::driverVersion (part of the verdict key)
 };
 
 inline std::wstring Lower(std::wstring s) {
@@ -94,6 +95,91 @@ inline int ChooseSafe(const std::vector<Gpu>& d) {
       if (Usable(d[i]) && d[i].type == kind && (best < 0 || (d[static_cast<std::size_t>(best)].type == kind && d[i].vramMb > d[static_cast<std::size_t>(best)].vramMb)))
         best = static_cast<int>(i);
   return best >= 0 ? best : -1;
+}
+
+// "auto" path (v0.5.4): the fastest NATIVE discrete Vulkan GPU (measured ~17x faster than the D3D12 layer); the Safe device when there is
+// no native discrete GPU, or when `nativeBad` (a persisted failed probe of this machine+GPU+driver). Never a software device.
+inline int ChooseAuto(const std::vector<Gpu>& d, bool nativeBad = false) {
+  if (!nativeBad) {
+    const int n = FirstNative(d, true);
+    if (n >= 0) return n;
+  }
+  return ChooseSafe(d);
+}
+
+// Probe verdict of the "auto" run on the native device: the tool failed/stalled, or at least a quarter of its results were
+// anomalous (black/garbled, judged by the brightness check). A handful of rejects is not a sick device.
+inline bool NativeProbeFailed(bool toolFailed, bool stalled, int rejected, std::size_t total) {
+  return toolFailed || stalled || (total > 0 && static_cast<std::size_t>(rejected) * 4 >= total && rejected > 0);
+}
+
+// Verdict text is plain ASCII on one line: '=', CR/LF -> '_' in keys, CR/LF -> '_' in values, anything outside 32..126 -> '?'.
+inline std::wstring SanitizeVerdictKey(std::wstring k) {
+  for (wchar_t& c : k)
+    if (c == L'=' || c == L'\n' || c == L'\r') c = L'_';
+    else if (c > 126 || c < 32) c = L'?';
+  return k;
+}
+inline std::wstring SanitizeVerdictValue(std::wstring v) {
+  for (wchar_t& c : v)
+    if (c == L'\n' || c == L'\r') c = L'_';
+    else if (c > 126 || c < 32) c = L'?';
+  return v;
+}
+
+// "machine|gpu name|driver" (the ini key, already in its sanitized form so lookups from any caller agree)
+inline std::wstring VerdictKey(const std::wstring& machine, const Gpu& g) {
+  return SanitizeVerdictKey(machine + L"|" + g.name + L"|" + std::to_wstring(g.driver));
+}
+
+// Persisted verdicts: lines "key=good" / "key=bad:reason". Kept in a sorted vector so the text is deterministic.
+using Verdicts = std::vector<std::pair<std::wstring, std::wstring>>;
+// Adds/overwrites by (sanitized) key; true when the stored content changed. False for an empty key.
+inline bool SetVerdict(Verdicts& v, const std::wstring& rawKey, const std::wstring& rawValue) {
+  const std::wstring key = SanitizeVerdictKey(rawKey), value = SanitizeVerdictValue(rawValue);
+  if (key.empty()) return false;
+  for (auto& e : v)
+    if (e.first == key) {
+      if (e.second == value) return false;
+      e.second = value;
+      return true;
+    }
+  v.emplace_back(key, value);
+  std::sort(v.begin(), v.end());
+  return true;
+}
+inline Verdicts ParseVerdicts(const std::wstring& text) {
+  Verdicts v;
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::size_t e = text.find(L'\n', pos);
+    if (e == std::wstring::npos) e = text.size();
+    std::wstring line = text.substr(pos, e - pos);
+    pos = e + 1;
+    while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
+    if (line.empty() || line[0] == L';' || line[0] == L'#') continue;
+    const std::size_t eq = line.find(L'=');
+    if (eq == std::wstring::npos || eq == 0) continue;
+    SetVerdict(v, line.substr(0, eq), line.substr(eq + 1));  // (duplicate keys: the last one wins)
+  }
+  std::sort(v.begin(), v.end());
+  return v;
+}
+inline std::wstring FormatVerdicts(Verdicts v) {
+  std::sort(v.begin(), v.end());
+  std::wstring t;
+  for (const auto& [k, val] : v) t += k + L"=" + val + L"\n";
+  return t;
+}
+inline const std::wstring* FindVerdict(const Verdicts& v, const std::wstring& rawKey) {
+  const std::wstring key = SanitizeVerdictKey(rawKey);
+  for (const auto& e : v)
+    if (e.first == key) return &e.second;
+  return nullptr;
+}
+inline bool VerdictIsBad(const Verdicts& v, const std::wstring& key) {
+  const std::wstring* s = FindVerdict(v, key);
+  return s && s->compare(0, 3, L"bad") == 0;
 }
 
 // The tool is never given an image smaller than this on a side (it fails on them on affected drivers); Lanczos instead.

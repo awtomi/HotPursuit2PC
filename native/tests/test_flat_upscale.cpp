@@ -533,4 +533,24 @@ TEST(ui_art_has_no_dots_and_is_deterministic) {
   CHECK(dots == 0);
 }
 
+// Coverage (v0.5.4): every texture class takes part in the chosen scale; none stays at 1x. Glyph, few-colour flat and the Lanczos
+// fallback (photo / big or soft flat art / tiny) all give exactly w*s x h*s at 2x, 4x and 8x.
+TEST(every_texture_class_reaches_the_chosen_scale_at_2x_4x_and_8x) {
+  std::vector<std::uint32_t> ramp(32 * 32);
+  for (std::size_t i = 0; i < ramp.size(); ++i) ramp[i] = 0xFF000000u | static_cast<std::uint32_t>((i * 7) & 0xFF) << 16 | static_cast<std::uint32_t>((i * 13) & 0xFF) << 8 | static_cast<std::uint32_t>((i * 29) & 0xFF);
+  for (const std::uint32_t s : {2u, 4u, 8u}) {
+    std::vector<std::uint32_t> big;
+    REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, s, big));  // glyph class (HUD/menu text)
+    CHECK_EQ(big.size(), static_cast<std::size_t>(32 * s) * (24 * s));
+    big.clear();
+    REQUIRE(texup::UpscaleFewColour(TwoColourGlyph(), 16, 16, s, big));  // few-colour flat class (icons)
+    CHECK_EQ(big.size(), static_cast<std::size_t>(16 * s) * (16 * s));
+    // the fallback every other class (photo through Lanczos, flat/tiny) uses
+    const auto lan = texup::Upscale(ramp, 32, 32, s, texup::Filter::Lanczos);
+    const auto alpha = texup::Upscale(ramp, 32, 32, s, texup::Filter::Bilinear);
+    CHECK_EQ(lan.size(), static_cast<std::size_t>(32 * s) * (32 * s));
+    CHECK_EQ(texup::WithAlpha(lan, alpha).size(), lan.size());
+  }
+}
+
 MINITEST_MAIN()

@@ -16,8 +16,9 @@
 //            Its 4x results are halved for --scale 2 and doubled with Lanczos for --scale 8. All textures go through it in one run (one model load).
 //   flat     lanczos, except flat art of at most 8 colours (fonts, icons, logos): vector-style few-colour upscaler (no tool needed)
 //   auto     esrgan for photographic textures; for flat ones the few-colour upscaler when they qualify, else lanczos; see --classify
-// --tool-gpu auto|fast|N: the tool's -g. auto = the Safe device (the Direct3D 12 layer of the card when it has a native one too,
-// never a CPU device: on some newer GPUs/drivers the native Vulkan device writes black images), fast = the native discrete GPU,
+// --tool-gpu auto|fast|N: the tool's -g. auto (v0.5.4) = the fastest native discrete GPU (~17x the Direct3D 12 layer), validated by
+// the run itself (probe); tool failure/stall or >= 25% black results => the affected textures are redone on the Safe device (the D3D12
+// layer), the verdict is kept per machine+GPU+driver in <textures>\gpu-verdict.ini; never a CPU device. fast = the native discrete GPU,
 // N = that device number (--list-gpus shows them). Results the brightness guard rejects are retried on the Safe device in batches
 // of 16, then Lanczos; images under 16 px never go to the tool; a tool that writes nothing new for 120 s is stopped (the rest: Lanczos).
 // --upgrade: files in the replace folder at a lower scale than --scale are made again; the old ones are moved (never deleted)
@@ -110,6 +111,7 @@ std::vector<esrgan::Gpu> EnumerateGpus() {
             g.name.resize(static_cast<std::size_t>(wn) - 1);
           }
           g.type = static_cast<int>(type);
+          std::memcpy(&g.driver, buf + 4, 4);  // driverVersion
           if (memProps) {  // VkPhysicalDeviceMemoryProperties: typeCount at 0, types[32] (8 bytes each), heapCount at 260, heaps[16] {size u64, flags u32} at 264
             alignas(8) unsigned char mem[520] = {};
             memProps(devs[i], mem);
@@ -568,6 +570,7 @@ int wmain(int argc, wchar_t** argv) {
   double secPrepare = 0, secGpu = 0, secFinish = 0;
   std::wstring gpuName = L"-";
   unsigned gpuVramMb = 0;
+  std::wstring gpuChoice = L"-", probeResult = L"not applicable";  // (summary: how the device was chosen, the probe verdict + fallback reason)
   hw::GenPreset usedPreset = hw::GenPresetFor(usageKind, cores, 0);
   std::size_t batchCount = 0, batchItems = 0, batchItemCap = 0;
   std::uint64_t batchPixelCap = 0;
@@ -780,7 +783,34 @@ int wmain(int argc, wchar_t** argv) {
     const auto devices = EnumerateGpus();
     const std::wstring gpuMode = toolGpu.empty() ? L"auto" : toolGpu;
     safeGpu = esrgan::ChooseSafe(devices);
-    gpu = gpuMode == L"auto" ? safeGpu : gpuMode == L"fast" ? esrgan::ChooseFast(devices) : static_cast<int>(std::wcstol(gpuMode.c_str(), nullptr, 10));
+    // auto (v0.5.4): the fastest native discrete GPU, validated by the brightness check of this very run (the probe); a failed probe
+    // switches the rest of the queue to the Safe device and is remembered per machine+GPU+driver (gpu-verdict.ini in the cache folder).
+    const fs::path verdictFile = out / L"gpu-verdict.ini";
+    esrgan::Verdicts verdicts;
+    std::wstring verdictOld;
+    if (std::FILE* vf = _wfopen(verdictFile.c_str(), L"rb")) {
+      std::string raw;
+      char vb[1024];
+      std::size_t got;
+      while ((got = std::fread(vb, 1, sizeof vb, vf)) > 0) raw.append(vb, got);
+      std::fclose(vf);
+      for (const char ch : raw) verdictOld += static_cast<wchar_t>(static_cast<unsigned char>(ch));  // (plain ASCII)
+      verdicts = esrgan::ParseVerdicts(verdictOld);
+    }
+    std::wstring machine(64, L'\0');
+    DWORD machineLen = 64;
+    machine.resize(GetComputerNameW(machine.data(), &machineLen) ? machineLen : 0);
+    const bool autoMode = gpuMode == L"auto";
+    const int nativeAuto = esrgan::ChooseAuto(devices, false);
+    std::wstring verdictKey;
+    bool skippedBad = false;
+    if (autoMode && nativeAuto >= 0 && nativeAuto != safeGpu) {
+      verdictKey = esrgan::VerdictKey(machine, devices[static_cast<std::size_t>(nativeAuto)]);
+      skippedBad = esrgan::VerdictIsBad(verdicts, verdictKey);
+    }
+    gpu = autoMode ? esrgan::ChooseAuto(devices, skippedBad) : gpuMode == L"fast" ? esrgan::ChooseFast(devices) : static_cast<int>(std::wcstol(gpuMode.c_str(), nullptr, 10));
+    const bool probing = autoMode && !skippedBad && !verdictKey.empty() && gpu == nativeAuto;  // (an explicit choice never probes/falls back)
+    gpuChoice = autoMode ? (skippedBad ? L"auto (native device skipped: it failed a probe before on this machine and driver)" : L"auto") : gpuMode == L"fast" ? L"explicit fast" : L"explicit device " + gpuMode;
     for (std::size_t i = 0; i < devices.size(); ++i)
       std::wprintf(L"hp2-texup: Vulkan device %zu: %ls (%ls, %u MB)%ls\n", i, devices[i].name.c_str(), GpuTypeName(devices[i].type), devices[i].vramMb, static_cast<int>(i) == gpu ? L" <- used" : L"");
     // The video memory of the device in use bounds one batch (the usage preset's share of what is left after 1 GiB for Windows)
@@ -852,6 +882,7 @@ int wmain(int argc, wchar_t** argv) {
     hooks.overlap = true;  // streaming: the CPU judges, restores and encodes each result while the same tool process works on the rest
     hooks.chunkPauseMs = usage.batchPauseMs;  // (Background: a pause after every consumed chunk of results)
     hooks.retryRejected = safeGpu >= 0 && safeGpu != gpu;  // (retry on the Safe device: not when the main pass already was it)
+    hooks.retryMissing = probing && hooks.retryRejected;   // (auto probe: a crashed/stalled/failed native run is redone on the Safe device)
     // GPU stage: ONE tool process per run over the whole input folder (model and shaders load once per run, not per batch); a stall
     // or a failed run is final: what it did not write goes to Lanczos (never hang, never loop on a sick GPU)
     // The input folder of a group is named after its first item (unique per pass); the inputs of group N+1 are written (on the worker
@@ -955,6 +986,46 @@ int wmain(int argc, wchar_t** argv) {
     fellBack += ps.fellBack;
     retried = ps.retried;
     rejected = ps.rejected;
+    if (!autoMode) {
+      probeResult = L"not applicable (explicit device choice: no probe, no fallback)";
+      if (ps.toolFailed || ps.stalled || ps.rejected > 0) std::wprintf(L"hp2-texup: explicit device %ls: tool %ls, %d result(s) rejected (no automatic fallback)\n", gpuMode.c_str(), ps.toolFailed ? L"failed" : ps.stalled ? L"stalled" : L"ok", ps.rejected);
+    } else if (probing) {
+      const bool bad = esrgan::NativeProbeFailed(ps.toolFailed, ps.stalled, ps.rejected, forTool.size());
+      const std::wstring reason = ps.toolFailed ? L"the tool failed" : ps.stalled ? L"the tool stopped answering" : L"anomalous (black/garbled) results: " + std::to_wstring(ps.rejected) + L" of " + std::to_wstring(forTool.size());
+      std::wstring newValue;
+      if (bad) {
+        const bool haveSafe = safeGpu >= 0 && static_cast<std::size_t>(safeGpu) < devices.size();
+        const std::wstring fallbackName = haveSafe ? L"the Safe device " + devices[static_cast<std::size_t>(safeGpu)].name : std::wstring(L"Lanczos (no Safe device)");
+        probeResult = L"FAILED on " + gpuName + L" (" + reason + L"); fallback to " + fallbackName + L" for the affected textures; remembered for this machine/driver";
+        std::wprintf(L"hp2-texup: probe of the native device FAILED (%ls): the affected textures were redone with %ls; this GPU is skipped on later runs\n", reason.c_str(), fallbackName.c_str());
+        newValue = L"bad:" + reason;
+        for (wchar_t& c : newValue)
+          if (c > 126 || c < 32) c = L'?';
+        if (esrgan::SetVerdict(verdicts, verdictKey, newValue)) note(L"native GPU probe failed (" + reason + L"); verdict stored");
+      } else if (ps.rejected == 0 && !ps.toolFailed && !ps.stalled) {
+        probeResult = L"ok on " + gpuName;
+        esrgan::SetVerdict(verdicts, verdictKey, L"good");
+      } else {
+        probeResult = L"ok on " + gpuName + L" (" + std::to_wstring(ps.rejected) + L" isolated result(s) redone on the Safe device)";
+      }
+      const std::wstring text = esrgan::FormatVerdicts(verdicts);
+      if (text != verdictOld) {  // written only when the content changed
+        std::string narrow;
+        for (const wchar_t c : text) narrow += static_cast<char>(c);
+        const fs::path tmpFile = verdictFile.wstring() + L".tmp";
+        bool wrote = false;
+        if (std::FILE* vf = _wfopen(tmpFile.c_str(), L"wb")) {
+          wrote = std::fwrite(narrow.data(), 1, narrow.size(), vf) == narrow.size();
+          wrote = std::fclose(vf) == 0 && wrote;
+        }
+        if (!wrote || !MoveFileExW(tmpFile.c_str(), verdictFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+          std::error_code rmEc;
+          fs::remove(tmpFile, rmEc);  // (the old verdict file stays intact)
+        }
+      }
+    } else {
+      probeResult = skippedBad ? L"skipped: the native device failed a probe before on this machine and driver (delete gpu-verdict.ini to retry it)" : L"not applicable (no separate native device)";
+    }
     fs::remove_all(work, ec);  // (only this run's own work files)
     done = before + forTool.size();
   }
@@ -1000,7 +1071,8 @@ int wmain(int argc, wchar_t** argv) {
     add(L"summary: threads %u of %u logical processors (%ls), priority class 0x%X%ls", threads, cores, threadsArg ? L"--threads" : L"preset", usedPreset.priorityClass,
         usedPreset.backgroundIo ? L" + background I/O" : L"");
     if (!forTool.empty() || tiny > 0) {
-      add(L"summary: GPU %ls (%u MB video memory)", gpuName.c_str(), gpuVramMb);
+      add(L"summary: GPU %ls (%u MB video memory), choice: %ls", gpuName.c_str(), gpuVramMb, gpuChoice.c_str());
+      add(L"summary: GPU probe: %ls", probeResult.c_str());
       add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB, pause %u ms", usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave,
           usedPreset.tile, usedPreset.vramBudgetMb, usedPreset.batchPauseMs);
       add(L"summary: runs planned: %zu, %.1f textures on average (caps: %zu textures, %llu input pixels per run)", batchCount,

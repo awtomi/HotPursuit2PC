@@ -8,6 +8,23 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.4] — 2026-12-02 — Native Vulkan auto, estimator, interface scale
+
+### HD textures
+- "auto" now uses the fastest native Vulkan GPU (about 17x faster than the Direct3D 12 layer). The run itself is the probe: if the
+  native device fails or returns black/garbled results, the affected textures are redone on the Safe device (Lanczos as the last
+  resort) and the verdict is remembered per machine, GPU and driver in `gpu-verdict.ini` (written atomically).
+- The HD Textures page shows an estimated time that follows the scale, Hardware Usage and GPU choice.
+- A 2x / 4x / 8x guide under the scale selector.
+
+### Launcher
+- Interface Scale with scrolling pages, a slow cinematic background (off in Performance Mode, which is now clearer), refreshed
+  buttons and typography, and the new texts translated into every language.
+
+### Fixes (external audit)
+- No out-of-range device access when no Safe device exists; verdict file lines are sanitized and de-duplicated; stricter texture
+  name parsing and estimate guards; scroll range reset on page or scale change; keyboard focus order of the Guide and Reset buttons.
+
 ## [0.5.3] — 2026-12-01 — One upscaler process per run
 
 ### HD textures

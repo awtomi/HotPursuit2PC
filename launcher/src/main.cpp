@@ -49,6 +49,7 @@
 #include "gs_scale.h"
 #include "hp2_style.h"
 #include "hd_gen_usage.h"
+#include "hd_estimate.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "i18n.h"
@@ -56,6 +57,7 @@
 #include "tasks.h"
 #include "tex_cache.h"
 #include "theme.h"
+#include "ui_scale.h"
 #include "units.h"
 #include "updater.h"
 #include "userdata.h"
@@ -68,7 +70,7 @@ using i18n::T;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"0.5.3";
+constexpr const wchar_t* kVersion = L"0.5.4";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -76,6 +78,11 @@ constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM
 constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
+// Layout (logical 1280x720), after the game's main menu: title strip with the page title, red/white rules, the page
+// menu on the left, a translucent panel for the page, the ticker strip and the button hints at the bottom.
+constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanelY = 140, kPanelR = 1252, kPanelB = 632;
+constexpr float kTickerY = 642, kTickerH = 30;
+constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
 
 enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, About, Count };
 enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready };
@@ -105,6 +112,7 @@ struct Widget {
   RectF r;
   int row, col;  // keyboard/controller movement; col -1: the page rail
   bool option;   // Left/Right change its value
+  RectF clip{};  // a scrolled page's viewport (window units): the widget cannot be hit outside it (empty: no clip)
 };
 
 const Widget* Find(int id);
@@ -220,6 +228,29 @@ struct App {
 };
 App g;
 using Drop = App::Drop;
+
+// ---- Interface Scale and scrolling (Settings, HD Textures) -------------------------------------------------------------------
+// These pages are laid out in "page units" and drawn through a transform: scaled by the Interface Scale about the page's top-left
+// corner, shifted up by the scroll offset and clipped to the viewport. Text is re-rasterised at its real size by GDI+ (vector paths),
+// so it stays sharp. Widgets are stored in window units (what the mouse sees) with the viewport as their clip.
+struct PageView {
+  bool active = false;   // a scrolled page is being painted this frame
+  float s = 1;           // the scale of the page's content (Interface Scale / 100)
+  float ox = kIn0, oy = kPanelY;  // the scale's origin, window units
+  RectF vp;              // viewport, window units
+  float scroll = 0, target = 0;  // current and wanted offset (window units, smoothed by the timer)
+  float bottom = 0;      // end of the content, page units (set by the page)
+  float maxScroll = 0;
+  Page page = Page::Count;  // the page the scroll belongs to
+  int lastFocus = -1;
+  bool mouseFocus = false;  // the focus moved with the mouse: the view does not chase it
+} vw;
+// What Generate still has to make (hd_estimate.h), refreshed when the textures folder or the scale changes.
+struct HdEst {
+  bool valid = false, known = false;
+  std::uint64_t key = 0, pixels = 0;  // pixels: the input pixels still to make
+  std::wstring verdict;               // gpu-verdict.ini
+} hdEst;
 
 // ---------------------------------------------------------------------------------------------- drawing helpers ----
 // The look comes from hp2_style (shared with the in-game menu): the game's own front-end style.
@@ -381,7 +412,12 @@ void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float 
 // A control: registered for input, drawn by the caller with its state.
 bool Add(int id, RectF r, int row, int c, bool option = false) {
   if (g.prompt && (id < kPromptOn || id > kOldKeep)) return false;  // (the first-start prompt takes every input)
-  g.widgets.push_back({id, r, row, c, option});
+  RectF clip;
+  if (vw.active) {  // a scrolled page: page units -> window units (scale about the origin, then the scroll)
+    r = RectF(vw.ox + (r.X - vw.ox) * vw.s, vw.oy + (r.Y - vw.oy) * vw.s - vw.scroll, r.Width * vw.s, r.Height * vw.s);
+    clip = vw.vp;
+  }
+  g.widgets.push_back({id, r, row, c, option, clip});
   return g.focus == id;
 }
 
@@ -389,7 +425,20 @@ bool Add(int id, RectF r, int row, int c, bool option = false) {
 void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, int c, float size = 22, bool enabled = true,
             Align a = Align::Center) {
   const bool f = enabled && Add(id, r, row, c);  // a disabled button takes no focus
-  FxRow(gr, id, r, f);
+  // Hover / focus: the band grows by up to 2 px in 120 ms (the text is never scaled, so it stays sharp); Performance Mode: no zoom.
+  float zoom = 0.0f;
+  if (f && EchoOn()) {
+    const auto it = fx.items.find(id);
+    const float u = it == fx.items.end() ? 1.0f : std::min(1.0f, it->second.echoAge / 0.12f);
+    zoom = 1.0f - (1.0f - u) * (1.0f - u);
+  }
+  const RectF band(r.X - 2.0f * zoom, r.Y - 1.0f * zoom, r.Width + 4.0f * zoom, r.Height + 2.0f * zoom);
+  FxRow(gr, id, band, f);
+  {  // a clean 1 px border: steel at rest, orange on hover / focus, light gold while pressed, grey when disabled
+    const ARGB bc = !enabled ? Ca(pal.faint, 70).GetValue() : FxFlash(id) > 0.0f ? pal.orangeHi : f ? pal.orange : Ca(pal.steelHi, 150).GetValue();
+    Pen border(Color(bc), 1.0f);
+    gr.DrawRectangle(&border, band.X + 0.5f, band.Y + 0.5f, band.Width - 1.0f, band.Height - 1.0f);
+  }
   const RectF t(r.X + 16, r.Y, r.Width - 32, r.Height);
   if (enabled) MenuItem(gr, id, label, t, size, f, a);
   else st::Outlined(gr, label, t, st::ItemFamily(), FontStyleBold, size, pal.faint, a, 0.0f, 0.0f);
@@ -428,6 +477,14 @@ void SetPerformance(bool on) {
   g.cfg.performance = on ? 1 : 0;
   SaveConfig(g.paths, g.cfg);
   ApplyTheme();
+}
+// Interface Scale in percent (a step of 75..150): saved, the pages are laid out again at once.
+void SetUiScale(int pct) {
+  g.cfg.uiScale = uiscale::Clamp(pct);
+  vw.scroll = vw.target = vw.maxScroll = 0;
+  SaveConfig(g.paths, g.cfg);
+  g.bg.reset();
+  g.dirty = true;
 }
 void Toast(std::wstring s) {
   g.toast = std::move(s);
@@ -713,6 +770,7 @@ std::wstring Widen(const std::string& s) {
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
   g.hd = ReadHdState(g.paths);
+  hdEst.valid = false;
   g.texCache = texcache::Check(g.paths.textures);
   if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) {
     g.freeDisk = static_cast<std::uint64_t>(mb) << 20;
@@ -792,6 +850,7 @@ void GoPage(Page p, bool toRail) {
   CloseDrop();
   if (p != g.page) {
     g.page = p;
+    vw.scroll = vw.target = vw.maxScroll = 0;
     g.armed = -1;
     g.viewer = -1;
     g.shotScroll = 0;
@@ -1033,11 +1092,6 @@ void StartThumbs() {
 }
 
 // ------------------------------------------------------------------------------------------------ background ----
-// Layout (logical 1280x720), after the game's main menu: title strip with the page title, red/white rules, the page
-// menu on the left, a translucent panel for the page, the ticker strip and the button hints at the bottom.
-constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanelY = 140, kPanelR = 1252, kPanelB = 632;
-constexpr float kTickerY = 642, kTickerH = 30;
-constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
 
 void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
   st::Grid(gr, RectF(0, 0, kW, kH), 40, gridAlpha);
@@ -1231,6 +1285,60 @@ void PaintHome(Graphics& gr) {
   }
 }
 
+// Starts a scrolled, scaled page: clips to `vp` and applies the Interface Scale and the scroll offset to what is drawn next (the
+// widgets added meanwhile follow, see Add). Returns the state to give back to EndView.
+GraphicsState BeginView(Graphics& gr, const RectF& vp) {
+  if (vw.page != g.page) {
+    vw.page = g.page;
+    vw.scroll = vw.target = vw.maxScroll = 0;
+    vw.lastFocus = -1;
+  }
+  vw.active = true;
+  vw.s = uiscale::Factor(g.cfg.uiScale);
+  vw.vp = vp;
+  vw.ox = kIn0;
+  vw.oy = vp.Y;
+  vw.scroll = std::clamp(vw.scroll, 0.0f, vw.maxScroll);
+  vw.target = std::clamp(vw.target, 0.0f, vw.maxScroll);
+  const GraphicsState saved = gr.Save();
+  gr.SetClip(vp, CombineModeIntersect);
+  gr.TranslateTransform(vw.ox * (1.0f - vw.s), vw.oy * (1.0f - vw.s) - vw.scroll);
+  gr.ScaleTransform(vw.s, vw.s);
+  return saved;
+}
+// Ends it: the discreet scrollbar at the panel's right edge, and the scroll limit for the next frame (vw.bottom: the content's end).
+void EndView(Graphics& gr, GraphicsState saved) {
+  gr.Restore(saved);
+  vw.active = false;
+  const float contentH = (vw.bottom - vw.oy) * vw.s;
+  const float maxScroll = uiscale::MaxScroll(contentH, vw.vp.Height);
+  if (std::fabs(maxScroll - vw.maxScroll) > 0.5f) {
+    vw.maxScroll = maxScroll;
+    g.dirty = true;
+  }
+  if (maxScroll <= 0.0f) return;
+  const float trackY = vw.vp.Y + 4, trackH = vw.vp.Height - 8, x = kPanelR - 11;
+  const float thumbH = std::max(28.0f, trackH * vw.vp.Height / (vw.vp.Height + maxScroll));
+  const float thumbY = trackY + (trackH - thumbH) * (maxScroll > 0 ? vw.scroll / maxScroll : 0.0f);
+  SolidBrush track(Ca(pal.steel, 80)), thumb(Ca(pal.orange, 190));
+  gr.FillRectangle(&track, x, trackY, 4.0f, trackH);
+  gr.FillRectangle(&thumb, x, thumbY, 4.0f, thumbH);
+}
+// Brings the focused control into the viewport (keyboard / controller movement; the mouse never chases its own hover).
+void FollowFocus() {
+  const bool wasMouse = vw.mouseFocus;
+  vw.mouseFocus = false;
+  const Widget* w = Find(g.focus);
+  if (!w || w->clip.Width <= 0) return;
+  if (g.focus != vw.lastFocus && !wasMouse) {
+    const float top = vw.vp.Y + 6, bottom = vw.vp.GetBottom() - 6;
+    if (w->r.Y < top) vw.target = std::clamp(vw.scroll + (w->r.Y - top), 0.0f, vw.maxScroll);
+    else if (w->r.GetBottom() > bottom) vw.target = std::clamp(vw.scroll + (w->r.GetBottom() - bottom), 0.0f, vw.maxScroll);
+    if (vw.target != vw.scroll) g.dirty = true;
+  }
+  vw.lastFocus = g.focus;
+}
+
 struct SettingRow {
   int setting;        // index into ui::Setting(), -1: the launcher's own "after the game", -2: its background
   const wchar_t* key; // the setting's ini key (checked against ui::Setting() by the self-test: the indices cannot drift)
@@ -1285,9 +1393,15 @@ const SettingRow kRows[] = {
      L"The look of the launcher. Game UI Inspired is the style of the game's own menus; Simple Game UI keeps its colours, flat and clean; "
      L"System UI follows Windows 11, with your accent colour."},
     {-5, L"", 3, L"Light or dark for System UI. Auto follows Windows (read when the launcher starts). The other two looks are always dark."},
+    {-8, L"", 3,
+     L"Scales the launcher's text, buttons and spacing inside the window (75% to 150%). Larger values render sharper, bigger text; "
+     L"smaller values fit more options on screen."},
     {-6, L"", 3,
-     L"Smoother on slow PCs: turns off the animations (focus effects, the screenshot slideshow, fades) and the effects "
-     L"(translucency, glow, shadows). Works with every look."},
+     L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for "
+     L"snappier menus on slow PCs."},
+    {-9, L"", 3,
+     L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off "
+     L"keeps the picture still. Not used while Launcher Performance Mode is on."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
@@ -1301,6 +1415,16 @@ int RowValue(int row, int** field, int* count) {
     if (field) *field = nullptr;
     if (count) *count = 2;
     return g.perf ? 1 : 0;
+  }
+  if (kRows[row].setting == -8) {  // Interface Scale: the index of the step (cfg.uiScale holds the percent)
+    if (field) *field = nullptr;
+    if (count) *count = uiscale::kStepCount;
+    return uiscale::IndexOf(g.cfg.uiScale);
+  }
+  if (kRows[row].setting == -9) {  // Cinematic Background: Off / On
+    if (field) *field = &g.cfg.cinematic;
+    if (count) *count = 2;
+    return g.cfg.cinematic ? 1 : 0;
   }
   if (kRows[row].setting == -7) {  // speed units: [game] speed_units in hp2native.ini
     if (field) *field = &g.speedUnits;
@@ -1321,7 +1445,8 @@ int RowValue(int row, int** field, int* count) {
 
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
-         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Performance Mode"
+         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Launcher Performance Mode"
+         : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
@@ -1339,15 +1464,23 @@ void LockIcon(Graphics& gr, float x, float y, ARGB c) {
   gr.FillRectangle(&body, x, y + 5.0f, 12.0f, 8.0f);
 }
 
+int g_settingsFocusRow = -1;  // the row under the focus (the explanation plate is drawn outside the scrolled view)
+
 void PaintSettings(Graphics& gr) {
   // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
-  // the general options at the right; the explanation of the focused row on a plate along the bottom.
-  const float colX[2] = {kIn0, kIn0 + 450}, colW[2] = {430, kIn1 - kIn0 - 450}, rh = 26;  // (eleven rows a column, with Theme, Appearance and Performance Mode)
+  // the general options at the right; the explanation of the focused row on a plate along the bottom. The rows scroll (wheel) inside
+  // the viewport above the plate; with a large Interface Scale the two columns stack into one.
+  const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, 524 - (kPanelY + 4));
+  const GraphicsState view = BeginView(gr, viewport);
+  const float availW = (kIn1 - kIn0) / vw.s;  // the width of the page in page units
+  const bool stack = uiscale::StackColumns(kIn1 - kIn0, 900.0f, vw.s);
+  const float colGap = 20, colWide = stack ? availW : (availW - colGap) / 2;
+  const float colX[2] = {kIn0, stack ? kIn0 : kIn0 + colWide + colGap}, colW[2] = {colWide, colWide}, rh = 26;
   float colY[2] = {150, 150};
   const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General"};
   int focusedRow = -1, lastGroup = -1;
   for (int r = 0; r < kRowCount; ++r) {
-    const int group = kRows[r].group, c = group >= 2 ? 1 : 0;
+    const int group = kRows[r].group, c = stack ? 0 : group >= 2 ? 1 : 0;
     const float x = colX[c], w = colW[c];
     float& y = colY[c];
     if (group != lastGroup) {  // a group heading with its rule
@@ -1372,6 +1505,8 @@ void PaintSettings(Graphics& gr) {
                          : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
                          : setting == -5 ? (v == 1 ? ThemeLight() : v == 2 ? L"Dark" : L"Auto")
                          : setting == -6 ? (v ? L"On" : L"Off")
+                         : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
+                         : setting == -9 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                          : ui::Setting(setting).names[v];
@@ -1394,13 +1529,21 @@ void PaintSettings(Graphics& gr) {
     }
     y += rh;
   }
+  const int rc = stack ? 0 : 1;  // the column the Reset button ends
   if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
     Body(gr, L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.",
-         RectF(colX[1], colY[1] + 4, colW[1], 40), pal.orangeHi, 14);
+         RectF(colX[rc], colY[rc] + 4, colW[rc], 40), pal.orangeHi, 14);
   } else {
-    Button(gr, kSetReset, RectF(colX[1], colY[1] + 6, 300, 32), L"Reset to Defaults", kRowCount, 0, 19, true, Align::Left);
+    Button(gr, kSetReset, RectF(colX[rc], colY[rc] + 6, 300, 32), L"Reset to Defaults", kRowCount, rc, 19, true, Align::Left);
   }
-  // the explanation of the focused row
+  vw.bottom = std::max(colY[0], colY[rc]) + 50;
+  g_settingsFocusRow = focusedRow;
+  EndView(gr, view);
+}
+
+// The explanation of the focused row, on a plate along the bottom of the panel (not scrolled, not scaled).
+void PaintSettingsPlate(Graphics& gr) {
+  const int focusedRow = g_settingsFocusRow;
   const RectF plate(kIn0, 530, kIn1 - kIn0, 98);
   {
     SolidBrush shade{Color(pal.shade)};
@@ -1642,8 +1785,44 @@ hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage
 
 std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
 
+// The live estimate of Generate (hd_estimate.h): what is still to make, and which Real-ESRGAN device the run will use.
+void RefreshEstimate() {
+  const bool all = ScaleChanged();
+  const std::uint64_t key = (static_cast<std::uint64_t>(g.hd.count) << 20) ^ (static_cast<std::uint64_t>(all) << 3) ^ (g.hd.extracted ? 1u : 0u) ^
+                            (g.hd.generated ? 2u : 0u) ^ (static_cast<std::uint64_t>(g.hd.scale) << 40) ^
+                            (static_cast<std::uint64_t>(HdScaleSetting()) << 50);
+  if (hdEst.valid && hdEst.key == key) return;
+  hdEst.valid = true;
+  hdEst.key = key;
+  hdEst.known = g.hd.extracted;
+  hdEst.pixels = 0;
+  hdEst.verdict.clear();
+  const fs::path replace = g.paths.textures / L"replace" / L"disc";
+  if (hdEst.known) hdEst.pixels = hdest::PendingInputPixels(g.paths.textures / L"disc", replace, all || !g.hd.generated);
+  if (std::FILE* f = _wfopen((replace / L"gpu-verdict.ini").c_str(), L"rb")) {  // (plain ASCII, see hp2-texup)
+    char buf[4096];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+      for (std::size_t i = 0; i < n; ++i) hdEst.verdict.push_back(static_cast<wchar_t>(static_cast<unsigned char>(buf[i])));
+    std::fclose(f);
+  }
+}
+std::wstring EstimateText() {
+  RefreshEstimate();
+  if (!hdEst.known) return std::wstring();
+  const bool nativeDiscrete = !g.profile.integrated && !g.profile.softwareAdapter && g.profile.vramDedicated > 0;
+  const bool native = hdest::UsesNative(g.cfg.esrganGpu == 1, nativeDiscrete, hdEst.verdict);
+  if (g.esrgan.empty()) return std::wstring();  // (the built-in filter takes seconds: nothing to estimate)
+  return hdest::Estimate(hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native));
+}
+
 void PaintTextures(Graphics& gr) {
-  const float x = kIn0, w = 600, rh = 32;
+  const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, kPanelB - 2 - (kPanelY + 4));
+  const GraphicsState view = BeginView(gr, viewport);
+  // Two columns while they fit (Interface Scale up to 100%), one column stacked below (a larger scale); the page scrolls.
+  const float availW = (kIn1 - kIn0) / vw.s;
+  const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
+  const float x = kIn0, w = narrow ? availW : 600, rh = 32;
   const bool busy = JobIs(Job::HdGenerate);
   auto row = [&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
@@ -1654,8 +1833,18 @@ void PaintTextures(Graphics& gr) {
     st::Item(gr, value, valueR, 21, f, Align::Right);
     if (option) DropArrow(gr, id, rc, f);
   };
+  // the page's vertical plan (page units): the right-hand block (Scale and Memory) sits beside Method, or below it when stacked
+  const float dyR = narrow ? 116.0f : 0.0f;
+  const float hx = narrow ? x : x + w + 30, hw = narrow ? w : availW - (w + 30);
+  const std::wstring scaleGuide = T(L"2x: fast build for 720p/1080p screens and 2-4 GB VRAM. 4x (recommended): best balance of sharp text, HUD and car detail for 1080p/1440p (6+ GB VRAM). 8x: ultra detail for 4K screens and 10+ GB VRAM, with longer build time.");
+  const float guideLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, scaleGuide, 14) / (availW - 8)));
+  const float guideH = guideLines * 20.0f + 4.0f;
+  const float guideY = narrow ? 388.0f + dyR : 478.0f;
+  const float afterGuide = guideY + guideH + 6.0f;
+  const float dyU = narrow ? afterGuide - 262.0f : 0.0f;  // the Upscaler block (left column; below the guide text when stacked)
+  const float dyT = narrow ? 536.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
   const int method = g.hd.method;
-  Section(gr, L"Method", x, 154, 300);
+  Section(gr, L"Method", x, 154, std::min(300.0f, w));
   row(kTexMethod, 0, 180, L"HD Textures", method == 1 ? L"Real Time" : method == 2 ? L"Both" : L"From Your Disc", true);
   Body(gr, method == 1 ? L"Real Time: the game makes the HD textures while you play, from what it draws. Nothing to wait for; "
                          L"a little processor time, and the quality is a step below the disc method."
@@ -1664,39 +1853,49 @@ void PaintTextures(Graphics& gr) {
                          L"nothing to do while racing.",
        RectF(x, 214, w, 48), pal.text, 15);
   // Scale and memory (ADR 0025): the HD scale of the next Generate, the video memory the textures may take, the RAM caches
-  const float hx = x + w + 30, hw = kIn1 - hx;
-  Section(gr, L"Scale and Memory", hx, 154, hw);
+  Section(gr, L"Scale and Memory", hx, 154 + dyR, hw);
   auto sideRow = [&](int id, int r, float y, const wchar_t* label, const std::wstring& value) {
-    const RectF rc(hx, y, hw, 30);
-    const bool f = Add(id, rc, r, 1, true);
+    const RectF rc(hx, y + dyR, hw, 30);
+    const bool f = Add(id, rc, r, narrow ? 0 : 1, true);
     FxRow(gr, id, rc, f);
-    const RectF valueR(hx + 120, y, hw - 158, 30);
-    MenuItem(gr, id, label, RectF(hx + 16, y, 130, 30), 18, f, Align::Left);  // (16 px inset at both ends, as the other rows)
+    const RectF valueR(hx + 120, y + dyR, hw - 158, 30);
+    MenuItem(gr, id, label, RectF(hx + 16, y + dyR, 130, 30), 18, f, Align::Left);  // (16 px inset at both ends, as the other rows)
     st::Item(gr, value, valueR, 18, f, Align::Right);
     DropArrow(gr, id, rc, f);
   };
   sideRow(kTexScale, 1, 180, L"HD Scale", std::to_wstring(HdScaleSetting()) + L"x");
   sideRow(kTexVram, 2, 213, L"Video Memory", VramText(MemoryInt(L"hd_vram_mb")));
   sideRow(kTexRam, 3, 246, L"RAM Caches", RamText(MemoryInt(L"ram_cache_mb")));
-  st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282, hw, 20), 14, pal.dim);
-  st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302, hw, 20), 14, pal.dim);
+  st::Plain(gr, F(L"Video: Auto = {0}, up to {1}", {FormatBytes(VramAuto()), FormatBytes(VramMax())}), RectF(hx, 282 + dyR, hw, 20), 14, pal.dim);
+  st::Plain(gr, F(L"RAM: Auto = {0}, up to {1}", {FormatBytes(RamAuto()), FormatBytes(RamMax())}), RectF(hx, 302 + dyR, hw, 20), 14, pal.dim);
   st::Plain(gr, PackScale() ? F(L"The textures in the folder are {0}x.", {std::to_wstring(PackScale())}) : std::wstring(T(L"No HD textures made yet.")),
-            RectF(hx, 322, hw, 20), 14, pal.dim);
+            RectF(hx, 322 + dyR, hw, 20), 14, pal.dim);
+  {  // the live estimate (changes with the scale, the Hardware Usage, the GPU choice and what is left to make)
+    const std::wstring est = EstimateText();
+    if (!est.empty()) st::Plain(gr, est, RectF(hx, 342 + dyR, hw, 20), 15, pal.orangeHi);
+  }
   if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
-    st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 342, hw, 20), 14, pal.orangeHi);
-  Section(gr, L"Upscaler", x, 262, 300);
-  Button(gr, kTexGuide, RectF(hx, 366, hw, 34), L"Real-ESRGAN Guide", 4, 1, 18);
-  row(kTexFolder, 4, 288, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
-  row(kTexGpu, 5, 318, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
-  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350, w, 34), pal.dim, 14);
+    st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 362 + dyR, hw, 20), 14, pal.orangeHi);
+  Body(gr, scaleGuide, RectF(x, guideY, availW, guideH), pal.dim, 14);  // (the 2x / 4x / 8x guide, under the scale selector)
+  Section(gr, L"Upscaler", x, 262 + dyU, std::min(300.0f, w));
+  row(kTexFolder, 4, 288 + dyU, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
+  row(kTexGpu, 5, 318 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
+  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350 + dyU, w, 34), pal.dim, 14);
   {  // Hardware Usage: the share of this PC the generation may use (threads, video memory per batch)
     const int k = UsageIndex();
-    row(kTexUsage, 6, 384, L"Hardware Usage", kUsageNames[k], true);
+    row(kTexUsage, 6, 384 + dyU, L"Hardware Usage", kUsageNames[k], true);
     const auto up = UsageNow(k);
-    Body(gr, i18n::Plural(up.threads, L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Uses {0} CPU threads and up to {1} of video memory per batch",
-                          {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)}),
-         RectF(hx, 404, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
-    Body(gr, kUsageText[k], RectF(x, 416, w, 38), pal.dim, 14);  // (left column only: never under the right column)
+    const std::wstring uses = i18n::Plural(up.threads, L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Uses {0} CPU threads and up to {1} of video memory per batch",
+                                           {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)});
+    if (narrow) {
+      Body(gr, kUsageText[k], RectF(x, 416 + dyU, w, 38), pal.dim, 14);
+      Body(gr, uses, RectF(x, 458 + dyU, w, 40), pal.dim, 14);
+      Button(gr, kTexGuide, RectF(x, 502 + dyU, std::min(w, 360.0f), 34), L"Real-ESRGAN Guide", 7, 0, 18);  // (narrow: drawn under Hardware Usage, before Generate: row 7, Generate moves to row 8)
+    } else {
+      Button(gr, kTexGuide, RectF(hx, 386, std::min(hw, 360.0f), 34), L"Real-ESRGAN Guide", 4, 1, 18);
+      Body(gr, uses, RectF(hx, 424, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
+      Body(gr, kUsageText[k], RectF(x, 416 + dyU, w, 38), pal.dim, 14);  // (left column only: never under the right column)
+    }
   }
   // Status: what the folder holds now (the prepared cache is part of Generate)
   const texcache::Status& tc = g.texCache;
@@ -1711,19 +1910,23 @@ void PaintTextures(Graphics& gr) {
   } else {
     status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";
   }
-  st::Plain(gr, status, RectF(x, 456, kIn1 - x, 22), 16, pal.text);
+  st::Plain(gr, status, RectF(x, 456 + dyT, availW, 22), 16, pal.text);
   const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1;
   const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
+  const bool wrapButtons = availW < 3 * 290 + 2 * 16;  // (the third button goes on a line of its own)
+  const float btnLine = wrapButtons ? 50.0f : 0.0f;
+  const int rg = narrow ? 1 : 0;  // (the narrow layout's Guide button takes row 7 above the action buttons)
   if (busy) {
-    PaintJob(gr, x, 482, 640);
-    Button(gr, kJobCancel, RectF(x + 680, 474, 180, 40), L"Cancel", 7, 0, 21);
+    PaintJob(gr, x, 482 + dyT, std::min(640.0f, availW));
+    Button(gr, kJobCancel, RectF(wrapButtons ? x : x + 680, 474 + dyT + (wrapButtons ? 62.0f : 0.0f), 180, 40), L"Cancel", 7 + rg, 0, 21);
   } else {
-    Button(gr, kTexGenerate, RectF(x, 482, 290, 42),
-           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 7, 0, 21, canGenerate);
-    Button(gr, kTexClear, RectF(x + 306, 482, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 7, 1, 21, canClear);
-    Button(gr, kTexOpen, RectF(x + 612, 482, 290, 42), L"Open Textures Folder", 7, 2, 21);
+    Button(gr, kTexGenerate, RectF(x, 482 + dyT, 290, 42),
+           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 7 + rg, 0, 21, canGenerate);
+    Button(gr, kTexClear, RectF(x + 306, 482 + dyT, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 7 + rg, 1, 21, canClear);
+    Button(gr, kTexOpen, RectF(wrapButtons ? x : x + 612, 482 + dyT + btnLine, 290, 42), L"Open Textures Folder", 7 + rg + (wrapButtons ? 1 : 0), wrapButtons ? 0 : 2, 21);
   }
+  const float noteY = 528 + dyT + btnLine;
   std::wstring note;
   ARGB colour = pal.text;
   if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
@@ -1743,14 +1946,25 @@ void PaintTextures(Graphics& gr) {
            L"Real-ESRGAN. You can stop it and play: it continues where it stopped.";
     colour = pal.dim;
   }
-  if (!busy) Body(gr, note, RectF(x, 528, 900, 44), colour, 15);
+  const float textW = std::min(900.0f, availW);
+  float footY = 574 + dyT + btnLine;
+  if (!busy) {
+    const float noteLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, note, 15) / (textW - 8)));
+    const float noteH = noteLines * 21.0f + 4.0f;
+    Body(gr, note, RectF(x, noteY, textW, noteH), colour, 15);
+    footY = std::max(footY, noteY + noteH + 6.0f);
+  }
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
-  Body(gr, g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. To use it, download realesrgan-ncnn-vulkan-20220424-windows.zip "
-                              L"(github.com/xinntao/Real-ESRGAN, Releases, v0.2.5.0), unzip it to any folder and choose that folder above. "
-                              L"Licence: see About. The game and the launcher never download or send anything."
-                            : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
-                              L"downloaded or sent anywhere.",
-       RectF(x, 574, 900, 58), pal.faint, 14);
+  const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. To use it, download realesrgan-ncnn-vulkan-20220424-windows.zip "
+                                               L"(github.com/xinntao/Real-ESRGAN, Releases, v0.2.5.0), unzip it to any folder and choose that folder above. "
+                                               L"Licence: see About. The game and the launcher never download or send anything."
+                                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
+                                               L"downloaded or sent anywhere.";
+  const float footLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, foot, 14) / (textW - 8)));
+  const float footH = footLines * 20.0f + 6.0f;
+  Body(gr, foot, RectF(x, footY, textW, footH), pal.faint, 14);
+  vw.bottom = footY + footH + 8.0f;
+  EndView(gr, view);
 }
 
 // The Real-ESRGAN guide: a panel over the HD Textures page (Esc, B or Close returns). Every text is a translated string; the
@@ -2113,7 +2327,7 @@ void PaintUi(Graphics& gr) {
     PaintRail(gr);
     switch (g.page) {
       case Page::Home: PaintHome(gr); break;
-      case Page::Settings: PaintSettings(gr); break;
+      case Page::Settings: PaintSettings(gr); PaintSettingsPlate(gr); break;
       case Page::Controls: PaintControls(gr); break;
       case Page::Saves: PaintSaves(gr); break;
       case Page::Screenshots: PaintScreenshots(gr); break;
@@ -2141,6 +2355,7 @@ void PaintUi(Graphics& gr) {
         break;
       }
   }
+  if (!g.wizard && (g.page == Page::Settings || (g.page == Page::Textures && !g.guide))) FollowFocus();
 }
 
 void PaintAll(Graphics& gr) {
@@ -2276,7 +2491,10 @@ void StopSlides() {
   g.topPx.clear();
 }
 
-bool SlidesOn() { return !g.cfg.classicBackground && !g.perf && sl.cur != nullptr && !sl.dead; }  // (Performance Mode: no slideshow motion)
+bool SlidesOn() { return !g.cfg.classicBackground && !g.perf && sl.cur != nullptr && !sl.dead; }
+// Cinematic Background (Settings, default on): the slow looping camera drift, zoom and mouse parallax over the pictures. Off (or Performance
+// Mode, which shows no slideshow at all): the first picture stays still.
+bool Cinematic() { return g.cfg.cinematic != 0 && !g.perf; }  // (Performance Mode: no slideshow motion)
 
 // Window timer: follows the screenshot list, takes finished images, starts a crossfade when it is time. True when the look changed
 // in a way the interface layer must be rebuilt for (the slideshow appeared or went away).
@@ -2367,7 +2585,7 @@ bool SlideStep(double now) {
       }
     }
   }
-  if (sl.cur && sl.pending && now - sl.curStart >= kHold) {
+  if (sl.cur && sl.pending && now - sl.curStart >= kHold && Cinematic()) {
     sl.prev = std::move(sl.cur);
     sl.prevL = std::move(sl.curL);
     sl.curL = Layer{};
@@ -2402,7 +2620,7 @@ SlideView PrepareSlide(Bitmap* img, Layer& ly, double age, unsigned seed, double
   const int m = std::max(24, cw * 6 / 100), lw = cw + 2 * m, lh = ch + 2 * m;
   const float sw = static_cast<float>(img->GetWidth()), sh = static_cast<float>(img->GetHeight());
   const float s = std::max(static_cast<float>(lw) / sw, static_cast<float>(lh) / sh);  // the layer is covered by the photo at zoom 1
-  const float u = static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0));
+  const float u = Cinematic() ? static_cast<float>(std::clamp(age / (kHold + kFade), 0.0, 1.0)) : 0.5f;  // (still: the middle of the move)
   const float zoomNow = 1.0f + kZoom * u;  // 1.00 -> 1.08 over the photo's time on screen
   const bool wrong = !ly.bmp || ly.w != lw || ly.h != lh;
   if (wrong || now - ly.at >= std::max(1.0, ly.cost * 12)) {  // the zoom step
@@ -2415,13 +2633,13 @@ SlideView PrepareSlide(Bitmap* img, Layer& ly, double age, unsigned seed, double
       ly.h = lh;
       ly.bmp = std::make_unique<Bitmap>(lw, lh, lw * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(ly.px.data()));
     }
-    const float vw = std::min(sw, static_cast<float>(lw) / (s * zoomNow)), vh = std::min(sh, static_cast<float>(lh) / (s * zoomNow));
+    const float srcVw = std::min(sw, static_cast<float>(lw) / (s * zoomNow)), vh = std::min(sh, static_cast<float>(lh) / (s * zoomNow));
     {
       Graphics lg(ly.bmp.get());
       lg.SetInterpolationMode(InterpolationModeHighQualityBilinear);  // (GDI+'s "Bilinear" is 2.5 times slower than this one)
       lg.SetPixelOffsetMode(PixelOffsetModeHalf);
       lg.SetCompositingMode(CompositingModeSourceCopy);
-      lg.DrawImage(img, RectF(0.0f, 0.0f, static_cast<float>(lw), static_cast<float>(lh)), (sw - vw) * 0.5f, (sh - vh) * 0.5f, vw,
+      lg.DrawImage(img, RectF(0.0f, 0.0f, static_cast<float>(lw), static_cast<float>(lh)), (sw - srcVw) * 0.5f, (sh - vh) * 0.5f, srcVw,
                    vh, UnitPixel);
     }
     QueryPerformanceCounter(&t1);
@@ -2562,7 +2780,7 @@ void ComposeSlideshow(std::uint32_t* dst, bool uiStale) {
   const double dt = std::clamp(now - sl.lastFrame, 0.0, 0.1);  // real elapsed time; a stall (drag, game, minimised) is no jump
   sl.lastFrame = now;
   float tx = 0, ty = 0;  // the mouse, -1..1 across the window
-  if (g.lastMouse.x >= 0 && g.cw > 0 && g.ch > 0) {
+  if (Cinematic() && g.lastMouse.x >= 0 && g.cw > 0 && g.ch > 0) {
     tx = std::clamp(static_cast<float>(g.lastMouse.x) / static_cast<float>(g.cw) * 2 - 1, -1.0f, 1.0f);
     ty = std::clamp(static_cast<float>(g.lastMouse.y) / static_cast<float>(g.ch) * 2 - 1, -1.0f, 1.0f);
   }
@@ -2716,6 +2934,10 @@ void ChangeOption(int id, int delta) {
     return;
   }
   if (kRows[row].setting == -6) return SetPerformance(!g.perf);
+  if (kRows[row].setting == -8) {  // stepping, no wrap: 75% .. 150%
+    SetUiScale(uiscale::kSteps[std::clamp(uiscale::IndexOf(g.cfg.uiScale) + delta, 0, uiscale::kStepCount - 1)]);
+    return;
+  }
   int* field = nullptr;
   int count = 0;
   RowValue(row, &field, &count);
@@ -2727,6 +2949,7 @@ void ChangeOption(int id, int delta) {
   } else if (kRows[row].setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
+    if (kRows[row].setting == -9) g.dirty = true;
   } else {
     ui::Save(g.set);
   }
@@ -2971,9 +3194,11 @@ bool DropFill(int id, Drop& d) {
       add(L"Auto (follows Windows)");
       add(ThemeLight());
       add(L"Dark");
-    } else if (setting == -6) {
+    } else if (setting == -6 || setting == -9) {
       add(L"Off");
       add(L"On");
+    } else if (setting == -8) {
+      for (int k = 0; k < uiscale::kStepCount; ++k) add(std::to_wstring(uiscale::kSteps[k]) + L"%", true, L"", uiscale::kSteps[k] == uiscale::kDefault);
     } else if (setting == -7) {  // speed units: Auto shows what this PC's region makes of it
       add(kSpeedNames[0], true, units::Label(units::Resolve(units::SpeedUnits::Auto)));
       add(kSpeedNames[1]);
@@ -3037,6 +3262,7 @@ void DropApply(int id, int idx) {
     return;
   }
   if (setting == -6) return SetPerformance(idx == 1);
+  if (setting == -8) return SetUiScale(uiscale::kSteps[std::clamp(idx, 0, uiscale::kStepCount - 1)]);
   if (RowLocked(setting)) return;
   int* field = nullptr;
   int count = 0;
@@ -3048,6 +3274,7 @@ void DropApply(int id, int idx) {
   } else if (setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (setting == -4 || setting == -5) ApplyTheme();
+    if (setting == -9) g.dirty = true;
   } else {
     ui::Save(g.set);
   }
@@ -3192,6 +3419,8 @@ void Activate(int id) {
       g.cfg.theme = 0;
       g.cfg.systemMode = 0;
       g.cfg.performance = 0;
+      g.cfg.uiScale = uiscale::kDefault;
+      g.cfg.cinematic = 1;
       ApplyRecommended();  // (saves the settings)
       SaveConfig(g.paths, g.cfg);
       ApplyTheme();
@@ -3419,6 +3648,8 @@ void ClickAt(float x, float y, bool click) {
   if (g.drop.id >= 0) return DropMouse(x, y, click);  // an open list: hover, choose, or close it
   for (const Widget& w : g.widgets) {
     if (!w.r.Contains(x, y)) continue;
+    if (w.clip.Width > 0 && !w.clip.Contains(x, y)) continue;  // (scrolled out of its page's viewport)
+    vw.mouseFocus = true;
     if (!click) {
       if (g.focus != w.id) {
         g.focus = w.id;
@@ -3598,6 +3829,7 @@ void JobDone(Job job) {
       g.pkg = Pkg::Ok;
       g.problem.clear();
       g.hd = ReadHdState(g.paths);
+      hdEst.valid = false;
       // After the disc is prepared the HD textures are made by themselves (ADR 0026) unless the method is real time only; the
       // job can be stopped, and Play asks once before stopping it.
       if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.cfg.disc.empty() && !g.paths.texup.empty() && !g.job.running) {
@@ -3698,15 +3930,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         CloseDrop();
         g.dirty = true;
       }
+      if (std::fabs(vw.target - vw.scroll) > 0.01f) {  // smooth wheel scrolling: ease towards the wanted offset
+        vw.scroll = std::fabs(vw.target - vw.scroll) < 0.5f ? vw.target : vw.scroll + (vw.target - vw.scroll) * (g.perf ? 1.0f : 0.35f);
+        g.dirty = true;
+      }
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
       const bool visible = !IsIconic(h) && IsWindowVisible(h);
       const bool zooming = visible && FxBusy();  // a focus echo or press flash is running: one interface frame per tick until it settles
       if (zooming) g.dirty = true;
-      const bool animate = SlidesOn() && visible && !g.game;
+      const bool animate = SlidesOn() && visible && !g.game && (Cinematic() || Clock() - sl.fadeStart < kFade + 0.3);
       // 15 ms (one 15.6 ms system tick) while a focus zoom runs or the parallax trails the pointer (with cheap frames); the slow
       // Ken Burns drift alone (a fraction of a pixel per frame, drawn at sub-pixel positions) runs at 33 ms. Re-armed only when
       // the rate changes.
-      const UINT want = (animate && sl.fast && !sl.settled) || zooming ? 15u : 33u;
+      const UINT want = zooming ? 15u : 33u;  // (the background is capped at about 30 fps: only a focus effect asks for more)
       if (want != sl.timerMs) {
         SetTimer(h, kTimer, want, nullptr);
         sl.timerMs = want;
@@ -3753,6 +3989,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (g.drop.id >= 0 && !g.drop.closing) {  // an open list scrolls two rows a notch
         for (int i = 0; i < 2; ++i) g.drop.dd.Input(GET_WHEEL_DELTA_WPARAM(w) < 0 ? ui::DropInput::WheelDown : ui::DropInput::WheelUp);
         g.dirty = true;
+        return 0;
+      }
+      if (!g.wizard && !g.prompt && (g.page == Page::Settings || (g.page == Page::Textures && !g.guide))) {  // smooth scrolling (the timer eases to the target)
+        vw.target = std::clamp(vw.target - static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / 120.0f * 54.0f, 0.0f, vw.maxScroll);
         return 0;
       }
       if (!g.wizard && g.page == Page::Screenshots && g.viewer < 0) {

@@ -1,6 +1,9 @@
 // launcher.ini -> hp2-texup's command line: the Hardware Usage chain of the HD generation (no GUI, no process started).
+#include "hd_estimate.h"
 #include "hd_gen_usage.h"
+#include "i18n.h"
 #include "tasks.h"
+#include "ui_scale.h"
 #include "minitest.h"
 
 #include <windows.h>
@@ -46,6 +49,158 @@ TEST(an_unknown_value_is_reported_and_never_silently_changes_the_args) {
   problem.clear();
   CHECK(launcher::HdGenUsageArgs(p, 16, &problem) == L"--usage balanced --threads 9");
   CHECK(problem.empty());
+}
+
+TEST(interface_scale_persists_clamps_and_snaps_to_a_step) {
+  const launcher::Paths p = TestPaths();
+  CHECK_EQ(launcher::Config{}.uiScale, 100);
+  CHECK_EQ(launcher::Config{}.cinematic, 1);
+  for (const int pct : {75, 90, 100, 110, 125, 150}) {
+    launcher::Config c;
+    c.uiScale = pct;
+    launcher::SaveConfig(p, c);
+    CHECK_EQ(launcher::LoadConfig(p).uiScale, pct);
+  }
+  const auto load = [&](const wchar_t* v) {
+    WritePrivateProfileStringW(L"launcher", L"ui_scale", v, (p.data / L"launcher.ini").c_str());
+    return launcher::LoadConfig(p).uiScale;
+  };
+  CHECK_EQ(load(L"10"), 75);    // below the range
+  CHECK_EQ(load(L"300"), 150);  // above it
+  CHECK_EQ(load(L"-5"), 75);
+  CHECK_EQ(load(L"118"), 125);  // between steps: the nearest
+  CHECK_EQ(load(L"95"), 90);    // a tie goes to the smaller step
+  CHECK_EQ(load(L"junk"), 75);  // unreadable text reads as 0, then clamps
+  WritePrivateProfileStringW(L"launcher", L"ui_scale", nullptr, (p.data / L"launcher.ini").c_str());
+  CHECK_EQ(launcher::LoadConfig(p).uiScale, 100);  // a fresh install
+  // Cinematic Background: on by default, off persists
+  launcher::Config c;
+  c.cinematic = 0;
+  launcher::SaveConfig(p, c);
+  CHECK_EQ(launcher::LoadConfig(p).cinematic, 0);
+  WritePrivateProfileStringW(L"launcher", L"cinematic", nullptr, (p.data / L"launcher.ini").c_str());
+  CHECK_EQ(launcher::LoadConfig(p).cinematic, 1);
+}
+
+TEST(scale_steps_layout_and_scroll_limits) {
+  CHECK_EQ(uiscale::IndexOf(100), 2);
+  CHECK_EQ(uiscale::IndexOf(7), 0);
+  CHECK_EQ(uiscale::IndexOf(999), uiscale::kStepCount - 1);
+  CHECK(uiscale::Factor(150) == 1.5f && uiscale::Factor(75) == 0.75f);
+  CHECK(!uiscale::StackColumns(924.0f, 924.0f, 1.0f));  // two columns at 100% and below
+  CHECK(!uiscale::StackColumns(924.0f, 924.0f, 0.75f));
+  CHECK(uiscale::StackColumns(924.0f, 924.0f, 1.1f));   // stacked from 110%
+  CHECK(uiscale::MaxScroll(500.0f, 500.0f) == 0.0f);
+  CHECK(uiscale::MaxScroll(505.0f, 500.0f) == 0.0f);    // a few pixels over: no scrollbar
+  CHECK(uiscale::MaxScroll(800.0f, 500.0f) == 300.0f);
+  CHECK(uiscale::ClampScroll(-4.0f, 800.0f, 500.0f) == 0.0f);
+  CHECK(uiscale::ClampScroll(999.0f, 800.0f, 500.0f) == 300.0f);
+}
+
+TEST(estimate_grows_with_pixels_and_scale_native_beats_d3d12_and_presets_slow_it) {
+  const std::uint64_t px = 40000000;  // input pixels still to make
+  for (int u = 0; u < 6; ++u) {
+    CHECK(hdest::Seconds(px, 4, u, true) < hdest::Seconds(px, 4, u, false));  // native Vulkan beats the Direct3D 12 layer
+    CHECK(hdest::Seconds(px, 4, u, true) < hdest::Seconds(px * 2, 4, u, true));
+    CHECK(hdest::Seconds(px, 2, u, false) < hdest::Seconds(px, 4, u, false));
+    CHECK(hdest::Seconds(px, 4, u, false) < hdest::Seconds(px, 8, u, false));
+    if (u > 0) CHECK(hdest::Seconds(px, 4, u - 1, true) < hdest::Seconds(px, 4, u, true));  // Maximum is fastest, Background slowest
+  }
+  // the measured anchor: 9.5 output Mpx/s at Maximum on the native device (one input Mpx at 4x is 16 output Mpx)
+  CHECK(std::fabs(hdest::Seconds(1000000, 4, 0, true) - 16.0 / 9.5) < 1e-6);
+  CHECK(std::fabs(hdest::Seconds(1000000, 4, 0, false) - 16.0 / 0.55) < 1e-6);
+  CHECK(hdest::Seconds(0, 4, 2, true) == 0.0);
+  // which device "auto" resolves to
+  CHECK(hdest::UsesNative(true, false, L""));                       // Fast: always native
+  CHECK(hdest::UsesNative(false, true, L""));                       // auto, a native discrete GPU, nothing stored
+  CHECK(hdest::UsesNative(false, true, L"pc|gpu|1=good\n"));
+  CHECK(!hdest::UsesNative(false, true, L"pc|gpu|1=bad:black output\n"));  // a failed probe was stored
+  CHECK(!hdest::UsesNative(false, false, L""));                     // no native discrete GPU: the Safe device
+  CHECK(hdest::UsesNative(true, true, L"pc|gpu|1=bad:x\n"));        // an explicit Fast ignores the verdict
+}
+
+TEST(estimate_text_formats_minutes_hours_and_a_name_parser_reads_the_dump_names) {
+  i18n::Set(i18n::kEnglish);
+  CHECK(hdest::FormatTime(0.0) == L"Less than 1 min");
+  CHECK(hdest::FormatTime(59.0) == L"Less than 1 min");
+  CHECK(hdest::FormatTime(60.0) == L"About 1 min");
+  CHECK(hdest::FormatTime(12.0 * 60) == L"About 12 min");
+  CHECK(hdest::FormatTime(59.0 * 60) == L"About 59 min");
+  CHECK(hdest::FormatTime(80.0 * 60) == L"1 h 20 min");
+  CHECK(hdest::FormatTime(3.0 * 3600 + 2.0 * 60) == L"3 h 0 min");  // hours round to 5 minutes
+  CHECK(hdest::Estimate(12.0 * 60) == L"Estimated time: About 12 min");
+  i18n::Set(i18n::kSpanish);
+  CHECK(hdest::Estimate(12.0 * 60) == L"Tiempo estimado: Unos 12 min");
+  CHECK(hdest::FormatTime(5.0) == L"Menos de 1 min");
+  i18n::Set(i18n::kEnglish);
+  unsigned w = 0, h = 0;
+  CHECK(hdest::ParseDumpSize(L"0123abcd-512x256.png", w, h) && w == 512 && h == 256);
+  CHECK(!hdest::ParseDumpSize(L"manifest.ini", w, h));
+  CHECK(!hdest::ParseDumpSize(L"0123abcd-0x256.png", w, h));
+  CHECK(!hdest::ParseDumpSize(L"0123abcd-512x256.png.part", w, h));
+  CHECK(!hdest::ParseDumpSize(L"0123abcd-x256xx.png", w, h));      // a digit is required after '-' and after 'x'
+  CHECK(!hdest::ParseDumpSize(L"0123abcd-512x.png.png", w, h));
+  CHECK(!hdest::ParseDumpSize(L"0123abcd-70000x256.png", w, h));   // over 65536
+  CHECK(hdest::ParseDumpSize(L"0123abcd-65536x1.png", w, h) && w == 65536 && h == 1);
+  CHECK(hdest::FormatTime(std::nan("")) == L"Less than 1 min");
+  CHECK(hdest::FormatTime(-5.0) == L"Less than 1 min");
+  CHECK(hdest::Seconds(1000, 0, 0, true) == 0.0);                  // a zero/negative scale never divides or overflows
+  CHECK(hdest::Seconds(1000, -2, 0, true) == 0.0);
+}
+
+TEST(pending_pixels_count_only_what_is_not_made_yet) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::path(HP2_TEST_DATA_DIR) / L"pending";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::create_directories(root / L"disc", ec);
+  fs::create_directories(root / L"replace", ec);
+  const auto touch = [](const fs::path& f) {
+    if (std::FILE* x = _wfopen(f.c_str(), L"wb")) std::fclose(x);
+  };
+  touch(root / L"disc" / L"aaaa-100x100.png");
+  touch(root / L"disc" / L"bbbb-200x50.png");
+  touch(root / L"disc" / L"notes.txt");
+  touch(root / L"replace" / L"aaaa-100x100.png");  // made already
+  CHECK_EQ(hdest::PendingInputPixels(root / L"disc", root / L"replace", false), 10000u);
+  CHECK_EQ(hdest::PendingInputPixels(root / L"disc", root / L"replace", true), 20000u);  // a new scale: everything again
+  CHECK_EQ(hdest::PendingInputPixels(root / L"missing", root / L"replace", false), 0u);
+  fs::remove_all(root, ec);
+}
+
+TEST(every_new_launcher_string_has_all_six_languages_and_plurals_differ) {
+  const wchar_t* const keys[] = {
+      L"Interface Scale",
+      L"Scales the launcher's text, buttons and spacing inside the window (75% to 150%). Larger values render sharper, bigger text; smaller values fit more options on screen.",
+      L"Launcher Performance Mode",
+      L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for snappier menus on slow PCs.",
+      L"Cinematic Background",
+      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off keeps the picture still. Not used while Launcher Performance Mode is on.",
+      L"Estimated time: {0}",
+      L"About {0} min",
+      L"Less than 1 min",
+      L"2x: fast build for 720p/1080p screens and 2-4 GB VRAM. 4x (recommended): best balance of sharp text, HUD and car detail for 1080p/1440p (6+ GB VRAM). 8x: ultra detail for 4K screens and 10+ GB VRAM, with longer build time."};
+  for (const wchar_t* k : keys) {
+    for (int lang = i18n::kSpanish; lang < i18n::kLangCount; ++lang) {
+      i18n::Set(lang);
+      CHECK(std::wstring(i18n::T(k)) != k);  // translated, not the English key
+    }
+  }
+  for (int lang = i18n::kEnglish; lang < i18n::kLangCount; ++lang) {  // placeholders survive translation
+    i18n::Set(lang);
+    CHECK(std::wstring(i18n::T(L"Estimated time: {0}")).find(L"{0}") != std::wstring::npos);
+    CHECK(std::wstring(i18n::T(L"About {0} min")).find(L"{0}") != std::wstring::npos);
+  }
+  // singular and plural wording of the thread line differ in every language
+  for (int lang = i18n::kEnglish; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    const wchar_t* const one = L"Uses 1 CPU thread and up to {1} of video memory per batch";
+    const wchar_t* const many = L"Uses {0} CPU threads and up to {1} of video memory per batch";
+    const std::wstring a = i18n::Plural(1, one, many, {L"1", L"2 GB"}), b = i18n::Plural(4, one, many, {L"4", L"2 GB"});
+    CHECK(a != b);
+    CHECK(b.find(L"4") != std::wstring::npos);
+  }
+  i18n::Set(i18n::kEnglish);
 }
 
 MINITEST_MAIN()
