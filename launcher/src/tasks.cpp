@@ -2,6 +2,7 @@
 #include "tasks.h"
 
 #include "hd_gen_usage.h"
+#include "hd_progress.h"
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
@@ -687,9 +688,10 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
     if (!problem.empty()) toLog("launcher: " + Narrow(problem));
     toLog("launcher: hardware usage " + Narrow(hw::GenUsageKey(k)) + ", " + std::to_string(hw::LogicalCpus()) + " logical processors; args: " + Narrow(args));
   }
-  std::string pending;
+  std::string pending, lastWork;
   const auto each = [&](const std::string& l) {
-    if (l.rfind("progress ", 0) != 0) toLog(l);
+    if (l.rfind(std::string(hdprogress::kWorkPrefix), 0) == 0) lastWork = l;  // (throttled "work" lines: only the last one is logged)
+    else if (l.rfind("progress ", 0) != 0) toLog(l);
     line(l);
   };
   char buffer[4096];
@@ -704,6 +706,7 @@ int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar
     }
   }
   if (!pending.empty()) each(pending);
+  if (!lastWork.empty()) toLog(lastWork);
   ticker.join();
   DWORD code = 1;
   GetExitCodeProcess(pi.hProcess, &code);
@@ -751,9 +754,9 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
 }
 
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
-                     unsigned done, const fs::path& texturesFolder, bool fastGpu) {
+                     unsigned done, const fs::path& texturesFolder, bool fastGpu, bool upgrade, bool retryLow) {
   if (!Begin(pr, Job::HdGenerate)) return false;
-  g_worker = std::thread([&pr, p, disc, esrgan, scale, force, window, done, texturesFolder, fastGpu] {
+  g_worker = std::thread([&pr, p, disc, esrgan, scale, force, window, done, texturesFolder, fastGpu, upgrade, retryLow] {
     const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
     const fs::path originals = root / L"disc", replace = root / L"replace" / L"disc";
     if (p.texup.empty())
@@ -774,12 +777,15 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
       unsigned long long d = 0, t = 0;
       unsigned thr = 0, vram = 0;
       int jl = 0, jp = 0, js = 0, gpuIndex = 0, consumed = 0;
-      if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
+      if (pr.EtaFeed(l, Clock())) {
+        // (hp2-texup's plan / work lines feed the ETA only: never the error message)
+      } else if (std::sscanf(l.c_str(), "progress %llu %llu", &d, &t) == 2) {
         pr.bytes = d;
         pr.total = t;
         pr.fraction = from + (t ? span * static_cast<double>(d) / static_cast<double>(t) : 0.0);
         if (step == 1 && t) {
-          std::wstring s = i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)});
+          std::wstring s = retryLow ? i18n::F(L"Retrying low-quality textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)})
+                                    : i18n::F(L"Making HD textures: {0} of {1}", {std::to_wstring(d), std::to_wstring(t)});
           if (!hardware.empty()) s += L" - " + hardware;
           pr.SetStatus(s);
         }
@@ -830,8 +836,11 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     span = 0.80;
     pr.fraction = from;
     pr.SetStatus(L"Making HD textures");
+    pr.EtaReset(hdeta::MakePriors(static_cast<int>(UsageKind(p)), sc));
     std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + UsageCommandLine(p) + L" ";
     args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\" --tool-gpu " + (fastGpu ? L"fast" : L"auto");
+    if (upgrade && !force) args += L" --upgrade";
+    if (retryLow && !esrgan.empty()) args += L" --retry-low-quality";
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();
     if (pr.cancel) return cancelled();

@@ -23,6 +23,7 @@ using std::min;
 #include <vector>
 
 #include "input_glyphs.h"
+#include "label_fit.h"
 
 namespace hp2style {
 
@@ -120,6 +121,11 @@ void Item(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float s
 void Plain(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float size, Gdiplus::ARGB c, Align a = Align::Left,
            bool wrap = false, bool bold = false);
 float PlainWidth(Gdiplus::Graphics& g, const std::wstring& s, float size, bool bold = false);
+// Width of an Item / outlined string (condensed bold, the look's text scale and the outline allowance), as Item would draw it.
+float ItemWidth(Gdiplus::Graphics& g, const std::wstring& s, float size);
+// Label fit (label_fit.h): the string in the current language, shrunk to >= 78 % of `size`, then ellipsized, to fit maxW. Draw `.text` at `.size`.
+FitResult FitOutlined(Gdiplus::Graphics& g, const std::wstring& s, float maxW, float size);
+FitResult FitPlain(Gdiplus::Graphics& g, const std::wstring& s, float maxW, float size, bool bold = false);
 // A round button glyph (controller) or a key cap (keyboard) with its label inside.
 void Glyph(Gdiplus::Graphics& g, Gdiplus::RectF r, const std::wstring& label, bool round, Gdiplus::ARGB ring);
 // A control glyph (glyphs::Glyph), height h, left edge x, top y; returns its width. Everything is drawn from shapes: coloured

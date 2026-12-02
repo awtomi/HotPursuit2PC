@@ -1,0 +1,83 @@
+// Label fit (label_fit.h) with an injected fake measure, over the long strings of all six languages (the real i18n tables).
+#include <cmath>
+#include <string>
+
+#include "i18n.h"
+#include "label_fit.h"
+#include "minitest.h"
+
+using namespace hp2style;
+
+namespace {
+// Fake measure: a fixed advance per character, 0.5 em; wide letters do not exist, so the maths is exact.
+float Fake(const std::wstring& s, float size) { return static_cast<float>(s.size()) * size * 0.5f; }
+
+const wchar_t* const kLong[] = {
+    L"Estimated time left: {0}", L"Retry Low-Quality Textures ({0})", L"All generated textures already meet the target quality.",
+    L"Retrying low-quality textures: {0} of {1}", L"Auto (fit screen)", L"Window Mode", L"Windowed", L"Maximized", L"Fullscreen",
+    L"Send Feedback", L"Modern menu buttons", L"Xbox (A/B)", L"PS2 (A/Y)", L"Estimated time: {0}", L"Interface Scale",
+};
+}  // namespace
+
+TEST(a_string_that_fits_is_returned_unchanged) {
+  const FitResult r = FitLabel(L"Hello", 100.0f, 20.0f, Fake);
+  CHECK(r.text == L"Hello");
+  CHECK_EQ(r.size, 20.0f);
+  CHECK(!r.shrunk && !r.ellipsized);
+}
+
+TEST(a_slightly_long_string_shrinks_but_not_below_78_percent) {
+  const std::wstring s(10, L'x');  // 10 * 20 * 0.5 = 100 wide at 20
+  const FitResult r = FitLabel(s, 90.0f, 20.0f, Fake);
+  CHECK(r.shrunk && !r.ellipsized);
+  CHECK(r.size >= 20.0f * 0.78f - 1e-4f && r.size < 20.0f);
+  CHECK(Fake(r.text, r.size) <= 90.0f + 1e-3f);
+}
+
+TEST(a_far_too_long_string_is_ellipsized_at_the_floor_size) {
+  const std::wstring s(40, L'x');
+  const FitResult r = FitLabel(s, 100.0f, 20.0f, Fake);
+  CHECK(r.ellipsized);
+  CHECK(std::abs(r.size - 20.0f * 0.78f) < 1e-3f);
+  CHECK(r.text.back() == L'\u2026');
+  CHECK(Fake(r.text, r.size) <= 100.0f + 1e-3f);
+  CHECK(r.text.size() > 3);
+}
+
+TEST(ellipsize_handles_tiny_widths_and_trailing_spaces) {
+  CHECK(EllipsizeToWidth(L"abc def ghi", 1.0f, 10.0f, Fake) == L"\u2026");
+  const std::wstring e = EllipsizeToWidth(L"abc def ghi", 6.0f * 10.0f * 0.5f, 10.0f, Fake);  // room for 6 chars: "abc d" + dots, or less
+  CHECK(e.back() == L'\u2026');
+  CHECK(e.find(L" \u2026") == std::wstring::npos);
+  CHECK(EllipsizeToWidth(L"abc", 100.0f, 10.0f, Fake) == L"abc");
+}
+
+TEST(new_keys_are_translated_in_every_language) {
+  const wchar_t* const added[] = {L"Estimated time left: {0}", L"Retry Low-Quality Textures ({0})", L"All generated textures already meet the target quality.",
+                                  L"Retrying low-quality textures: {0} of {1}", L"Auto (fit screen)", L"Window Mode", L"Windowed", L"Maximized", L"Fullscreen"};
+  const int saved = i18n::Get();
+  for (int lang = 1; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    for (const wchar_t* k : added) CHECK(std::wstring(i18n::T(k)) != k);
+  }
+  i18n::Set(saved);
+}
+
+TEST(every_long_label_fits_in_every_language_with_a_width_for_the_english_text) {
+  const int saved = i18n::Get();
+  for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    for (const wchar_t* k : kLong) {
+      const std::wstring shown = i18n::T(k);
+      const float maxW = Fake(k, 21.0f) * 1.05f;  // the room the English text was laid out in
+      const FitResult r = FitLabel(shown, maxW, 21.0f, Fake);
+      CHECK(Fake(r.text, r.size) <= maxW + 1e-3f);
+      CHECK(r.size >= 21.0f * 0.78f - 1e-3f);
+      if (r.ellipsized) CHECK(r.text.back() == L'\u2026');
+      if (!r.shrunk) CHECK(r.text == shown);
+    }
+  }
+  i18n::Set(saved);
+}
+
+MINITEST_MAIN()

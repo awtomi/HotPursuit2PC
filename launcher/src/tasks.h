@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "hd_eta.h"
 #include "profile.h"
 
 namespace launcher {
@@ -90,6 +91,12 @@ struct Progress {
   std::wstring Status() const { std::lock_guard l(m); return status; }
   std::wstring Error() const { std::lock_guard l(m); return error; }
   void SetStatus(std::wstring s) { std::lock_guard l(m); status = std::move(s); }
+
+  // HD generation's ETA (hd_eta.h), guarded by `m`: hp2-texup's plan / work lines in, seconds left out (-1: unknown).
+  hdeta::Tracker eta;
+  void EtaReset(const hdeta::Priors& p) { std::lock_guard l(m); eta.Reset(p); }
+  bool EtaFeed(const std::string& line, double now) { std::lock_guard l(m); return eta.Feed(line, now); }
+  double EtaLeft(double now) const { std::lock_guard l(m); return eta.Remaining(now); }
 };
 double Clock();
 // Each starts a thread and returns at once (false when another job runs). `done` is posted to the window afterwards.
@@ -109,8 +116,10 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends
 // it and the upscaler. Resumable: finished textures are kept; `force` (the scale changed) makes them again. After Cancel
 // hp2-texup's own leftovers (*.png.part, .texup-work*, the cache's .part) are removed.
+// `upgrade` (the scale went up): textures below `scale` are made again, the old ones moved to _to_delete\<k>x (hp2-texup --upgrade).
+// `retryLow` (needs `esrgan`): only the textures <replace>\.quality marks as weak are made again (--retry-low-quality), no --force.
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
-                     unsigned done, const fs::path& texturesFolder = {}, bool fastGpu = false);
+                     unsigned done, const fs::path& texturesFolder = {}, bool fastGpu = false, bool upgrade = false, bool retryLow = false);
 // What the textures folder holds, from textures\replace\disc\generated.ini (written when a generate finished) and
 // hp2native.ini ([textures] hd_method: disc 0, realtime 1, hybrid 2).
 struct HdState {

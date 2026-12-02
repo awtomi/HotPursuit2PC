@@ -51,6 +51,7 @@
 #include "hp2_style.h"
 #include "hd_gen_usage.h"
 #include "hd_estimate.h"
+#include "hd_quality.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "i18n.h"
@@ -99,7 +100,7 @@ enum : int {
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -258,6 +259,11 @@ struct HdEst {
   std::uint64_t key = 0, pixels = 0;  // pixels: the input pixels still to make
   std::wstring verdict;               // gpu-verdict.ini
 } hdEst;
+// What "Retry Low-Quality Textures" would redo (hd_quality.h: <replace>\.quality), a cheap directory scan cached until the page opens or a job ends.
+struct HdRetry {
+  bool valid = false, hasRecord = false;
+  std::uint32_t retryable = 0;
+} hdRetry;
 
 // ---------------------------------------------------------------------------------------------- drawing helpers ----
 // The look comes from hp2_style (shared with the in-game menu): the game's own front-end style.
@@ -447,13 +453,14 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
     gr.DrawRectangle(&border, band.X + 0.5f, band.Y + 0.5f, band.Width - 1.0f, band.Height - 1.0f);
   }
   const RectF t(r.X + 16, r.Y, r.Width - 32, r.Height);
-  if (enabled) MenuItem(gr, id, label, t, size, f, a);
-  else st::Outlined(gr, label, t, st::ItemFamily(), FontStyleBold, size, pal.faint, a, 0.0f, 0.0f);
+  const st::FitResult fit = st::FitOutlined(gr, label, t.Width, size);  // (every language fits its button: shrink to 78 %, then "...")
+  if (enabled) MenuItem(gr, id, fit.text, t, fit.size, f, a);
+  else st::Outlined(gr, fit.text, t, st::ItemFamily(), FontStyleBold, fit.size, pal.faint, a, 0.0f, 0.0f);
 }
 
 // A small orange heading (like the game's section labels).
 void Section(Graphics& gr, const std::wstring& s, float x, float y, float w) {
-  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, pal.orange, Align::Left, 0.0f, 2.0f);
+  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, pal.orange, Align::Left, 0.1f, 2.0f);
   Pen rule(Ca(pal.orange, 110), 1.0f);  // a thin amber rule under the heading groups what follows
   gr.DrawLine(&rule, x, y + 25.5f, x + w, y + 25.5f);
 }
@@ -778,6 +785,7 @@ void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
   g.hd = ReadHdState(g.paths);
   hdEst.valid = false;
+  hdRetry.valid = false;
   g.texCache = texcache::Check(g.paths.textures);
   if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) {
     g.freeDisk = static_cast<std::uint64_t>(mb) << 20;
@@ -823,12 +831,15 @@ void Launch() {
 }
 
 // Generate HD Textures (ADR 0026): the button, and automatically after the game is prepared.
-void StartGenerate() {
+// `retryLow`: only the textures the quality record marks as weak (hp2-texup --retry-low-quality). A scale increase uses --upgrade
+// (the lower-scale files move to _to_delete\<k>x and are made again); a decrease keeps --force (the folder is made again at the new scale).
+void StartGenerate(bool retryLow = false) {
   g.texResult.clear();
   g.prepResult.clear();
   g.makeScale = HdScaleSetting();
-  StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged(), g.wnd, kJobDone, {},
-                  g.cfg.esrganGpu == 1);
+  const bool bigger = g.hd.generated && g.makeScale > g.hd.scale;
+  StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged() && !bigger && !retryLow, g.wnd, kJobDone, {},
+                  g.cfg.esrganGpu == 1, bigger && !retryLow, retryLow);
 }
 
 void Play() {
@@ -1143,7 +1154,7 @@ void PaintRail(Graphics& gr) {
     const bool f = Add(kRail + i, r, i, -1);
     FxRow(gr, kRail + i, r, sel || f);  // the page shown keeps its band; only the focus is orange (as in the game, one at a time)
     const RectF t(r.X + 16, r.Y, r.Width - 24, r.Height);
-    MenuText(gr, kRail + i, names[i], t, 25, f, f ? pal.orange : sel ? pal.silver : pal.text);
+    MenuText(gr, kRail + i, names[i], t, 25, f, f ? pal.orange : sel ? pal.silver : pal.text, Align::Left, 0.1f);  // (a slight lean, as the game's lettering)
   }
 }
 
@@ -1520,12 +1531,14 @@ void PaintSettings(Graphics& gr) {
                                          : ui::Setting(setting).names[v];
     const RectF valueR(x + w * 0.34f, y, w * 0.66f - 34, rh - 3);
     const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
+    // the label gets the room the value leaves it (a long translation shrinks to 78 %, then is cut with "...")
+    const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), std::max(80.0f, valueR.GetRight() - st::ItemWidth(gr, value, 20) - 14 - (x + 16)), 20);
     if (locked) {
-      st::Outlined(gr, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rh - 3), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
       st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
       LockIcon(gr, row.GetRight() - 22, y + (rh - 3) / 2 - 7, f ? pal.dim : pal.faint);
     } else {
-      MenuItem(gr, kSetRow + r, RowLabel(r), RectF(x + 16, y, w - 150, rh - 3), 20, f, Align::Left);
+      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, w - 150, rh - 3), lab.size, f, Align::Left);
       // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
       st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
       DropArrow(gr, kSetRow + r, row, f);
@@ -1773,7 +1786,17 @@ void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar 
     if (rate > 0 && el > 3)
       s += L"  ·  " + F(L"about {0} left", {FormatDuration(static_cast<std::int64_t>((g.job.total - g.job.bytes) / rate) + 30)});
   }
-  st::Plain(gr, s, RectF(x, y + 28, w - 120, 26), 15, pal.dim);
+  if (g.job.job == Job::HdGenerate && g.job.running) {  // the live ETA (hd_eta.h), once hp2-texup has printed its plan
+    const double left = g.job.EtaLeft(Clock());
+    if (left >= 0.0) {  // (its own line under the status: the status can be long and is cut at its end)
+      const st::FitResult eta = st::FitPlain(gr, F(L"Estimated time left: {0}", {hdest::FormatTime(left)}), w - 124, 15);
+      st::Plain(gr, eta.text, RectF(x, y + 52, w - 120, 22), eta.size, pal.orangeHi);
+    }
+  }
+  {
+    const st::FitResult fit = st::FitPlain(gr, s, w - 124, 15);
+    st::Plain(gr, fit.text, RectF(x, y + 28, w - 120, 26), fit.size, pal.dim);
+  }
   wchar_t pct[16];
   swprintf(pct, 16, L"%.0f%%", g.job.fraction * 100);
   st::Item(gr, pct, RectF(x + w - 120, y + 26, 120, 28), 22, false, Align::Right);
@@ -1827,6 +1850,17 @@ std::wstring EstimateText() {
   return hdest::Estimate(hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native));
 }
 
+void RefreshRetry() {
+  if (hdRetry.valid) return;
+  hdRetry = {};
+  hdRetry.valid = true;
+  const fs::path replace = g.paths.textures / L"replace" / L"disc";
+  std::error_code ec;
+  hdRetry.hasRecord = fs::exists(replace / L".quality", ec);
+  if (hdRetry.hasRecord)
+    hdRetry.retryable = hdquality::CountLowQuality(g.paths.textures / L"disc", replace, static_cast<std::uint32_t>(g.hd.scale)).retryable;
+}
+
 void PaintTextures(Graphics& gr) {
   const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, kPanelB - 2 - (kPanelY + 4));
   const GraphicsState view = BeginView(gr, viewport);
@@ -1840,7 +1874,8 @@ void PaintTextures(Graphics& gr) {
     const bool f = Add(id, rc, r, 0, option);
     FxRow(gr, id, rc, f);
     const RectF valueR(x + 270, y, w - (option ? 308 : 286), rh - 3);
-    MenuItem(gr, id, label, RectF(x + 16, y, 250, rh - 3), 21, f, Align::Left);  // (16 px inset, as Settings and the rail)
+    const st::FitResult fit = st::FitOutlined(gr, label, 250, 21);
+    MenuItem(gr, id, fit.text, RectF(x + 16, y, 250, rh - 3), fit.size, f, Align::Left);  // (16 px inset, as Settings and the rail)
     st::Item(gr, value, valueR, 21, f, Align::Right);
     if (option) DropArrow(gr, id, rc, f);
   };
@@ -1870,7 +1905,8 @@ void PaintTextures(Graphics& gr) {
     const bool f = Add(id, rc, r, narrow ? 0 : 1, true);
     FxRow(gr, id, rc, f);
     const RectF valueR(hx + 120, y + dyR, hw - 158, 30);
-    MenuItem(gr, id, label, RectF(hx + 16, y + dyR, 130, 30), 18, f, Align::Left);  // (16 px inset at both ends, as the other rows)
+    const st::FitResult fit = st::FitOutlined(gr, label, 112, 18);
+    MenuItem(gr, id, fit.text, RectF(hx + 16, y + dyR, 130, 30), fit.size, f, Align::Left);  // (16 px inset at both ends, as the other rows)
     st::Item(gr, value, valueR, 18, f, Align::Right);
     DropArrow(gr, id, rc, f);
   };
@@ -1883,7 +1919,10 @@ void PaintTextures(Graphics& gr) {
             RectF(hx, 322 + dyR, hw, 20), 14, pal.dim);
   {  // the live estimate (changes with the scale, the Hardware Usage, the GPU choice and what is left to make)
     const std::wstring est = EstimateText();
-    if (!est.empty()) st::Plain(gr, est, RectF(hx, 342 + dyR, hw, 20), 15, pal.orangeHi);
+    if (!est.empty()) {
+      const st::FitResult fit = st::FitPlain(gr, est, hw - 4, 15);
+      st::Plain(gr, fit.text, RectF(hx, 342 + dyR, hw, 20), fit.size, pal.orangeHi);
+    }
   }
   if (const wchar_t* lock = Hd8Lock())  // (8x greyed out, with its reason)
     st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 362 + dyR, hw, 20), 14, pal.orangeHi);
@@ -1937,7 +1976,25 @@ void PaintTextures(Graphics& gr) {
     Button(gr, kTexClear, RectF(x + 306, 482 + dyT, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 7 + rg, 1, 21, canClear);
     Button(gr, kTexOpen, RectF(wrapButtons ? x : x + 612, 482 + dyT + btnLine, 290, 42), L"Open Textures Folder", 7 + rg + (wrapButtons ? 1 : 0), wrapButtons ? 0 : 2, 21);
   }
-  const float noteY = 528 + dyT + btnLine;
+  // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
+  // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
+  float retryDy = 0.0f;
+  if (!busy && method != 1 && g.hd.generated && !ScaleChanged() && !g.esrgan.empty()) {
+    RefreshRetry();
+    if (hdRetry.hasRecord) {
+      const float ry = 482 + dyT + btnLine + 52;
+      const int retryRow = 8 + rg + (wrapButtons ? 1 : 0);
+      if (hdRetry.retryable > 0)
+        Button(gr, kTexRetry, RectF(x, ry, std::min(availW, 520.0f), 38), F(L"Retry Low-Quality Textures ({0})", {std::to_wstring(hdRetry.retryable)}), retryRow, 0, 19, canGenerate,
+               Align::Left);
+      else {
+        const st::FitResult fit = st::FitPlain(gr, L"All generated textures already meet the target quality.", availW - 8, 15);
+        st::Plain(gr, fit.text, RectF(x, ry + 8, availW, 22), fit.size, pal.dim);
+      }
+      retryDy = 46.0f;
+    }
+  }
+  const float noteY = 528 + dyT + btnLine + retryDy;
   std::wstring note;
   ARGB colour = pal.text;
   if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
@@ -1958,7 +2015,7 @@ void PaintTextures(Graphics& gr) {
     colour = pal.dim;
   }
   const float textW = std::min(900.0f, availW);
-  float footY = 574 + dyT + btnLine;
+  float footY = 574 + dyT + btnLine + retryDy;
   if (!busy) {
     const float noteLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, note, 15) / (textW - 8)));
     const float noteH = noteLines * 21.0f + 4.0f;
@@ -2328,7 +2385,8 @@ void PaintFeedback(Graphics& gr) {
       const PointF t[3] = {{r.X + 14, r.Y + 19}, {r.X + 19, r.Y + 24}, {r.X + 27, r.Y + 12}};
       gr.DrawLines(&tick, t, 3);
     }
-    MenuText(gr, boxes[i].id, T(boxes[i].label), RectF(r.X + 44, r.Y, r.Width - 54, r.Height), 18, f, f ? pal.orange : pal.text);
+    const st::FitResult fit = st::FitOutlined(gr, boxes[i].label, r.Width - 58, 18);
+    MenuText(gr, boxes[i].id, fit.ellipsized ? fit.text : std::wstring(T(boxes[i].label)), RectF(r.X + 44, r.Y, r.Width - 54, r.Height), fit.size, f, f ? pal.orange : pal.text);
   }
   st::Plain(gr, T(L"Preview (what will be included):"), RectF(b.X + 28, b.Y + 176, b.Width - 56, 22), 15, pal.dim);
   const RectF pv(b.X + 28, b.Y + 202, b.Width - 56, kFbRowH * kFbRows + 10);
@@ -3672,6 +3730,9 @@ void Activate(int id) {
     case kTexGenerate:
       if (g.hd.method == 1 || g.cfg.disc.empty()) return;
       return StartGenerate();
+    case kTexRetry:  // only the textures the quality record marks as weak (no --force)
+      if (g.hd.method == 1 || g.cfg.disc.empty() || g.esrgan.empty() || hdRetry.retryable == 0 || g.job.running) return;
+      return StartGenerate(true);
     case kTexClear: {  // the one deleting button: asks first, then removes only what Generate can make again
       if (g.armed != id) {
         g.armed = id;

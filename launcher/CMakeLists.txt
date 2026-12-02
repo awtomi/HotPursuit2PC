@@ -51,6 +51,12 @@ if(BUILD_TESTING)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The HD generation's ETA tracker (hp2-texup's plan / work lines in, a monotonic countdown out).
+  hp2_add_test(test_hd_eta SOURCES tests/test_hd_eta.cpp)
+  target_include_directories(test_hd_eta PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  # Label fit: shrink to 78 %, then ellipsize, with an injected measure over all six languages' long strings.
+  hp2_add_test(test_label_fit SOURCES tests/test_label_fit.cpp "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" LIBS user32)
+  target_include_directories(test_label_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   # The feedback modal's pure logic: opt-in combinations, sanitising, URL escaping and cap, log tail.
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

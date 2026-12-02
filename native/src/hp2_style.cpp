@@ -310,6 +310,37 @@ float PlainWidth(Graphics& g, const std::wstring& s, float size, bool bold) {
   return out.Width;
 }
 
+float ItemWidth(Graphics& g, const std::wstring& s, float size) {
+  FontFamily* family = ItemFamily();
+  if (look.kind == LookKind::System) {  // (as Outlined: Segoe UI at the look's scale)
+    MakeFonts();
+    if (g_sys) family = g_sys.get();
+    size *= look.textScale;
+  }
+  Font font(family, size, FontStyleBold, UnitPixel);
+  RectF out;
+  g.MeasureString(i18n::T(s.c_str()), -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
+  return out.Width + size * 0.13f;
+}
+
+namespace {
+// The text a fit draws: unchanged `s` (so the drawing function still translates it) when it fits, else the translated, cut string.
+FitResult FitIn(const std::wstring& s, float maxW, float size, const MeasureFn& measure) {
+  const std::wstring shown = i18n::T(s.c_str());
+  FitResult r = FitLabel(shown, maxW, size, measure);
+  if (!r.ellipsized) r.text = s;
+  return r;
+}
+}  // namespace
+
+FitResult FitOutlined(Graphics& g, const std::wstring& s, float maxW, float size) {
+  return FitIn(s, maxW, size, [&](const std::wstring& t, float sz) { return ItemWidth(g, t, sz); });
+}
+
+FitResult FitPlain(Graphics& g, const std::wstring& s, float maxW, float size, bool bold) {
+  return FitIn(s, maxW, size, [&](const std::wstring& t, float sz) { return PlainWidth(g, t, sz, bold); });
+}
+
 void Glyph(Graphics& g, RectF r, const std::wstring& label, bool round, ARGB ring) {
   SolidBrush fill(Color(235, 18, 22, 26));
   Pen edge(Color(ring), 1.6f);
