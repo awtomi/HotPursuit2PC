@@ -463,6 +463,8 @@ TEST(select_car_name_anchors_left_with_4x3_margin) {  // (the name at columns 84
   CHECK(SelectCarNameShift(300.f, 440.f, 26.f, 72.f, 512.f, 448.f) == 0.f);  // right half: not the name
   CHECK(SelectCarNameShift(64.f, 448.f, 0.f, 108.f, 512.f, 448.f) == 0.f);   // the grid strip
   CHECK(SelectCarNameShift(84.f, 214.f, 200.f, 250.f, 512.f, 448.f) == 0.f); // mid-screen
+  CHECK(SelectCarNameShift(70.f, 250.f, 26.f, 72.f, 512.f, 448.f) == -64.f);  // a 180-column header (over the old 150 limit)
+  CHECK(SelectCarNameShift(70.f, 300.f, 26.f, 72.f, 512.f, 448.f) == 0.f);    // over 220 columns: not the header
 }
 
 TEST(select_car_letterbox_runs_edge_to_edge) {

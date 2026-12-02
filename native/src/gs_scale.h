@@ -514,7 +514,12 @@ inline int PanelScreenCornerShift(float x0, float x1, float y0, float y1, float 
 // (frameW/8, 64 at 512) so its distance to the picture's LEFT edge is the 4:3 one (20 columns); a pure translation, so size and
 // proportions stay (the pixel scale of the band is the 4:3 one). 0 for anything that is not a small top-left piece.
 inline float SelectCarNameShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
-  return PanelScreenCornerShift(x0, x1, y0, y1, frameW, frameH) < 0 && std::fmax(y0, y1) <= 100.f * (frameH / 448.f) ? -frameW * 0.125f : 0.f;
+  const float s = frameW / 512.f, k = frameH / 448.f, lo = frameW * 0.125f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  // (own limits, wider than the shared corner rule's 150 columns: the brand + model header is up to 220 columns wide)
+  if (y1 > 100.f * k || y1 - y0 > 110.f * k || x1 - x0 > 220.f * s || x0 < lo - 8.f * s || x1 > 0.5f * frameW) return 0.f;
+  return -lo;
 }
 // SelectCarLetterbox: a flat bar (no picture, or a tiny black texture) over the band's full width that rests on the top or bottom of
 // the frame: it runs from column 0 to the frame's full width (ExtendBarToWide), one continuous bar edge to edge.

@@ -2416,7 +2416,9 @@ void PadPoll() {
       }
     }
   }
-  if (const std::string notes = gpu::TakeScaleNotes(); !notes.empty()) Log("gpu: %s", notes.c_str());  // (a scale fallback, always logged)
+  if (const std::string notes = gpu::TakeScaleNotes(); !notes.empty()) {  // (chunks: Log's buffer is 1024 bytes)
+    for (std::size_t o = 0; o < notes.size(); o += 900) Log("gpu: %s", notes.substr(o, 900).c_str());
+  }  // (a scale fallback, always logged)
   if (const std::string notes = present::TakeNotes(); !notes.empty()) Log("present: %s", notes.c_str());  // (a failed Present, always logged)
   if (g_vblanks % 600 == 0) {  // speed: refreshes per real second over the last 600 (60 = full speed)
     static LARGE_INTEGER last = {};

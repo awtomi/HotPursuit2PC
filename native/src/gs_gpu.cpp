@@ -124,7 +124,13 @@ int HdWrap(int p, int k, int size, uint mode, int mn, int mx) {
   // k is a power of two (ReplacementScale: 1, 2, 4, 8 or 16, then halved per level), so the GS texel's floor division by k is an
   // arithmetic shift and the rest a mask: the same texel as the integer division before (perf round 3; test_perf_guard checks it)
   const int sh = int(firstbitlow(uint(k)));
-  return (WrapC(p >> sh, size, mode, mn, mx) & (size - 1)) << sh | (p & (k - 1));
+  int g = p >> sh;
+  if ((size & (size - 1)) != 0) {  // non-power-of-two size: a mask would be wrong, wrap by modulo
+    g = (mode == 0) ? (g % size + size) % size : WrapC(g, size, mode, mn, mx);
+    g = (g % size + size) % size;
+    return (g << sh) | (p & (k - 1));
+  }
+  return (WrapC(g, size, mode, mn, mx) & (size - 1)) << sh | (p & (k - 1));
 }
 float4 HdTexel(int2 p, int k, int level) {
   return T.Load(int3(HdWrap(p.x, k, int(texs.x), wrap.x, int(region.x), int(region.y)),
@@ -2756,12 +2762,19 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   }
   static const float radarK = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 1.f; return k >= 0.5f && k <= 2.f ? k : 1.f; }();
+  static const bool radarLog = [] { const char* e = std::getenv("HP2_RADAR_LOG"); return e && std::atoi(e) != 0; }();
+  if (!general && radarK == 1.f && radarLog) {  // HP2_RADAR_LOG=1 also lists the quads when the 1:1 correction is off (k 1)
+    static int logged1 = 0;
+    if (logged1 < 200) {
+      ++logged1;
+      DiagNote("radar: k 1 d %.1f x %.1f..%.1f y %.1f..%.1f scis %llu..%llu n %d", d, xa, xb, ya2, yb2, static_cast<unsigned long long>(sx0), static_cast<unsigned long long>(sx1), n);
+    }
+  }
   if (d == 0.f && (general || radarK == 1.f)) return;
   // The radar / minimap (an element with its own scissor box): HP2_RADAR_ASPECT=k scales its geometry about the box's left edge so it
   // keeps its own 1:1 proportions (4/3 undoes a 3/4 squeeze of the game's 16:9 patch; default 1 = off, unverified in game), then the
   // side anchor shift d applies as for any HUD element.
   if (!general && radarK != 1.f) {
-    static const bool radarLog = [] { const char* e = std::getenv("HP2_RADAR_LOG"); return e && std::atoi(e) != 0; }();
     if (radarLog) {  // HP2_RADAR_LOG=1: the quads the 1:1 correction touches (bbox before the move, scissor, a hash of the vertices), 200 lines at most
       static int logged = 0;
       if (logged < 200) {
@@ -2806,6 +2819,16 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       ++logged;
       DiagNote("selcar: x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX z %.4f scis %llu..%llu n %d", xa, xb, ya, yb, tex.w, tex.h, static_cast<unsigned long long>(hash), g[0].z,
                static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), n);
+    }
+  }
+  {  // HP2_SELECTCAR_LOG=1: every top-left quad (x0 < 260, y1 < 110), own 100-line budget, to find the brand / name header
+    static const bool tlLog = [] { const char* e = std::getenv("HP2_SELECTCAR_LOG"); return e && std::atoi(e) != 0; }();
+    static int tlLogged = 0;
+    if (tlLog && tlLogged < 100 && xa < 260.f && yb < 110.f) {
+      ++tlLogged;
+      const auto gt = tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
+      DiagNote("selcar-tl: x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX tme %d n %d", xa, xb, ya, yb, tex.w, tex.h,
+               static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<int>((st.prim >> 4) & 1), n);
     }
   }
   if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
@@ -2921,6 +2944,23 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   if (e.glyph) st.scissor |= kHudSharpBit;
 }
 
+// HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) near the camera (z <= 0.004), one line per texture hash + size
+// ("halo:" in native.log, 100 lines at most), so a brake-light halo can be traced to its texture. Diagnostics only.
+void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
+  static const bool on = [] { const char* e = std::getenv("HP2_HALO_LOG"); return e && std::atoi(e) != 0; }();
+  if (!on || !tex.pix || !((st.prim >> 6) & 1)) return;
+  const std::uint64_t ab = st.alpha & 0xFF;
+  if (ab != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z > 0.004f) return;
+  static int logged = 0;
+  static std::set<std::uint64_t> seen;
+  const auto gt = g_textures.find(tex.pix.get());
+  const std::uint64_t hash = gt != g_textures.end() ? gt->second.fullHash : 0;
+  if (logged < 100 && seen.insert(hash ^ (static_cast<std::uint64_t>(tex.w) << 48) ^ (static_cast<std::uint64_t>(tex.h) << 56)).second) {
+    ++logged;
+    DiagNote("halo: tex %ux%u hash %016llX z %.4f x %.1f y %.1f", tex.w, tex.h, static_cast<unsigned long long>(hash), g[0].z, g[0].x, g[0].y);
+  }
+}
+
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }
 bool FrontEndAnchored() { return g_feShown.load() && g_hudEdges.load(); }
 
@@ -2940,6 +2980,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
   TextSharp(s2, tex, g, 3);
+  HaloLog(st, tex, g);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
@@ -2969,6 +3010,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   }
   NavCapture(st, tex, g, 6);
   TextSharp(s2, tex, g, 6);
+  HaloLog(st, tex, g);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
   FlushStrips(tex, s2);
