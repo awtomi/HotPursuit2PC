@@ -35,6 +35,7 @@
 
 #include "virtual_disc.h"
 #include "audio.h"
+#include "streamer_speech.h"
 #include "escape_key.h"
 #include "screen_state.h"
 #include "gs.h"
@@ -1901,7 +1902,9 @@ std::uint64_t VblanksFor(std::uint32_t bytes, std::uint32_t rate) {  // PS-ADPCM
 void StreamerService(std::uint32_t send, std::uint32_t recv) {
   static std::uint32_t batch = 0, result = 0, buf = 0;
   static bool have34 = false;
-  static const bool streamerFix = std::getenv("HP2_STREAMER_FIX") != nullptr && std::atoi(std::getenv("HP2_STREAMER_FIX")) != 0;  // opt-in speech fixes (29 length fallback, 1B starting speech)
+  // Speech fixes (29 length fallback, 1B starting speech, empty clips end at once): on by default (the Select Car narrator needs them);
+  // HP2_STREAMER_FIX=0 turns them off.
+  static const bool streamerFix = !std::getenv("HP2_STREAMER_FIX") || std::atoi(std::getenv("HP2_STREAMER_FIX")) != 0;
   const auto voiceStream = [](std::uint32_t v) {  // voices of the music and speech channels while they play
     return (g_music.active && (v == g_music.voice[0] || v == g_music.voice[1])) || (g_speech.active && v == g_speech.voice[0]);
   };
@@ -1939,8 +1942,8 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
           StreamerFile& f = g_streamFile[s];
           f.offset = word(3);
           f.length = word(5);
-          // HP2_STREAMER_FIX=1: no length given: the rest of the file command 1E opened (movies, size 0x7FFFFFFF, excluded)
-          if (streamerFix && f.length == 0 && f.lsn && f.size != 0x7FFFFFFFu && f.size > f.offset) f.length = f.size - f.offset;
+          // no length given (the narrator): the rest of the file command 1E opened, the clip's end flag stops it (streamer_speech.h)
+          if (streamerFix) f.length = speech::ClipLength(f.lsn, f.size, f.offset, f.length);
         }
         break;
       case 0x1C:
@@ -1993,6 +1996,7 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
           ch.rate = std::max<std::uint32_t>(static_cast<std::uint32_t>(c[i + 6]) * 48000u / 4096u, 4000);
           ch.bytes = f.length;
           ch.durationVblanks = f.length ? VblanksFor(s == 0 ? f.length / 2 : f.length, ch.rate) : ~0ull;
+          if (streamerFix && speech::ClipHasNothing(s == 0, f.lsn, f.length)) ch.durationVblanks = 0;  // (never hold the speech channel for ever)
           const bool movie = s == 0 && f.lsn == 0 && f.size == 0x7FFFFFFFu;  // a movie's sound (see MovieRead)
           if (s == 0) g_musicIsMovie = movie;
           if (movie) {
@@ -2016,18 +2020,20 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
         if (na >= 2 && (s & 0xFF) == 0) g_music.voice[1] = c[i + 3] & 0x3F;
         break;
       case 0x1B:
-        if (na >= 2 && s == 2 && g_speech.active)
-          for (std::uint32_t k = 0, m = c[i + 3]; k < m && 4 + k * 5 + 4 < na + 2u; ++k) {
-            const std::uint32_t at = 4 + k * 5, st = c[i + at] & 7, len = word(at + 1), off = word(at + 3);
+        if (na >= 2 && s == 2 && g_speech.active) {
+          speech::Clip clips[16];
+          for (int k = 0, m = speech::ParseClips(c + i, na, clips, 16); k < m; ++k) {
+            const std::uint32_t st = clips[k].stream, len = clips[k].length, off = clips[k].offset;
             if (g_speech.audioStarted && g_streamFile[st].lsn) audio::StreamQueue(2, g_streamFile[st].lsn * 2048ull + off, len);
             g_speech.durationVblanks += VblanksFor(len, g_speech.rate);
           }
-        else if (streamerFix && na >= 2 && s >= 2 && s <= 5 && !g_speech.active && audio::Available()) {
+        } else if (streamerFix && na >= 2 && s >= 2 && s <= 5 && !g_speech.active && audio::Available()) {
           // HP2_STREAMER_FIX=1: a phrase queued while no speech plays (vehicle select's narrator): the first clip starts channel 2
           // (24 kHz mono, its own voice marker 0x3F: never a music voice), the others follow it
           bool first = true;
-          for (std::uint32_t k = 0, m = c[i + 3]; k < m && 4 + k * 5 + 4 < na + 2u; ++k) {
-            const std::uint32_t at = 4 + k * 5, st = c[i + at] & 7, len = word(at + 1), off = word(at + 3);
+          speech::Clip clips[16];
+          for (int k = 0, m = speech::ParseClips(c + i, na, clips, 16); k < m; ++k) {
+            const std::uint32_t st = clips[k].stream, len = clips[k].length, off = clips[k].offset;
             if (!g_streamFile[st].lsn || !len) continue;
             const std::uint64_t base = g_streamFile[st].lsn * 2048ull + off;
             if (first) {

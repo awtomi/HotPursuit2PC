@@ -13,6 +13,8 @@ if(BUILD_TESTING)
   hp2_add_test(test_units SOURCES tests/test_units.cpp src/units.cpp)  # speed units: region table, parsing, auto detection, patch words
   target_include_directories(test_units PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
+  hp2_add_test(test_streamer_speech SOURCES tests/test_streamer_speech.cpp)  # narrator clip length fallback, 1B clip list
+  target_include_directories(test_streamer_speech PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_input_glyphs SOURCES tests/test_input_glyphs.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # legend glyph mapping, device detector
 endif()
 target_link_libraries(hp2-native PRIVATE hp2recomp hp2vdisc user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # hp2vdisc: our own ISO 9660 view of the ROM folder

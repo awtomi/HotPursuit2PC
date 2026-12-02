@@ -1509,6 +1509,28 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     c.blendf[1] = static_cast<float>(st.texa & 255);
     c.blendf[2] = static_cast<float>((st.texa >> 32) & 255);
     c.blendf[3] = static_cast<float>((st.texa >> 15) & 1);
+    if (static const bool bustedLog = std::getenv("HP2_BUSTED_LOG") != nullptr && std::atoi(std::getenv("HP2_BUSTED_LOG")) != 0; bustedLog) {
+      // HP2_BUSTED_LOG=1: the draws that sample a frame buffer / GPU-drawn memory or a screen-sized texture (what a freeze-frame
+      // background like BUSTED's uses), one line per distinct (TEX0, frame, scissor, screen), 150 lines at most
+      const u32 tbp = static_cast<u32>(tex0 & 0x3FFF), tbw = static_cast<u32>((tex0 >> 14) & 63), tpsm = static_cast<u32>((tex0 >> 20) & 0x3F);
+      const bool screenSized = tex.w >= 256 && tex.h >= 224;
+      if (tex.target || tex.noPack || screenSized) {
+        static std::set<std::array<std::uint64_t, 4>> seen;
+        static int lines = 0;
+        if (lines < 150 && seen.insert({tex0 & ~(0x7ull << 61), st.frame, st.scissor, g_screenHash.load()}).second) {
+          ++lines;
+          const bool t16 = tpsm == 0x02 || tpsm == 0x0A;
+          const Target* src = tbp % 32 == 0 ? FindTarget(tbp / 32, tbw, t16) : nullptr;
+          const auto pe = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
+          DiagNote("busted: clock %llu screen %08x tex0 tbp %u tbw %u psm %02X %ux%u tw %u th %u | draw %s target %d noPack %d tbp%%32 %u match %d (is16 %d) | fb %u/%u psm %02X scissor %llX | hd %d pending %d prim %llX tme-fst %d dthe %d",
+                   static_cast<unsigned long long>(g_clock), static_cast<unsigned>(g_screenHash.load()), tbp, tbw, tpsm, tex.w, tex.h, 1u << ((tex0 >> 26) & 15), 1u << ((tex0 >> 30) & 15),
+                   tex.target ? "reads-target" : "reads-memory", tex.target ? 1 : 0, tex.noPack ? 1 : 0, tbp % 32, src ? 1 : 0, src && src->is16 ? 1 : 0,
+                   static_cast<unsigned>(st.frame & 0x1FF), static_cast<unsigned>((st.frame >> 16) & 63), static_cast<unsigned>((st.frame >> 24) & 0x3F),
+                   static_cast<unsigned long long>(st.scissor & 0xFFFFFFFFFFFFull), c.hd[0] > 0 ? 1 : 0, pe != g_textures.end() && pe->second.pending ? 1 : 0,
+                   static_cast<unsigned long long>(st.prim), static_cast<int>((st.prim >> 8) & 1), static_cast<int>(st.dthe & 1));
+        }
+      }
+    }
     if (tex.target) {
       const u32 tbw = static_cast<u32>((tex0 >> 14) & 63), tpsm = static_cast<u32>((tex0 >> 20) & 0x3F);
       const bool t16 = tpsm == 0x02 || tpsm == 0x0A;

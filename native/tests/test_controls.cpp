@@ -216,4 +216,30 @@ TEST(modern_without_context_switch_is_the_old_behaviour) {
   CHECK_EQ(P(Run(c, Buttons(kXA), ctl::kPauseMenu)), 0x4000);
 }
 
+// Select Car's narrator button: PS2 Square. Modern's X must reach the game as Square there (and in the front end), never as R3 (the
+// race table's speed boost, which Select Car would take as a camera / car change); Classic's X is Square in every context.
+TEST(square_reaches_the_game_in_select_car_in_both_schemes) {
+  for (int confirm = 0; confirm <= 1; ++confirm) {
+    CHECK_EQ(P(Run(Modern(confirm), Buttons(kXX), ctl::kCarSelect)), 0x8000);
+    CHECK_EQ(P(Run(Modern(confirm), Buttons(kXX), ctl::kFrontendMenu)), 0x8000);
+  }
+  CHECK_EQ(P(Run(ctl::Config(), Buttons(kXX), ctl::kCarSelect)), 0x8000);  // Classic
+  CHECK_EQ(P(Run(Modern(0, 0), Buttons(kXX), ctl::kCarSelect)), 0x0004);   // Modern without the context switch: the old R3 (documented)
+}
+
+TEST(square_is_not_swallowed_by_the_first_press_in_select_car) {
+  const ctl::Config c = Modern();
+  ctl::TranslatorState st;
+  ctl::PadFrame f;
+  ctl::TranslatePad(c, Buttons(0), ctl::kCarSelect, st, f);
+  f = ctl::PadFrame();
+  ctl::TranslatePad(c, Buttons(kXX), ctl::kCarSelect, st, f);
+  CHECK_EQ(P(f), 0x8000);  // pressed after the context was settled: not latched
+  f = ctl::PadFrame();
+  ctl::TranslatePad(c, Buttons(0), ctl::kCarSelect, st, f);
+  f = ctl::PadFrame();
+  ctl::TranslatePad(c, Buttons(kXX), ctl::kCarSelect, st, f);
+  CHECK_EQ(P(f), 0x8000);  // and again: every press arrives (narrator phrases chain)
+}
+
 MINITEST_MAIN()
