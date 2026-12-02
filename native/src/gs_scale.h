@@ -510,6 +510,35 @@ inline int PanelScreenCornerShift(float x0, float x1, float y0, float y1, float 
   return 0;
 }
 
+// SelectCarNameShift: the dx (columns) of the make / model name texture in the top-left corner: it moves out by the band's margin
+// (frameW/8, 64 at 512) so its distance to the picture's LEFT edge is the 4:3 one (20 columns); a pure translation, so size and
+// proportions stay (the pixel scale of the band is the 4:3 one). 0 for anything that is not a small top-left piece.
+inline float SelectCarNameShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  return PanelScreenCornerShift(x0, x1, y0, y1, frameW, frameH) < 0 && std::fmax(y0, y1) <= 100.f * (frameH / 448.f) ? -frameW * 0.125f : 0.f;
+}
+// SelectCarLetterbox: a flat bar (no picture, or a tiny black texture) over the band's full width that rests on the top or bottom of
+// the frame: it runs from column 0 to the frame's full width (ExtendBarToWide), one continuous bar edge to edge.
+inline bool SelectCarLetterbox(float x0, float x1, float y0, float y1, bool flat, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (!flat || x0 > frameW * 0.125f + 3.f * s || x1 < frameW * 0.875f - 3.f * s) return false;
+  const float h = y1 - y0;
+  return h >= 8.f * k && h <= 110.f * k && (y0 <= 2.f * k || y1 >= frameH - 2.f * k);
+}
+// RadarKeepAspectX: the x of a vertex of an element with its own scissor box (the race radar) scaled about the box's left edge
+// `anchor` by `k` (1 = off; 4/3 undoes a 3/4 squeeze), then moved by the side anchor shift `d`. The pixel scale of the picture is
+// untouched; only the element's own proportions are kept 1:1.
+inline float RadarKeepAspectX(float x, float anchor, float k, float d) { return anchor + (x - anchor) * k + d; }
+
+// HoldYoungOriginal (Select Car): a texture with no HD copy on the GPU that is not (yet) known as pending - its request may not have
+// been made - is not drawn as its 1x original during its first `window` presents on screen, and only when it is big enough to be
+// a picture (>= 64 x 64; small pieces are UI parts that never have a replacement worth waiting for). `since` = 0: first use at `now`.
+inline bool HoldYoungOriginal(bool onSelectCar, bool pending, bool hasHdOnGpu, unsigned w, unsigned h, std::uint64_t now, std::uint64_t since, std::uint64_t window) {
+  if (!onSelectCar || pending || hasHdOnGpu || w < 64 || h < 64) return false;
+  return since == 0 || now <= since + window;
+}
+
 // HoldPendingHd (Select Car car change): a texture whose replacement is still loading (pending, nothing on the GPU yet) is not drawn
 // as its 1x original - a pixelated flash before the HD copy pops in - for at most `maxHold` presents since its first request. After
 // that (a load that never finishes) the original shows. `since` = 0: the first request, noted by the caller at `now`.

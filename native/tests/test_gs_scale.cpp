@@ -453,4 +453,49 @@ TEST(panel_screen_corner_shift_is_stateless) {  // (pause / Starting Grid logo, 
   CHECK_EQ(PanelScreenCornerShift(200.f, 330.f, 31.f, 60.f, 512.f, 448.f), 0);   // centred, straddles the axis
 }
 
+TEST(select_car_name_anchors_left_with_4x3_margin) {  // (the name at columns 84..214 sits 20 columns from the 4:3 picture's edge)
+  using gpuscale::SelectCarNameShift;
+  const float dx = SelectCarNameShift(84.f, 214.f, 26.f, 72.f, 512.f, 448.f);
+  CHECK(dx == -64.f);
+  CHECK(std::fabs((84.f + dx) - (84.f - 64.f)) < 1e-4f);  // 20 columns from the frame's edge
+  CHECK((214.f + dx) - (84.f + dx) == 214.f - 84.f);      // size untouched: translation only
+  CHECK(SelectCarNameShift(168.f, 428.f, 52.f, 144.f, 1024.f, 896.f) == -128.f);  // scales with the internal frame
+  CHECK(SelectCarNameShift(300.f, 440.f, 26.f, 72.f, 512.f, 448.f) == 0.f);  // right half: not the name
+  CHECK(SelectCarNameShift(64.f, 448.f, 0.f, 108.f, 512.f, 448.f) == 0.f);   // the grid strip
+  CHECK(SelectCarNameShift(84.f, 214.f, 200.f, 250.f, 512.f, 448.f) == 0.f); // mid-screen
+}
+
+TEST(select_car_letterbox_runs_edge_to_edge) {
+  using gpuscale::SelectCarLetterbox;
+  using gpuscale::ExtendBarToWide;
+  CHECK(SelectCarLetterbox(64.f, 448.f, 0.f, 84.f, true, 512.f, 448.f));     // top bar
+  CHECK(SelectCarLetterbox(64.f, 448.f, 364.f, 448.f, true, 512.f, 448.f));  // bottom bar
+  CHECK(!SelectCarLetterbox(64.f, 448.f, 0.f, 84.f, false, 512.f, 448.f));   // a textured strip (the grid): not a bar
+  CHECK(!SelectCarLetterbox(100.f, 300.f, 0.f, 84.f, true, 512.f, 448.f));   // not across the band
+  CHECK(!SelectCarLetterbox(64.f, 448.f, 150.f, 230.f, true, 512.f, 448.f)); // mid-screen
+  CHECK(!SelectCarLetterbox(64.f, 448.f, 0.f, 448.f, true, 512.f, 448.f));   // a full-height layer
+  const auto s = ExtendBarToWide(64.f, 448.f, 512.f);                        // the bar's x range: 0 to the full width
+  CHECK(s.x0 == 0.f && s.x1 == 512.f);
+}
+
+TEST(radar_keeps_aspect_and_anchor) {
+  using gpuscale::RadarKeepAspectX;
+  CHECK(RadarKeepAspectX(90.f, 77.f, 1.f, -64.f) == 26.f);                // off: only the side anchor (-64)
+  CHECK(std::fabs(RadarKeepAspectX(77.f, 77.f, 4.f / 3.f, -64.f) - 13.f) < 1e-4f);  // the left edge stays on its margin
+  CHECK(std::fabs(RadarKeepAspectX(137.f, 77.f, 4.f / 3.f, -64.f) - (77.f + 80.f - 64.f)) < 1e-3f);  // 60 columns -> 80
+  const float w4 = RadarKeepAspectX(160.f, 77.f, 0.75f, 64.f) - RadarKeepAspectX(77.f, 77.f, 0.75f, 64.f);
+  CHECK(std::fabs(w4 - 83.f * 0.75f) < 1e-3f);                            // the shift is a translation: widths scale by k only
+}
+
+TEST(young_original_hold_is_select_car_only_and_bounded) {
+  using gpuscale::HoldYoungOriginal;
+  CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held
+  CHECK(HoldYoungOriginal(true, false, false, 512, 512, 108, 100, 8));   // within the window
+  CHECK(!HoldYoungOriginal(true, false, false, 512, 512, 109, 100, 8));  // gave up: the original shows
+  CHECK(!HoldYoungOriginal(true, false, true, 512, 512, 100, 0, 8));     // HD ready
+  CHECK(!HoldYoungOriginal(true, true, false, 512, 512, 100, 0, 8));     // pending: HoldPendingHd's business
+  CHECK(!HoldYoungOriginal(true, false, false, 32, 64, 100, 0, 8));      // a small UI piece
+  CHECK(!HoldYoungOriginal(false, false, false, 512, 512, 100, 0, 8));   // other screens never
+}
+
 MINITEST_MAIN()

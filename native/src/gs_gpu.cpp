@@ -489,6 +489,7 @@ struct GpuTexture {
   ID3D11ShaderResourceView* hdSrv = nullptr;
   float hd[4] = {};
   bool pending = false;
+  u64 youngSince = 0;     // g_clock + 1 of the first Select Car draw of this texture (gpuscale::HoldYoungOriginal)
   u64 pendingSince = 0;   // g_clock + 1 of the first draw that found the replacement still loading (Select Car hold, gpuscale::HoldPendingHd)
   bool dumpWait = false;  // dump mode: not written yet (texpack::Dump is asked again at each use)
   // ADR 0026: a texture smaller than its GS texture is found by the hash of its picture (crop key): hash/w/h above are then the
@@ -1554,6 +1555,12 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
           if (pe.pending && pe.pendingSince == 0) pe.pendingSince = g_clock + 1;
           if (!pe.pending) pe.pendingSince = 0;
           if (gpuscale::HoldPendingHd(true, pe.pending, pe.hdSrv != nullptr, g_clock + 1, pe.pendingSince, maxHold)) return false;
+          // (the pack's request may not have been made yet: nothing pending, nothing on the GPU - the 1x original would flash)
+          static const std::uint64_t youngWindow = [] { const char* e = std::getenv("HP2_SELECTCAR_YOUNG"); return e ? static_cast<std::uint64_t>(std::max(0, std::atoi(e))) : 8ull; }();
+          if (youngWindow != 0 && texpack::Active()) {
+            if (pe.youngSince == 0) pe.youngSince = g_clock + 1;
+            if (gpuscale::HoldYoungOriginal(true, pe.pending, pe.hdSrv != nullptr, pe.fullW ? pe.fullW : pe.w, pe.fullH ? pe.fullH : pe.h, g_clock + 1, pe.youngSince, youngWindow)) return false;
+          }
         }
       }
       // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
@@ -2739,7 +2746,15 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   }
   if (d == 0.f) return;
-  for (int i = 0; i < n; ++i) g[i].x += d;
+  // The radar / minimap (an element with its own scissor box): HP2_RADAR_ASPECT=k scales its geometry about the box's left edge so it
+  // keeps its own 1:1 proportions (4/3 undoes a 3/4 squeeze of the game's 16:9 patch; default 1 = off, unverified in game), then the
+  // side anchor shift d applies as for any HUD element.
+  static const float radarK = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 1.f; return k >= 0.5f && k <= 2.f ? k : 1.f; }();
+  if (!general && radarK != 1.f) {
+    for (int i = 0; i < n; ++i) g[i].x = gpuscale::RadarKeepAspectX(g[i].x, static_cast<float>(sx0), radarK, d);
+  } else {
+    for (int i = 0; i < n; ++i) g[i].x += d;
+  }
   const std::int64_t m0 = general ? (sx0 > 64 ? static_cast<std::int64_t>(sx0) - 64 : 0) : static_cast<std::int64_t>(sx0) + static_cast<std::int64_t>(d);
   const std::int64_t m1 = general ? static_cast<std::int64_t>(sx1) + 64 : static_cast<std::int64_t>(sx1) + static_cast<std::int64_t>(d);
   const std::uint64_t nx0 = static_cast<std::uint64_t>(std::max<std::int64_t>(m0, 0));
@@ -2753,7 +2768,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 // the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in native.log) so the next run can name it.
 // Returns true when the primitive was moved here and is complete; the strips are queued copies (the quad itself is drawn as it is).
 bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
-  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return e && std::atoi(e) != 0; }();
+  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return !e || std::atoi(e) != 0; }();  // (on; =0 turns it off)
   static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
   if (!on || !g_hudEdges || g_screenHash.load() != kSelectCar || tex.target || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
   float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y;
@@ -2774,6 +2789,18 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
     const float dx = gpuscale::ShiftRightKeepMargin(448.f, 512.f);
+    for (int i = 0; i < n; ++i) g[i].x += dx;
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    return true;
+  }
+  // (b) the top / bottom letterbox bars: one continuous bar from column 0 to the frame's full width
+  const bool flat = !((st.prim >> 4) & 1) || (tex.w <= 64 && tex.h <= 64);
+  if (gpuscale::SelectCarLetterbox(xa, xb, ya, yb, flat, 512.f, gpuscale::kFrameH)) {
+    ExtendToEdges(st, g, n);
+    return true;
+  }
+  // (c) the make / model name (top left): the 4:3 distance to the left edge, same size
+  if (const float dx = gpuscale::SelectCarNameShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f && tex.pix && ((st.prim >> 4) & 1)) {
     for (int i = 0; i < n; ++i) g[i].x += dx;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
