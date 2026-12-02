@@ -95,7 +95,7 @@ enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 // Control ids (unique per screen).
 enum : int {
   kRail = 100,  // + page
-  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomePerf, kHomeEnhanced, kHomePs2,
+  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomeEnhanced, kHomePs2,
   kSetRow = 10,  // + row
   kSetReset = 30,
   kSaveBackup = 40, kSaveFolder, kSaveExport, kSaveImport, kSaveDataFolder, kSaveRow = 500,  // + backup (up to 50)
@@ -1283,12 +1283,11 @@ void PaintHome(Graphics& gr) {
   PaintProfileSwitch(gr, RectF(kIn0 + 620, 166, 304, 96));
   Button(gr, kHomeSettings, RectF(kIn0, 276, 290, 44), L"Settings", 1, 0, 23, true, Align::Left);
   Button(gr, kHomeFolder, RectF(kIn0 + 310, 276, 290, 44), L"Game Folder", 1, 1, 23, true, Align::Left);
-  Button(gr, kHomePerf, RectF(kIn0 + 620, 276, 300, 44), g.perf ? L"Performance Mode: On" : L"Performance Mode: Off", 1, 2, 20, true, Align::Left);
   const std::wstring stats = g.cfg.sessions ? F(L"Last played {0}  ·  {1} behind the wheel",
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
                                             : L"Not played yet - have a good race!";
   Body(gr, stats, RectF(kIn0 + 4, 330, 600, 26), pal.dim, 16, false);
-  Button(gr, kHomeFeedback, RectF(kIn0 + 620, 328, 300, 36), L"Send Feedback", 2, 2, 18);
+  Button(gr, kHomeFeedback, RectF(kIn0 + 620, 328, 300, 36), L"Send Feedback", 1, 2, 18);
 
   // status, in cells like the game's music list
   Section(gr, L"Status", kIn0, 388, 300);
@@ -3784,7 +3783,6 @@ void Activate(int id) {
     case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
     case kJobCancel: g.job.cancel = true; return;
     case kTexMethod: case kTexGpu: case kTexUsage: return OpenDrop(id);
-    case kHomePerf: return SetPerformance(!g.perf);
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
     case kOldMove: case kOldKeep: return OlderAnswer(id);

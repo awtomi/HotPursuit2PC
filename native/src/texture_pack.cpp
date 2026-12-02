@@ -712,6 +712,10 @@ bool SetHd(bool enabled, int scale) {
   g_hdOff = !enabled || !g_replaceLoaded;
   return ok;
 }
+bool HdOn() {
+  std::call_once(g_initOnce, Init);
+  return !g_hdOff;
+}
 bool HdLoaded() {
   std::call_once(g_initOnce, Init);
   return g_replaceLoaded;

@@ -476,4 +476,17 @@ TEST(hd_option_maps_the_ini_keys_and_1x_is_off) {
   CHECK_EQ(hdopt::ScaleOf(99, 4), 8);  // (clamped to the last option)
 }
 
+TEST(hd_replacement_active_only_for_2x_4x_8x) {
+  CHECK(!hdopt::HdReplacementActive(1));  // 1x / Original: no replacement, no glyph shader
+  CHECK(!hdopt::HdReplacementActive(0));
+  CHECK(hdopt::HdReplacementActive(2) && hdopt::HdReplacementActive(4) && hdopt::HdReplacementActive(8));
+  CHECK_EQ(hdopt::FactorOf(0), 1);
+  CHECK_EQ(hdopt::FactorOf(1), 2);
+  CHECK_EQ(hdopt::FactorOf(2), 4);
+  CHECK_EQ(hdopt::FactorOf(3), 8);
+  for (int o = 0; o < hdopt::kCount; ++o) CHECK_EQ(hdopt::Enabled(o), o != 0);
+  CHECK(!hdopt::Enabled(hdopt::FromIni(false, 4)));  // replace=0 at any scale: 1x
+  CHECK(hdopt::Enabled(hdopt::FromIni(true, 4)));
+}
+
 MINITEST_MAIN()

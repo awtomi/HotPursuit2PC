@@ -14,7 +14,18 @@ inline int FromIni(bool replaceOn, int hdScale) {
   if (!replaceOn) return 0;
   return hdScale <= 2 ? 1 : hdScale <= 4 ? 2 : 3;
 }
-inline bool Enabled(int option) { return Clamp(option) > 0; }
+// The one decision: HD replacements (and the text/UI glyph shader that goes with them) run for 2x, 4x, 8x; the factor 1 (Original) never.
+inline bool HdReplacementActive(int factor) { return factor >= 2; }
+// The factor an option stands for: 1 (Original), 2, 4, 8.
+inline int FactorOf(int option) {
+  switch (Clamp(option)) {
+    case 1: return 2;
+    case 2: return 4;
+    case 3: return 8;
+    default: return 1;
+  }
+}
+inline bool Enabled(int option) { return HdReplacementActive(FactorOf(option)); }
 // The hd_scale an option stands for (2, 4, 8); Original keeps `current` (the pack's scale is not touched).
 inline int ScaleOf(int option, int current) {
   switch (Clamp(option)) {

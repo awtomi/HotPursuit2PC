@@ -2809,7 +2809,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   }();
   // Text sharpness v3: a glyph is also recognised by its content (HP2_GLYPH_AUTO=0: only the pack's list), so no pack is needed.
   static const bool autoGlyph = [] { const char* e = std::getenv("HP2_GLYPH_AUTO"); return !e || std::atoi(e) != 0; }();
-  if (!on || tex.target || !tex.pix) return;
+  if (!on || !texpack::HdOn() || tex.target || !tex.pix) return;  // (1x / Original: the game's own texture, no glyph shader)
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
   if (!UiFrameNow() && zlo < 0.99f) return;

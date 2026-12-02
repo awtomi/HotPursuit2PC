@@ -86,6 +86,7 @@ void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH);
 // on disk is untouched; `scale` (2, 4, 8) sets the real-time upscaler's factor. Returns false when `enabled` could not be honoured: the
 // pack's folders were not read at start ([textures] replace=0), so it needs a restart. The GPU renderer drops its copies (gpu::ReloadHd).
 bool SetHd(bool enabled, int scale);
+bool HdOn();      // HD Textures is 2x / 4x / 8x (hdopt::HdReplacementActive): 1x / Original is false, and then no glyph shader either
 bool HdLoaded();  // [textures] replace was on at start (the replacement folders were read)
 // Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
 void SetSuspended(bool suspended);
