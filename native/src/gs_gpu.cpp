@@ -346,10 +346,15 @@ float4 UiArtSample(float2 st, float2 fw, int4 r) {
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
+  float haloF = 1.0;  // SoftHalo (dither.w): smooth radial falloff from the texture-space distance to the centre
   if (texi.x != 0) {
     float2 st = texi.y != 0 ? i.uv : (i.stq.z != 0 ? i.stq.xy / i.stq.z * texs.xy : float2(0, 0));
     const float2 dx = ddx(st), dy = ddy(st);  // (before any branch on the pixel)
     st = clamp(st, i.lim.xy, i.lim.zw);  // (flat 2D quads: no sample beyond where the 1x GS's edge pixels sample)
+    if (dither.w != 0) {
+      const float hd0 = length(st / texs.xy - float2(0.5, 0.5)) * 2.0;
+      haloF = clamp(1.0 - hd0 * hd0, 0.0, 1.0);
+    }
     float4 t;
     if (misc.w != 0) {
       float2 U = (st - 0.5) * texs.z + 0.5;
@@ -440,6 +445,7 @@ POut PS(VOut i) {
   }
   float a = c.a;
   if (misc.x != 0 && a < 128) a += 128;
+  if (dither.w != 0) { rgb *= haloF; a *= haloF; }
   POut o;
   o.c = float4(rgb / 255, saturate(a / 128));  // (targets keep alpha / 128: DEST_ALPHA is then Ad's 0..128 scale)
   o.f = float4(0, 0, 0, k);
@@ -1580,6 +1586,8 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       c.hd[2] = static_cast<float>(HdTaps());
       if (c.hd[0] > 0) {
         if (g_hdHardware) c.hd[2] = -c.hd[2];  // L10: the GPU's sampler (its anisotropy: BindHdSamplers)
+        // 3D meshes (triangles, e.g. the road): always the shader's 16 taps along the long axis (the grazing asphalt keeps its grain)
+        if (const unsigned pt3 = static_cast<unsigned>(st.prim & 7); pt3 >= 3 && pt3 <= 5 && c.hd[1] > 0) c.hd[2] = 16.f;
       }
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
@@ -1685,6 +1693,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   if (abe && (st.pabe & 1)) Note("PABE");
   c.misc[0] = static_cast<u32>(st.fba & 1);
   c.misc[1] = is16 ? 1 : 0;
+  if ((test >> 62) & 1) c.dither[3] = 1;  // SoftHalo marker (see SoftHalo)
   if (is16 && (st.dthe & 1)) {  // ordered dither (DIMX), applied by the shader on unblended 16-bit writes
     c.dither[0] = static_cast<u32>(st.dimx);
     c.dither[1] = static_cast<u32>(st.dimx >> 32);
@@ -2551,6 +2560,13 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   static const bool noShiftEnv = std::getenv("HP2_UI_NOSHIFT") != nullptr;
   static const std::uint32_t kTitleShift = screenstate::Hash("Title Screen");
   const bool holdShift = noShiftEnv && g_screenHash == kTitleShift;
+  if (static const bool logoLog = [] { const char* e = std::getenv("HP2_TITLE_LOG"); return e && std::atoi(e) != 0; }(); logoLog && g_screenHash == kTitleShift && xb - xa >= 256.f && yb - ya >= 64.f) {
+    // HP2_TITLE_LOG=1: once per unique hash, every large quad (>= 256 x 64) on the title screen, to name the logo
+    static std::set<std::uint64_t> seenLogo;
+    const auto gt = g_textures.find(tex.pix.get());
+    const std::uint64_t h = gt != g_textures.end() ? gt->second.fullHash : 0;
+    if (seenLogo.insert(h).second) DiagNote("title-logo: hash %llx %dx%d", static_cast<unsigned long long>(h), static_cast<int>(xb - xa), static_cast<int>(yb - ya));
+  }
   if (static const bool titleLog = std::getenv("HP2_TITLE_LOG") != nullptr; titleLog && g_screenHash == kTitleShift && xb > 440.f && ya < 140.f) {
     // HP2_TITLE_LOG=1 (lines go to the HP2_HUD_LOG file, 128 at most): every top-right draw on the title screen
     static int logged = 0;
@@ -2773,7 +2789,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
   // (LightStripMapX about the frame axis, k = 4/3 in 16:9, 1 in 4:3 = unchanged) so the gaps stay uniform. Y range: HP2_LIGHTSTRIP_Y="lo,hi".
   if (general && !tex.pix && xb - xa <= 30.f && yb2 - ya2 <= 24.f && 0.5f * (xa + xb) >= 150.f && 0.5f * (xa + xb) <= 362.f) {
-    static const std::pair<float, float> ly = [] { float a = 30.f, b = 90.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
+    static const std::pair<float, float> ly = [] { float a = 80.f, b = 115.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
     if (ya2 >= ly.first && yb2 <= ly.second) {
       const float k = gs::Widescreen() ? 1.3333f : 1.f;
       if (k != 1.f) for (int i = 0; i < n; ++i) g[i].x = gpuscale::LightStripMapX(g[i].x, 256.f, k, gpuscale::LightStripShift(150.f, 362.f, 512.f));
@@ -3023,6 +3039,7 @@ void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
   const std::uint64_t a = st.alpha & 0xFF, ea = a & 3, eb = (a >> 2) & 3, ec = (a >> 4) & 3, ed = (a >> 6) & 3;
   if (ea != 0 || ed != 1 || (eb != 2 && eb != 1) || (ec != 0 && ec != 2) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
   st.test &= ~1ull;
+  st.test |= 1ull << 62;  // marker (unused TEST bit): the shader applies the radial falloff (dither.w)
 }
 
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }

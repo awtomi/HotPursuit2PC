@@ -78,7 +78,12 @@ bool g_mipSkipAuto = true;  // [textures] mip_skip_auto=0 / HP2_TEX_MIPSKIP_AUTO
 unsigned g_mipSkip = 0;  // [textures] mip_skip in hp2native.ini / HP2_TEX_MIPSKIP: levels dropped from every replacement when it is loaded
 // Levels dropped from a replacement of `scale` times the texture: the player's mip_skip, plus what the internal resolution
 // can never show (hw::AutoMipSkip).
-unsigned MipSkipFor(std::uint32_t scale) { return g_mipSkipAuto ? hw::AutoMipSkip(g_mipSkip, scale, g_drawScaleAtLoad) : hw::EffectiveMipSkip(g_mipSkip, scale); }
+// (the auto skip keeps one level more than strictly invisible at the screen centre: grazing 3D surfaces like the road still sample it)
+unsigned MipSkipFor(std::uint32_t scale) {
+  if (!g_mipSkipAuto) return hw::EffectiveMipSkip(g_mipSkip, scale);
+  const unsigned k = hw::AutoMipSkip(g_mipSkip, scale, g_drawScaleAtLoad);
+  return k > g_mipSkip ? k - 1 : k;
+}
 constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change every frame would fill the disk)
 
 struct Counters {
