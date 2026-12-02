@@ -357,6 +357,21 @@ TEST(right_slide_in_is_unclipped_from_the_band_edge_on) {
   CHECK(!gpuscale::IsRightSlideIn(400.f, 452.f, 100.f, 130.f));  // 52 wide
 }
 
+TEST(right_slide_in_narrow_top_right_pieces_stay_clipped) {
+  CHECK(!gpuscale::IsRightSlideIn(430.f, 470.f, 20.f, 40.f));   // a 40-wide Press Start piece at the top right: clipped
+  CHECK(!gpuscale::IsRightSlideIn(420.f, 483.f, 20.f, 40.f));   // 63 wide: still not a bar
+  CHECK(gpuscale::IsRightSlideIn(420.f, 484.f, 20.f, 40.f));    // 64 wide: the smallest bar
+  CHECK(gpuscale::IsRightSlideIn(150.f, 500.f, 20.f, 40.f) == false);  // 350 wide: a panel
+}
+
+TEST(glyph_shader_path_is_opt_in) {
+  CHECK(!gpuscale::UseGlyphShaderPath(true, true, false));    // default: the replacement is drawn
+  CHECK(gpuscale::UseGlyphShaderPath(true, true, true));      // HP2_GLYPH_SHADER=1 on a classified glyph
+  CHECK(!gpuscale::UseGlyphShaderPath(false, true, true));    // not a glyph
+  CHECK(!gpuscale::UseGlyphShaderPath(true, false, true));    // not on the sharp text path
+  CHECK(!gpuscale::UseGlyphShaderPath(false, false, false));
+}
+
 TEST(edge_strip_is_not_allowed_for_big_pictures) {
   CHECK(gpuscale::EdgeStripAllowed(128, 512));  // a narrow rule
   CHECK(gpuscale::EdgeStripAllowed(512, 64));   // a header bar

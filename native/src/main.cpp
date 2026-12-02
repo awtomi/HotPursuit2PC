@@ -1295,7 +1295,18 @@ void PatchSpeedUnits() {
       g_unitsExplicit ? ", options byte written each refresh" : "");
 }
 
+bool RaceInputActive();  // (defined with the pad code below)
+
 void ApplyGamePatches() {
+  if (static const bool carLog = std::getenv("HP2_CARSEL_LOG") != nullptr; carLog) {  // the camera words every 30 refreshes, 120 lines at most
+    static int ticks = 0, lines = 0;
+    if (ticks++ % 30 == 0 && lines < 120) {
+      ++lines;
+      const auto f = [](std::uint32_t a) { float v; std::memcpy(&v, g_ram + a, 4); return static_cast<double>(v); };
+      Log("carsel: vblank %llu race %d cam[32F6E0..32F700] %g %g %g %g %g %g %g %g %g width[32F850] %g", static_cast<unsigned long long>(g_vblanks), RaceInputActive() ? 1 : 0, f(0x32F6E0), f(0x32F6E4),
+          f(0x32F6E8), f(0x32F6EC), f(0x32F6F0), f(0x32F6F4), f(0x32F6F8), f(0x32F6FC), f(0x32F700), f(0x32F850));
+    }
+  }
   if (g_unitsExplicit) g_ram[hp2::patches::kSpeedUnitByte] = g_unitsByte;
   static const bool wide = [] {
     const bool w = gs::Widescreen();
@@ -1303,9 +1314,16 @@ void ApplyGamePatches() {
     Log("Display: %s", w ? "widescreen 16:9 (game patches on)" : "4:3");
     return w;
   }();
+  // HP2_MENU_43_CAM=1 (default off): outside a race the two camera words (entries 0 and 1: 1.0 -> 0.75 and 0.5 -> 2/3) keep the
+  // game's own 4:3 values, to test whether the 3D scenes of the menus (car select) sit better that way. RaceInputActive is false in
+  // the intro camera and countdown too, so those frames get the 4:3 camera as well.
+  static const bool menu43 = std::getenv("HP2_MENU_43_CAM") != nullptr && std::atoi(std::getenv("HP2_MENU_43_CAM")) != 0;
   if (wide) {
-    for (const hp2::patches::DataWord& d : hp2::patches::kWidescreenWords)
-      *reinterpret_cast<std::uint32_t*>(g_ram + d.address) = d.widescreen;
+    const bool cam43 = menu43 && !RaceInputActive();
+    for (const hp2::patches::DataWord& d : hp2::patches::kWidescreenWords) {
+      const bool camera = &d == &hp2::patches::kWidescreenWords[0] || &d == &hp2::patches::kWidescreenWords[1];
+      *reinterpret_cast<std::uint32_t*>(g_ram + d.address) = cam43 && camera ? d.original : d.widescreen;
+    }
     for (const hp2::patches::Immediate& i : hp2::patches::kRuntimeImmediates)
       *reinterpret_cast<std::uint16_t*>(g_ram + i.address) = i.patched;
   }
@@ -1867,6 +1885,7 @@ std::uint64_t VblanksFor(std::uint32_t bytes, std::uint32_t rate) {  // PS-ADPCM
 void StreamerService(std::uint32_t send, std::uint32_t recv) {
   static std::uint32_t batch = 0, result = 0, buf = 0;
   static bool have34 = false;
+  static const bool streamerFix = std::getenv("HP2_STREAMER_FIX") != nullptr && std::atoi(std::getenv("HP2_STREAMER_FIX")) != 0;  // opt-in speech fixes (29 length fallback, 1B starting speech)
   const auto voiceStream = [](std::uint32_t v) {  // voices of the music and speech channels while they play
     return (g_music.active && (v == g_music.voice[0] || v == g_music.voice[1])) || (g_speech.active && v == g_speech.voice[0]);
   };
@@ -1901,8 +1920,11 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
         break;
       case 0x29:
         if (na >= 5 && s < 8) {
-          g_streamFile[s].offset = word(3);
-          g_streamFile[s].length = word(5);
+          StreamerFile& f = g_streamFile[s];
+          f.offset = word(3);
+          f.length = word(5);
+          // HP2_STREAMER_FIX=1: no length given: the rest of the file command 1E opened (movies, size 0x7FFFFFFF, excluded)
+          if (streamerFix && f.length == 0 && f.lsn && f.size != 0x7FFFFFFFu && f.size > f.offset) f.length = f.size - f.offset;
         }
         break;
       case 0x1C:
@@ -1984,16 +2006,46 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
             if (g_speech.audioStarted && g_streamFile[st].lsn) audio::StreamQueue(2, g_streamFile[st].lsn * 2048ull + off, len);
             g_speech.durationVblanks += VblanksFor(len, g_speech.rate);
           }
-        break;
-      case 0x05:
-        if (na >= 1 && (s == 0 || s == 2)) {
-          StreamerChannel& ch = s == 0 ? g_music : g_speech;
-          ch.active = false;
-          audio::StreamStop(s);
+        else if (streamerFix && na >= 2 && s >= 2 && s <= 5 && !g_speech.active && audio::Available()) {
+          // HP2_STREAMER_FIX=1: a phrase queued while no speech plays (vehicle select's narrator): the first clip starts channel 2
+          // (24 kHz mono, its own voice marker 0x3F: never a music voice), the others follow it
+          bool first = true;
+          for (std::uint32_t k = 0, m = c[i + 3]; k < m && 4 + k * 5 + 4 < na + 2u; ++k) {
+            const std::uint32_t at = 4 + k * 5, st = c[i + at] & 7, len = word(at + 1), off = word(at + 3);
+            if (!g_streamFile[st].lsn || !len) continue;
+            const std::uint64_t base = g_streamFile[st].lsn * 2048ull + off;
+            if (first) {
+              first = false;
+              g_speech.active = true;
+              g_speech.start = g_vblanks;
+              g_speech.pausedAt = 0;
+              g_speech.voice[0] = 0x3F;
+              g_speech.rate = 24000;
+              g_speech.durationVblanks = 0;
+              g_speech.audioStarted = true;
+              audio::StreamStart(2, &DiscRead, base, len, 1, 0x8000u, 2048, g_speech.volume, g_speech.volume);
+            } else {
+              audio::StreamQueue(2, base, len);
+            }
+            g_speech.durationVblanks += VblanksFor(len, g_speech.rate);
+          }
         }
         break;
-      default:
+      case 0x05:
+        if (na >= 1 && (s == 0 || s == 2 || (s >= 3 && s <= 5))) {  // (3..5: the other speech streams, which share channel 2)
+          StreamerChannel& ch = s == 0 ? g_music : g_speech;
+          ch.active = false;
+          audio::StreamStop(s >= 3 ? 2 : s);
+        }
         break;
+      default: {
+        static bool seen[65536];  // every command id nothing handles, logged once (whatever HP2_STREAMER_LOG says)
+        if (!seen[id]) {
+          seen[id] = true;
+          Log("streamer: unhandled cmd %02X stream %u nargs %u", id, s, na);
+        }
+        break;
+      }
     }
     static const int allCommands = std::getenv("HP2_STREAMER_LOG") ? std::atoi(std::getenv("HP2_STREAMER_LOG")) : 0;  // development: 1 every command but the frequent 09 and 0E, 2 all
     // (song starts and the music's pauses are always logged: a skipped song late in a session must still show)

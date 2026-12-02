@@ -627,6 +627,8 @@ std::vector<Depth*> g_depthBuffers;
 std::unordered_map<const u32*, GpuTexture> g_textures;
 std::unordered_map<u64, std::array<float, 8>> g_glyphInks;  // glyph inks by texel content hash (text sharpness v3: a re-uploaded texture is not classified again)
 std::unordered_map<u64, HdTexture> g_hdTextures;
+std::FILE* HudLogFile();  // (defined below, in the second unnamed namespace block)
+bool FeActive();
 std::unordered_set<u64> g_hdFailed;  // replacements whose upload failed: not decoded again at every use
 u64 g_hdBytes = 0;
 u64 g_hdUploads = 0, g_hdUploadNs = 0, g_hdUploadMaxNs = 0;  // replacement uploads since the last perf line (GS thread)
@@ -1495,6 +1497,26 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
       // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)
       c.hd[3] = (st.scissor & kHudSharpBit) ? std::max(1.0f, soft * static_cast<float>(g_scale) / 4.0f) : 0.0f;
+      if (static const bool glyphShader = std::getenv("HP2_GLYPH_SHADER") != nullptr && std::atoi(std::getenv("HP2_GLYPH_SHADER")) != 0; glyphShader && c.hd[0] > 0) {
+        // opt-in A/B: a glyph with a replacement is drawn from its 1x texture through the glyph shader (hd.x = 0)
+        const auto gt = g_textures.find(tex.pix.get());
+        if (gt != g_textures.end() && gt->second.srv && gpuscale::UseGlyphShaderPath(gt->second.glyph && gt->second.ink[7] > 0, c.hd[3] != 0, true)) {
+          k.srv = gt->second.srv;
+          c.hd[0] = c.hd[1] = c.hd[2] = 0.f;
+        }
+      }
+      if (static const bool uiTextLog = std::getenv("HP2_UI_TEXT_LOG") != nullptr; uiTextLog && FeActive()) {
+        // HP2_UI_TEXT_LOG=1 (to the HP2_HUD_LOG file): the first draw of each front-end texture, 128 lines at most
+        static int logged = 0;
+        static std::unordered_set<const void*> seen;
+        const auto gt = g_textures.find(tex.pix.get());
+        if (std::FILE* lf = HudLogFile(); lf && logged < 128 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+          ++logged;
+          std::fprintf(lf, "ui-text: hash %016llX %ux%u glyph %d ink %d hd %d sharp %d\n", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
+                       static_cast<int>(gt->second.ink[7]), c.hd[0] > 0 ? 1 : 0, c.hd[3] != 0 ? 1 : 0);
+          std::fflush(lf);
+        }
+      }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
         const auto gt = g_textures.find(tex.pix.get());
         if (gt != g_textures.end() && gt->second.glyph && gt->second.ink[7] > 0) {
@@ -2399,11 +2421,27 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   if (!tex.target && zlo < 0.99f && (st.scissor & 0x7FF) >= 62 && (st.scissor & 0x7FF) <= 66 && xb - xa >= 8.f) ++g_feCur;  // a front-end screen
   if (tex.target || !UiFrameNow() || (st.scissor & 0x7FF) > 66) return false;
   using gpuscale::UiMode;
+  // HP2_UI_NOSHIFT=1: no +-64 column shift of anything on the title screen (A/B for the top-right "Press Start" artifact).
+  static const bool noShiftEnv = std::getenv("HP2_UI_NOSHIFT") != nullptr;
+  static const std::uint32_t kTitleShift = screenstate::Hash("Title Screen");
+  const bool holdShift = noShiftEnv && g_screenHash == kTitleShift;
+  if (static const bool titleLog = std::getenv("HP2_TITLE_LOG") != nullptr; titleLog && g_screenHash == kTitleShift && xb > 440.f && ya < 140.f) {
+    // HP2_TITLE_LOG=1 (lines go to the HP2_HUD_LOG file, 128 at most): every top-right draw on the title screen
+    static int logged = 0;
+    if (std::FILE* lf = HudLogFile(); lf && logged < 128) {
+      ++logged;
+      const auto gt = g_textures.find(tex.pix.get());
+      std::fprintf(lf, "title-tr: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX scis %llu..%llu clamp %llx feSlide %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h,
+                   static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF),
+                   static_cast<unsigned long long>(st.clamp & 0xF), gpuscale::IsRightSlideIn(xa, xb, ya, yb) ? 1 : 0);
+      std::fflush(lf);
+    }
+  }
   {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves
     const gpuscale::HudBox box = {xa, xb, ya, yb};
     if (g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
     static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
-    for (std::size_t k = 0; k < g_uiGroupBoxes.size() && !noGroups; ++k) {
+    for (std::size_t k = 0; k < g_uiGroupBoxes.size() && !noGroups && !holdShift; ++k) {
       const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
       if ((g_uiGroupDir[k] < 0 || xb <= 456.f) && xa >= gb.x0 - 32.f && xb <= gb.x1 + 32.f && ya >= gb.y0 - 2.f && yb <= gb.y1 + 2.f && xb - xa <= 150.f && yb - ya <= 100.f) {  // (dilated: a slide-in moves between frames)
         static const bool noLift = std::getenv("HP2_UI_NOLIFT") != nullptr;
@@ -2430,7 +2468,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
       }
     }
   }
-  if (((st.prim >> 4) & 1) && tex.pix && tex.w >= 256) {  // a corner picture too wide for the groups (main menu NFS logo)
+  if (!holdShift && ((st.prim >> 4) & 1) && tex.pix && tex.w >= 256) {  // a corner picture too wide for the groups (main menu NFS logo)
     const UiMode pm = gpuscale::UiCornerPicture(xa, xb, ya, yb, 512.f, gpuscale::kFrameH);
     if (pm == UiMode::ShiftLeft || pm == UiMode::ShiftRight) {
       if (std::FILE* lf = HudLogFile()) { std::fprintf(lf, "picture: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u dir %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h, pm == UiMode::ShiftLeft ? -1 : 1); std::fflush(lf); }
@@ -2448,6 +2486,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   if (m == UiMode::None) return false;
   if (m == UiMode::ShiftLeft || m == UiMode::ShiftRight) {
+    if (holdShift) return false;
     for (int i = 0; i < n; ++i) g[i].x += m == UiMode::ShiftLeft ? -64.f : 64.f;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;

@@ -239,6 +239,10 @@ inline bool IsRightSlideIn(float xa, float xb, float ya, float yb) {
   return xa >= 100.f && xb > 448.5f && xb <= 560.f && xb - xa <= 320.f && xb - xa >= 64.f && yb - ya <= 60.f && yb - ya >= 4.f;
 }
 
+// Whether a glyph / UI-art texture that has an HD pack replacement is drawn through the analytic glyph shader on the 1x texture
+// instead (HP2_GLYPH_SHADER=1, an A/B switch; off: the replacement is drawn, as always). Only a classified glyph on the sharp text path.
+inline bool UseGlyphShaderPath(bool isGlyph, bool textSharp, bool forceShader) { return forceShader && isGlyph && textSharp; }
+
 // The column where an edge strip meets the quad it continues: the band's edge (448 / 64) when the quad reaches past it - it is
 // clipped there (the pause menu's row bars and bottom line end at 455) - else the quad's own edge. The strip takes the colour and
 // texture coordinate the quad has at this column: those at the quad's far end differ by its ramp (the bottom line: 4/255).
