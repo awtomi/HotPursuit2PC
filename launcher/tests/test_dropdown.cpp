@@ -184,4 +184,27 @@ TEST(list_goes_below_above_or_is_shortened) {
   CHECK(l.y >= 280.0f && l.y + l.height <= 400.0f);
 }
 
+TEST(list_hangs_right_aligned_under_the_value_box_without_invading_the_name_column) {
+  // a value box ending at x=900, the name column ends at 600, the page's right limit is 1000
+  DropX p = PlaceList(900, 300, 600, 1000);
+  CHECK_EQ(p.width, 300.0f);
+  CHECK_EQ(p.x + p.width, 900.0f);  // right edges line up
+  CHECK(p.x >= 600.0f);
+  // a wider list is cut to the room after the name column (never below the 240 floor)
+  p = PlaceList(900, 500, 600, 1000);
+  CHECK_EQ(p.x, 600.0f);
+  CHECK_EQ(p.width, 400.0f);
+  // a narrow room keeps the floor and only then reaches left
+  p = PlaceList(700, 500, 600, 800);
+  CHECK_EQ(p.width, 240.0f);
+  CHECK(p.x + p.width <= 800.0f);
+  // a box beyond the page's right limit is pulled back inside
+  p = PlaceList(1200, 300, 600, 1000);
+  CHECK_EQ(p.x + p.width, 1000.0f);
+  // the list opens strictly below the value box
+  const DropLayout l = LayoutList(300, 328, 27, 4, 8, 100, 700);
+  CHECK(!l.above);
+  CHECK_EQ(l.y, 328.0f);
+}
+
 MINITEST_MAIN()

@@ -38,6 +38,9 @@ if(BUILD_TESTING)
   # The dropdown control's logic (keys, pad, wheel, mouse, disabled items, placement of the open list).
   hp2_add_test(test_dropdown SOURCES tests/test_dropdown.cpp)
   target_include_directories(test_dropdown PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The animation timing: frame-rate independent smoothing, the hover gate, the UI timer's interval.
+  hp2_add_test(test_anim SOURCES tests/test_anim.cpp)
+  target_include_directories(test_anim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The three themes, Performance Mode, the system light / dark choice and accent.
   hp2_add_test(test_theme SOURCES tests/test_theme.cpp src/theme.cpp LIBS dwmapi advapi32)
   target_include_directories(test_theme PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")

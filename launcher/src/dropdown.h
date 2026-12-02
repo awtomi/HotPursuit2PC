@@ -49,6 +49,21 @@ inline DropLayout LayoutList(float rowTop, float rowBottom, float rowHeight, int
   return l;
 }
 
+// Where the open list goes sideways: its right edge on the value box's right edge (`boxRight`), as wide as the longest item wants
+// (`want`), never left of `minX` (the end of the setting-name column) nor right of `maxRight`. A list wider than the room keeps
+// at least `floorW` and then reaches left past `minX` only as far as it must.
+struct DropX {
+  float x = 0, width = 0;
+};
+inline DropX PlaceList(float boxRight, float want, float minX, float maxRight, float floorW = 240.0f) {
+  DropX p;
+  p.width = std::min(std::min(want, 640.0f), std::max(maxRight - minX, floorW));
+  const float right = std::min(boxRight, maxRight);
+  p.x = std::max(minX, right - p.width);
+  if (p.x + p.width > maxRight) p.x = maxRight - p.width;
+  return p;
+}
+
 class Dropdown {
  public:
   explicit Dropdown(int itemCount = 1, int visibleRows = 8) { Setup(itemCount, visibleRows); }
