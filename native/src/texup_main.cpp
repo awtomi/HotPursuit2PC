@@ -22,10 +22,15 @@
 // N = that device number (--list-gpus shows them). Results the brightness guard rejects are retried on the Safe device in batches
 // of 16, then Lanczos; images under 16 px never go to the tool; a tool that writes nothing new for 120 s is stopped (the rest: Lanczos).
 // --upgrade: files in the replace folder at a lower scale than --scale are made again; the old ones are moved (never deleted)
-// to <replace folder>\..\archive\<k>x.
+// to <replace folder>\..\_to_delete\<k>x.
+// --retry-low-quality (needs a model filter): textures whose result exists are made again when <replace folder>\.quality (hd_quality.h:
+// one record per texture: scale, class, result, device) says the result is weak (lower scale, Lanczos fallback, rejected/missing
+// model result, Lanczos by choice on a photo) or has no record at all; the old file goes to _to_delete\<k>x first. Without the flag
+// existing files are kept as before. .quality is written once at the end, and only when it changed.
 // --mark draws a magenta frame (tests: a replaced texture is easy to see); --classify only lists each texture's kind;
 // --coverage only compares existing replacements with their originals: the share of texels an alpha test at half opacity
 // keeps, in the original and in each mip level the game would draw (cut-out foliage must not thin out or thicken).
+// --progress also prints "hp2-texup: plan ..." once and throttled "hp2-texup: work ..." lines (hd_progress.h) for an accurate ETA.
 // --progress prints "progress <done> <total>" lines (flushed) as textures complete, for a front end (the launcher). Every
 // result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
@@ -33,6 +38,8 @@
 #include "hd_gen_pipeline.h"
 #include "hd_gen_stream.h"
 #include "hd_gen_usage.h"
+#include "hd_progress.h"
+#include "hd_quality.h"
 #include "hwinfo.h"
 #include "tex_cache.h"
 #include "texture_pack.h"
@@ -495,7 +502,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "
-                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
+                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--retry-low-quality] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
@@ -503,7 +510,7 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus", toolGpu, usageKey;
   unsigned threadsArg = 0;
   fs::path tool;
-  bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false;
+  bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false, retryLow = false;
   for (int i = 3; i < argc; ++i) {
     const std::wstring a = argv[i];
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
@@ -516,6 +523,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--threads" && i + 1 < argc) threadsArg = static_cast<unsigned>(std::wcstoul(argv[++i], nullptr, 10));
     else if (a == L"--force") force = true;
     else if (a == L"--upgrade") upgrade = true;
+    else if (a == L"--retry-low-quality") retryLow = true;
     else if (a == L"--mark") mark = true;
     else if (a == L"--classify") classify = true;
     else if (a == L"--coverage") coverage = true;
@@ -530,6 +538,10 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   const bool ml = filter == L"esrgan" || filter == L"auto";
+  if (retryLow && !ml) {  // (a retry with a classic filter would only make the same Lanczos result again)
+    std::fwprintf(stderr, L"hp2-texup: --retry-low-quality needs --filter esrgan or auto: ignored\n");
+    retryLow = false;
+  }
   if (!toolGpu.empty() && toolGpu != L"auto" && toolGpu != L"fast" && toolGpu.find_first_not_of(L"0123456789") != std::wstring::npos) {
     std::fwprintf(stderr, L"--tool-gpu must be auto, fast or a device number\n");
     return 2;
@@ -626,15 +638,55 @@ int wmain(int argc, wchar_t** argv) {
     for (const fs::path& s : stale) fs::remove_all(s, ec);
   }
 
-  const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh) {
+  // The per-texture quality record (hd_quality.h): loaded once, updated under qMutex by every texture made, saved at the end
+  // (and once after the CPU stage), only when it changed.
+  hdquality::Map quality;
+  if (!classify) quality = hdquality::LoadFile(out / L".quality");
+  std::mutex qMutex;
+  std::atomic<bool> qualityDirty{false};
+  const auto saveQuality = [&] {
+    if (classify || !qualityDirty.load()) return;
+    std::lock_guard<std::mutex> lock(qMutex);
+    if (!hdquality::SaveFileIfChanged(out / L".quality", quality)) note(L"cannot write .quality");
+  };
+  const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh, const char* cls, const char* result,
+                          const std::string& device) {
     if (mark) texup::Mark(big, bw, bh, scale * 2);
-    if (texpack::WritePng((out / name).wstring(), bw, bh, big)) return true;
+    if (texpack::WritePng((out / name).wstring(), bw, bh, big)) {
+      hdquality::Entry e;
+      e.key = hdquality::KeyOf(name);
+      e.scale = scale;
+      e.cls = cls;
+      e.result = result;
+      e.device = device;
+      e.encoder = hdquality::kEncoderVersion;
+      std::lock_guard<std::mutex> lock(qMutex);
+      quality[e.key] = std::move(e);
+      qualityDirty = true;
+      return true;
+    }
     std::fwprintf(stderr, L"cannot write %ls\n", (out / name).c_str());
     note(L"cannot write " + (out / name).wstring());
     return false;
   };
   int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0, glyphs = 0;
   std::vector<Job> forTool;
+  // An existing result: is it made again (--upgrade: a lower scale; --retry-low-quality: its record says it is weak, or has none)?
+  // `oldScale` gets its scale (for the _to_delete folder).
+  const auto needsWork = [&](const std::wstring& name, std::uint32_t& oldScale) {
+    oldScale = 0;
+    if (!upgrade && !retryLow) return false;
+    const std::uint32_t had = FileScale(out / name, name);
+    oldScale = had;
+    if (upgrade && had && had < scale) return true;
+    if (!retryLow) return false;
+    const std::string key = hdquality::KeyOf(name);
+    std::uint32_t w = 0, h = 0;
+    hdquality::KeySize(key, w, h);
+    const hdquality::Entry* e = hdquality::Find(quality, key);  // (single-threaded here: before the pool starts)
+    if (!oldScale && e) oldScale = e->scale;
+    return (had && had < scale) || hdquality::ShouldRetry(e, scale, w, h);
+  };
   // --progress: the textures that need work (the rest are kept), counted first
   std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
   const auto report = [&](std::size_t d) {
@@ -649,11 +701,8 @@ int wmain(int argc, wchar_t** argv) {
       std::uint64_t hash = 0;
       if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
       if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
-      if (force || !fs::exists(out / name, ec)) ++total;
-      else if (upgrade) {
-        const std::uint32_t had = FileScale(out / name, name);
-        if (had && had < scale) ++total;
-      }
+      std::uint32_t oldScale = 0;
+      if (force || !fs::exists(out / name, ec) || needsWork(name, oldScale)) ++total;
     }
   report(0);
   // The work list (decided on this thread: the order and the --upgrade archive copies), then the pool makes each texture on its own.
@@ -662,6 +711,7 @@ int wmain(int argc, wchar_t** argv) {
   struct Cand {
     std::wstring name;
     fs::path file;
+    std::uint64_t px = 0;  // input pixels (from the name: <hash>-<w>x<h>)
   };
   std::vector<Cand> cands;
   for (const auto& f : fs::directory_iterator(in, ec)) {
@@ -670,24 +720,23 @@ int wmain(int argc, wchar_t** argv) {
     if (!f.is_regular_file() || f.path().extension() != L".png" || !texpack::ParseName(name, hash)) continue;
     if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
     if (!classify && !force && fs::exists(out / name, ec)) {
-      const std::uint32_t had = upgrade ? FileScale(out / name, name) : 0;
-      if (!had || had >= scale) {
+      std::uint32_t oldScale = 0;
+      if (!needsWork(name, oldScale)) {
         ++kept;
         continue;
       }
-      // --upgrade: a lower-scale file is made again; the old one is first copied (never deleted) to <textures>\archive\<k>x
-      const fs::path dir = (out.has_filename() ? out : out.parent_path()).parent_path() /L"archive" / (std::to_wstring(had) + L"x");
-      fs::create_directories(dir, ec);
-      fs::path to = dir / name;
-      for (int n = 1; fs::exists(to, ec); ++n) to = dir / (fs::path(name).stem().wstring() + L"-" + std::to_wstring(n) + L".png");
-      fs::copy_file(out / name, to, fs::copy_options::overwrite_existing, ec);
-      if (ec) {
-        std::fwprintf(stderr, L"cannot copy %ls to the archive: kept\n", name.c_str());
+      // --upgrade / --retry-low-quality: the old file is first MOVED (never deleted, never overwritten) to <textures>\_to_delete\<k>x
+      if (!hdquality::MoveToDelete(out / name, out, oldScale ? oldScale : scale)) {
+        std::fwprintf(stderr, L"cannot move %ls to _to_delete: kept\n", name.c_str());
         ++kept;
         continue;
       }
+      quality.erase(hdquality::KeyOf(name));  // (its record described the file that just left; the new one writes a new record)
+      qualityDirty = true;
     }
-    cands.push_back({name, f.path()});
+    std::uint32_t pw = 0, ph = 0;
+    const bool sized = hdquality::KeySize(hdquality::KeyOf(name), pw, ph);
+    cands.push_back({name, f.path(), sized ? static_cast<std::uint64_t>(pw) * ph : 0});
   }
   struct Slot {
     bool toTool = false;
@@ -700,10 +749,40 @@ int wmain(int argc, wchar_t** argv) {
     std::lock_guard<std::mutex> lock(mx);
     ++counter;
   };
-  const auto step = [&] {
-    std::lock_guard<std::mutex> lock(mx);
-    report(++done);
+  // Machine-readable progress (hd_progress.h): atomics bumped by the pool threads; the lines are throttled and printed under workMx.
+  std::atomic<std::uint64_t> fastDone{0}, fastPxDone{0}, toolDone{0}, toolPxDone{0};
+  std::atomic<bool> safeMode{false};
+  std::mutex workMx;
+  hdprogress::Throttle workThrottle;
+  const auto emitWork = [&](bool force) {
+    if (!progress || classify) return;
+    const hdprogress::Work w{fastDone.load(), fastPxDone.load(), toolDone.load(), toolPxDone.load(), safeMode.load()};
+    std::lock_guard<std::mutex> lock(workMx);
+    if (!workThrottle.ShouldPrint(GetTickCount64(), w, force)) return;
+    std::wprintf(L"%hs\n", hdprogress::FormatWork(w).c_str());
+    std::fflush(stdout);
   };
+  const auto emitPlan = [&](const hdprogress::Plan& p) {
+    if (!progress || classify) return;
+    std::lock_guard<std::mutex> lock(workMx);
+    std::wprintf(L"%hs\n", hdprogress::FormatPlan(p).c_str());
+    std::fflush(stdout);
+  };
+  // a texture made on the CPU (or one that could not be read) is finished: `i` is its place in `cands`
+  const auto step = [&](std::size_t i) {
+    fastDone.fetch_add(1);
+    fastPxDone.fetch_add(cands[i].px);
+    {
+      std::lock_guard<std::mutex> lock(mx);
+      report(++done);
+    }
+    emitWork(false);
+  };
+  if (!ml) {  // (no tool: the split is known now: everything is CPU work)
+    std::uint64_t px = 0;
+    for (const Cand& c : cands) px += c.px;
+    emitPlan({cands.size(), px, 0, 0, scale});
+  }
   const std::uint64_t ram = hw::InstalledRam();
   hw::ParallelForIndex(cands.size(), hw::StageThreads(threads, 1024ull * 1024 * scale * scale * 16, ram), [&](std::size_t i) {
     const std::wstring& name = cands[i].name;
@@ -713,7 +792,7 @@ int wmain(int argc, wchar_t** argv) {
       std::fwprintf(stderr, L"cannot read %ls\n", name.c_str());
       note(L"cannot read " + name);
       bump(failed);
-      step();
+      step(i);
       return;
     }
     texup::KindStats st;
@@ -726,6 +805,7 @@ int wmain(int argc, wchar_t** argv) {
       if (n > 0) slots[i].text.assign(line, static_cast<std::size_t>(n));
       return;
     }
+    bool isTiny = false;
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
       if (!esrgan::TooSmallForTool(job.w, job.h)) {  // (the tool fails on images under 16 px on a side: Lanczos for them)
         slots[i].toTool = true;
@@ -733,6 +813,7 @@ int wmain(int argc, wchar_t** argv) {
         return;
       }
       bump(tiny);
+      isTiny = true;
     }
     std::vector<std::uint32_t> big;
     // flat art of a few colours (fonts, icons): the vector-style upscaler; not applicable (or another filter): Lanczos as before
@@ -740,25 +821,37 @@ int wmain(int argc, wchar_t** argv) {
     const bool glyph = (filter == L"flat" || filter == L"auto") && texup::IsGlyph(job.bgra, job.w, job.h);
     if (glyph && texup::UpscaleGlyph(job.bgra, job.w, job.h, scale, big)) {
       bump(glyphs);
-      if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+      if (finish(name, std::move(big), job.w * scale, job.h * scale, "glyph", "ok", "cpu")) bump(made);
       else bump(failed);
-      step();
+      step(i);
       return;
     }
     if ((filter == L"flat" || filter == L"auto") && kind == texup::Kind::Flat && texup::IsFewColourFlat(job.bgra, job.w, job.h) &&
         texup::UpscaleFewColour(job.bgra, job.w, job.h, scale, big)) {
       bump(fewColour);
-      if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+      if (finish(name, std::move(big), job.w * scale, job.h * scale, "fewcolour", "ok", "cpu")) bump(made);
       else bump(failed);
-      step();
+      step(i);
       return;
     }
     big = texup::Upscale(job.bgra, job.w, job.h, scale, filter == L"nearest" ? texup::Filter::Nearest : texup::Filter::Lanczos);
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
-    if (finish(name, std::move(big), job.w * scale, job.h * scale)) bump(made);
+    // Lanczos/nearest: flat art made as intended by a flat-aware filter is fine ("ok"); a photo, a tiny texture the tool cannot take
+    // or an explicit classic filter is "low" (a model result would be better)
+    const bool flatOk = kind == texup::Kind::Flat && (filter == L"flat" || filter == L"auto");
+    if (finish(name, std::move(big), job.w * scale, job.h * scale, isTiny ? "cpu-tiny" : kind == texup::Kind::Flat ? "flat" : "photo", flatOk ? "ok" : "low", "cpu")) bump(made);
     else bump(failed);
-    step();
+    step(i);
   });
+  {  // the split between CPU and tool work is final now; the plan line of a model run comes here (the textures are classified)
+    std::uint64_t fastPx = 0, toolPx = 0, toolN = 0;
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      if (slots[i].toTool) ++toolN, toolPx += static_cast<std::uint64_t>(slots[i].job.w) * slots[i].job.h;
+      else fastPx += cands[i].px;
+    }
+    if (ml) emitPlan({cands.size() - toolN, fastPx, toolN, toolPx, scale});
+  }
+  saveQuality();  // (the CPU results are recorded now: a run that is cancelled during the tool stage keeps them)
   for (Slot& sl : slots) {
     if (!sl.text.empty()) std::wprintf(L"%ls", sl.text.c_str());
     if (sl.toTool) forTool.push_back(std::move(sl.job));
@@ -809,6 +902,7 @@ int wmain(int argc, wchar_t** argv) {
       skippedBad = esrgan::VerdictIsBad(verdicts, verdictKey);
     }
     gpu = autoMode ? esrgan::ChooseAuto(devices, skippedBad) : gpuMode == L"fast" ? esrgan::ChooseFast(devices) : static_cast<int>(std::wcstol(gpuMode.c_str(), nullptr, 10));
+    if (gpu >= 0 && gpu == safeGpu) safeMode = true;  // (the main pass already runs on the Safe device)
     const bool probing = autoMode && !skippedBad && !verdictKey.empty() && gpu == nativeAuto;  // (an explicit choice never probes/falls back)
     gpuChoice = autoMode ? (skippedBad ? L"auto (native device skipped: it failed a probe before on this machine and driver)" : L"auto") : gpuMode == L"fast" ? L"explicit fast" : L"explicit device " + gpuMode;
     for (std::size_t i = 0; i < devices.size(); ++i)
@@ -861,6 +955,7 @@ int wmain(int argc, wchar_t** argv) {
     struct State {
       std::vector<std::uint32_t> rgb, plain;
       fs::path result;  // where the tool wrote (or should have written) this texture's 4x result
+      bool viaRetry = false;  // judged in the retry pass (the Safe device)
     };
     std::vector<State> st(forTool.size());
     const auto plainOf = [&](std::size_t k) -> const std::vector<std::uint32_t>& {
@@ -917,6 +1012,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     hooks.gpu = [&](const std::vector<std::size_t>& ids, bool retry) {
       const ULONGLONG t0 = GetTickCount64();
+      if (retry) safeMode = true;
       const fs::path in = inDirOf(ids, retry);
       const fs::path outDir = st[ids.front()].result.parent_path();  // (set by begin)
       bool stalled = false;
@@ -929,8 +1025,9 @@ int wmain(int argc, wchar_t** argv) {
       return stalled ? hw::GpuRun::Stalled : ok ? hw::GpuRun::Ok : hw::GpuRun::Failed;
     };
     // CPU stage 1: the quality judgment
-    hooks.judge = [&](std::size_t k, bool) {
+    hooks.judge = [&](std::size_t k, bool retry) {
       const Job& j = forTool[k];
+      st[k].viaRetry = retry;
       std::uint32_t rw = 0, rh = 0;
       std::vector<std::uint32_t> rgb;
       if (!texpack::ReadPng(st[k].result.wstring(), rw, rh, rgb) || rw != j.w * 4 || rh != j.h * 4) return hw::Verdict::Missing;
@@ -968,14 +1065,20 @@ int wmain(int argc, wchar_t** argv) {
         big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
         if (scale == 2) big = texup::Half(big, rw, rh);
       }
-      if (finish(j.name, std::move(big), j.w * scale, j.h * scale)) bump(made);
+      const std::string device = st[k].viaRetry || (gpu >= 0 && gpu == safeGpu) ? "safe-d3d12" : gpu >= 0 ? "native-" + std::to_string(gpu) : "tool-default";
+      if (finish(j.name, std::move(big), j.w * scale, j.h * scale, "photo", v == hw::Verdict::Ok ? "esrgan" : v == hw::Verdict::Rejected ? "rejected" : "missing", device)) bump(made);
       else bump(failed);
       std::vector<std::uint32_t>().swap(st[k].rgb);  // (what this texture held is freed now)
       std::vector<std::uint32_t>().swap(st[k].plain);
       std::vector<std::uint32_t>().swap(forTool[k].bgra);
-      std::lock_guard<std::mutex> lock(mx);
-      const std::size_t d = before + std::min(++finished, forTool.size());
-      if (progress && d > peak) peak = d, report(d);
+      toolDone.fetch_add(1);
+      toolPxDone.fetch_add(static_cast<std::uint64_t>(j.w) * j.h);
+      {
+        std::lock_guard<std::mutex> lock(mx);
+        const std::size_t d = before + std::min(++finished, forTool.size());
+        if (progress && d > peak) peak = d, report(d);
+      }
+      emitWork(false);
     };
     const ULONGLONG pipeStart = GetTickCount64();
     const hw::PipelineStats ps = hw::RunBatchPipeline(forTool.size(), batches, hooks);
@@ -1044,16 +1147,37 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::sort(list.begin(), list.end());
     list.erase(std::unique(list.begin(), list.end()), list.end());
-    if (std::FILE* gf = _wfopen((out / L"glyphs.txt").c_str(), L"wb")) {
-      for (const std::uint64_t hash : list) std::fprintf(gf, "%016llX\n", static_cast<unsigned long long>(hash));
-      std::fclose(gf);
-      std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
+    std::string text;
+    for (const std::uint64_t hash : list) {
+      char line[24];
+      std::snprintf(line, sizeof line, "%016llX\n", static_cast<unsigned long long>(hash));
+      text += line;
     }
+    // written (temporary file + MoveFileExW) only when the content changed
+    std::string oldText;
+    const fs::path glyphFile = out / L"glyphs.txt";
+    bool listed = hdquality::ReadWholeFile(glyphFile, oldText) && oldText == text;
+    if (!listed) {
+      const fs::path tmpFile = glyphFile.wstring() + L".tmp";
+      bool wrote = false;
+      if (std::FILE* gf = _wfopen(tmpFile.c_str(), L"wb")) {
+        wrote = std::fwrite(text.data(), 1, text.size(), gf) == text.size();
+        wrote = std::fclose(gf) == 0 && wrote;
+      }
+      listed = wrote && MoveFileExW(tmpFile.c_str(), glyphFile.c_str(), MOVEFILE_REPLACE_EXISTING);
+      if (!listed) {
+        std::error_code rmEc;
+        fs::remove(tmpFile, rmEc);  // (the old glyph list stays intact)
+      }
+    }
+    if (listed) std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
   }
   if (!forTool.empty() || tiny > 0)
     std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);
   else if (fewColour > 0)
     std::wprintf(L"hp2-texup: %d few-colour flat texture(s) upscaled with the vector-style filter\n", fewColour);
+  saveQuality();
+  emitWork(true);
   report(total);
   if (!classify) std::wprintf(L"hp2-texup: %d made, %d kept (already there), %d failed, %d model results rejected\n", made, kept, failed, rejected);
   if (!classify) {
