@@ -587,6 +587,13 @@ inline RadarSpan RadarGroupSpan(const RadarSpan* prev, int np, const RadarSpan* 
   return {x0, x1};
 }
 
+// LightStripMapX: the x of a vertex of a light strip (police radar / pursuit bar cells) under ONE transform for the whole strip: scale k
+// about the strip's centre c, then the shared shift d. Every cell goes through the same map, so the gaps between cells stay
+// proportional (all multiplied by k) and uniform, unlike a per-quad shift/scale by each quad's own x / width.
+inline float LightStripMapX(float x, float c, float k, float d) { return c + d + (x - c) * k; }
+// The shared shift of a strip: the decision of its whole box (HudEdgeShift), not of each cell.
+inline float LightStripShift(float stripX0, float stripX1, float frameW) { return HudEdgeShift(stripX0, stripX1, frameW); }
+
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }

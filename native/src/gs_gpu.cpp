@@ -3005,11 +3005,11 @@ void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
   }
 }
 
-// Small additive 3D sprites (brake-light halos: ABE, Cs * As + Cd, farther than z 0.01, up to 128 x 128): the game's alpha test would cut
+// Small additive 3D sprites (brake-light halos: ABE, Cs * As + Cd, farther than z 0.01, up to 256 x 256): the game's alpha test would cut
 // their soft falloff at a hard edge, so the test is dropped and the blend keeps the whole gradient.
 void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
   if (!tex.pix || !((st.prim >> 4) & 1) || !((st.prim >> 6) & 1) || (st.test & 1) == 0) return;
-  if ((st.alpha & 0xFF) != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
+  if ((st.alpha & 0xFF) != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z <= 0.01f || tex.w > 256 || tex.h > 256) return;
   st.test &= ~1ull;
 }
 

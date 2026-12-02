@@ -538,6 +538,20 @@ TEST(radar_pieces_group_into_one_widget) {
   CHECK(RadarGroupSpan(prev, 1, nullptr, 0, 300, 340).x0 == 300);
 }
 
+TEST(light_strip_cells_keep_uniform_spacing) {
+  using namespace gpuscale;
+  const float x0[5] = {150.f, 170.f, 190.f, 210.f, 230.f};  // cells 12 wide, pitch 20, straddling the mirror's dead zone edge
+  const float sx0 = x0[0], sx1 = x0[4] + 12.f;
+  const float c = 0.5f * (sx0 + sx1), d = LightStripShift(sx0, sx1, 512.f), k = 0.75f;
+  float gap0 = 0.f;
+  for (int i = 0; i < 4; ++i) {
+    const float a1 = LightStripMapX(x0[i] + 12.f, c, k, d), b0 = LightStripMapX(x0[i + 1], c, k, d);
+    if (i == 0) gap0 = b0 - a1;
+    CHECK(std::fabs((b0 - a1) - gap0) < 1e-3f);
+    CHECK(std::fabs(gap0 - 8.f * k) < 1e-3f);
+  }
+}
+
 TEST(young_original_hold_is_select_car_only_and_bounded) {
   using gpuscale::HoldYoungOriginal;
   CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held
