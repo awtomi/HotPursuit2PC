@@ -3,6 +3,7 @@
 
 #include "minitest.h"
 #include "gs_scale.h"
+#include "screen_state.h"
 
 namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
@@ -403,6 +404,53 @@ TEST(title_band_picture) {  // (the Press Start screen: 512x256 picture over 64.
   CHECK(!gpuscale::TitleBandPicture(100.f, 448.f, 75.f, 259.f, 512, 256)); // not across the band
   CHECK(!gpuscale::TitleBandPicture(64.f, 448.f, 261.f, 283.f, 128, 32));   // the loading bar ("Loading"): a strip, not the picture
   CHECK(gpuscale::TitleBandPicture(64.f, 448.f, 75.f, 259.f, 512, 256));    // the race loading picture: same layout as Press Start
+}
+
+TEST(select_car_screen_hash_is_stable) {  // (the hash the owner's log shows: 00d1b48f)
+  CHECK_EQ(screenstate::Hash("Select Car"), 0x00d1b48fu);
+}
+
+TEST(select_car_geometry_rules) {
+  using namespace gpuscale;
+  const XSpan top = ExtendBarToWide(64.f, 448.f, 512.f);  // the grid strip: band to the frame's edges
+  CHECK(top.x0 == 0.f && top.x1 == 512.f);
+  const XSpan left = ExtendBarToWide(64.f, 300.f, 512.f);  // rests on the left edge only
+  CHECK(left.x0 == 0.f && left.x1 == 300.f);
+  const XSpan mid = ExtendBarToWide(100.f, 300.f, 512.f);  // inside the band: untouched
+  CHECK(mid.x0 == 100.f && mid.x1 == 300.f);
+  CHECK(std::fabs(CenterOnAxis(86.f, 174.f, 512.f) - 126.f) < 1e-4f);  // a box centred at 130 moves to 256
+  CHECK(CenterOnAxis(206.f, 306.f, 512.f) == 0.f);
+  CHECK(ShiftRightKeepMargin(448.f, 512.f) == 64.f);  // the colour column keeps its 21-column margin: 427 -> 491
+  CHECK(std::fabs((512.f - (427.f + ShiftRightKeepMargin(448.f, 512.f))) - (448.f - 427.f)) < 1e-4f);
+  CHECK(SelectCarColourSelector(414.f, 427.f, 150.f, 163.f, 512.f, 448.f));  // a swatch
+  CHECK(SelectCarColourSelector(416.f, 425.f, 96.f, 112.f, 512.f, 448.f));   // the up arrow
+  CHECK(!SelectCarColourSelector(300.f, 440.f, 150.f, 200.f, 512.f, 448.f)); // the car strip / wide pieces
+  CHECK(!SelectCarColourSelector(414.f, 427.f, 380.f, 400.f, 512.f, 448.f)); // below the column
+  CHECK(SelectCarTopStrip(64.f, 448.f, 0.f, 108.f, 512.f, 448.f));
+  CHECK(!SelectCarTopStrip(64.f, 448.f, 0.f, 448.f, 512.f, 448.f));  // a full-height layer: the grid's business
+  CHECK(!SelectCarTopStrip(64.f, 448.f, 380.f, 448.f, 512.f, 448.f)); // not at the top
+  CHECK(!SelectCarTopStrip(120.f, 448.f, 0.f, 108.f, 512.f, 448.f)); // not across the band
+}
+
+TEST(pending_hd_hold_is_bounded_and_select_car_only) {
+  using gpuscale::HoldPendingHd;
+  CHECK(HoldPendingHd(true, true, false, 100, 0, 40));    // first request
+  CHECK(HoldPendingHd(true, true, false, 120, 100, 40));  // within the hold
+  CHECK(!HoldPendingHd(true, true, false, 141, 100, 40)); // gave up: the original shows
+  CHECK(!HoldPendingHd(true, false, false, 100, 0, 40));  // nothing loading (no replacement: drawn as it is)
+  CHECK(!HoldPendingHd(true, true, true, 100, 0, 40));    // HD already on the GPU
+  CHECK(!HoldPendingHd(false, true, false, 100, 0, 40));  // other screens never hold
+}
+
+TEST(panel_screen_corner_shift_is_stateless) {  // (pause / Starting Grid logo, 85..160 x 31..71, and the bottom-left prompt)
+  using gpuscale::PanelScreenCornerShift;
+  CHECK_EQ(PanelScreenCornerShift(85.f, 160.f, 31.f, 71.f, 512.f, 448.f), -1);   // logo
+  CHECK_EQ(PanelScreenCornerShift(70.f, 166.f, 25.f, 75.f, 512.f, 448.f), -1);   // with its glow
+  CHECK_EQ(PanelScreenCornerShift(80.f, 120.f, 400.f, 420.f, 512.f, 448.f), -1); // prompt
+  CHECK_EQ(PanelScreenCornerShift(350.f, 440.f, 400.f, 420.f, 512.f, 448.f), 1); // right prompt
+  CHECK_EQ(PanelScreenCornerShift(128.f, 250.f, 130.f, 155.f, 512.f, 448.f), 0); // the pause title: not a corner
+  CHECK_EQ(PanelScreenCornerShift(64.f, 448.f, 0.f, 84.f, 512.f, 448.f), 0);     // a letterbox bar (wide)
+  CHECK_EQ(PanelScreenCornerShift(200.f, 330.f, 31.f, 60.f, 512.f, 448.f), 0);   // centred, straddles the axis
 }
 
 MINITEST_MAIN()

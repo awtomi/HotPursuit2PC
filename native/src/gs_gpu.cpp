@@ -489,6 +489,7 @@ struct GpuTexture {
   ID3D11ShaderResourceView* hdSrv = nullptr;
   float hd[4] = {};
   bool pending = false;
+  u64 pendingSince = 0;   // g_clock + 1 of the first draw that found the replacement still loading (Select Car hold, gpuscale::HoldPendingHd)
   bool dumpWait = false;  // dump mode: not written yet (texpack::Dump is asked again at each use)
   // ADR 0026: a texture smaller than its GS texture is found by the hash of its picture (crop key): hash/w/h above are then the
   // crop's, padW x padH the GS texture's, cropKeep the cropped texels; fullHash/fullW/fullH always name the whole GS texture.
@@ -1521,6 +1522,18 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
+      {  // Select Car: a car's textures arrive from the pack a few presents after the game uploads them; until then the 1x original
+         // (stretched, its bands and steps visible) flashed on screen. A pending replacement holds the draw back for a bounded time.
+        static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
+        static const std::uint64_t maxHold = [] { const char* e = std::getenv("HP2_SELECTCAR_HOLD"); return e ? static_cast<std::uint64_t>(std::max(0, std::atoi(e))) : 40ull; }();
+        const auto pt = g_textures.find(tex.pix.get());
+        if (maxHold != 0 && pt != g_textures.end() && g_screenHash.load() == kSelectCar) {
+          GpuTexture& pe = pt->second;
+          if (pe.pending && pe.pendingSince == 0) pe.pendingSince = g_clock + 1;
+          if (!pe.pending) pe.pendingSince = 0;
+          if (gpuscale::HoldPendingHd(true, pe.pending, pe.hdSrv != nullptr, g_clock + 1, pe.pendingSince, maxHold)) return false;
+        }
+      }
       // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
       // (8x: 2 taps, 4x: 4, 1x: 16); HP2_ANISO_FULL=1 keeps the setting as it is.
       c.hd[2] = static_cast<float>(HdTaps());
@@ -2516,6 +2529,20 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
       }
     }
   }
+  {  // Band-panel screens (pause and its pages, Starting Grid): the logo and prompts of a corner whose group the memory above does not
+     // hold (a screen change cleared it, an element missing for 30 presents, the first frames over a new track) are placed by this
+     // stateless rule - the same answer as the group's (out by the margin), so the header never falls back to the 4:3 band for a
+     // frame and jumps. HP2_PAUSE_ANCHOR=0 turns it off.
+    static const bool noPauseAnchor = [] { const char* e = std::getenv("HP2_PAUSE_ANCHOR"); return e && std::atoi(e) == 0; }();
+    const bool panelScreen = g_screenPause || (g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3);
+    if (!holdShift && !noPauseAnchor && panelScreen && !(zlo >= 0.99f && ((st.zbuf >> 32) & 1))) {
+      if (const int dir = gpuscale::PanelScreenCornerShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dir != 0) {
+        for (int i = 0; i < n; ++i) g[i].x += 64.f * static_cast<float>(dir);
+        st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+        return true;
+      }
+    }
+  }
   if (!holdShift && ((st.prim >> 4) & 1) && tex.pix && tex.w >= 256) {  // a corner picture too wide for the groups (main menu NFS logo)
     const UiMode pm = gpuscale::UiCornerPicture(xa, xb, ya, yb, 512.f, gpuscale::kFrameH);
     if (pm == UiMode::ShiftLeft || pm == UiMode::ShiftRight) {
@@ -2697,6 +2724,55 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   const std::uint64_t nx1 = static_cast<std::uint64_t>(std::clamp<std::int64_t>(m1, 0, 2047));
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
 }
+
+// Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
+// (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
+// to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
+// the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in native.log) so the next run can name it.
+// Returns true when the primitive was moved here and is complete; the strips are queued copies (the quad itself is drawn as it is).
+bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
+  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return e && std::atoi(e) != 0; }();
+  static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
+  if (!on || !g_hudEdges || g_screenHash.load() != kSelectCar || tex.target || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
+  float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y;
+  for (int i = 1; i < n; ++i) {
+    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+  }
+  {
+    static int logged = 0;
+    static std::set<std::array<int, 5>> seen;
+    const auto gt = tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
+    const std::uint64_t hash = gt != g_textures.end() ? gt->second.fullHash : 0;
+    if (logged < 150 && xb - xa <= 300.f && seen.insert({static_cast<int>(xa), static_cast<int>(xb), static_cast<int>(ya), static_cast<int>(yb), static_cast<int>(hash & 0x7FFFFFFF)}).second) {
+      ++logged;
+      DiagNote("selcar: x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX z %.4f scis %llu..%llu n %d", xa, xb, ya, yb, tex.w, tex.h, static_cast<unsigned long long>(hash), g[0].z,
+               static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), n);
+    }
+  }
+  if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+    const float dx = gpuscale::ShiftRightKeepMargin(448.f, 512.f);
+    for (int i = 0; i < n; ++i) g[i].x += dx;
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    return true;
+  }
+  if (tex.pix && ((st.prim >> 4) & 1) && gpuscale::SelectCarTopStrip(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+    for (int side = 0; side < 2; ++side) {
+      Strip c;
+      c.st = st;
+      c.n = n;
+      const float edge = side == 0 ? xa : xb;
+      for (int i = 0; i < n; ++i) {
+        c.v[i] = g[i];
+        c.v[i].x = 2.f * edge - g[i].x;  // (mirrored about the band's edge; the texture coordinates stay)
+      }
+      const std::uint64_t cut = static_cast<std::uint64_t>(std::max(0.f, std::floor(edge + 0.5f)));
+      c.st.scissor = (c.st.scissor & ~0x07FF07FFull) | (side == 0 ? (cut ? cut - 1 : 0) << 16 : (cut | (511ull << 16)));
+      g_strips.push_back(c);
+    }
+  }
+  return false;
+}
 }  // namespace
 
 // ADR 0027: a glyph texture (the pack's glyphs.txt: anti-aliased fonts and UI text), with or without its replacement, is drawn through the
@@ -2785,7 +2861,8 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   float gx0, gx1, gy0, gy1;
   Bounds(g, 3, gx0, gx1, gy0, gy1);
   if (Letterbox(st, tex, g, 3)) ExtendToEdges(s2, g, 3);
-  else if (FeGrid(s2, tex, g, 3)) {
+  else if (HalfOfAxisQuad(g) && SelectCarWide(s2, tex, g, 3)) {
+  } else if (FeGrid(s2, tex, g, 3)) {
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) {
   } else {
     HudEdges(s2, tex, g, 3);
@@ -2813,7 +2890,8 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
   if (Letterbox(st, tex, g, 6)) ExtendToEdges(s2, g, 6);
-  else if (FeGrid(s2, tex, g, 6)) {
+  else if (SelectCarWide(s2, tex, g, 6)) {
+  } else if (FeGrid(s2, tex, g, 6)) {
   } else if (UiAnchor(s2, tex, g, 6)) {
   } else {
     HudEdges(s2, tex, g, 6);

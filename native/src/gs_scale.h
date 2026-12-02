@@ -472,6 +472,52 @@ inline UiMode UiCornerPicture(float x0, float x1, float y0, float y1, float fram
   return l ? UiMode::ShiftLeft : UiMode::ShiftRight;
 }
 
+// Select Car in a 16:9 picture (owner's list, from the 2026-12-02 shots at 2560x1440: 5 px per column, 3.21 px per row). Pure geometry
+// (columns of the 512-wide GS frame; the band is columns 64..448); the draws it is applied to are chosen by the SelectCar* tests below.
+// ExtendBarToWide: a bar that rests on the band's edge(s) runs to the frame's edge on that side (x range only).
+struct XSpan { float x0, x1; };
+inline XSpan ExtendBarToWide(float x0, float x1, float frameW) {
+  const float s = frameW / 512.f, lo = frameW * 0.125f, hi = frameW - lo;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  return {x0 <= lo + 3.f * s ? 0.f : x0, x1 >= hi - 3.f * s ? frameW : x1};
+}
+// CenterOnAxis: the dx that puts the box [x0, x1] on the frame's vertical axis.
+inline float CenterOnAxis(float x0, float x1, float frameW) { return 0.5f * frameW - 0.5f * (x0 + x1); }
+// ShiftRightKeepMargin: the dx that keeps an element's distance from the RIGHT edge of the picture: in 4:3 the band's edge (column
+// 448) is the screen's edge, in 16:9 it is the frame's (512): every right-hand element moves by frameW - bandRight.
+inline float ShiftRightKeepMargin(float bandRight, float frameW) { return frameW - bandRight; }
+// SelectCarTopStrip: the blueprint-grid strip over the top of the band (full band width, from row 0, 60..200 rows high).
+inline bool SelectCarTopStrip(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  return x0 <= frameW * 0.125f + 3.f * s && x1 >= frameW * 0.875f - 3.f * s && y0 <= 2.f * k && y1 - y0 >= 60.f * k && y1 - y0 <= 200.f * k;
+}
+// SelectCarColourSelector: the vertical colour column on the right (arrows and swatches: columns 414..427, rows 96..270 in the shot).
+inline bool SelectCarColourSelector(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  return x0 >= 408.f * s && x1 <= 432.f * s && y0 >= 88.f * k && y1 <= 282.f * k;
+}
+// PanelScreenCornerShift (pause menu, its pages, Starting Grid): one stateless rule for the small elements of the band's top / bottom
+// corners (the NFS logo, button prompts), so they do not depend on what the corner groups remembered: the left half of the band moves
+// out by the margin, the right half the same way. Returns -1 / +1 / 0 (columns: the margin, 64 at 512).
+inline int PanelScreenCornerShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f, lo = frameW * 0.125f, hi = frameW - lo;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  const bool top = y1 <= 100.f * k, bottom = y0 >= 390.f * k;
+  if (!(top || bottom) || x1 - x0 > 150.f * s || y1 - y0 > 110.f * k || x0 < lo - 8.f * s || x1 > hi + 8.f * s) return 0;
+  if (x1 <= 0.5f * frameW) return -1;
+  if (x0 >= 0.5f * frameW) return 1;
+  return 0;
+}
+
+// HoldPendingHd (Select Car car change): a texture whose replacement is still loading (pending, nothing on the GPU yet) is not drawn
+// as its 1x original - a pixelated flash before the HD copy pops in - for at most `maxHold` presents since its first request. After
+// that (a load that never finishes) the original shows. `since` = 0: the first request, noted by the caller at `now`.
+inline bool HoldPendingHd(bool onSelectCar, bool pending, bool hasHdOnGpu, std::uint64_t now, std::uint64_t since, std::uint64_t maxHold) {
+  if (!onSelectCar || !pending || hasHdOnGpu) return false;
+  return since == 0 || now <= since + maxHold;
+}
+
 // A corner group's flat backing panel (the main menu's now-playing banner: 110 x 84, bottom left) drawn over elements of the
 // same corner that came before it in the frame (the Help prompt, 398..424): the game itself lays the banner over the prompt for
 // the ~5 s it shows (4:3 too). In a 16:9 picture the banner's corner has room above it, so the banner (panel and everything
