@@ -8,6 +8,17 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.5] — 2026-12-02 — 16:9 HUD & Select Car polish, road mip grain, launcher UX
+
+### 16:9 HUD & rendering
+- **Select Car widescreen:** Edge-to-edge 16:9 letterbox bands, left-anchored vehicle make/model header, clean grid bar U-tiling without repeated edge columns, linear full-screen transition quads, and bounded pending-HD vehicle hold.
+- **Radar & light strip:** Grouped left/right radar halves with shared anchor and 4:3 default aspect in 16:9, plus uniform X-mapping (LightStripMapX) for the 10-cell mirror light bar.
+- **Road detail & halos:** Decoded GS TEX1.K LOD bias on 3D draws to preserve asphalt grain at distance, softened 3D brake/reverse light halos, and fixed non-power-of-two UV wrapping (HdWrap).
+
+### Launcher & HD textures
+- **Textures & settings:** Added 1x (originals without glyph shader) alongside 2x / 4x / 8x as the first selector on the Textures page, moved the Performance Mode toggle to Settings > Launcher, and tightened dropdown layouts.
+- **Texture pack override:** Loose replacement files in 	extures\replace\ now take priority over packed entries in hd-pack.hp2tc.
+
 ## [0.5.4] — 2026-12-02 — Native Vulkan auto, estimator, interface scale
 
 ### HD textures
