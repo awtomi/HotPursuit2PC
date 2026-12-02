@@ -483,6 +483,7 @@ struct Ctx { u64 tex0 = 0, tex1 = 0, clamp = 0, xyoffset = 0, scissor = 0, alpha
 u64 g_prim = 0;
 Ctx g_ctx[2];
 u64 g_rgbaq = 0, g_texa = 0, g_fogcol = 0, g_colclamp = 1, g_pabe = 0;
+u64 g_dimx = 0, g_dthe = 0;  // DIMX (4x4 dither matrix, 16 nibbles) and DTHE (bit 0: dither on): used by 16-bit frame buffers only
 float g_q = 1.0f;
 u64 g_st = 0, g_uv = 0, g_fba[2] = {0, 0};
 u64 g_bitbltbuf = 0, g_trxpos = 0, g_trxreg = 0, g_trxdir = 0;
@@ -1404,12 +1405,20 @@ const TexCache& GetTexture(const Ctx& c) {
   return *slot;
 }
 
+// DIMX entry i (0..15, row-major [y][x]): a 4-bit field at bits 4i, its low 3 bits a two's complement value -4..3 (bit 3 unused).
+inline std::int8_t DimxEntry(u64 dimx, u32 i) {
+  const u32 v = static_cast<u32>((dimx >> (4 * i)) & 7);
+  return static_cast<std::int8_t>(v >= 4 ? static_cast<int>(v) - 8 : static_cast<int>(v));
+}
+
 // Everything a pixel needs, decoded once per primitive.
 // Primitives may be drawn later by the band workers: a Pipe holds copies of everything Shade needs (no pointers into
 // registers that the game keeps changing; `c` is only for the diagnostic log at submission).
 struct Pipe {
   const Ctx* c;
   bool tme, abe, fst, flat, linear, tcc, ate, zte, zmsk, aem, date, datm, fba, is16, pabe, repeat;
+  bool dither;    // DTHE on and a 16-bit frame buffer: dm (DIMX, -4..3 per entry, [y & 3][x & 3]) is added before the 5-bit cut
+  std::int8_t dm[16];
   bool direct;    // CT32 texels read straight from GS memory (texSurf): see DrawSprite
   Surf texSurf;
   u32 tfx, atst, aref, ztst, zpsm, fpsm, fbmsk, afail;
@@ -1455,6 +1464,8 @@ Pipe BuildPipe(bool flat, bool direct = false) {
   p.datm = ((c.test >> 15) & 1) != 0;
   p.fba = (g_fba[(g_prim >> 9) & 1] & 1) != 0;  // FBA: written pixels get their alpha bit set (masks for later passes)
   p.is16 = p.fpsm == CT16 || p.fpsm == CT16S;
+  p.dither = p.is16 && (g_dthe & 1) != 0;
+  for (u32 i = 0; i < 16; ++i) p.dm[i] = DimxEntry(g_dimx, i);
   p.sx0 = static_cast<int>(c.scissor & 0x7FF); p.sx1 = static_cast<int>((c.scissor >> 16) & 0x7FF);
   p.sy0 = static_cast<int>((c.scissor >> 32) & 0x7FF); p.sy1 = static_cast<int>((c.scissor >> 48) & 0x7FF);
   p.tfx = static_cast<u32>((c.tex0 >> 35) & 3);
@@ -1672,7 +1683,11 @@ inline bool Shade(const Pipe& p, int px, int py, u32 z, __m128i vcol, float tu, 
   if (p.fba) c = _mm_insert_epi32(c, sa | 0x80, 3);
   u32 out;
   if (is16) {
-    const Rgba o = RgbaOf(c);
+    Rgba o = RgbaOf(c);
+    if (p.dither) {  // the GS adds the matrix entry to each 8-bit component (clamped) before the cut to 5 bits
+      const int d = p.dm[((py & 3) << 2) | (px & 3)];
+      o.r = std::clamp(o.r + d, 0, 255); o.g = std::clamp(o.g + d, 0, 255); o.b = std::clamp(o.b + d, 0, 255);
+    }
     out = static_cast<u32>((o.r >> 3) | ((o.g >> 3) << 5) | ((o.b >> 3) << 10) | ((o.a & 0x80) << 8));
   } else {
     out = PackLanes(c);
@@ -2055,7 +2070,7 @@ void Submit(Job& j, const char* kind) {
 // ---- GPU renderer hand-over (ADR 0014): with HP2_GPU=1 primitives go to gs_gpu.cpp instead of the band workers -----------
 gpu::State GpuState() {
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
-  return {g_prim, c.frame, c.zbuf, c.test, c.alpha, c.tex0, c.tex1, c.clamp, c.scissor, g_texa, g_fba[(g_prim >> 9) & 1], g_pabe};
+  return {g_prim, c.frame, c.zbuf, c.test, c.alpha, c.tex0, c.tex1, c.clamp, c.scissor, g_texa, g_fba[(g_prim >> 9) & 1], g_pabe, g_dimx, g_dthe};
 }
 gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
   gpu::Texture t;
@@ -2692,6 +2707,7 @@ void PutRunKind(const Get& get, std::size_t count) {
 void DoReset() {
   DrawBarrier();
   g_pipeValid = false;
+  g_dimx = g_dthe = 0;
   ForgetClutMemos();  // (memory is cleared without page versions changing)
   g_mem.assign(kRamSize, 0);
   g_frame.clear();
@@ -2785,6 +2801,8 @@ void DoRegWrite(std::uint32_t reg, std::uint64_t v) {
     case 0x41: g_ctx[1].scissor = v; break;
     case 0x42: g_ctx[0].alpha = v; break;
     case 0x43: g_ctx[1].alpha = v; break;
+    case 0x44: g_dimx = v; break;
+    case 0x45: g_dthe = v; break;
     case 0x46: g_colclamp = v; break;
     case 0x47: g_ctx[0].test = v; break;
     case 0x48: g_ctx[1].test = v; break;

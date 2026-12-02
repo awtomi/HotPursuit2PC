@@ -122,4 +122,39 @@ TEST(a_packed_rgba_of_path_2_keeps_the_q_of_the_packed_st) {
   CHECK_EQ(Pixel00(), kGreen);
 }
 
+// DIMX / DTHE: the 4x4 ordered dither of a 16-bit frame buffer. A flat sprite of grey `v` on a CT16 frame (page 0, 64 wide): the
+// red field (5 bits) of pixel (0, 0) is the low word's bits 0..4 (CT16 block 0 starts with pixel (0, 0)).
+u32 DitheredRed(u32 v, u64 dimx, u64 dthe, u32 fpsm) {
+  gs::Reset();
+  gs::RegWrite(0x4C, (1ull << 16) | (static_cast<u64>(fpsm) << 24));  // FRAME_1: page 0, 64 wide, CT16 (or CT32)
+  gs::RegWrite(0x4E, 1ull << 32);                                    // ZBUF_1: depth mask
+  gs::RegWrite(0x47, 0);                                             // TEST_1: none
+  gs::RegWrite(0x40, (63ull << 16) | (63ull << 48));                 // SCISSOR_1 0..63
+  gs::RegWrite(0x18, 0);                                             // XYOFFSET_1
+  gs::RegWrite(0x44, dimx);
+  gs::RegWrite(0x45, dthe);
+  gs::RegWrite(0x00, 6);  // PRIM: sprite, flat
+  gs::RegWrite(0x01, v | (v << 8) | (v << 16) | (0x80u << 24));
+  gs::RegWrite(0x05, 0);
+  gs::RegWrite(0x05, (8ull * 16) | ((8ull * 16) << 16));
+  std::size_t size = 0;
+  const std::uint8_t* m = gs::TestLocalMemory(&size);
+  u32 w;
+  std::memcpy(&w, m, 4);
+  return fpsm == 2 ? (w & 0x1F) : ((w & 0xFF) >> 3);
+}
+
+TEST(dimx_entry_decodes_a_signed_three_bit_value_and_adds_before_the_cut) {
+  CHECK_EQ(DitheredRed(126, 0, 0, 2), 15u);         // no dither: 126 >> 3
+  CHECK_EQ(DitheredRed(126, 3, 1, 2), 16u);         // entry 0 = +3: 129 >> 3
+  CHECK_EQ(DitheredRed(128, 0xC, 1, 2), 15u);       // entry 0 = 0xC: low 3 bits 100 = -4 (bit 3 ignored): 124 >> 3
+  CHECK_EQ(DitheredRed(128, 0x7, 1, 2), 15u);       // 3-bit 111 = -1: 127 >> 3
+  CHECK_EQ(DitheredRed(250, 0x3, 1, 2), 31u);       // clamped at 255 before the cut (no wrap to 0)
+}
+
+TEST(dither_needs_dthe_and_a_16_bit_frame) {
+  CHECK_EQ(DitheredRed(126, 3, 0, 2), 15u);   // DIMX set, DTHE off
+  CHECK_EQ(DitheredRed(126, 3, 1, 0), 15u);   // CT32 frame: 126 >> 3 of the stored 8-bit value (no dither)
+}
+
 MINITEST_MAIN()

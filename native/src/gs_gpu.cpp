@@ -67,6 +67,7 @@ cbuffer C : register(b0) {
   float4 hd;      // texture pack replacement (ADR 0018): times the texture's size (0: none), last mip level, anisotropic taps (negative: the GPU's sampler, L10), HUD sharp bilinear (1 on)
   float4 ink0;    // glyph sampling: outline ink rgb (0..255), opaque alpha (GS units)
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
+  uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -417,7 +418,15 @@ POut PS(VOut i) {
   // subtracted) turns that rounding into the GS's floor. Not with Ad factors (the source part is scaled by the table).
   if (blend.x != 0 && blend.w != 1 && (target.w == 1 || (target.w == 2 && i.pos.x > target.x * 0.5)))
     rgb += misc.z != 0 ? 0.49 : -0.49;
-  if (misc.y != 0 && blend.x == 0) rgb = floor(rgb / 8) * 8;
+  if (misc.y != 0 && blend.x == 0) {
+    if (dither.z != 0) {  // DIMX: the entry of the GS pixel (x & 3, y & 3), -4..3, added before the cut to 5 bits
+      uint2 gp = uint2(i.pos.xy / target.z);
+      uint idx = ((gp.y & 3) << 2) | (gp.x & 3);
+      int e = int(((idx < 8 ? dither.x : dither.y) >> ((idx & 7) * 4)) & 7);
+      rgb = clamp(rgb + float(e >= 4 ? e - 8 : e), 0, 255);
+    }
+    rgb = floor(rgb / 8) * 8;
+  }
   float a = c.a;
   if (misc.x != 0 && a < 128) a += 128;
   POut o;
@@ -440,6 +449,7 @@ struct Consts {
   float hd[4];
   float ink0[4];
   float ink1[4];
+  u32 dither[4];
 };
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
@@ -1551,6 +1561,11 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   if (abe && (st.pabe & 1)) Note("PABE");
   c.misc[0] = static_cast<u32>(st.fba & 1);
   c.misc[1] = is16 ? 1 : 0;
+  if (is16 && (st.dthe & 1)) {  // ordered dither (DIMX), applied by the shader on unblended 16-bit writes
+    c.dither[0] = static_cast<u32>(st.dimx);
+    c.dither[1] = static_cast<u32>(st.dimx >> 32);
+    c.dither[2] = 1;
+  }
   // frame buffer mask: whole channels only
   const u32 fbmsk = static_cast<u32>(frame >> 32);
   u32 mask = 0;

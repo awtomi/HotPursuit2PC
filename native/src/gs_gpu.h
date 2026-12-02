@@ -18,7 +18,7 @@ struct Vertex {
 };
 // The drawing registers of the primitive's context (raw values).
 struct State {
-  std::uint64_t prim, frame, zbuf, test, alpha, tex0, tex1, clamp, scissor, texa, fba, pabe;
+  std::uint64_t prim, frame, zbuf, test, alpha, tex0, tex1, clamp, scissor, texa, fba, pabe, dimx, dthe;
 };
 // Where the texels come from: a decoded texture of the CPU cache (RGBA, w x h) or, `target`, the GPU target at TEX0's base.
 struct Texture {
