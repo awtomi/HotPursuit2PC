@@ -236,3 +236,12 @@ Recompiler analysis (R1a, `docs/recomp-analysis.md`):
    the front-end's menu definitions in R3 and hook them; anti-aliasing first — a true DLAA becomes possible only
    once we own the projection and can produce motion vectors.
 5. Whenever the owner describes it: characterise the sound problem (Q7); the smoke/glow defect stays an R3 test case.
+
+## Roadmap
+
+- **v0.6.0 (research):** feasibility of ray tracing / path tracing by intercepting pre-VU1 world-space data in the
+  recompiled game code (`hp2code.dll`), since the GS stream only carries post-transform 2D primitives. Output: an ADR;
+  no code commitment.
+- **v0.7.0 (goal: multi-region and demos):** support all commercial variants — USA SLUS-20362 (current), Europe/PAL
+  SLES-50731, Asia/Japan/Korea (SLPM/SLPS/SCKA serials) — and PS2 demo discs (standalone, magazine/OPM, kiosk). Implies
+  per-region recompilation packages, region-specific patches/addresses and ISO detection; no copyrighted material in the repo.

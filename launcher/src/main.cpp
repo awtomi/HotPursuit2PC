@@ -46,6 +46,7 @@
 #include "cache_clean.h"
 #include "controls.h"
 #include "dropdown.h"
+#include "feedback.h"
 #include "gs_scale.h"
 #include "hp2_style.h"
 #include "hd_gen_usage.h"
@@ -104,6 +105,7 @@ enum : int {
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder,
+  kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback,  // the feedback modal and the buttons that open it
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
@@ -164,7 +166,12 @@ struct App {
   ui::Theme theme;         // the look in force (ui::Apply wrote it into hp2style::pal / look)
   bool prompt = false;     // the first-start Performance Mode prompt is up
   int promptFocus = -1;    // the focus to give back when it closes
-  int promptKind = 0;      // 0 Performance Mode, 1 an update is available, 2 older versions are installed
+  int promptKind = 0;      // 0 Performance Mode, 1 an update is available, 2 older versions are installed, 3 the feedback modal
+  // the feedback modal (feedback.h): both boxes start unchecked; the texts are read when it opens
+  bool fbSystem = false, fbLog = false, fbMissing = false;
+  int fbScroll = 0;
+  std::wstring fbSysText, fbUser, fbPc;
+  std::vector<std::wstring> fbLines;  // the last 25 non-empty lines of native.log, sanitised
   // updates and older versions (updater.h, versions.h): the worker threads only fill these and post a message
   std::mutex updM;
   update::Release rel;     // the release on offer (updM)
@@ -411,7 +418,7 @@ void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float 
 
 // A control: registered for input, drawn by the caller with its state.
 bool Add(int id, RectF r, int row, int c, bool option = false) {
-  if (g.prompt && (id < kPromptOn || id > kOldKeep)) return false;  // (the first-start prompt takes every input)
+  if (g.prompt && (id < kPromptOn || id > kOldKeep) && (id < kFbSystem || id > kFbClose)) return false;  // (the first-start prompt takes every input)
   RectF clip;
   if (vw.active) {  // a scrolled page: page units -> window units (scale about the origin, then the scroll)
     r = RectF(vw.ox + (r.X - vw.ox) * vw.s, vw.oy + (r.Y - vw.oy) * vw.s - vw.scroll, r.Width * vw.s, r.Height * vw.s);
@@ -1239,6 +1246,7 @@ void PaintHome(Graphics& gr) {
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
                                             : L"Not played yet - have a good race!";
   Body(gr, stats, RectF(kIn0 + 4, 330, 600, 26), pal.dim, 16, false);
+  Button(gr, kHomeFeedback, RectF(kIn0 + 620, 328, 300, 36), L"Send Feedback", 2, 2, 18);
 
   // status, in cells like the game's music list
   Section(gr, L"Status", kIn0, 388, 300);
@@ -2089,6 +2097,7 @@ void PaintAbout(Graphics& gr) {
   Button(gr, kAboutReport, RectF(kIn0 + 460, 580, 230, 40), L"Report a Problem", 0, 2, 20);
   Button(gr, kAboutLog, RectF(kIn0 + 706, 580, 214, 40), L"Open Log", 0, 3, 20);
   st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
+  Button(gr, kAboutFeedback, RectF(kIn0 + 706, 534, 214, 36), L"Send Feedback", -1, 3, 18);
 }
 
 // --------------------------------------------------------------------------------------------------- the wizard ----
@@ -2285,11 +2294,60 @@ void PaintUpdatePrompt(Graphics& gr) {
   }
 }
 
+// The feedback modal (kind 3): two opt-in boxes, the exact text that would be used in a scrollable preview, and the buttons.
+constexpr float kFbRowH = 17, kFbRows = 11;
+std::wstring FeedbackPreviewText() {
+  const std::wstring body = feedback::Body(g.fbSystem, g.fbSysText, g.fbLog, g.fbLines, g.fbMissing, T(L"No native.log found yet."));
+  return body.empty() ? std::wstring(T(L"No system data or logs will be included. A blank issue template will open on GitHub.")) : body;
+}
+void PaintFeedback(Graphics& gr) {
+  const RectF b(170, 96, 940, 502);
+  st::Popup(gr, b);
+  if (hp2style::look.kind != hp2style::LookKind::System) {
+    SolidBrush top{Color(pal.orange)};
+    gr.FillRectangle(&top, b.X, b.Y, b.Width, 3.0f);
+  }
+  Section(gr, L"Feedback & Bug Report", b.X + 28, b.Y + 16, b.Width - 56);
+  Body(gr, T(L"Nothing is sent automatically. Review the exact text below before opening GitHub or copying it."),
+       RectF(b.X + 28, b.Y + 50, b.Width - 56, 40), pal.body, 16);
+  const struct { int id; const wchar_t* label; bool on; } boxes[2] = {
+      {kFbSystem, L"Include anonymous system & settings summary", g.fbSystem}, {kFbLog, L"Include last 25 sanitized lines from native.log", g.fbLog}};
+  for (int i = 0; i < 2; ++i) {
+    const RectF r(b.X + 28, b.Y + 92 + 40.0f * static_cast<float>(i), b.Width - 56, 36);
+    const bool f = Add(boxes[i].id, r, i, 0);
+    FxRow(gr, boxes[i].id, r, f);
+    Pen frame(Color(f ? pal.orange : pal.steelHi), 1.5f);
+    gr.DrawRectangle(&frame, r.X + 10, r.Y + 8, 20.0f, 20.0f);
+    if (boxes[i].on) {
+      Pen tick(Color(pal.orangeHi), 2.5f);
+      tick.SetStartCap(LineCapRound);
+      tick.SetEndCap(LineCapRound);
+      const PointF t[3] = {{r.X + 14, r.Y + 19}, {r.X + 19, r.Y + 24}, {r.X + 27, r.Y + 12}};
+      gr.DrawLines(&tick, t, 3);
+    }
+    MenuText(gr, boxes[i].id, T(boxes[i].label), RectF(r.X + 44, r.Y, r.Width - 54, r.Height), 18, f, f ? pal.orange : pal.text);
+  }
+  st::Plain(gr, T(L"Preview (what will be included):"), RectF(b.X + 28, b.Y + 176, b.Width - 56, 22), 15, pal.dim);
+  const RectF pv(b.X + 28, b.Y + 202, b.Width - 56, kFbRowH * kFbRows + 10);
+  st::Cell(gr, pv, false);
+  const std::vector<std::wstring> rows = feedback::WrapRows(FeedbackPreviewText(), 118);
+  const int n = static_cast<int>(rows.size()), vis = static_cast<int>(kFbRows);
+  g.fbScroll = std::clamp(g.fbScroll, 0, std::max(0, n - vis));
+  for (int i = 0; i < vis && g.fbScroll + i < n; ++i)
+    st::Plain(gr, rows[static_cast<std::size_t>(g.fbScroll + i)], RectF(pv.X + 10, pv.Y + 5 + kFbRowH * static_cast<float>(i), pv.Width - 30, kFbRowH), 13, pal.text);
+  if (n > vis) st::ScrollBar(gr, RectF(pv.GetRight() - 12, pv.Y + 5, 5, kFbRowH * kFbRows), g.fbScroll, vis, n);
+  const float by = b.Y + 202 + kFbRowH * kFbRows + 10 + 16;
+  Button(gr, kFbOpen, RectF(b.X + 28, by, 360, 44), L"Open GitHub Issue", 2, 0, 21);
+  Button(gr, kFbCopy, RectF(b.X + 404, by, 300, 44), L"Copy Summary", 2, 1, 21);
+  Button(gr, kFbClose, RectF(b.X + 720, by, 192, 44), L"Close", 2, 2, 21);
+}
+
 // The first-start prompt (Performance Mode): a small themed box over the dimmed page.
 void PaintPrompt(Graphics& gr) {
   if (!g.prompt) return;
   SolidBrush scrim{Color(pal.scrim)};
   gr.FillRectangle(&scrim, 0.0f, kTitleH, kW, kH - kTitleH);
+  if (g.promptKind == 3) return PaintFeedback(gr);
   if (g.promptKind != 0) return PaintUpdatePrompt(gr);
   const RectF b(330, 244, 620, 222);
   st::Popup(gr, b);
@@ -2986,6 +3044,129 @@ void CloseKindPrompt() {
   g.focus = g.promptFocus;
   g.dirty = true;
 }
+// ---- feedback (feedback.h): everything is read here, on the click that opens the modal; nothing leaves the PC by itself ----
+std::wstring RegString(HKEY root, const wchar_t* key, const wchar_t* value) {
+  wchar_t buf[256] = {};
+  DWORD n = sizeof buf - sizeof(wchar_t);
+  if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, nullptr, buf, &n) != ERROR_SUCCESS) return L"";
+  return buf;
+}
+std::wstring EnvVar(const wchar_t* name) {
+  wchar_t buf[256] = {};
+  return GetEnvironmentVariableW(name, buf, 256) ? std::wstring(buf) : std::wstring();
+}
+feedback::Sys CollectSystem() {
+  feedback::Sys s;
+  s.launcher = kVersion;
+  s.serial = L"SLUS-20362";
+  s.profile = g.cfg.profile ? L"PlayStation 2 Native Edition" : L"Enhanced";
+  using RtlFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+  if (HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {
+    if (auto fn = reinterpret_cast<RtlFn>(reinterpret_cast<void*>(GetProcAddress(nt, "RtlGetVersion")))) {
+      OSVERSIONINFOW v{sizeof v};
+      if (fn(&v) == 0)
+        s.windows = std::to_wstring(v.dwMajorVersion) + L"." + std::to_wstring(v.dwMinorVersion) + L" build " + std::to_wstring(v.dwBuildNumber);
+    }
+  }
+  s.cpu = RegString(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString");
+  s.threads = hw::LogicalCpus();
+  s.ramBytes = g.profile.ramBytes;
+  s.vramBytes = g.vramBytes;
+  IDXGIFactory1* factory = nullptr;
+  if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
+    IDXGIAdapter1* adapter = nullptr;
+    if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
+      DXGI_ADAPTER_DESC1 d = {};
+      if (SUCCEEDED(adapter->GetDesc1(&d))) s.gpu = d.Description;
+      LARGE_INTEGER umd{};
+      if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+        s.driver = std::to_wstring(HIWORD(umd.HighPart)) + L"." + std::to_wstring(LOWORD(umd.HighPart)) + L"." +
+                   std::to_wstring(HIWORD(umd.LowPart)) + L"." + std::to_wstring(LOWORD(umd.LowPart));
+      adapter->Release();
+    }
+    factory->Release();
+  }
+  for (int i = 0; i < ui::SettingCount(); ++i) {
+    const ui::SettingInfo& si = ui::Setting(i);
+    const int v = std::clamp(g.set.*si.field, 0, std::max(0, std::min(si.count, 7) - 1));
+    s.settings.emplace_back(si.label, si.names[v] ? si.names[v] : L"");
+  }
+  const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
+  s.settings.emplace_back(L"HD textures", pack ? std::to_wstring(pack) + L"x" : std::wstring(L"off"));
+  s.settings.emplace_back(L"HD VRAM", VramText(MemoryInt(L"hd_vram_mb")));
+  return s;
+}
+void ReadFeedbackLog() {
+  g.fbLines.clear();
+  g.fbMissing = true;
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, (g.paths.data / L"native.log").c_str(), L"rb") != 0 || !f) return;
+  std::string raw;
+  if (_fseeki64(f, 0, SEEK_END) == 0) {
+    const long long size = _ftelli64(f);
+    const long long from = std::max(0LL, size - 65536);  // the tail is all that is needed (a log can be large)
+    _fseeki64(f, from, SEEK_SET);
+    raw.resize(static_cast<std::size_t>(size - from));
+    raw.resize(fread(raw.data(), 1, raw.size(), f));
+  }
+  fclose(f);
+  std::wstring w;
+  if (!raw.empty()) {
+    w.resize(raw.size());
+    w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
+  }
+  for (std::wstring& l : feedback::TailLines(w)) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc));
+  g.fbMissing = g.fbLines.empty();
+}
+void OpenFeedback() {
+  g.fbSystem = g.fbLog = false;  // (opt-in: both boxes start unchecked)
+  g.fbScroll = 0;
+  g.fbUser = EnvVar(L"USERNAME");
+  g.fbPc = EnvVar(L"COMPUTERNAME");
+  g.fbSysText = feedback::SystemSummary(CollectSystem());
+  ReadFeedbackLog();
+  OpenKindPrompt(3, kFbSystem);
+}
+void CopyToClipboard(const std::wstring& text) {
+  std::wstring crlf;
+  for (const wchar_t c : text) {
+    if (c == L'\n') crlf += L'\r';
+    crlf += c;
+  }
+  if (!OpenClipboard(g.wnd)) return;
+  EmptyClipboard();
+  if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (crlf.size() + 1) * sizeof(wchar_t))) {
+    if (void* p = GlobalLock(mem)) {
+      memcpy(p, crlf.c_str(), (crlf.size() + 1) * sizeof(wchar_t));
+      GlobalUnlock(mem);
+      if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+    } else {
+      GlobalFree(mem);
+    }
+  }
+  CloseClipboard();
+}
+void FeedbackActivate(int id) {
+  switch (id) {
+    case kFbSystem: g.fbSystem = !g.fbSystem; g.fbScroll = 0; break;
+    case kFbLog: g.fbLog = !g.fbLog; g.fbScroll = 0; break;
+    case kFbClose: CloseKindPrompt(); break;
+    case kFbCopy:
+      CopyToClipboard(FeedbackPreviewText());
+      Toast(L"Feedback summary copied to clipboard.");
+      break;
+    case kFbOpen: {
+      const feedback::Link l = feedback::BuildUrl(L"Feedback / Bug report (HotPursuit2PC " + std::wstring(kVersion) + L")", g.fbSystem, g.fbSysText,
+                                                  g.fbLog, g.fbLines, g.fbMissing);
+      if (l.dropped) Toast(F(L"{0} older log line(s) left out of the link; Copy Summary has them all.", {std::to_wstring(l.dropped)}));
+      OpenUrl(l.url.c_str());
+      break;
+    }
+    default: break;
+  }
+  g.dirty = true;
+}
+
 void JoinUpdateWorker() {
   g.updCancel = true;
   if (g.updWorker.joinable()) g.updWorker.join();
@@ -3412,6 +3593,8 @@ void Activate(int id) {
     case kHomeEnhanced: return SetProfile(profiles::Kind::Enhanced);
     case kHomePs2: return SetProfile(profiles::Kind::Ps2);
     case kHomeReport: case kAboutReport: return OpenUrl(kIssuesUrl);
+    case kHomeFeedback: case kAboutFeedback: return OpenFeedback();
+    case kFbSystem: case kFbLog: case kFbOpen: case kFbCopy: case kFbClose: return FeedbackActivate(id);
     case kSetReset: {
       g.set = ui::Settings{};
       g.cfg.afterGame = 0;
@@ -3544,6 +3727,28 @@ void Move(int dRow, int dCol) {
 
 void Input(In in) {
   g.dirty = true;
+  if (g.prompt && g.promptKind == 3) {  // feedback modal: boxes and buttons, Page keys / wheel scroll the preview, Esc / B closes
+    const Widget* cur = Find(g.focus);
+    switch (in) {
+      case In::Up: Move(-1, 0); break;
+      case In::Down: Move(1, 0); break;
+      case In::Left: Move(0, -1); break;
+      case In::Right: Move(0, 1); break;
+      case In::PrevPage: g.fbScroll = std::max(0, g.fbScroll - 6); break;
+      case In::NextPage: g.fbScroll += 6; break;  // (clamped when drawn)
+      case In::Home: g.fbScroll = 0; break;
+      case In::End: g.fbScroll = 1 << 20; break;
+      case In::Accept:
+        if (cur) {
+          PressFx(cur->id);
+          FeedbackActivate(cur->id);
+        }
+        break;
+      case In::Back: CloseKindPrompt(); break;
+      default: break;
+    }
+    return;
+  }
   if (g.prompt && g.promptKind != 0) {  // update / older-versions prompt: stacked buttons, Esc / B is the safe answer (later / keep)
     const Widget* cur = Find(g.focus);
     switch (in) {
@@ -3986,6 +4191,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     case WM_MOUSEWHEEL:
+      if (g.prompt && g.promptKind == 3) {  // the feedback preview scrolls three rows a notch
+        g.fbScroll = std::max(0, g.fbScroll + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 3 : -3));
+        g.dirty = true;
+        return 0;
+      }
       if (g.drop.id >= 0 && !g.drop.closing) {  // an open list scrolls two rows a notch
         for (int i = 0; i < 2; ++i) g.drop.dd.Input(GET_WHEEL_DELTA_WPARAM(w) < 0 ? ui::DropInput::WheelDown : ui::DropInput::WheelUp);
         g.dirty = true;

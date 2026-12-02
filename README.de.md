@@ -259,6 +259,16 @@ Wenn dir *Hot Pursuit 2* mit diesem Projekt Spaß macht oder du zukünftige Klas
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](<KOFI_LINK_PLACEHOLDER>)
 KOFI-END -->
 
+## Geplante Meilensteine
+
+- **v0.6.0 — Ray-Tracing- / Path-Tracing-Forschung:** Machbarkeitsstudie und experimentelle hardwarebeschleunigte Beleuchtung/Reflexionen durch Abfangen von Pre-VU1-Geometrie und -Matrizen (`hp2code.dll`) auf kompatiblen GPUs.
+- **v0.7.0 — Multi-Region- und Demo-Disc-Unterstützung:** Volle Kompatibilität mit allen Handelsversionen (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asien/Japan/Korea**) sowie **PS2-Demo-Discs** (Einzel-, Magazin-/OPM- und Kiosk-Demos) durch `SYSTEM.CNF`-Erkennung und signaturbasierte Patch-Tabellen.
+
+## Feedback & Fehlerberichte
+
+Fehler gefunden oder Feedback zu teilen? Erstelle ein Issue unter [github.com/awtomi/HotPursuit2PC/issues/new](https://github.com/awtomi/HotPursuit2PC/issues/new).  
+Der Launcher bietet außerdem die Schaltfläche **Feedback senden**, mit der du eine anonyme Hardware-/Einstellungsübersicht und/oder die letzten 25 bereinigten Zeilen aus `native.log` vorab prüfen und optional anhängen kannst – ohne deine ausdrückliche Zustimmung wird nichts erfasst oder gesendet.
+
 ## Lizenz und Credits
 
 Code und Dokumentation dieses Repositorys stehen unter der [MIT-Lizenz](LICENSE).

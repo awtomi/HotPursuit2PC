@@ -51,6 +51,9 @@ if(BUILD_TESTING)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The feedback modal's pure logic: opt-in combinations, sanitising, URL escaping and cap, log tail.
+  hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
+  target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # launcher.ini -> hp2-texup's arguments (Hardware Usage chain); links the launcher's task code without its GUI.
   hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/tasks.cpp src/iso_disc.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
