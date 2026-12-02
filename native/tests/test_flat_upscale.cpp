@@ -273,6 +273,18 @@ TEST(glyph_sampler_diagonal_and_disc_edges_are_smooth_at_8x) {
   CheckEdge(big, 10.0, 22.0, [](double y) { return 16.0 + std::sqrt(100.0 - (y - 16) * (y - 16)); });
 }
 
+TEST(glyph_sampler_fill_is_solid_thin_strokes_survive_and_square_corners_stay_filled) {
+  const std::vector<std::uint32_t> sq = Coverage([](double x, double y) { return x >= 8 && x < 24 && y >= 8 && y < 24; });
+  const texup::GlyphInks ink = WhiteInk();
+  const auto at = [&](const std::vector<std::uint32_t>& t, float u, float v) { return static_cast<int>(texup::GlyphSampleCpu(t, 32, 32, u, v, ink, 255.0f, 0.375f / 4.0f) >> 24); };
+  CHECK_EQ(at(sq, 16.0f, 16.0f), 255);  // the interior is fully solid
+  CHECK(at(sq, 12.0f, 8.6f) >= 250);    // 0.6 texel inside an edge: solid
+  CHECK(at(sq, 7.4f, 16.0f) <= 5);      // 0.6 texel outside: clear (the cut did not grow the shape)
+  CHECK(at(sq, 8.3f, 8.3f) >= 200);     // 0.3 texel inside a convex corner: filled (a cut at 0.5 of the pure B-spline gave ~40 % there)
+  const std::vector<std::uint32_t> line = Coverage([](double x, double) { return x >= 15 && x < 16; });  // a 1 texel stroke
+  CHECK(at(line, 15.5f, 16.0f) >= 230);
+}
+
 TEST(glyph_sampler_font_has_no_dots_between_the_inks_and_keeps_the_ink_colours) {
   std::vector<std::uint32_t> big;
   REQUIRE(texup::UpscaleGlyph(FontGlyph(), 32, 24, 8, big));

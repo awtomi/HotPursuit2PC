@@ -560,6 +560,10 @@ bool IsGlyph(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint3
 
 namespace {
 constexpr float kGlyphSplineHalf = 0.375f;  // cut half width in output pixels (the GPU scales it by the texels per output pixel)
+// Solid fill / square corners (v0.5.5): the cut sits at kGlyphCut (was 0.5) of the capped alpha field, so the fill saturates sooner and a
+// convex corner (field ~0.25 at the corner point) is rounded less. 0.47 is the limit of the edge-position tests (0.46 moves a straight
+// edge out by more than 0.8 output pixel at 8x). GlyphSample in gs_gpu.cpp uses the same number.
+constexpr float kGlyphCut = 0.47f;
 
 float Smooth(float e0, float e1, float x) {
   const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
@@ -602,7 +606,7 @@ std::uint32_t GlyphSampleCpu(const std::vector<std::uint32_t>& px, std::uint32_t
       S += wa * std::clamp(dot / dd, 0.0f, 1.0f);
     }
   if (Sw < 1e-3f) return 0;
-  const float cov = Smooth(0.5f - hw, 0.5f + hw, A / opaque);
+  const float cov = Smooth(kGlyphCut - hw, kGlyphCut + hw, A / opaque);
   const float mix = Smooth(0.5f - hw, 0.5f + hw, S / Sw);
   float rgb[3];
   for (int k = 0; k < 3; ++k) rgb[k] = ink.mode == 1 ? static_cast<float>(ink.lo[k]) + d[k] * mix : C[k] / Sw;

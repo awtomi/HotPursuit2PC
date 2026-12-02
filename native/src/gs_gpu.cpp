@@ -248,7 +248,8 @@ float4 GlyphSample(float2 st, float2 fw, int4 r) {
   }
   if (Sw < 1e-3) return 0;
   const float hw = clamp(0.375 * max(fw.x, fw.y) * max(1.0, hd.w * 0.25), 0.01, 0.45);
-  const float cov = smoothstep(0.5 - hw, 0.5 + hw, A / ink0.w);
+  // (solid fill / square corners: the cut at 0.47 instead of 0.5: kGlyphCut in upscale.cpp)
+  const float cov = smoothstep(0.47 - hw, 0.47 + hw, A / ink0.w);
   const float3 rgb = ink1.w == 1 ? lerp(ink0.rgb, ink1.rgb, smoothstep(0.5 - hw, 0.5 + hw, S / Sw)) : C / Sw;
   return float4(floor(rgb + 0.5), floor(cov * ink0.w + 0.5));
 }
