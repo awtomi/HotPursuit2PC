@@ -43,6 +43,10 @@ struct Config {
   int keyLayout = kKeyDefault;
   Layout customPad;   // starts as a copy of Classic
   Layout customKeys;  // starts as a copy of Default
+  // Modern only ([controls] in hp2native.ini): the menus follow the PC / Xbox convention (menu table in controls.cpp) while a race keeps the
+  // triggers; 0 = the previous behaviour (the race table everywhere, A dropped only while racing).
+  int modernContextSwitch = 1;  // modern_context_switch
+  int modernMenuConfirm = 0;    // modern_menu_confirm: 0 Xbox (A accept, B back), 1 PS2 (A accept, Y back; B = Circle)
   // The layout in use.
   const std::uint8_t (*Pad() const)[kBindings];
   const std::uint16_t (*Keys() const)[kBindings];
@@ -55,6 +59,10 @@ bool DropWhileRacing(int padLayout, int action, int source, bool racing);
 // The controller layout in use in the game (the F1 menu changes it while playing).
 void SetActivePadLayout(int layout);
 int ActivePadLayout();
+
+// Modern's menu buttons in use in the game (an in-game menu may change them; -1 = the ini's value).
+void SetActiveModernMenuConfirm(int mode);
+int ActiveModernMenuConfirm();
 
 // hp2native.ini in `folder` (the game folder); missing values are the presets.
 Config Load(const std::wstring& iniPath);
@@ -78,5 +86,26 @@ bool Pressed(const PadState& p, int source);
 int Amount(const PadState& p, int source);
 // The first source pressed now that was not pressed in `before` (kNone when none): for "press a button" in the launcher.
 int NewlyPressed(const PadState& now, const PadState& before);
+
+// ---- One frame of the controller -> PS2 pad translation (PadPoll calls it; pure, so it is unit-tested) ----
+// Where the game is, as far as the controls care: the Modern layout sends a menu table in the menu-like contexts and its race table in the
+// gameplay-like ones (kPreRace, kRace). Classic and Custom ignore the context.
+enum PadContext : int { kFrontendMenu, kCarSelect, kPreRace, kRace, kPauseMenu, kMovie };
+inline bool GameplayContext(int ctx) { return ctx == kPreRace || ctx == kRace; }
+
+// What reaches the game's pad: PS2 bits (1 = pressed), each bit's pressure (index = bit position) and the four axes (right x, right y,
+// left x, left y; 0 = left / up). PadPoll fills the keyboard's part first; TranslatePad adds the controller's.
+struct PadFrame {
+  std::uint16_t pressed = 0;
+  std::uint8_t pressure[16] = {};
+  std::uint8_t axes[4] = {0x7F, 0x7F, 0x7F, 0x7F};
+};
+// Modern only: sources held when the context flips between menu-like and gameplay-like stay ignored until released (a B that went
+// "back" in a menu must not become the handbrake). kPreRace -> kRace is not a flip.
+struct TranslatorState {
+  int prevMenuLike = -1;
+  std::uint32_t latched = 0;  // bit n = Source n
+};
+void TranslatePad(const Config& c, const PadState& ps, int context, TranslatorState& st, PadFrame& f);
 
 }  // namespace ctl

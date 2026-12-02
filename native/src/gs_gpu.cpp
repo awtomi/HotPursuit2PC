@@ -1517,6 +1517,19 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
           std::fflush(lf);
         }
       }
+      if (static const bool promptLog = std::getenv("HP2_PROMPT_LOG") != nullptr; promptLog && FeActive() && tex.w <= 64 && tex.h <= 64) {
+        // HP2_PROMPT_LOG=1 (to the HP2_HUD_LOG file): discovery of the baked button prompts (Cross / Circle / L1 ...): the first draw of each
+        // small front-end texture with the screen's name hash (screenstate::Hash of the "screen:" names of HP2_SCREEN_LOG), 256 lines at most
+        static int logged = 0;
+        static std::unordered_set<const void*> seen;
+        const auto gt = g_textures.find(tex.pix.get());
+        if (std::FILE* lf = HudLogFile(); lf && logged < 256 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+          ++logged;
+          std::fprintf(lf, "prompt-cand: hash %016llX %ux%u screen %08x glyph %d\n", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h,
+                       static_cast<unsigned>(g_screenHash.load()), gt->second.glyph ? 1 : 0);
+          std::fflush(lf);
+        }
+      }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
         const auto gt = g_textures.find(tex.pix.get());
         if (gt != g_textures.end() && gt->second.glyph && gt->second.ink[7] > 0) {

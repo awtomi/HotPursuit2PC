@@ -36,6 +36,7 @@
 #include "virtual_disc.h"
 #include "audio.h"
 #include "escape_key.h"
+#include "screen_state.h"
 #include "gs.h"
 #include "gs_gpu.h"
 #include "overlay.h"
@@ -2183,6 +2184,30 @@ void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsi
 // 1 only while racing (0 in the menus, car select, the intro camera and countdown, the pause menu and its dialogs; they flip at the
 // pause and resume), so the Modern controller layout can keep A as "accept" there and drop it as "accelerate" in the race.
 bool RaceInputActive() { return Rd<std::uint32_t>(0x002C9734) != 0 && Rd<std::uint32_t>(0x002D0228) != 0; }
+// The game's current front-end screen as the controls see it (set where the screen name is read): 0 no name, 1 any screen, 2 a pause
+// screen ("Pause...", screen_state.h), 3 "Select Car" (a name seen in the logs). ASSUMPTION: no movie screen name is known (boot movies
+// have no front-end screen, so they count as kPreRace below).
+std::atomic<int> g_padScreenKind{0};
+// Where the game is for the Modern controller scheme (controls.h). The race flag is authoritative; an empty screen name for about half a
+// second (no front-end screen: loading, intro camera, countdown, movies) is kPreRace; shorter gaps between two screens keep the context.
+// HP2_PAD_LOG=1 logs each change (capped).
+int CurrentPadContext(bool racing) {
+  static int last = ctl::kFrontendMenu, noName = 0, logs = 0;
+  static const bool padLog = std::getenv("HP2_PAD_LOG") != nullptr;
+  const int kind = g_padScreenKind;
+  noName = kind == 0 ? noName + 1 : 0;
+  int ctx = last;
+  if (racing) ctx = ctl::kRace;
+  else if (kind == 2) ctx = ctl::kPauseMenu;
+  else if (kind == 3) ctx = ctl::kCarSelect;
+  else if (kind == 1) ctx = ctl::kFrontendMenu;
+  else if (noName >= 30) ctx = ctl::kPreRace;
+  else if (last == ctl::kRace) ctx = ctl::kPreRace;  // (the race flag dropped and no screen yet)
+  if (ctx != last && padLog && logs++ < 64)
+    Log("pad: context %d -> %d (race %d screen kind %d vblank %llu)", last, ctx, racing ? 1 : 0, kind, static_cast<unsigned long long>(g_vblanks));
+  last = ctx;
+  return ctx;
+}
 // Keyboard and the first XInput controller, read at every vertical blank.
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
 void PadPoll() {
@@ -2234,19 +2259,17 @@ void PadPoll() {
       rawLy = st.ly;
       ctl::Config c = controls;
       if (ctl::ActivePadLayout() >= 0) c.padLayout = ctl::ActivePadLayout();
-      const auto pad = c.Pad();
+      if (ctl::ActiveModernMenuConfirm() >= 0) c.modernMenuConfirm = ctl::ActiveModernMenuConfirm();
       const ctl::PadState ps{st.buttons, st.lt, st.rt, st.lx, st.ly, st.rx, st.ry};
-      for (int a = 0; a < ctl::kActionCount; ++a)
-        for (int k = 0; k < ctl::kBindings; ++k) {
-          if (ctl::DropWhileRacing(c.padLayout, a, pad[a][k], racing)) continue;
-          const int amount = pad[a][k] == ctl::kNone ? 0 : ctl::Amount(ps, pad[a][k]);
-          if (amount > 40) press(a, amount);  // a trigger counts from a light pull; its travel is the button's pressure
-        }
-      auto axis = [](SHORT v, bool invert) { int a = (v + 32768) >> 8; if (invert) a = 255 - a; return static_cast<std::uint8_t>(a < 0 ? 0 : a > 255 ? 255 : a); };
-      if (std::abs(st.lx) > 7000) axes[2] = axis(st.lx, false);  // the sticks pass through (the left one steers)
-      if (std::abs(st.ly) > 7000) axes[3] = axis(st.ly, true);
-      if (std::abs(st.rx) > 7000) axes[0] = axis(st.rx, false);
-      if (std::abs(st.ry) > 7000) axes[1] = axis(st.ry, true);
+      static ctl::TranslatorState translator;  // (the Modern scheme's boundary latch)
+      ctl::PadFrame frame;  // the keyboard's part so far, then the controller's (controls.h TranslatePad)
+      frame.pressed = pressed;
+      std::memcpy(frame.pressure, pressure, sizeof pressure);
+      std::memcpy(frame.axes, axes, sizeof axes);
+      ctl::TranslatePad(c, ps, CurrentPadContext(racing), translator, frame);
+      pressed = frame.pressed;
+      std::memcpy(pressure, frame.pressure, sizeof pressure);
+      std::memcpy(axes, frame.axes, sizeof axes);
     }
   }
   {  // The settings menu reads the raw controller, so it works with any controller layout (the game's own mapping may use B for
@@ -2518,6 +2541,7 @@ void PadPoll() {
     }
     gpu::SetScreenName(name);
     memcpy(screenName, name, sizeof screenName);
+    g_padScreenKind = !name[0] ? 0 : screenstate::IsPause(name) ? 2 : std::strcmp(name, "Select Car") == 0 ? 3 : 1;  // (CurrentPadContext)
     static const bool screenLog = getenv("HP2_SCREEN_LOG") != nullptr;
     static std::string lastName = "?";
     if (screenLog && lastName != name)

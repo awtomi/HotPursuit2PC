@@ -100,6 +100,9 @@ int ReadInt(const std::wstring& ini, const wchar_t* section, const wchar_t* key,
 std::atomic<int> g_activePad{-1};
 void SetActivePadLayout(int layout) { g_activePad = std::clamp(layout, 0, 2); }
 int ActivePadLayout() { return g_activePad; }
+std::atomic<int> g_activeConfirm{-1};
+void SetActiveModernMenuConfirm(int mode) { g_activeConfirm = std::clamp(mode, 0, 1); }
+int ActiveModernMenuConfirm() { return g_activeConfirm; }
 
 const Layout& DefaultKeys() { static const Layout l = MakeDefaultKeys(); return l; }
 const Layout& ClassicPad() { static const Layout l = MakeClassic(); return l; }
@@ -117,6 +120,8 @@ Config Load(const std::wstring& ini) {
   // the controller layout is also an item of the in-game settings menu, so it lives with the others in [graphics]
   c.padLayout = std::clamp(ReadInt(ini, L"graphics", L"controller_layout", kClassic), 0, 2);
   c.keyLayout = std::clamp(ReadInt(ini, L"controls", L"keyboard_layout", kKeyDefault), 0, 1);
+  c.modernContextSwitch = std::clamp(ReadInt(ini, L"controls", L"modern_context_switch", 1), 0, 1);
+  c.modernMenuConfirm = std::clamp(ReadInt(ini, L"controls", L"modern_menu_confirm", 0), 0, 1);
   c.customPad = ClassicPad();
   c.customKeys = DefaultKeys();
   auto pair = [](const std::wstring& v, int max, auto* out) {  // "n" or "n,n"
@@ -136,6 +141,8 @@ Config Load(const std::wstring& ini) {
 void Save(const std::wstring& ini, const Config& c) {
   WritePrivateProfileStringW(L"graphics", L"controller_layout", std::to_wstring(c.padLayout).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"keyboard_layout", std::to_wstring(c.keyLayout).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"controls", L"modern_context_switch", std::to_wstring(c.modernContextSwitch).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"controls", L"modern_menu_confirm", std::to_wstring(c.modernMenuConfirm).c_str(), ini.c_str());
   for (int a = 0; a < kActionCount; ++a) {
     auto pair = [](unsigned x, unsigned y) { return std::to_wstring(x) + (y ? L"," + std::to_wstring(y) : L""); };
     WritePrivateProfileStringW(L"controller_custom", kActions[a].key, pair(c.customPad.pad[a][0], c.customPad.pad[a][1]).c_str(), ini.c_str());
@@ -227,6 +234,82 @@ int NewlyPressed(const PadState& now, const PadState& before) {
   for (int s = 1; s < kSourceCount; ++s)
     if (Pressed(now, s) && !Pressed(before, s)) return s;
   return kNone;
+}
+
+namespace {
+
+void PressBit(PadFrame& f, std::uint16_t bit, int amount) {
+  f.pressed = static_cast<std::uint16_t>(f.pressed | bit);
+  for (int b = 0; b < 16; ++b)
+    if (bit == (1u << b)) f.pressure[b] = static_cast<std::uint8_t>(std::max<int>(f.pressure[b], amount));
+}
+
+// The sticks pass through as the DualShock's sticks (the left one steers) in every layout and context.
+void PassAxes(PadFrame& f, const PadState& ps) {
+  auto axis = [](int v, bool invert) {
+    int a = (v + 32768) >> 8;
+    if (invert) a = 255 - a;
+    return static_cast<std::uint8_t>(a < 0 ? 0 : a > 255 ? 255 : a);
+  };
+  if (std::abs(ps.lx) > 7000) f.axes[2] = axis(ps.lx, false);
+  if (std::abs(ps.ly) > 7000) f.axes[3] = axis(ps.ly, true);
+  if (std::abs(ps.rx) > 7000) f.axes[0] = axis(ps.rx, false);
+  if (std::abs(ps.ry) > 7000) f.axes[1] = axis(ps.ry, true);
+}
+
+constexpr int kPressFrom = 40;  // a trigger counts from a light pull; its travel is the button's pressure
+
+// Every action's bindings of `pad` (a trigger's travel is the pressure); `amount(source)` lets the caller mask sources.
+template <typename AmountFn>
+void PressActions(PadFrame& f, const std::uint8_t (*pad)[kBindings], int layout, bool racing, AmountFn amount) {
+  for (int a = 0; a < kActionCount; ++a)
+    for (int k = 0; k < kBindings; ++k) {
+      if (DropWhileRacing(layout, a, pad[a][k], racing)) continue;
+      const int v = pad[a][k] == kNone ? 0 : amount(pad[a][k]);
+      if (v > kPressFrom) PressBit(f, Ps2Bit(a), v);
+    }
+}
+
+struct MenuBind { int source; std::uint16_t bit; };
+
+}  // namespace
+
+// Modern's menu table: PC / Xbox convention. A accepts (Cross) and B goes back (Triangle) in the Xbox mode; in the PS2 mode B is Circle
+// and Y goes back (Triangle). X = Square, the bumpers and triggers stay L1/R1/L2/R2 (page / rotate / zoom as on the PS2), the stick clicks
+// L3/R3, Back = Select, Start = Start. The D-pad and the left stick (past half) both move (the stick only here, never in a race).
+void TranslatePad(const Config& c, const PadState& ps, int ctx, TranslatorState& st, PadFrame& f) {
+  PassAxes(f, ps);
+  const bool racing = ctx == kRace;
+  if (c.padLayout != kModern || !c.modernContextSwitch) {  // Classic, Custom, and Modern without the context switch: the previous behaviour
+    st = TranslatorState{};
+    PressActions(f, c.Pad(), c.padLayout, racing, [&](int s) { return Amount(ps, s); });
+    return;
+  }
+  const int menuLike = GameplayContext(ctx) ? 0 : 1;
+  for (int s = 1; s < kSourceCount; ++s)  // released: no longer latched
+    if (((st.latched >> s) & 1u) && Amount(ps, s) <= kPressFrom) st.latched &= ~(1u << s);
+  if (st.prevMenuLike >= 0 && st.prevMenuLike != menuLike)  // the context flipped: what is held now stays ignored until released
+    for (int s = 1; s < kSourceCount; ++s)
+      if (Amount(ps, s) > kPressFrom) st.latched |= 1u << s;
+  st.prevMenuLike = menuLike;
+  auto amount = [&](int s) { return ((st.latched >> s) & 1u) ? 0 : Amount(ps, s); };
+  if (!menuLike) {  // kPreRace / kRace: Modern's race table (the preset); before the race starts A still accepts
+    PressActions(f, ModernPad().pad, kModern, racing, amount);
+    return;
+  }
+  const bool ps2 = c.modernMenuConfirm != 0;
+  const MenuBind table[] = {
+      {kA, 0x4000}, {kB, static_cast<std::uint16_t>(ps2 ? 0x2000 : 0x1000)}, {kY, static_cast<std::uint16_t>(ps2 ? 0x1000 : 0x2000)},
+      {kX, 0x8000}, {kLB, 0x0400}, {kRB, 0x0800}, {kLT, 0x0100}, {kRT, 0x0200}, {kLS, 0x0002}, {kRS, 0x0004},
+      {kBack, 0x0001}, {kStart, 0x0008}, {kDUp, 0x0010}, {kDDown, 0x0040}, {kDLeft, 0x0080}, {kDRight, 0x0020},
+  };
+  for (const MenuBind& m : table) {
+    const int v = amount(m.source);
+    if (v > kPressFrom) PressBit(f, m.bit, v);
+  }
+  const MenuBind sticks[] = {{kLStickUp, 0x0010}, {kLStickDown, 0x0040}, {kLStickLeft, 0x0080}, {kLStickRight, 0x0020}};
+  for (const MenuBind& m : sticks)
+    if (!((st.latched >> m.source) & 1u) && Pressed(ps, m.source)) PressBit(f, m.bit, 255);
 }
 
 }  // namespace ctl

@@ -100,7 +100,7 @@ enum : int {
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage,
-  kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
+  kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
@@ -1660,8 +1660,11 @@ void PaintControls(Graphics& gr) {
   const float by = top + static_cast<float>(ctl::kActionCount) * rh + 6;
   Button(gr, kCtlRestoreKeys, RectF(x, by, w / 2 - 10, 30), L"Restore Default Keyboard", ctl::kActionCount + 1, 0, 19);
   Button(gr, kCtlRestorePad, RectF(x + w / 2 + 10, by, w / 2 - 10, 30), L"Restore Default Controller", ctl::kActionCount + 1, 1, 19);
-  if (g.ctl.padLayout == ctl::kModern)  // (what PadPoll does with the A binding while a race is running)
-    Body(gr, L"Modern: A accelerates only in the menus; in a race the right trigger is the throttle.", RectF(x, by + 36, w, 22), pal.dim, 13, false);
+  if (g.ctl.padLayout == ctl::kModern) {  // (what TranslatePad does: a menu table out of the race, the preset's table in it)
+    Body(gr, L"Modern: A accepts and B goes back in menus; the triggers drive in a race.", RectF(x, by + 38, 570, 22), pal.dim, 13, false);
+    const std::wstring label = std::wstring(i18n::T(L"Modern menu buttons")) + L": " + i18n::T(g.ctl.modernMenuConfirm ? L"PS2 (A/Y)" : L"Xbox (A/B)");
+    Button(gr, kCtlMenuConfirm, RectF(x + 590, by + 34, w - 590, 30), label, ctl::kActionCount + 2, 0, 17);
+  }
 }
 
 void PaintSaves(Graphics& gr) {
@@ -3583,6 +3586,9 @@ void Activate(int id) {
       g.ctl.keyLayout = ctl::kKeyDefault;
       SaveControls();
       return Toast(L"Keyboard back to the default layout (your custom one is kept)");
+    case kCtlMenuConfirm:
+      g.ctl.modernMenuConfirm ^= 1;
+      return SaveControls();
     case kCtlRestorePad:
       g.ctl.padLayout = ctl::kClassic;
       SaveControls();
