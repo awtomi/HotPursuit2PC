@@ -490,6 +490,27 @@ TEST(radar_keeps_aspect_and_anchor) {
   CHECK(std::fabs(w4 - 83.f * 0.75f) < 1e-3f);                            // the shift is a translation: widths scale by k only
 }
 
+TEST(radar_pieces_group_into_one_widget) {
+  using namespace gpuscale;
+  RadarSpan cur[16];
+  int n = 0;
+  RadarSpanAdd(cur, n, 16, 20, 80);   // left half
+  RadarSpanAdd(cur, n, 16, 81, 140);  // right half (touching)
+  CHECK(n == 1 && cur[0].x0 == 20 && cur[0].x1 == 140);
+  RadarSpanAdd(cur, n, 16, 300, 340); // a distant element stays apart
+  CHECK(n == 2);
+  // The first quad of a frame already sees last frame's group: both halves get the same anchor and span.
+  const RadarSpan prev[1] = {{20, 140}};
+  const RadarSpan a = RadarGroupSpan(prev, 1, nullptr, 0, 20, 80);
+  const RadarSpan b = RadarGroupSpan(prev, 1, nullptr, 0, 81, 140);
+  CHECK(a.x0 == 20 && a.x1 == 140 && b.x0 == a.x0 && b.x1 == a.x1);
+  // Left half drawn first with no history: alone; with the right half already in `cur` it joins it.
+  const RadarSpan c[1] = {{81, 140}};
+  const RadarSpan g = RadarGroupSpan(nullptr, 0, c, 1, 20, 80);
+  CHECK(g.x0 == 20 && g.x1 == 140);
+  CHECK(RadarGroupSpan(prev, 1, nullptr, 0, 300, 340).x0 == 300);
+}
+
 TEST(young_original_hold_is_select_car_only_and_bounded) {
   using gpuscale::HoldYoungOriginal;
   CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held

@@ -2080,6 +2080,8 @@ std::uint64_t g_menuPanelClock = 0;  // (in drawn frames: g_frames)
 std::uint64_t g_frames = 0;       // presents that followed some drawing
 int g_primsNow = 0;               // primitives since the last present
 std::vector<gpuscale::HudBox> g_hudBoxes;
+gpuscale::RadarSpan g_radarCur[16], g_radarPrev[16];  // own-scissor element spans (the radar's pieces move as one group)
+int g_radarCurN = 0, g_radarPrevN = 0;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
@@ -2228,6 +2230,9 @@ void HudFrameEnd() {
       gpuscale::KeptRunsUpdate(g_movedRuns[side], runs, km, g_frames);
     }
   g_hudBoxes.clear();
+  std::copy(g_radarCur, g_radarCur + g_radarCurN, g_radarPrev);
+  g_radarPrevN = g_radarCurN;
+  g_radarCurN = 0;
 }
 
 // One of the two triangles of an axis-aligned rectangle (two distinct x and two distinct y values: the 2D UI's quads drawn as
@@ -2736,12 +2741,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   float d;
+  gpuscale::RadarSpan grp = {static_cast<int>(sx0), static_cast<int>(sx1)};  // (own-scissor pieces: left/right halves, sweep, icons = one widget)
+  if (!general) {
+    gpuscale::RadarSpanAdd(g_radarCur, g_radarCurN, 16, grp.x0, grp.x1);
+    grp = gpuscale::RadarGroupSpan(g_radarPrev, g_radarPrevN, g_radarCur, g_radarCurN, grp.x0, grp.x1);
+  }
   if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
     d = -64.f;  // (a side string reaching into the dead zone: its box decides for all its glyphs)
   } else if (general && gpuscale::InMovedRun(box, g_movedRuns[1].box, g_movedRuns[1].n)) {
     d = 64.f;
   } else if (!general) {
-    d = gpuscale::HudEdgeShift(static_cast<float>(sx0), static_cast<float>(sx1 + 1), 512.f);
+    d = gpuscale::HudEdgeShift(static_cast<float>(grp.x0), static_cast<float>(grp.x1 + 1), 512.f);
   } else {
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   }
@@ -2761,12 +2771,13 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
         DiagNote("radar: k %.4f d %.1f x %.1f..%.1f y %.1f..%.1f scis %llu..%llu n %d hash %08X", radarK, d, xa, xb, ya2, yb2, static_cast<unsigned long long>(sx0), static_cast<unsigned long long>(sx1), n, h);
       }
     }
-    for (int i = 0; i < n; ++i) g[i].x = gpuscale::RadarKeepAspectX(g[i].x, static_cast<float>(sx0), radarK, d);
+    for (int i = 0; i < n; ++i) g[i].x = gpuscale::RadarKeepAspectX(g[i].x, static_cast<float>(grp.x0), radarK, d);
   } else {
     for (int i = 0; i < n; ++i) g[i].x += d;
   }
-  const std::int64_t m0 = general ? (sx0 > 64 ? static_cast<std::int64_t>(sx0) - 64 : 0) : static_cast<std::int64_t>(sx0) + static_cast<std::int64_t>(d);
-  const std::int64_t m1 = general ? static_cast<std::int64_t>(sx1) + 64 : static_cast<std::int64_t>(sx1) + static_cast<std::int64_t>(d);
+  const float ka = (!general && radarK != 1.f) ? radarK : 1.f;  // (the box follows the 1:1 correction about the group's left edge)
+  const std::int64_t m0 = general ? (sx0 > 64 ? static_cast<std::int64_t>(sx0) - 64 : 0) : static_cast<std::int64_t>(std::floor(gpuscale::RadarKeepAspectX(static_cast<float>(sx0), static_cast<float>(grp.x0), ka, d)));
+  const std::int64_t m1 = general ? static_cast<std::int64_t>(sx1) + 64 : static_cast<std::int64_t>(std::ceil(gpuscale::RadarKeepAspectX(static_cast<float>(sx1 + 1), static_cast<float>(grp.x0), ka, d))) - 1;
   const std::uint64_t nx0 = static_cast<std::uint64_t>(std::max<std::int64_t>(m0, 0));
   const std::uint64_t nx1 = static_cast<std::uint64_t>(std::clamp<std::int64_t>(m1, 0, 2047));
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);

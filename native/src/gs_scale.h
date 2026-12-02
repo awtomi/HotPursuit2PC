@@ -531,6 +531,37 @@ inline bool SelectCarLetterbox(float x0, float x1, float y0, float y1, bool flat
 // untouched; only the element's own proportions are kept 1:1.
 inline float RadarKeepAspectX(float x, float anchor, float k, float d) { return anchor + (x - anchor) * k + d; }
 
+// RadarGroup: the radar is several quads (left half, right half, sweep, icons), each with its own scissor box. They must move as one
+// widget: one anchor (the group's left edge) and one side shift (from the group's whole span). A span is [x0, x1] in scissor columns.
+struct RadarSpan { int x0, x1; };
+// Adds a span to the list (cap entries at most), merging every span it overlaps or touches (gap <= `gap` columns) into one.
+inline void RadarSpanAdd(RadarSpan* s, int& n, int cap, int x0, int x1, int gap = 2) {
+  RadarSpan m = {x0, x1};
+  for (bool again = true; again;) {
+    again = false;
+    for (int i = 0; i < n; ++i)
+      if (s[i].x0 <= m.x1 + gap && m.x0 <= s[i].x1 + gap) {
+        m.x0 = m.x0 < s[i].x0 ? m.x0 : s[i].x0;
+        m.x1 = m.x1 > s[i].x1 ? m.x1 : s[i].x1;
+        s[i] = s[--n];
+        again = true;
+        break;
+      }
+  }
+  if (n < cap) s[n++] = m;
+}
+// The group span of [x0, x1] given the spans seen last frame (`prev`) and so far this frame (`cur`): the closure of everything linked to it.
+inline RadarSpan RadarGroupSpan(const RadarSpan* prev, int np, const RadarSpan* cur, int nc, int x0, int x1) {
+  RadarSpan all[32];
+  int n = 0;
+  for (int i = 0; i < np && n < 31; ++i) RadarSpanAdd(all, n, 31, prev[i].x0, prev[i].x1);
+  for (int i = 0; i < nc && n < 31; ++i) RadarSpanAdd(all, n, 31, cur[i].x0, cur[i].x1);
+  RadarSpanAdd(all, n, 32, x0, x1);
+  for (int i = 0; i < n; ++i)
+    if (all[i].x0 <= x0 && all[i].x1 >= x1) return all[i];
+  return {x0, x1};
+}
+
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
