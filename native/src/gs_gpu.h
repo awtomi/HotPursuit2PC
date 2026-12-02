@@ -49,6 +49,7 @@ void SetLetterboxWide(bool on);
 // The game's current front-end/pause screen name from EE RAM ("" when none; main.cpp, once per refresh; any thread). The pause
 // screen makes the renderer treat the picture as a menu; a change of screen clears the menu placement memory.
 void SetScreenName(const char* name);
+std::uint32_t ScreenHash();  // hash of the current screen name (0: none known); diagnostics
 void SetAnisotropy(int taps);  // 1 (off) .. 16: taps along the long axis of a pixel's footprint on texture-pack textures (ADR 0023)
 // The last presented frame was a front-end menu screen whose elements are anchored to the 16:9 frame (the side bars then know
 // their content is the 4:3 band and leave what is drawn outside it alone).

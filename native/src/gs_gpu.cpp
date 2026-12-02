@@ -38,6 +38,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <set>
 #include <unordered_set>
 
 namespace gpu {
@@ -1515,13 +1516,13 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         }
       }
       if (static const bool uiTextLog = std::getenv("HP2_UI_TEXT_LOG") != nullptr; uiTextLog && FeActive()) {
-        // HP2_UI_TEXT_LOG=1 (to the HP2_HUD_LOG file): the first draw of each front-end texture, 128 lines at most
+        // HP2_UI_TEXT_LOG=1: one entry per unique (screen, texture hash) pair, 256 lines at most
         static int logged = 0;
-        static std::unordered_set<const void*> seen;
+        static std::set<std::pair<std::uint32_t, std::uint64_t>> seen;
         const auto gt = g_textures.find(tex.pix.get());
-        if (logged < 128 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+        if (logged < 256 && gt != g_textures.end() && seen.insert({static_cast<std::uint32_t>(g_screenHash.load()), static_cast<std::uint64_t>(gt->second.fullHash)}).second) {
           ++logged;
-          DiagNote("ui-text: hash %016llX %ux%u glyph %d ink %d hd %d sharp %d", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
+          DiagNote("ui-text: screen %08x hash %016llX %ux%u glyph %d ink %d hd %d sharp %d", static_cast<unsigned>(g_screenHash.load()), static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
                    static_cast<int>(gt->second.ink[7]), c.hd[0] > 0 ? 1 : 0, c.hd[3] != 0 ? 1 : 0);
         }
       }
@@ -1529,9 +1530,9 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         // HP2_PROMPT_LOG=1 (to the HP2_HUD_LOG file): discovery of the baked button prompts (Cross / Circle / L1 ...): the first draw of each
         // small front-end texture with the screen's name hash (screenstate::Hash of the "screen:" names of HP2_SCREEN_LOG), 256 lines at most
         static int logged = 0;
-        static std::unordered_set<const void*> seen;
+        static std::set<std::pair<std::uint32_t, std::uint64_t>> seen;  // per (screen, texture hash)
         const auto gt = g_textures.find(tex.pix.get());
-        if (logged < 200 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+        if (logged < 200 && gt != g_textures.end() && seen.insert({static_cast<std::uint32_t>(g_screenHash.load()), static_cast<std::uint64_t>(gt->second.fullHash)}).second) {
           ++logged;
           DiagNote("prompt-cand: hash %016llX %ux%u screen %08x glyph %d", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h,
                    static_cast<unsigned>(g_screenHash.load()), gt->second.glyph ? 1 : 0);
@@ -1942,6 +1943,7 @@ void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);
   g_screenHash = screenstate::Hash(name);
 }
+std::uint32_t ScreenHash() { return g_screenHash.load(); }
 
 namespace {
 // The race HUD at the screen's edges (ADR 0021): the flat, depth-mask quads of the squeezed HUD band (the HUD does not write
