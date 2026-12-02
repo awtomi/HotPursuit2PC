@@ -1520,8 +1520,11 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         static int logged = 0;
         static std::set<std::pair<std::uint32_t, std::uint64_t>> seen;
         const auto gt = g_textures.find(tex.pix.get());
-        if (logged < 256 && gt != g_textures.end() && seen.insert({static_cast<std::uint32_t>(g_screenHash.load()), static_cast<std::uint64_t>(gt->second.fullHash)}).second) {
+        static std::map<std::uint32_t, int> perScreen;
+        const auto scrKey = static_cast<std::uint32_t>(g_screenHash.load());
+        if (logged < 1024 && gt != g_textures.end() && perScreen[scrKey] < 64 && seen.insert({scrKey, static_cast<std::uint64_t>(gt->second.fullHash)}).second) {
           ++logged;
+          ++perScreen[scrKey];
           DiagNote("ui-text: screen %08x hash %016llX %ux%u glyph %d ink %d hd %d sharp %d", static_cast<unsigned>(g_screenHash.load()), static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
                    static_cast<int>(gt->second.ink[7]), c.hd[0] > 0 ? 1 : 0, c.hd[3] != 0 ? 1 : 0);
         }

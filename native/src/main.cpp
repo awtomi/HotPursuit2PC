@@ -1306,13 +1306,14 @@ void ApplyGamePatches() {
     static const std::uint32_t kAddrs[10] = {0x32F6E0, 0x32F6E4, 0x32F6E8, 0x32F6EC, 0x32F6F0, 0x32F6F4, 0x32F6F8, 0x32F6FC, 0x32F700, 0x32F850};
     std::uint32_t words[10];
     for (int i = 0; i < 10; ++i) {
-      std::memcpy(&words[i], g_ram + kAddrs[i], 4);
-      // Raw-bit compare; NaN payloads that flicker are folded to one canonical NaN so they do not count as changes.
-      if ((words[i] & 0x7F800000u) == 0x7F800000u && (words[i] & 0x007FFFFFu) != 0) words[i] = 0x7FC00000u;
+      float v;
+      std::memcpy(&v, g_ram + kAddrs[i], 4);
+      // Compare as floats rounded to 3 decimals so sub-bit jitter does not count; NaN/inf map to a fixed sentinel.
+      words[i] = std::isfinite(v) && std::fabs(v) < 1.0e6f ? static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(v * 1000.0f))) : 0x7FC00000u;
     }
     const std::uint32_t scr = gpu::ScreenHash();
     const bool changed = first || std::memcmp(words, lastWords, sizeof words) != 0;
-    if (changed && lines < 300) {
+    if (g_vblanks > 7000 && changed && lines < 300) {
       first = false;
       std::memcpy(lastWords, words, sizeof words);
       ++lines;
