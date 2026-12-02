@@ -2211,7 +2211,10 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     snprintf(what, sizeof what, "texture %u/%02X %ux%u from GPU-drawn memory", static_cast<u32>(c.tex0 & 0x3FFF),
              static_cast<u32>((c.tex0 >> 20) & 0x3F), tc.w, tc.h);
     gpu::Note(what);
-    t.noPack = true;
+    // (a GPU target's page range can overlap a texture the game uploaded over it - the title logo, 395FC6F68EDBDD7A, sits in the pages
+    // of the 352 target's 448 rows - and its bytes are still the uploaded picture: when the pack has a replacement for exactly those
+    // bytes, it is served; stale bytes would not match any hash)
+    t.noPack = !(tc.pix && texpack::Active() && texpack::Has(texpack::HashCounted(tc.pix.get(), tc.w, tc.h)));
   }
   t.slot = tc.tex0 ^ (tc.texa * 0x9E3779B97F4A7C15ull);
   t.pix = tc.pix;

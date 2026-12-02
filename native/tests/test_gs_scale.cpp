@@ -467,6 +467,31 @@ TEST(select_car_name_anchors_left_with_4x3_margin) {  // (the name at columns 84
   CHECK(SelectCarNameShift(70.f, 300.f, 26.f, 72.f, 512.f, 448.f) == 0.f);    // over 220 columns: not the header
 }
 
+TEST(select_car_header_selcar_tl_moves_81_430_to_17_366) {
+  using gpuscale::SelectCarHeaderShift;
+  const float dx = SelectCarHeaderShift(81.f, 430.f, 24.f, 75.f, 512.f, 448.f);
+  CHECK(dx == -64.f);
+  CHECK(81.f + dx == 17.f && 430.f + dx == 366.f);
+  CHECK(SelectCarHeaderShift(162.f, 860.f, 48.f, 150.f, 1024.f, 896.f) == -128.f);  // scales with the internal frame
+  CHECK(SelectCarHeaderShift(64.f, 448.f, 0.f, 84.f, 512.f, 448.f) == 0.f);          // the full-band grid strip is not the header
+  CHECK(SelectCarHeaderShift(81.f, 430.f, 200.f, 260.f, 512.f, 448.f) == 0.f);       // mid-screen
+  CHECK(SelectCarHeaderShift(40.f, 300.f, 24.f, 75.f, 512.f, 448.f) == 0.f);         // starts left of the band
+  CHECK(SelectCarHeaderShift(300.f, 470.f, 24.f, 75.f, 512.f, 448.f) == 0.f);        // past the band's right edge
+}
+
+TEST(select_car_right_grid_keeps_square_width) {
+  using gpuscale::ScaleU;
+  // the last right segment 400..448 (u 100..148, 1 texel per column) extends to 512: u runs to 212, same texel width
+  const float ratio = (512.f - 400.f) / (448.f - 400.f);
+  CHECK(ScaleU(100.f, 100.f, ratio) == 100.f);  // the anchored edge stays
+  CHECK(std::fabs(ScaleU(148.f, 100.f, ratio) - 212.f) < 1e-3f);
+  CHECK(std::fabs((ScaleU(148.f, 100.f, ratio) - 100.f) / (512.f - 400.f) - (148.f - 100.f) / (448.f - 400.f)) < 1e-5f);  // texels per column unchanged
+  CHECK(ScaleU(5.f, 5.f, 2.f) == 5.f && ScaleU(7.f, 5.f, 1.f) == 7.f);
+  CHECK(gpuscale::SelectCarTransitionQuad(0.f, 512.f, 0.f, 448.f, 512.f, 448.f));
+  CHECK(gpuscale::SelectCarTransitionQuad(64.f, 448.f, 0.f, 448.f, 512.f, 448.f));
+  CHECK(!gpuscale::SelectCarTransitionQuad(64.f, 448.f, 0.f, 84.f, 512.f, 448.f));  // a bar, not a full picture
+}
+
 TEST(select_car_letterbox_runs_edge_to_edge) {
   using gpuscale::SelectCarLetterbox;
   using gpuscale::ExtendBarToWide;

@@ -521,6 +521,26 @@ inline float SelectCarNameShift(float x0, float x1, float y0, float y1, float fr
   if (y1 > 100.f * k || y1 - y0 > 110.f * k || x1 - x0 > 220.f * s || x0 < lo - 8.f * s || x1 > 0.5f * frameW) return 0.f;
   return -lo;
 }
+// SelectCarHeaderShift: the car make / model header quad (selcar-tl: x 81..430 y 24..75, 1024x128; one per brand): the whole texture
+// moves left by the band's margin (64 at 512) so 81..430 -> 17..366, aligned with the bottom-left Help button. Top quads only
+// (y1 <= 110, x0 >= 64, x1 <= 460); the full-band grid strip (64..448, >= 370 wide) is not a header. 0 otherwise.
+inline float SelectCarHeaderShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (y1 > 110.f * k || x0 < 64.f * s || x1 > 460.f * s || x1 - x0 >= 370.f * s) return 0.f;
+  return -64.f * s;
+}
+// ScaleU: a texture coordinate scaled about `anchor` by `ratio` (newWidth / origWidth of the quad it is on). A quad extended in x keeps
+// its texel size by taking more of the texture (repeat wrap): the Select Car grid bar's squares keep their width.
+inline float ScaleU(float u, float anchor, float ratio) { return anchor + (u - anchor) * ratio; }
+// SelectCarTransitionQuad: a quad of the car change's sweep / frame-buffer copy: it spans the band (not a small piece).
+inline bool SelectCarTransitionQuad(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  return x0 <= 70.f * s && x1 >= 440.f * s && y1 - y0 >= 100.f * k;
+}
 // SelectCarLetterbox: a flat bar (no picture, or a tiny black texture) over the band's full width that rests on the top or bottom of
 // the frame: it runs from column 0 to the frame's full width (ExtendBarToWide), one continuous bar edge to edge.
 inline bool SelectCarLetterbox(float x0, float x1, float y0, float y1, bool flat, float frameW, float frameH) {

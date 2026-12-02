@@ -41,6 +41,8 @@
 #include <set>
 #include <unordered_set>
 
+namespace gs { bool Widescreen(); }  // (gs.h: whether the picture is 16:9)
+
 namespace gpu {
 void GpuTimerOpen();  // (defined with the GPU timer below)
 extern bool g_gpuTimerWantOpen;
@@ -1560,10 +1562,14 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
           GpuTexture& pe = pt->second;
           if (pe.pending && pe.pendingSince == 0) pe.pendingSince = g_clock + 1;
           if (!pe.pending) pe.pendingSince = 0;
-          if (gpuscale::HoldPendingHd(true, pe.pending, pe.hdSrv != nullptr, g_clock + 1, pe.pendingSince, maxHold)) return false;
+          // (the 3D car - triangles - is never hidden for long: an empty podium during a car change is worse than one 1x frame, so its
+          // pending hold is capped and the young-original guess hold does not apply to it; 2D quads keep both)
+          const unsigned primType = static_cast<unsigned>(st.prim & 7);
+          const bool car3d = primType >= 3 && primType <= 5;
+          if (gpuscale::HoldPendingHd(true, pe.pending, pe.hdSrv != nullptr, g_clock + 1, pe.pendingSince, car3d ? std::min<std::uint64_t>(maxHold, 6) : maxHold)) return false;
           // (the pack's request may not have been made yet: nothing pending, nothing on the GPU - the 1x original would flash)
           static const std::uint64_t youngWindow = [] { const char* e = std::getenv("HP2_SELECTCAR_YOUNG"); return e ? static_cast<std::uint64_t>(std::max(0, std::atoi(e))) : 8ull; }();
-          if (youngWindow != 0 && texpack::Active()) {
+          if (youngWindow != 0 && !car3d && texpack::Active()) {
             if (pe.youngSince == 0) pe.youngSince = g_clock + 1;
             if (gpuscale::HoldYoungOriginal(true, pe.pending, pe.hdSrv != nullptr, pe.fullW ? pe.fullW : pe.w, pe.fullH ? pe.fullH : pe.h, g_clock + 1, pe.youngSince, youngWindow)) return false;
           }
@@ -2074,8 +2080,26 @@ bool Letterbox(const State& st, const Texture& tex, const GpuVertex* g, int n) {
   return top || bottom || strip;
 }
 
-void ExtendToEdges(State& st, GpuVertex* g, int n) {  // (the scissor x range becomes the whole 512-column frame)
-  for (int i = 0; i < n; ++i) g[i].x = g[i].x <= 70.f ? gpuscale::ExtendLeft(g[i].x, 512.f) : gpuscale::ExtendRight(g[i].x, 512.f);
+void ExtendToEdges(State& st, GpuVertex* g, int n, bool tileU = false) {  // (the scissor x range becomes the whole 512-column frame)
+  if (tileU && ((st.prim >> 4) & 1) && n > 0) {
+    // the quad takes more of its texture (repeat) instead of stretching it: the texels keep their width (Select Car's grid bar)
+    const bool fst = ((st.prim >> 8) & 1) != 0;
+    int lo = 0, hi = 0;
+    for (int i = 1; i < n; ++i) { if (g[i].x < g[lo].x) lo = i; if (g[i].x > g[hi].x) hi = i; }
+    const float x0 = g[lo].x, x1 = g[hi].x;
+    const float nx0 = gpuscale::ExtendLeft(x0, 512.f), nx1 = gpuscale::ExtendRight(x1, 512.f);
+    if (x1 - x0 > 0.01f && (nx0 != x0 || nx1 != x1)) {
+      const float ratio = (nx1 - nx0) / (x1 - x0);
+      const int a = (nx0 != x0 && nx1 == x1) ? hi : lo;  // (the edge that stays put holds its texture coordinate)
+      const float anchor = fst ? g[a].u : g[a].s;
+      for (int i = 0; i < n; ++i) {
+        if (fst) g[i].u = gpuscale::ScaleU(g[i].u, anchor, ratio);
+        else g[i].s = gpuscale::ScaleU(g[i].s, anchor, ratio);
+      }
+      st.clamp &= ~3ull;  // (WMS = REPEAT)
+    }
+  }
+  for (int i = 0; i < n; ++i) g[i].x =g[i].x <= 70.f ? gpuscale::ExtendLeft(g[i].x, 512.f) : gpuscale::ExtendRight(g[i].x, 512.f);
   st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
 }
 
@@ -2761,7 +2785,9 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   } else {
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   }
-  static const float radarK = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 1.f; return k >= 0.5f && k <= 2.f ? k : 1.f; }();
+  // (HP2_RADAR_ASPECT overrides; without it the radar is corrected by 4/3 whenever the picture is 16:9, 1 in 4:3)
+  static const float radarEnv = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 0.f; return e && k >= 0.5f && k <= 2.f ? k : (e ? 1.f : 0.f); }();
+  const float radarK = radarEnv != 0.f ? radarEnv : (gs::Widescreen() ? 1.3333f : 1.f);
   static const bool radarLog = [] { const char* e = std::getenv("HP2_RADAR_LOG"); return e && std::atoi(e) != 0; }();
   if (!general && radarK == 1.f && radarLog) {  // HP2_RADAR_LOG=1 also lists the quads when the 1:1 correction is off (k 1)
     static int logged1 = 0;
@@ -2804,12 +2830,24 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return !e || std::atoi(e) != 0; }();  // (on; =0 turns it off)
   static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
-  if (!on || !g_hudEdges || g_screenHash.load() != kSelectCar || tex.target || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
+  if (!on || !g_hudEdges || g_screenHash.load() != kSelectCar || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
   float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
     ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
   }
+  if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+    // the car change's transition (a frame-buffer copy, TEX0 = FBP, or a texture with hash 0): the whole 16:9 picture, linear filter
+    // (MMAG / MMIN), no alpha test, so no hard edge or pixelated sweep
+    const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
+    if (tex.target || (gt != g_textures.end() && gt->second.fullHash == 0)) {
+      ExtendToEdges(st, g, n);
+      st.tex1 = (st.tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6);
+      st.test &= ~1ull;
+      return true;
+    }
+  }
+  if (tex.target) return false;
   {
     static int logged = 0;
     static std::set<std::array<int, 5>> seen;
@@ -2840,11 +2878,17 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   // (b) the top / bottom letterbox bars: one continuous bar from column 0 to the frame's full width
   const bool flat = !((st.prim >> 4) & 1) || (tex.w <= 64 && tex.h <= 64);
   if (gpuscale::SelectCarLetterbox(xa, xb, ya, yb, flat, 512.f, gpuscale::kFrameH)) {
-    ExtendToEdges(st, g, n);
+    ExtendToEdges(st, g, n, true);  // (a textured bar - the blue grid - keeps its square width: U scales with x, repeat)
     return true;
   }
   // (c) the make / model name (top left): the 4:3 distance to the left edge, same size
   if (const float dx = gpuscale::SelectCarNameShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f && tex.pix && ((st.prim >> 4) & 1)) {
+    for (int i = 0; i < n; ++i) g[i].x += dx;
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    return true;
+  }
+  // (c2) the make / model header over the whole 349-column quad (selcar-tl 81..430 -> 17..366): same translation, aligned with Help
+  if (const float dx = gpuscale::SelectCarHeaderShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f && tex.pix && ((st.prim >> 4) & 1) && tex.w > 64) {
     for (int i = 0; i < n; ++i) g[i].x += dx;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
@@ -2944,13 +2988,13 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   if (e.glyph) st.scissor |= kHudSharpBit;
 }
 
-// HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) near the camera (z <= 0.004), one line per texture hash + size
+// HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) beyond z 0.01, one line per texture hash + size
 // ("halo:" in native.log, 100 lines at most), so a brake-light halo can be traced to its texture. Diagnostics only.
 void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
   static const bool on = [] { const char* e = std::getenv("HP2_HALO_LOG"); return e && std::atoi(e) != 0; }();
   if (!on || !tex.pix || !((st.prim >> 6) & 1)) return;
   const std::uint64_t ab = st.alpha & 0xFF;
-  if (ab != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z > 0.004f) return;
+  if (ab != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z <= 0.01f) return;  // (z <= 0.01: the Title Screen's 256x128 z 0.0039 planes are not halos)
   static int logged = 0;
   static std::set<std::uint64_t> seen;
   const auto gt = g_textures.find(tex.pix.get());
@@ -2959,6 +3003,14 @@ void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
     ++logged;
     DiagNote("halo: tex %ux%u hash %016llX z %.4f x %.1f y %.1f", tex.w, tex.h, static_cast<unsigned long long>(hash), g[0].z, g[0].x, g[0].y);
   }
+}
+
+// Small additive 3D sprites (brake-light halos: ABE, Cs * As + Cd, farther than z 0.01, up to 128 x 128): the game's alpha test would cut
+// their soft falloff at a hard edge, so the test is dropped and the blend keeps the whole gradient.
+void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
+  if (!tex.pix || !((st.prim >> 4) & 1) || !((st.prim >> 6) & 1) || (st.test & 1) == 0) return;
+  if ((st.alpha & 0xFF) != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
+  st.test &= ~1ull;
 }
 
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }
@@ -2981,6 +3033,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
   TextSharp(s2, tex, g, 3);
   HaloLog(st, tex, g);
+  SoftHalo(s2, tex, g);
   Limits(s2, tex, g, 3, g);
   Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
@@ -3011,6 +3064,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   NavCapture(st, tex, g, 6);
   TextSharp(s2, tex, g, 6);
   HaloLog(st, tex, g);
+  SoftHalo(s2, tex, g);
   Limits(s2, tex, g, 6, g);
   Add(s2, tex, g, 6);
   FlushStrips(tex, s2);
