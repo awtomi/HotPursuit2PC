@@ -2770,6 +2770,16 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   const bool general = sx0 <= 64 && sx1 >= 447;
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
+  // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
+  // (LightStripMapX about the frame axis, k = 4/3 in 16:9, 1 in 4:3 = unchanged) so the gaps stay uniform. Y range: HP2_LIGHTSTRIP_Y="lo,hi".
+  if (general && !tex.pix && xb - xa <= 30.f && yb2 - ya2 <= 24.f && 0.5f * (xa + xb) >= 150.f && 0.5f * (xa + xb) <= 362.f) {
+    static const std::pair<float, float> ly = [] { float a = 30.f, b = 90.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
+    if (ya2 >= ly.first && yb2 <= ly.second) {
+      const float k = gs::Widescreen() ? 1.3333f : 1.f;
+      if (k != 1.f) for (int i = 0; i < n; ++i) g[i].x = gpuscale::LightStripMapX(g[i].x, 256.f, k, gpuscale::LightStripShift(150.f, 362.f, 512.f));
+      return;
+    }
+  }
   float d;
   gpuscale::RadarSpan grp = {static_cast<int>(sx0), static_cast<int>(sx1)};  // (own-scissor pieces: left/right halves, sweep, icons = one widget)
   if (!general) {
@@ -2836,7 +2846,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
     ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
   }
-  if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+  if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && g[0].z <= 0.01f && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {  // (z > 0.01: the 3D car is never a transition quad)
     // the car change's transition (a frame-buffer copy, TEX0 = FBP, or a texture with hash 0): the whole 16:9 picture, linear filter
     // (MMAG / MMIN), no alpha test, so no hard edge or pixelated sweep
     const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
@@ -3005,11 +3015,13 @@ void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
   }
 }
 
-// Small additive 3D sprites (brake-light halos: ABE, Cs * As + Cd, farther than z 0.01, up to 256 x 256): the game's alpha test would cut
+// Small additive 3D sprites (brake-light halos: ABE, Cs * As + Cd, farther than z 0.01, up to 128 x 128): the game's alpha test would cut
 // their soft falloff at a hard edge, so the test is dropped and the blend keeps the whole gradient.
 void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
   if (!tex.pix || !((st.prim >> 4) & 1) || !((st.prim >> 6) & 1) || (st.test & 1) == 0) return;
-  if ((st.alpha & 0xFF) != (0ull | (2ull << 2) | (1ull << 6)) || g[0].z <= 0.01f || tex.w > 256 || tex.h > 256) return;
+  // (Cs * As + Cd, or the variants of the white reverse lights: Cs * FIX + Cd, (Cs - Cd) * As + Cd - A = Cs, D = Cd, B = 0 / Cd, C = As / FIX)
+  const std::uint64_t a = st.alpha & 0xFF, ea = a & 3, eb = (a >> 2) & 3, ec = (a >> 4) & 3, ed = (a >> 6) & 3;
+  if (ea != 0 || ed != 1 || (eb != 2 && eb != 1) || (ec != 0 && ec != 2) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
   st.test &= ~1ull;
 }
 

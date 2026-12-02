@@ -153,6 +153,14 @@ void OpenCache(const std::filesystem::path& root) {
   std::error_code ec;
   if (!std::filesystem::exists(file, ec)) return Note(L"no prepared textures (" + file.wstring() + L"): the PNGs are decoded while playing");
   if (!g_cache.Open(file)) return Note(file.wstring() + L" is damaged or from another version: the PNGs are decoded while playing");
+  // A loose file written after the cache was built always wins over the cache entry (stamp 0 matches no entry), whatever its size / time stamp.
+  const auto cacheTime = std::filesystem::last_write_time(file, ec);
+  if (!ec)
+    for (auto& kv : g_entries) {
+      std::error_code fec;
+      const auto ft = std::filesystem::last_write_time(std::filesystem::path(kv.second.path), fec);
+      if (!fec && ft > cacheTime) kv.second.stamp = 0;
+    }
   std::size_t current = 0;
   for (const auto& kv : g_entries)
     if (const texcache::IndexEntry* c = g_cache.Find(kv.first); c && c->stamp == kv.second.stamp && !(c->flags & texcache::kNoData)) ++current;
