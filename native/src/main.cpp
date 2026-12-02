@@ -1299,9 +1299,8 @@ void PatchSpeedUnits() {
 bool RaceInputActive();  // (defined with the pad code below)
 
 void ApplyGamePatches() {
-  if (static const bool carLog = std::getenv("HP2_CARSEL_LOG") != nullptr; carLog) {  // the camera words, only when they or the screen changed; 300 lines at most
+  if (static const bool carLog = std::getenv("HP2_CARSEL_LOG") != nullptr; carLog) {  // the camera words, only when they or the width word changed; 300 lines at most
     static int lines = 0;
-    static std::uint32_t lastScreen = 0xFFFFFFFFu;
     static std::uint32_t lastWords[10] = {};
     static bool first = true;
     static const std::uint32_t kAddrs[10] = {0x32F6E0, 0x32F6E4, 0x32F6E8, 0x32F6EC, 0x32F6F0, 0x32F6F4, 0x32F6F8, 0x32F6FC, 0x32F700, 0x32F850};
@@ -1312,10 +1311,9 @@ void ApplyGamePatches() {
       if ((words[i] & 0x7F800000u) == 0x7F800000u && (words[i] & 0x007FFFFFu) != 0) words[i] = 0x7FC00000u;
     }
     const std::uint32_t scr = gpu::ScreenHash();
-    const bool changed = first || scr != lastScreen || std::memcmp(words, lastWords, sizeof words) != 0;
+    const bool changed = first || std::memcmp(words, lastWords, sizeof words) != 0;
     if (changed && lines < 300) {
       first = false;
-      lastScreen = scr;
       std::memcpy(lastWords, words, sizeof words);
       ++lines;
       const auto f = [](std::uint32_t a) { float v; std::memcpy(&v, g_ram + a, 4); return static_cast<double>(v); };
