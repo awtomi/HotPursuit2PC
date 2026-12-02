@@ -1559,6 +1559,10 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     } else {
       if (!tex.pix) return false;
       k.srv = GetTexture(tex, c.hd);
+      if (c.hd[0] > 0 && (st.prim & 7) >= 3 && (st.prim & 7) <= 5) {  // 3D draws: TEX1.K (signed 1.7.4, bits 32..43) as mip LOD bias so roads keep their grain
+        const float kb = static_cast<float>(static_cast<std::int16_t>(static_cast<std::uint16_t>(((st.tex1 >> 32) & 0xFFF) << 4)) >> 4) / 16.0f;
+        c.hd[0] *= std::exp2(std::clamp(kb, -3.0f, 0.0f));
+      }
       {  // Select Car: a car's textures arrive from the pack a few presents after the game uploads them; until then the 1x original
          // (stretched, its bands and steps visible) flashed on screen. A pending replacement holds the draw back for a bounded time.
         static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
@@ -2788,8 +2792,8 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
   // (LightStripMapX about the frame axis, k = 4/3 in 16:9, 1 in 4:3 = unchanged) so the gaps stay uniform. Y range: HP2_LIGHTSTRIP_Y="lo,hi".
-  if (general && !tex.pix && xb - xa <= 30.f && yb2 - ya2 <= 24.f && 0.5f * (xa + xb) >= 150.f && 0.5f * (xa + xb) <= 362.f) {
-    static const std::pair<float, float> ly = [] { float a = 80.f, b = 115.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
+  if (general && !tex.pix && xb - xa <= 44.f && yb2 - ya2 <= 32.f && 0.5f * (xa + xb) >= 150.f && 0.5f * (xa + xb) <= 362.f) {
+    static const std::pair<float, float> ly = [] { float a = 60.f, b = 135.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
     if (ya2 >= ly.first && yb2 <= ly.second) {
       const float k = gs::Widescreen() ? 1.3333f : 1.f;
       if (k != 1.f) for (int i = 0; i < n; ++i) g[i].x = gpuscale::LightStripMapX(g[i].x, 256.f, k, gpuscale::LightStripShift(150.f, 362.f, 512.f));
