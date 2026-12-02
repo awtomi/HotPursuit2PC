@@ -27,6 +27,7 @@ struct Settings {
   // ini only ([graphics], not in the menu; the launcher's presets may write them; perf round 3):
   int hdFilter = 0;        // hd_filter: texture-pack textures filtered by 0 the shader (ADR 0023), 1 the GPU's sampler (weak GPUs)
   int autoResolution = 1;  // auto_resolution: 1 the internal resolution steps down when rendering keeps the game slow (never up)
+  int hdTextures = 2;  // [textures] (not saved by Save): 0 Original (1x / Off) = replace=0, 1 2x, 2 4x, 3 8x = replace=1 + hd_scale (hd_option.h)
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
 };
 
@@ -45,6 +46,13 @@ const SettingInfo& Setting(int i);
 std::wstring IniPath();
 Settings Load();
 void Save(const Settings& s);
+// The HD Textures option ([textures] replace / hd_scale: the launcher's keys; 1x / Off writes replace=0 and leaves the pack on disk).
+void SaveHd(int option);
+// false: the pack was not read at start (replace=0), so turning HD textures on shows "(restart)".
+void SetHdLive(bool live);
+// A cheap hash of everything Render draws (selection, pending and current values, mode, language...): the picture is drawn again only
+// when it changes.
+std::uint64_t Signature(const Settings& s);
 
 bool Visible();
 // Opens or closes the menu. Opening starts on the first setting with the pending values equal to the current ones.

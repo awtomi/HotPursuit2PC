@@ -8,7 +8,9 @@
 #include "perf.h"
 #include "present.h"
 #include "gs_gpu.h"
+#include "hd_option.h"
 #include "hw_budget.h"
+#include "menu_repeat.h"
 #include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
@@ -580,16 +582,99 @@ void PublishRendererSettings(const ui::Settings& s) {
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
 }
 
-void SettingsChanged(HWND h) {
+// hp2native.ini is written once, when the menu closes (or the window ends), not at each press or Apply: g_settingsDirty.
+bool g_settingsDirty = false;
+void FlushSettings() {
+  if (!g_settingsDirty) return;
+  g_settingsDirty = false;
   ui::Save(g_settings);
+  ui::SaveHd(g_settings.hdTextures);
+}
+int g_hdApplied = -1;  // the HD Textures option the texture pack and the GPU renderer run with
+void ApplyHdTextures() {
+  if (g_hdApplied < 0 || g_settings.hdTextures == g_hdApplied) return;
+  const int before = g_hdApplied, now = g_settings.hdTextures;
+  g_hdApplied = now;
+  texpack::SetHd(hdopt::Enabled(now), hdopt::ScaleOf(now, hdopt::kDefaultScale));
+  // the GPU copies only change for on/off and for the real-time upscaler's factor (min(scale, 4)): 4x <-> 8x reloads nothing
+  const bool offOn = hdopt::Enabled(before) != hdopt::Enabled(now);
+  const bool factor = std::min(hdopt::ScaleOf(before, 4), 4) != std::min(hdopt::ScaleOf(now, 4), 4);
+  if (offOn || (hdopt::Enabled(now) && factor)) gpu::ReloadHd();
+}
+void SettingsChanged(HWND h) {
+  g_settingsDirty = true;
   PublishRendererSettings(g_settings);
+  ApplyHdTextures();
   ApplyDisplayMode(h);
   g_overlayDirty = g_redraw = true;
 }
 void MenuInput(HWND h, ui::Input in) {
   if (ui::Navigate(in, g_settings)) SettingsChanged(h);
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);  // Quit game: the same ending as the window's close button
-  g_overlayDirty = g_redraw = true;
+  g_redraw = true;  // (the picture is drawn again only when ui::Signature changes: WindowThread)
+}
+// The menu's own key / button repeat on a real clock (menu_repeat.h): 170 ms, then every 55 ms, polled at every pass of the window
+// thread (not once per game refresh). Windows' typematic repeat of WM_KEYDOWN is ignored while the menu is open.
+double MenuNowMs() {
+  static const double perMs = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return static_cast<double>(f.QuadPart) / 1000.0;
+  }();
+  LARGE_INTEGER c;
+  QueryPerformanceCounter(&c);
+  return static_cast<double>(c.QuadPart) / perMs;
+}
+menurep::Timer g_navKey[4], g_navPad[4];  // up, down, left, right (ui::Input 0..3)
+bool g_menuPrimed = false;               // the first poll after opening only learns what is already held
+void PollMenuDevices(HWND h) {
+  using MenuXInputFn = DWORD(WINAPI*)(DWORD, void*);
+  static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
+  static MenuXInputFn xin = [] {
+    if (noInput) return static_cast<MenuXInputFn>(nullptr);
+    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
+    return m ? reinterpret_cast<MenuXInputFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
+  }();
+  static double nextProbe = 0;
+  static unsigned padPrev = 0;
+  const double now = MenuNowMs();
+  const bool primed = g_menuPrimed;
+  g_menuPrimed = true;
+  static const int kKeys[4] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
+  const bool focused = !noInput && GetForegroundWindow() == h;
+  for (int i = 0; i < 4 && ui::Visible(); ++i) {  // the keyboard: WM_KEYDOWN gives the first press, this the repeats
+    const bool down = focused && (GetAsyncKeyState(kKeys[i]) & 0x8000) != 0;
+    if (g_navKey[i].Update(down, now, false) && primed) MenuInput(h, static_cast<ui::Input>(i));
+  }
+  // the controller (raw XInput, so any controller layout works): D-pad / left stick move and change, A accepts, B goes back,
+  // Start applies (not together with Back: that pair is the menu's open / close chord)
+  unsigned held = 0;
+  if (xin && now >= nextProbe) {
+    struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
+    if (xin(0, &st) == 0) {
+      held = st.buttons & 0x303Fu;
+      const int dead = 16000;
+      if (std::abs(st.lx) > dead || std::abs(st.ly) > dead) {  // the larger axis picks the direction
+        if (std::abs(st.ly) >= std::abs(st.lx)) held |= st.ly > 0 ? 0x0001u : 0x0002u;
+        else held |= st.lx < 0 ? 0x0004u : 0x0008u;
+      }
+    } else {
+      nextProbe = now + 500;  // (no controller: not asked at every pass)
+    }
+  }
+  static const unsigned kPadBit[7] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010};
+  for (int i = 0; i < 7 && ui::Visible(); ++i) {
+    const bool down = (held & kPadBit[i]) != 0;
+    bool fire;
+    if (i < 4) {
+      fire = g_navPad[i].Update(down, now, true);
+    } else {
+      fire = down && !(padPrev & kPadBit[i]);
+      if (i == 6 && (held & 0x0020u)) fire = false;
+    }
+    if (fire && primed) MenuInput(h, static_cast<ui::Input>(i));
+  }
+  padPrev = held;
 }
 // Mouse pointer: hidden after 3 s without moving (it comes back on the next move); the F1 menu keeps it visible (it is clickable).
 bool g_cursorHidden = false;
@@ -630,11 +715,12 @@ void MouseMenu(HWND h, LPARAM l, int kind, int wheel = 0) {  // kind: 0 move, 1 
   else applied = ui::MouseButton(kind == 1 ? ui::MouseBtn::Left : ui::MouseBtn::Right, p.x, p.y, rc.right, rc.bottom, g_settings), redraw = true;
   if (applied) SettingsChanged(h);
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);
-  if (redraw) g_overlayDirty = g_redraw = true;
+  if (redraw) g_redraw = true;  // (ui::Signature decides whether the picture changed)
 }
 void ToggleMenu() {
   if (!g_d3dActive) return;  // the menu needs the D3D11 presenter
   ui::Toggle();
+  g_menuPrimed = false;
   g_escape.store(0);  // nothing queued crosses the menu
   g_overlayDirty = g_redraw = true;
 }
@@ -657,7 +743,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       break;
     case WM_KEYDOWN:
       switch (w) {
-        case VK_F1: ToggleMenu(); return 0;
+        case VK_F1: if (!(l & (1 << 30))) ToggleMenu(); return 0;  // (held: no flicker)
         case VK_F11: g_settings.fullscreen ^= 1; SettingsChanged(h); return 0;
         case VK_F12:  // screenshot: <folder of the executable>\screenshots (the launcher's gallery)
           if (g_d3dActive) {
@@ -670,13 +756,18 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         default: break;
       }
       if (ui::Visible()) {
+        const bool typematic = (l & (1 << 30)) != 0;  // Windows' own repeat: the menu repeats by itself (PollMenuDevices)
         switch (w) {
-          case VK_UP: MenuInput(h, ui::Input::Up); return 0;
-          case VK_DOWN: MenuInput(h, ui::Input::Down); return 0;
-          case VK_LEFT: MenuInput(h, ui::Input::Left); return 0;
-          case VK_RIGHT: MenuInput(h, ui::Input::Right); return 0;
-          case VK_RETURN: case VK_SPACE: MenuInput(h, ui::Input::Accept); return 0;
-          case VK_ESCAPE: case VK_BACK: MenuInput(h, ui::Input::Back); return 0;
+          case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: {
+            const int n = w == VK_UP ? 0 : w == VK_DOWN ? 1 : w == VK_LEFT ? 2 : 3;
+            if (!typematic) {
+              g_navKey[n].Press(MenuNowMs());
+              MenuInput(h, static_cast<ui::Input>(n));
+            }
+            return 0;
+          }
+          case VK_RETURN: case VK_SPACE: if (!typematic) MenuInput(h, ui::Input::Accept); return 0;
+          case VK_ESCAPE: case VK_BACK: if (!typematic) MenuInput(h, ui::Input::Back); return 0;
           default: break;
         }
       }
@@ -841,6 +932,8 @@ void WindowThread() {
   RegisterClassW(&wc);
   g_settings = ui::Load();
   PublishRendererSettings(g_settings);
+  g_hdApplied = g_settings.hdTextures;
+  ui::SetHdLive(g_settings.hdTextures > 0);  // started with replacements off: their folders were not read, turning them on needs a restart
   const HMONITOR testMonitor = PickTestMonitor();
   const bool wide = g_settings.aspect == 0;  // the window starts in the picture's shape: 16:9 or 4:3
   RECT r = {0, 0, (wide ? 854 : 640) * g_scalePercent / 100, 480 * g_scalePercent / 100};
@@ -929,10 +1022,20 @@ void WindowThread() {
       shownMovie = g_movie;
       g_redraw = true;
     }
+    if (ui::Visible()) PollMenuDevices(g_hwnd);
+    else FlushSettings();  // the menu closed (or F11 / Alt+Enter): hp2native.ini is written once
     const bool menu = ui::Visible();
     UpdateCursor(g_hwnd);
     if (menu) g_redraw = true;  // the lettering's glint moves every pass
     bool menuChanged = false;
+    if (menu) {  // the picture is drawn again only when what it shows changed
+      static std::uint64_t lastSignature = 0;
+      const std::uint64_t sig = ui::Signature(g_settings);
+      if (sig != lastSignature) {
+        lastSignature = sig;
+        g_overlayDirty = true;
+      }
+    }
     if (menu && g_overlayDirty) {
       RECT rc = {};
       GetClientRect(g_hwnd, &rc);
@@ -958,6 +1061,7 @@ void WindowThread() {
       g_redraw = false;
     }
   }
+  FlushSettings();
   if (g_d3dActive) present::Shutdown();
   g_d3dActive = false;
   g_closed = true;

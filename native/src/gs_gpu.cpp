@@ -1147,6 +1147,29 @@ void EvictHd() {
   ++g_texturesEpoch;
 }
 
+// The F1 menu changed HD Textures (texpack::SetHd): every replacement is released and every texture asks again at its next use
+// (the pack finds none for Original 1x / Off, or loads them again from disk). Between frames, like EvictHd.
+std::atomic<bool> g_hdReloadAsked{false};
+void ApplyHdReload() {
+  if (!g_hdReloadAsked.exchange(false)) return;
+  for (auto& kv : g_hdTextures) {
+    Release(kv.second.srv);
+    Release(kv.second.tex);
+  }
+  g_hdTextures.clear();
+  g_hdFailed.clear();
+  g_hdBytes = 0;
+  for (auto& kv : g_textures) {
+    GpuTexture& e = kv.second;
+    e.hdSrv = nullptr;
+    std::memset(e.hd, 0, sizeof e.hd);
+    if (!e.hash) continue;  // (made while the pack was inactive: nothing to ask for)
+    e.pending = true;
+    e.autoWait = texpack::AutoWanted();
+  }
+  ++g_texturesEpoch;
+}
+
 // HP2_TEX_TRACE: the slot's previous texels had a replacement and these have none, or the other way round. Counted (and
 // the first few noted) when at least half of the texels are the same: the game drew nearly the same image, but one look
 // is HD and the other is not (a palette or unused rows that differ; the hash covers every texel of the declared size).
@@ -2987,6 +3010,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   HudFrameEnd();
   ++g_count.presents;
   texpack::FrameEnd();
+  ApplyHdReload();
   EvictHd();
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   Picture& p = g_pictures[g_next];
@@ -3155,6 +3179,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 
 void NoteForLog(const std::string& text) { AddScaleNote(text); }
 std::uint64_t HdEvicted() { return g_hdEvictedPublic; }
+void ReloadHd() { g_hdReloadAsked = true; }
 
 std::string TakeScaleNotes() {
   std::string out;

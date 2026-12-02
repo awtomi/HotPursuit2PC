@@ -3,6 +3,7 @@
 // the selection in orange and underlined, and a steel ticker with the keys.
 #include "overlay.h"
 
+#include "hd_option.h"
 #include "hp2_style.h"
 #include "i18n.h"
 #include "userdata.h"
@@ -49,13 +50,20 @@ const Item kItems[] = {
     {L"mouse_menus", L"Mouse in game menus", &Settings::mouseMenus, 2, {L"Off", L"On"}},
 };
 constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
+// The HD Textures row (hd_option.h) lives in [textures] (replace, hd_scale), not in [graphics]: it is not in kItems, which the launcher
+// indexes and saves; the menu's list puts it after "Anisotropic filtering".
+const Item kHdItem = {L"hd_textures", L"HD Textures", &Settings::hdTextures, hdopt::kCount, {L"Original (1x / Off)", L"2x", L"4x", L"8x"}};
+constexpr int kHdSlot = 11;
+constexpr int kListCount = kItemCount + 1;  // the settings of the list: kItems and the HD row
+const Item& Row(int p) { return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : kItems[p - 1]; }
+std::atomic<bool> g_hdLive{true};  // turning HD textures on takes effect at once (else after a restart: the pack was not read)
 // the rows: the settings, then Apply changes, Back, and (in a panel of its own) Quit to Windows
-constexpr int kRowApply = kItemCount, kRowBack = kItemCount + 1, kRowQuit = kItemCount + 2, kRows = kItemCount + 3;
+constexpr int kRowApply = kListCount, kRowBack = kListCount + 1, kRowQuit = kListCount + 2, kRows = kListCount + 3;
 Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 // The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
-constexpr float kX0 = 290, kX1 = 990, kY0 = 20, kRowH = 26, kGap = 10;  // (17 settings: the card still ends near the 720-high design space)
-constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kItemCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
+constexpr float kX0 = 290, kX1 = 990, kY0 = 16, kRowH = 24.5f, kGap = 10;  // (18 settings: the card still ends inside the 720-high design space)
+constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kListCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
 constexpr float kFootY = kQuitY + 34 + 14, kY1 = kFootY + 30 + 8;
 constexpr float kDlgW = 540, kDlgH = 200;
 float RowTop(int i) { return i < kRowApply ? kListY + i * kRowH : i == kRowQuit ? kQuitY : kApplyY + (i - kRowApply) * kRowH; }
@@ -85,6 +93,13 @@ Settings Load() {
     s.*kItems[i].field = std::clamp(v, 0, kItems[i].count - 1);
   }
   if (GetPrivateProfileIntW(L"graphics", L"language", -1, ini.c_str()) == static_cast<UINT>(-1)) s.language = i18n::Detect();
+  {  // HD Textures: [textures] replace (0 = original) and hd_scale, the launcher's keys; HP2_TEX_REPLACE / HP2_HD_SCALE win as in the texture pack
+    bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
+    int scale = static_cast<int>(GetPrivateProfileIntW(L"textures", L"hd_scale", hdopt::kDefaultScale, ini.c_str()));
+    if (const char* e = std::getenv("HP2_TEX_REPLACE"); e && *e) replace = *e != '0';
+    if (const char* e = std::getenv("HP2_HD_SCALE")) scale = std::atoi(e);
+    s.hdTextures = hdopt::FromIni(replace, scale);
+  }
   s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
@@ -102,12 +117,31 @@ Settings Load() {
   return s;
 }
 
+namespace {
+// Writes only when the file's value differs (each WritePrivateProfileString rewrites the whole file).
+void WriteIfChanged(const wchar_t* section, const wchar_t* key, const std::wstring& value, const std::wstring& ini) {
+  wchar_t old[64] = {};
+  GetPrivateProfileStringW(section, key, L"\x01", old, 64, ini.c_str());
+  if (value != old) WritePrivateProfileStringW(section, key, value.c_str(), ini.c_str());
+}
+}  // namespace
+
 void Save(const Settings& s) {
   i18n::Set(s.language);
   const std::wstring ini = IniPath();
-  for (int i = 0; i < kItemCount; ++i)
-    WritePrivateProfileStringW(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field).c_str(), ini.c_str());
+  for (int i = 0; i < kItemCount; ++i) WriteIfChanged(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field), ini);
 }
+
+void SaveHd(int option) {
+  const std::wstring ini = IniPath();
+  WriteIfChanged(L"textures", L"replace", hdopt::Enabled(option) ? L"1" : L"0", ini);  // Original (1x / Off): replace=0, the pack stays on disk
+  if (hdopt::Enabled(option)) {
+    const int current = static_cast<int>(GetPrivateProfileIntW(L"textures", L"hd_scale", hdopt::kDefaultScale, ini.c_str()));
+    WriteIfChanged(L"textures", L"hd_scale", std::to_wstring(hdopt::ScaleOf(option, current)), ini);
+  }
+}
+
+void SetHdLive(bool live) { g_hdLive = live; }
 
 bool Visible() { return g_visible; }
 void Toggle() {
@@ -125,9 +159,9 @@ void SetWidescreenActive(bool wide) { g_wideActive = wide; }
 void SetLegendDevice(int device) { g_legendOverride = device; }
 
 namespace {
-bool Differs(const Settings& a, const Settings& b, int i) { return a.*kItems[i].field != b.*kItems[i].field; }
+bool Differs(const Settings& a, const Settings& b, int i) { return a.*Row(i).field != b.*Row(i).field; }
 bool AnyPending(const Settings& cur) {
-  for (int i = 0; i < kItemCount; ++i)
+  for (int i = 0; i < kListCount; ++i)
     if (Differs(g_pend, cur, i)) return true;
   return false;
 }
@@ -150,6 +184,26 @@ void RequestBack(const Settings& cur) {
   }
 }
 }  // namespace
+
+std::uint64_t Signature(const Settings& s) {
+  Sync(s);
+  std::uint64_t h = 1469598103934665603ull;
+  auto mix = [&](std::uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  mix(g_visible ? 1 : 0);
+  mix(static_cast<std::uint64_t>(g_selected));
+  mix(static_cast<std::uint64_t>(g_mode));
+  mix(static_cast<std::uint64_t>(g_choice));
+  mix(g_fromGame ? 1 : 0);
+  mix(g_wideActive ? 1 : 0);
+  mix(g_hdLive ? 1 : 0);
+  mix(static_cast<std::uint64_t>(g_legendOverride.load() + 2));
+  mix(static_cast<std::uint64_t>(glyphs::Current()));  // (the legend shows the device in use)
+  for (int i = 0; i < kListCount; ++i) {
+    mix(static_cast<std::uint64_t>(g_pend.*Row(i).field));
+    mix(static_cast<std::uint64_t>(s.*Row(i).field));
+  }
+  return h;
+}
 
 bool Navigate(Input in, Settings& s) {
   if (!g_visible) return false;
@@ -196,9 +250,9 @@ bool Navigate(Input in, Settings& s) {
     g_selected = (g_selected + (in == Input::Up ? kRows - 1 : 1)) % kRows;
     return false;
   }
-  if (g_selected >= kItemCount) return false;  // the action rows take no Left/Right
-  int& v = g_pend.*kItems[g_selected].field;
-  const int n = kItems[g_selected].count;
+  if (g_selected >= kListCount) return false;  // the action rows take no Left/Right
+  int& v = g_pend.*Row(g_selected).field;
+  const int n = Row(g_selected).count;
   if (in == Input::Left) v = (v + n - 1) % n;
   else if (in == Input::Right || in == Input::Accept) v = (v + 1) % n;
   return false;
@@ -259,7 +313,7 @@ bool MouseButton(MouseBtn b, int px, int py, int w, int h, Settings& s) {
   const int r = RowAt(dx, dy);
   if (r < 0) return false;
   g_selected = r;
-  if (r >= kItemCount) return Navigate(Input::Accept, s);
+  if (r >= kListCount) return Navigate(Input::Accept, s);
   const Gdiplus::RectF row = RowRect(r);
   if (dx >= row.X + 300) {  // the value's area: left of the text's middle = previous, right of it = next
     const float split = g_splitRow == r ? g_splitX : row.X + 300 + (row.Width - 316) * 0.65f;
@@ -274,7 +328,7 @@ bool MouseWheel(int delta, int px, int py, int w, int h, Settings& s) {
   Sync(s);
   if (g_mode != Mode::List) return Navigate(delta > 0 ? Input::Left : Input::Right, s);
   const int r = RowAt(dx, dy);
-  if (r >= 0 && r < kItemCount && dx >= RowRect(r).X + 300) {  // over a value: change it (wheel up = previous)
+  if (r >= 0 && r < kListCount && dx >= RowRect(r).X + 300) {  // over a value: change it (wheel up = previous)
     g_selected = r;
     return Navigate(delta > 0 ? Input::Left : Input::Right, s);
   }
@@ -310,7 +364,7 @@ bool GlintNow(int w, int h, Glint& out) {
   for (int a = 0; a < 4; ++a) out.rect[1][a] = 0;
   if (g_mode == Mode::List) {
     const Gdiplus::RectF row = RowRect(g_selected);
-    const wchar_t* label = g_selected < kItemCount ? kItems[g_selected].label
+    const wchar_t* label = g_selected < kListCount ? Row(g_selected).label
                            : g_selected == kRowApply ? L"Apply changes"
                            : g_selected == kRowBack ? (g_fromGame ? L"Back to Display menu" : L"Back to game") : L"Quit to Windows";
     const float len = std::min(300.0f, 11.5f * static_cast<float>(std::wstring(i18n::T(label)).size()) + 24);
@@ -419,9 +473,10 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
         SolidBrush amber{Color(hp2style::col::orangeHi)};
         g.FillPolygon(&amber, mk, 4);
       }
-      st::Item(g, kItems[i].label, label, 21, sel);
-      std::wstring name = i18n::T(kItems[i].names[g_pend.*kItems[i].field]);
-      if (kItems[i].field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
+      st::Item(g, Row(i).label, label, 21, sel);
+      std::wstring name = i18n::T(Row(i).names[g_pend.*Row(i).field]);
+      if (Row(i).field == &Settings::hdTextures && g_pend.hdTextures > 0 && !g_hdLive) name += std::wstring(L" ") + i18n::T(L"(restart)");
+      if (Row(i).field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
       const std::wstring shown = sel ? L"‹  " + name + L"  ›" : name;
       st::Item(g, shown, value, 19, sel || changed, st::Align::Right);
       if (sel) {  // where the value's text sits: a click left of its middle goes to the previous value, right of it to the next
@@ -436,6 +491,9 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       Pen rule(Color(90, 200, 200, 200), 1.0f);
       g.DrawLine(&rule, x0 + 16, applyY - gap / 2, x1 - 16, applyY - gap / 2);
     }
+    if (!dim && g_selected < kListCount && Row(g_selected).field == &Settings::hdTextures && g_pend.hdTextures == 0)  // what 1x means, above the list
+      st::Plain(g, i18n::T(L"Original PS2 textures active (1x). Your generated HD pack is kept on disk."), RectF(x0 + 28, y0 + 82, x1 - x0 - 56, 18), 14,
+                hp2style::col::faint, st::Align::Left, false);
     st::SteelStrip(g, RectF(x0, footY, x1 - x0, 30));
     {  // the controls legend: the buttons of the device in use (a controller if one is connected, else the keyboard)
       const int ov = g_legendOverride;

@@ -39,6 +39,7 @@
 #include "screen_state.h"
 #include "gs.h"
 #include "gs_gpu.h"
+#include "menu_repeat.h"
 #include "overlay.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
@@ -2261,16 +2262,9 @@ void PadPoll() {
       if (racingLogs++ < 12) Log("pad: race input %s (vblank %llu)", racing ? "active" : "inactive", static_cast<unsigned long long>(g_vblanks));
     }
   }
-  bool rawPadValid = false;  // the raw controller state, for the settings menu (below)
-  unsigned rawButtons = 0;
-  int rawLx = 0, rawLy = 0;
   if (xinput) {
     struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
     if (xinput(0, &st) == 0) {
-      rawPadValid = true;
-      rawButtons = st.buttons;
-      rawLx = st.lx;
-      rawLy = st.ly;
       ctl::Config c = controls;
       if (ctl::ActivePadLayout() >= 0) c.padLayout = ctl::ActivePadLayout();
       if (ctl::ActiveModernMenuConfirm() >= 0) c.modernMenuConfirm = ctl::ActiveModernMenuConfirm();
@@ -2286,35 +2280,9 @@ void PadPoll() {
       std::memcpy(axes, frame.axes, sizeof axes);
     }
   }
-  {  // The settings menu reads the raw controller, so it works with any controller layout (the game's own mapping may use B for
-     // the handbrake): D-pad / left stick move and change (repeating when held), A accepts, B goes back, Start applies.
+  {  // The settings menu's controller and keyboard are polled by the window thread (gs.cpp PollMenuDevices: real-clock repeat).
      // ui::Input values: 0 up, 1 down, 2 left, 3 right, 4 accept, 5 back, 6 apply.
-    static unsigned rawPrev = 0;
-    static std::uint64_t nextFire[4] = {};
-    static const unsigned padBit[7] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010};  // XInput buttons (D-pad, A, B, Start)
-    unsigned held = 0;
-    if (rawPadValid) {
-      held = rawButtons & 0x303Fu;
-      const int lx = rawLx, ly = rawLy, dead = 16000;
-      if (std::abs(lx) > dead || std::abs(ly) > dead) {  // the stick: its larger axis picks the direction
-        if (std::abs(ly) >= std::abs(lx)) held |= ly > 0 ? 0x0001u : 0x0002u;
-        else held |= lx < 0 ? 0x0004u : 0x0008u;
-      }
-    }
-    const std::uint64_t tick = GetTickCount64();
     const bool menuOpen = gs::OverlayVisible();
-    for (int i = 0; i < 7; ++i) {
-      const bool down = (held & padBit[i]) != 0, was = (rawPrev & padBit[i]) != 0;
-      if (i == 6 && (held & 0x0020u)) continue;  // Back+Start is the menu's open/close chord, not Apply
-      if (down && !was) {
-        if (i < 4) nextFire[i] = tick + 400;
-        if (menuOpen) gs::MenuPad(i);
-      } else if (down && i < 4 && tick >= nextFire[i]) {
-        nextFire[i] = tick + 120;
-        if (menuOpen) gs::MenuPad(i);
-      }
-    }
-    rawPrev = held;
     // development: HP2_MENU_KEYS="down@12,right@13,back@14" feeds menu inputs directly at those seconds of the run (with HP2_MENU=1)
     static const std::string keys = [] { const char* e = getenv("HP2_MENU_KEYS"); return std::string(e ? e : ""); }();
     static std::vector<std::string> done;
@@ -2584,22 +2552,20 @@ void PadPoll() {
   }
   gs::OverlayPad(static_cast<std::uint16_t>(pressed));  // settings overlay (Select+Start opens it); the game gets no input while it is open
   {
-    static bool wasVisible = false, swallow = false, pendingConfirm = false;
+    static bool wasVisible = false, pendingConfirm = false;
+    static menurep::Swallow swallow;  // only the buttons held when the menu closed stay hidden; a fresh press is never dropped
     static int confirm = 0;  // vblanks of Cross still to send to the calibration screen
     const bool visible = gs::OverlayVisible();
     if (wasVisible && !visible) {
-      swallow = true;  // the button that closed the settings must not reach the game
+      swallow.Begin(pressed);  // the buttons held now (the one that closed the settings) must not reach the game
       if (g_calibrateScreen) pendingConfirm = true;
     }
     wasVisible = visible;
     // Select + Start is the settings menu's chord: the game never gets it (the menu opens a refresh later, on the window thread;
     // the Start that came with it used to accept the main menu's item or pause the race underneath)
     if (visible || (pressed & 0x0009u) == 0x0009u) pressed = 0;
-    if (swallow) {
-      if (pressed == 0) swallow = false;
-      pressed = 0;
-    }
-    if (!swallow && pendingConfirm) {  // then a fresh Cross: the calibration screen closes and the game returns to Display
+    pressed = swallow.Filter(pressed);
+    if (!swallow.mask && pendingConfirm) {  // then a fresh Cross: the calibration screen closes and the game returns to Display
       pendingConfirm = false;
       confirm = 12;
     }

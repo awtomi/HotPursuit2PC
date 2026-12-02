@@ -1,6 +1,7 @@
 // Texture packs (ADR 0018): the texel hash (frozen: pack files are named by it), names, scales, alpha, mips, upscaling and
 // the PNG round trip. No game data: synthetic images only.
 #include "minitest.h"
+#include "hd_option.h"
 #include "texture_pack.h"
 #include "upscale.h"
 
@@ -452,6 +453,27 @@ TEST(glyph_list_text_is_parsed_leniently) {
   CHECK_EQ(got[2], 0xFFull);
   CHECK(texpack::ParseGlyphList("").empty());
   CHECK(!texpack::IsGlyphHash(0x0123456789ABCDEFull));  // (nothing was loaded: the list of the running pack is empty here)
+}
+
+TEST(hd_option_maps_the_ini_keys_and_1x_is_off) {
+  CHECK(!hdopt::Enabled(0));  // Original (1x / Off)
+  CHECK(hdopt::Enabled(1) && hdopt::Enabled(2) && hdopt::Enabled(3));
+  CHECK_EQ(hdopt::FromIni(false, 4), 0);  // replace=0: off whatever the scale says
+  CHECK_EQ(hdopt::FromIni(false, 8), 0);
+  CHECK_EQ(hdopt::FromIni(true, 2), 1);
+  CHECK_EQ(hdopt::FromIni(true, 4), 2);
+  CHECK_EQ(hdopt::FromIni(true, 8), 3);
+  CHECK_EQ(hdopt::FromIni(true, 1), 1);   // below the steps: 2x
+  CHECK_EQ(hdopt::FromIni(true, 3), 2);   // between: the next step
+  CHECK_EQ(hdopt::FromIni(true, 16), 3);  // above: 8x
+  CHECK_EQ(hdopt::FromIni(true, -5), 1);
+  CHECK_EQ(hdopt::ScaleOf(1, 4), 2);
+  CHECK_EQ(hdopt::ScaleOf(2, 2), 4);
+  CHECK_EQ(hdopt::ScaleOf(3, 4), 8);
+  CHECK_EQ(hdopt::ScaleOf(0, 4), 4);  // off keeps the pack's scale
+  CHECK_EQ(hdopt::Clamp(-1), 0);
+  CHECK_EQ(hdopt::Clamp(9), 3);
+  CHECK_EQ(hdopt::ScaleOf(99, 4), 8);  // (clamped to the last option)
 }
 
 MINITEST_MAIN()

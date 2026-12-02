@@ -49,7 +49,7 @@ std::once_flag g_initOnce;
 bool g_dump = false, g_sync = false, g_active = false;
 Method g_method = Method::Disc;
 bool g_auto = false, g_persist = true;  // the real-time upscaler is on; its results are also written to replace/auto
-u32 g_autoScale = 4;                    // min([textures] hd_scale, 4): the real-time upscaler's factor
+std::atomic<u32> g_autoScale{4};                    // min([textures] hd_scale, 4): the real-time upscaler's factor
 std::wstring g_autoDir;                 // replace\auto
 std::unordered_map<u64, std::vector<std::pair<u32, u32>>> g_cropShapes;  // (tw << 32 | th) -> picture sizes with a replacement (immutable after Init)
 std::unordered_map<u64, u64> g_autoFirst;  // real-time method: hash -> the refresh it was first used in (g_mutex)
@@ -70,6 +70,8 @@ std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
 std::thread g_worker;
 std::atomic<bool> g_suspended{false};
+std::atomic<bool> g_hdOff{false};  // the F1 menu's HD Textures = Original (1x / Off): no replacement is found or made (SetHd)
+bool g_replaceLoaded = false;      // [textures] replace was on at start: the folders were scanned
 int g_drawScaleAtLoad = 0;  // the internal resolution factor ([graphics] resolution): finer replacements are never seen
 bool g_mipSkipAuto = true;  // [textures] mip_skip_auto=0 / HP2_TEX_MIPSKIP_AUTO=0: only the player's mip_skip
 unsigned g_mipSkip = 0;  // [textures] mip_skip in hp2native.ini / HP2_TEX_MIPSKIP: levels dropped from every replacement when it is loaded
@@ -190,6 +192,8 @@ void Init() {
   bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
   const char* off = std::getenv("HP2_TEX_REPLACE");  // 0: no replacements (comparisons); 1: on whatever the ini says
   if (off && *off) replace = *off != '0';
+  g_replaceLoaded = replace;
+  g_hdOff = !replace;
   std::error_code ec;
   if (replace) {
     // The method decides which generated folder is read: disc skips replace\auto, realtime skips replace\disc (the player's own
@@ -539,6 +543,7 @@ std::vector<std::uint64_t> ParseGlyphList(const std::string& text) {
 }
 
 bool Has(std::uint64_t hash) {
+  if (g_hdOff) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_entries.count(hash) != 0;
 }
@@ -550,11 +555,11 @@ Method CurrentMethod() {
 
 bool AutoWanted() {
   std::call_once(g_initOnce, Init);
-  return g_auto;
+  return g_auto && !g_hdOff;
 }
 
 bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh) {
-  if (!g_auto) return true;
+  if (!g_auto || g_hdOff) return true;
   if (g_suspended) return false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -579,7 +584,7 @@ bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std
 
 bool FindCropKey(const std::uint32_t* rgba, std::uint32_t tw, std::uint32_t th, CropKey& out) {
   std::call_once(g_initOnce, Init);
-  if (g_cropShapes.empty()) return false;
+  if (g_hdOff || g_cropShapes.empty()) return false;
   const auto shape = g_cropShapes.find(static_cast<u64>(tw) << 32 | th);
   if (shape == g_cropShapes.end()) return false;
   thread_local std::vector<u32> crop;
@@ -635,6 +640,7 @@ void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH) {
 
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
            std::unique_ptr<Image>& out, std::uint32_t padW, std::uint32_t padH) {
+  if (g_hdOff) return Found::None;
   std::wstring path;
   u64 stamp = 0;
   bool remake = false;
@@ -699,6 +705,17 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
 }
 
 void SetSuspended(bool suspended) { g_suspended = suspended; }
+bool SetHd(bool enabled, int scale) {
+  std::call_once(g_initOnce, Init);
+  g_autoScale = scale >= 4 ? 4u : 2u;
+  const bool ok = !enabled || g_replaceLoaded;  // the folders were not scanned when [textures] replace was 0: back on needs a restart
+  g_hdOff = !enabled || !g_replaceLoaded;
+  return ok;
+}
+bool HdLoaded() {
+  std::call_once(g_initOnce, Init);
+  return g_replaceLoaded;
+}
 bool Suspended() { return g_suspended; }
 
 std::string StatsText() {
