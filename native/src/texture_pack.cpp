@@ -1,5 +1,6 @@
 // Texture packs (ADR 0018). See texture_pack.h.
 #include "texture_pack.h"
+#include "hd_option.h"
 
 #include "bc7.h"
 #include "gs_scale.h"
@@ -176,7 +177,7 @@ void Init() {
     g_method = method == L"realtime" ? Method::Realtime : method == L"hybrid" ? Method::Hybrid : Method::Disc;
     int scale = static_cast<int>(GetPrivateProfileIntW(L"textures", L"hd_scale", 4, ini.c_str()));
     if (const char* e = std::getenv("HP2_HD_SCALE")) scale = std::atoi(e);
-    g_autoScale = scale >= 4 ? 4u : 2u;
+    g_autoScale = static_cast<u32>(hdopt::AutoScale(scale));
     g_persist = GetPrivateProfileIntW(L"textures", L"realtime_persist", 1, ini.c_str()) != 0;
     if (const char* e = std::getenv("HP2_REALTIME_PERSIST")) g_persist = std::atoi(e) != 0;
   }
@@ -707,7 +708,7 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
 void SetSuspended(bool suspended) { g_suspended = suspended; }
 bool SetHd(bool enabled, int scale) {
   std::call_once(g_initOnce, Init);
-  g_autoScale = scale >= 4 ? 4u : 2u;
+  g_autoScale = static_cast<u32>(hdopt::AutoScale(scale));
   const bool ok = !enabled || g_replaceLoaded;  // the folders were not scanned when [textures] replace was 0: back on needs a restart
   g_hdOff = !enabled || !g_replaceLoaded;
   return ok;

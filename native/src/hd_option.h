@@ -25,6 +25,8 @@ inline int FactorOf(int option) {
     default: return 1;
   }
 }
+// The real-time upscaler's factor for an ini hd_scale: the same rounding as the F1 option (3 -> 4x), capped at 4.
+inline int AutoScale(int hdScale) { return FactorOf(FromIni(true, hdScale)) >= 4 ? 4 : 2; }
 inline bool Enabled(int option) { return HdReplacementActive(FactorOf(option)); }
 // The hd_scale an option stands for (2, 4, 8); Original keeps `current` (the pack's scale is not touched).
 inline int ScaleOf(int option, int current) {

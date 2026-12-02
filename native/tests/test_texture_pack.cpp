@@ -458,6 +458,11 @@ TEST(glyph_list_text_is_parsed_leniently) {
 TEST(hd_option_maps_the_ini_keys_and_1x_is_off) {
   CHECK(!hdopt::Enabled(0));  // Original (1x / Off)
   CHECK(hdopt::Enabled(1) && hdopt::Enabled(2) && hdopt::Enabled(3));
+  CHECK_EQ(hdopt::AutoScale(4), 4);  // the start reads hd_scale like the F1 option: 3 rounds up to 4x, 8 caps at 4, 1/2 are 2x
+  CHECK_EQ(hdopt::AutoScale(3), 4);
+  CHECK_EQ(hdopt::AutoScale(8), 4);
+  CHECK_EQ(hdopt::AutoScale(2), 2);
+  CHECK_EQ(hdopt::AutoScale(1), 2);
   CHECK_EQ(hdopt::FromIni(false, 4), 0);  // replace=0: off whatever the scale says
   CHECK_EQ(hdopt::FromIni(false, 8), 0);
   CHECK_EQ(hdopt::FromIni(true, 2), 1);

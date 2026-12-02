@@ -479,6 +479,9 @@ TEST(select_car_letterbox_runs_edge_to_edge) {
 }
 
 TEST(radar_keeps_aspect_and_anchor) {
+  CHECK(gpuscale::SelectCarMirrorX(448.5f, 448.f, false) == 446.5f);  // right copy: pixel 448 shows the texel of 446, not 447 again
+  CHECK(gpuscale::SelectCarMirrorX(63.5f, 64.f, true) == 65.5f);
+  CHECK(gpuscale::SelectCarMirrorX(447.5f, 448.f, false) == 447.5f);  // the edge column maps to itself
   using gpuscale::RadarKeepAspectX;
   CHECK(RadarKeepAspectX(90.f, 77.f, 1.f, -64.f) == 26.f);                // off: only the side anchor (-64)
   CHECK(std::fabs(RadarKeepAspectX(77.f, 77.f, 4.f / 3.f, -64.f) - 13.f) < 1e-4f);  // the left edge stays on its margin

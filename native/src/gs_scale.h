@@ -531,6 +531,10 @@ inline bool SelectCarLetterbox(float x0, float x1, float y0, float y1, bool flat
 // untouched; only the element's own proportions are kept 1:1.
 inline float RadarKeepAspectX(float x, float anchor, float k, float d) { return anchor + (x - anchor) * k + d; }
 
+// SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
+// the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
+inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
+
 // HoldYoungOriginal (Select Car): a texture with no HD copy on the GPU that is not (yet) known as pending - its request may not have
 // been made - is not drawn as its 1x original during its first `window` presents on screen, and only when it is big enough to be
 // a picture (>= 64 x 64; small pieces are UI parts that never have a replacement worth waiting for). `since` = 0: first use at `now`.

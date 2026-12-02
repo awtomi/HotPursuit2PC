@@ -2745,12 +2745,22 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   } else {
     d = gpuscale::HudEdgeShift(xa, xb, 512.f);
   }
-  if (d == 0.f) return;
+  static const float radarK = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 1.f; return k >= 0.5f && k <= 2.f ? k : 1.f; }();
+  if (d == 0.f && (general || radarK == 1.f)) return;
   // The radar / minimap (an element with its own scissor box): HP2_RADAR_ASPECT=k scales its geometry about the box's left edge so it
   // keeps its own 1:1 proportions (4/3 undoes a 3/4 squeeze of the game's 16:9 patch; default 1 = off, unverified in game), then the
   // side anchor shift d applies as for any HUD element.
-  static const float radarK = [] { const char* e = std::getenv("HP2_RADAR_ASPECT"); const float k = e ? static_cast<float>(std::atof(e)) : 1.f; return k >= 0.5f && k <= 2.f ? k : 1.f; }();
   if (!general && radarK != 1.f) {
+    static const bool radarLog = [] { const char* e = std::getenv("HP2_RADAR_LOG"); return e && std::atoi(e) != 0; }();
+    if (radarLog) {  // HP2_RADAR_LOG=1: the quads the 1:1 correction touches (bbox before the move, scissor, a hash of the vertices), 200 lines at most
+      static int logged = 0;
+      if (logged < 200) {
+        ++logged;
+        std::uint32_t h = 2166136261u;
+        for (int i = 0; i < n; ++i) { h = (h ^ static_cast<std::uint32_t>(g[i].x * 16.f)) * 16777619u; h = (h ^ static_cast<std::uint32_t>(g[i].y * 16.f)) * 16777619u; }
+        DiagNote("radar: k %.4f d %.1f x %.1f..%.1f y %.1f..%.1f scis %llu..%llu n %d hash %08X", radarK, d, xa, xb, ya2, yb2, static_cast<unsigned long long>(sx0), static_cast<unsigned long long>(sx1), n, h);
+      }
+    }
     for (int i = 0; i < n; ++i) g[i].x = gpuscale::RadarKeepAspectX(g[i].x, static_cast<float>(sx0), radarK, d);
   } else {
     for (int i = 0; i < n; ++i) g[i].x += d;
@@ -2813,7 +2823,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       const float edge = side == 0 ? xa : xb;
       for (int i = 0; i < n; ++i) {
         c.v[i] = g[i];
-        c.v[i].x = 2.f * edge - g[i].x;  // (mirrored about the band's edge; the texture coordinates stay)
+        c.v[i].x = gpuscale::SelectCarMirrorX(g[i].x, edge, side == 0);  // (mirrored about the edge column's centre: that column is not drawn twice)
       }
       const std::uint64_t cut = static_cast<std::uint64_t>(std::max(0.f, std::floor(edge + 0.5f)));
       c.st.scissor = (c.st.scissor & ~0x07FF07FFull) | (side == 0 ? (cut ? cut - 1 : 0) << 16 : (cut | (511ull << 16)));
