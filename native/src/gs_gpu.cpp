@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -566,6 +567,14 @@ void AddScaleNote(const std::string& n) {
   std::lock_guard<std::mutex> lk(g_scaleNotesMutex);
   if (!g_scaleNotes.empty()) g_scaleNotes += "; ";
   g_scaleNotes += n;
+}
+void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-cand / title-tr) go to native.log through the scale notes
+  char text[512];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(text, sizeof text, format, args);
+  va_end(args);
+  AddScaleNote(text);
 }
 void Flush();
 constexpr std::size_t kMaxVertices = 1 << 16;
@@ -1510,11 +1519,10 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         static int logged = 0;
         static std::unordered_set<const void*> seen;
         const auto gt = g_textures.find(tex.pix.get());
-        if (std::FILE* lf = HudLogFile(); lf && logged < 128 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+        if (logged < 128 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
           ++logged;
-          std::fprintf(lf, "ui-text: hash %016llX %ux%u glyph %d ink %d hd %d sharp %d\n", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
-                       static_cast<int>(gt->second.ink[7]), c.hd[0] > 0 ? 1 : 0, c.hd[3] != 0 ? 1 : 0);
-          std::fflush(lf);
+          DiagNote("ui-text: hash %016llX %ux%u glyph %d ink %d hd %d sharp %d", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h, gt->second.glyph ? 1 : 0,
+                   static_cast<int>(gt->second.ink[7]), c.hd[0] > 0 ? 1 : 0, c.hd[3] != 0 ? 1 : 0);
         }
       }
       if (static const bool promptLog = std::getenv("HP2_PROMPT_LOG") != nullptr; promptLog && FeActive() && tex.w <= 64 && tex.h <= 64) {
@@ -1523,11 +1531,10 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         static int logged = 0;
         static std::unordered_set<const void*> seen;
         const auto gt = g_textures.find(tex.pix.get());
-        if (std::FILE* lf = HudLogFile(); lf && logged < 256 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
+        if (logged < 200 && gt != g_textures.end() && seen.insert(tex.pix.get()).second) {
           ++logged;
-          std::fprintf(lf, "prompt-cand: hash %016llX %ux%u screen %08x glyph %d\n", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h,
-                       static_cast<unsigned>(g_screenHash.load()), gt->second.glyph ? 1 : 0);
-          std::fflush(lf);
+          DiagNote("prompt-cand: hash %016llX %ux%u screen %08x glyph %d", static_cast<unsigned long long>(gt->second.fullHash), tex.w, tex.h,
+                   static_cast<unsigned>(g_screenHash.load()), gt->second.glyph ? 1 : 0);
         }
       }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
@@ -2441,13 +2448,12 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   if (static const bool titleLog = std::getenv("HP2_TITLE_LOG") != nullptr; titleLog && g_screenHash == kTitleShift && xb > 440.f && ya < 140.f) {
     // HP2_TITLE_LOG=1 (lines go to the HP2_HUD_LOG file, 128 at most): every top-right draw on the title screen
     static int logged = 0;
-    if (std::FILE* lf = HudLogFile(); lf && logged < 128) {
+    if (logged < 128) {
       ++logged;
       const auto gt = g_textures.find(tex.pix.get());
-      std::fprintf(lf, "title-tr: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX scis %llu..%llu clamp %llx feSlide %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h,
-                   static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF),
-                   static_cast<unsigned long long>(st.clamp & 0xF), gpuscale::IsRightSlideIn(xa, xb, ya, yb) ? 1 : 0);
-      std::fflush(lf);
+      DiagNote("title-tr: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u hash %016llX scis %llu..%llu clamp %llx feSlide %d", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h,
+               static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF),
+               static_cast<unsigned long long>(st.clamp & 0xF), gpuscale::IsRightSlideIn(xa, xb, ya, yb) ? 1 : 0);
     }
   }
   {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves

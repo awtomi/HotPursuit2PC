@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <mutex>
 #include <unordered_map>
 
@@ -502,6 +503,7 @@ const Row kRows[] = {
     {L"Keep playing", L"Seguir jugando", L"Continuar jogando", L"Continuer à jouer", L"Weiterspielen", L"Continua a giocare"},
     {L"Quit", L"Salir", L"Sair", L"Quitter", L"Beenden", L"Esci"},
     {L"Select", L"Elegir", L"Selecionar", L"Choisir", L"Wählen", L"Scegli"},
+    {L"Select (button)", L"Select", L"Select", L"Select", L"Select", L"Select"},  // the PS2 button name stays untranslated
     {L"Accept", L"Aceptar", L"Aceitar", L"Valider", L"Bestätigen", L"Conferma"},
     {L"Back", L"Atrás", L"Voltar", L"Retour", L"Zurück", L"Indietro"},
     // ---- Controls page ----
@@ -1282,7 +1284,8 @@ int Get() { return g_lang; }
 
 const wchar_t* T(const wchar_t* english) {
   const int lang = g_lang;
-  if (lang == kEnglish || !english) return english;
+  if (!english) return english;
+  if (lang == kEnglish) return std::wcscmp(english, L"Select (button)") == 0 ? L"Select" : english;  // (the PS2 button name's own key)
   std::call_once(g_built, [] {
     for (const Row& r : kRows) g_index.emplace(r.t[0], &r);
   });

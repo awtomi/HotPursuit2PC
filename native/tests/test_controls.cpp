@@ -6,6 +6,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+
+TEST(cycle_hud_button_name_uses_its_own_untranslated_key) {
+  CHECK(std::wcscmp(ctl::Ps2Button(ctl::kCycleHud), L"Select (button)") == 0);
+}
 
 TEST(modern_a_does_not_accelerate_in_a_race) {
   CHECK(ctl::DropWhileRacing(ctl::kModern, ctl::kAccelerate, ctl::kA, true));

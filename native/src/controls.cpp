@@ -37,7 +37,7 @@ const ActionInfo kActions[kActionCount] = {
     {L"shift_up", L"Shift up / Zone Zoom", L"R2", 0x0200},
     {L"shift_down", L"Shift down / Zone Freeze", L"L2", 0x0100},
     {L"pause", L"Pause", L"Start", 0x0008},
-    {L"cycle_hud", L"Cycle HUD", L"Select", 0x0001},
+    {L"cycle_hud", L"Cycle HUD", L"Select (button)", 0x0001}  /* PS2 button name: its own i18n key, "Select" in every language */,
     {L"menu_up", L"Menu up", L"↑", 0x0010},
     {L"menu_down", L"Menu down", L"↓", 0x0040},
 };

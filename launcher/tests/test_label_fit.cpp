@@ -63,6 +63,17 @@ TEST(new_keys_are_translated_in_every_language) {
   i18n::Set(saved);
 }
 
+TEST(ps2_button_name_select_stays_untranslated_while_the_footer_hint_is_translated) {
+  const int saved = i18n::Get();
+  for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    CHECK(std::wstring(i18n::T(L"Select (button)")) == L"Select");
+  }
+  i18n::Set(i18n::kSpanish);
+  CHECK(std::wstring(i18n::T(L"Select")) == L"Elegir");
+  i18n::Set(saved);
+}
+
 TEST(every_long_label_fits_in_every_language_with_a_width_for_the_english_text) {
   const int saved = i18n::Get();
   for (int lang = 0; lang < i18n::kLangCount; ++lang) {
