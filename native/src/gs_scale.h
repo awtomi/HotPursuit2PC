@@ -641,7 +641,9 @@ inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH
 // CarouselLogoInside: a logo is kept whole when its PRE-shift range lies in [336*s, 454*s]; otherwise it collapses (no partial cut).
 inline bool CarouselLogoInside(float x0, float x1, float frameW) {
   const float s = frameW / 512.f;
-  return !(x0 < 336.f * s - 1.f * s || x1 > 454.f * s + 1.f * s);  // (1 column of tolerance: logos 1 and 2 at 337..359 / 360..383 are never lost)
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  const float c = 0.5f * (x0 + x1);  // (centre test: a slot quad wider than its logo, or one the game's own scissor clipped, must not vanish)
+  return c >= 336.f * s && c <= 454.f * s;
 }
 // SelectCarSegmentRight: new right edge of the bar segment 187..289: joins the shifted 314..422 segment (314*s + dx) without a gap.
 inline float SelectCarSegmentRight(float dx, float frameW) { return 314.f * (frameW / 512.f) + dx; }

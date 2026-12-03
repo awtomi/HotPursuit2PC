@@ -527,7 +527,8 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   // logo window (pre-shift [336,454]): inside logos stay whole, outside ones collapse
   CHECK(CarouselLogoInside(337.f, 359.f, 512.f) && CarouselLogoInside(430.f, 453.f, 512.f));
   CHECK(CarouselLogoInside(360.f, 383.f, 512.f) && CarouselLogoInside(383.f, 406.f, 512.f) && CarouselLogoInside(407.f, 430.f, 512.f));
-  CHECK(!CarouselLogoInside(290.f, 336.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
+  CHECK(CarouselLogoInside(320.f, 383.f, 512.f));  // (slot quad overhanging the window's left edge: kept, clipped by the scissor)
+  CHECK(!CarouselLogoInside(290.f, 336.f, 512.f) &&!CarouselLogoInside(463.f, 575.f, 512.f));
   CHECK(CarouselLogoInside(672.f, 718.f, 1024.f) && !CarouselLogoInside(580.f, 672.f, 1024.f));
   // dark bar segment: right edge joins the shifted 314 segment (365)
   CHECK(SelectCarSegmentRight(51.f, 512.f) == 365.f && SelectCarSegmentRight(102.f, 1024.f) == 730.f);

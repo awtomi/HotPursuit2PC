@@ -2944,6 +2944,10 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
     if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    if (logo && inside) {  // logos stay clipped to the shifted window (no overhang over the '<' arrow or past the '>' arrow)
+      const std::uint64_t wl = static_cast<std::uint64_t>(336.f + dx), wr = static_cast<std::uint64_t>(std::min(511.f, 454.f + dx));
+      st.scissor = (st.scissor & ~0x07FF07FFull) | wl | (wr << 16);
+    }
     return true;
   }
   // (b) the top / bottom letterbox bars: one continuous bar from column 0 to the frame's full width
