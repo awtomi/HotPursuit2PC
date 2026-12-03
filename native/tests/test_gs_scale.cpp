@@ -505,6 +505,28 @@ TEST(select_car_letterbox_runs_edge_to_edge) {
   CHECK(s.x0 == 0.f && s.x1 == 512.f);
 }
 
+TEST(select_car_bottom_bar_podium_and_tiling) {
+  using namespace gpuscale;
+  // bottom carousel group: right edge 509 -> colour column's right edge (425 + 64 = 489), dx -20; Help (x < 185) untouched
+  CHECK(SelectCarBottomBarShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == -20.f);
+  CHECK(SelectCarBottomBarShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == -20.f);
+  CHECK(SelectCarBottomBarShift(422.f, 512.f, 372.f, 398.f, 512.f, 448.f) == -20.f);
+  CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
+  CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
+  CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
+  CHECK(AlignRightEdge(489.f, 509.f) == -20.f);
+  // top strip side copies: translated by one width, U runs on with the same slope (phase continues)
+  CHECK(SelectCarTileDx(64.f, 448.f, true) == -384.f && SelectCarTileDx(64.f, 448.f, false) == 384.f);
+  const float dudx = 1024.f / 384.f;
+  CHECK(std::fabs(TileU(1024.f, 384.f, dudx) - 2048.f) < 1e-3f);  // right copy starts where the strip's U ends
+  CHECK(std::fabs(TileU(0.f, -384.f, dudx) + 1024.f) < 1e-3f);
+  // podium
+  CHECK(SelectCarPodiumPrim(0.0003f, 0, 511) && SelectCarPodiumPrim(0.0002f, 0, 511) && SelectCarPodiumPrim(0.0006f, 0, 511));
+  CHECK(!SelectCarPodiumPrim(0.0039f, 0, 511) && !SelectCarPodiumPrim(0.0003f, 64, 575) && !SelectCarPodiumPrim(0.0001f, 0, 511));
+  const unsigned long long t = ForceLinearTex1(0x1FFull);
+  CHECK(((t >> 5) & 1) == 1 && ((t >> 6) & 7) == 1);
+}
+
 TEST(radar_keeps_aspect_and_anchor) {
   CHECK(gpuscale::SelectCarMirrorX(448.5f, 448.f, false) == 446.5f);  // right copy: pixel 448 shows the texel of 446, not 447 again
   CHECK(gpuscale::SelectCarMirrorX(63.5f, 64.f, true) == 65.5f);

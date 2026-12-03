@@ -2878,6 +2878,8 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     }
   }
   if (tex.target) return false;
+  if (((st.prim >> 4) & 1) && tex.pix && gpuscale::SelectCarPodiumPrim(g[0].z, static_cast<unsigned>(st.scissor & 0x7FF), static_cast<unsigned>((st.scissor >> 16) & 0x7FF)))
+    st.tex1 = gpuscale::ForceLinearTex1(st.tex1);  // podium: linear min / mag (no stair-stepped edges while the car changes)
   {
     static int logged = 0;
     static std::set<std::array<int, 5>> seen;
@@ -2905,6 +2907,12 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
+  // (a2) bottom carousel + "Cars Unlocked / NFS Points": one rigid group, right edge on the colour column's right edge (Help stays)
+  if (const float dx = gpuscale::SelectCarBottomBarShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f) {
+    for (int i = 0; i < n; ++i) g[i].x += dx;
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    return true;
+  }
   // (b) the top / bottom letterbox bars: one continuous bar from column 0 to the frame's full width
   const bool flat = !((st.prim >> 4) & 1) || (tex.w <= 64 && tex.h <= 64);
   if (gpuscale::SelectCarLetterbox(xa, xb, ya, yb, flat, 512.f, gpuscale::kFrameH)) {
@@ -2924,14 +2932,23 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     return true;
   }
   if (tex.pix && ((st.prim >> 4) & 1) && gpuscale::SelectCarTopStrip(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+    // side copies: translated by one strip width with U running on (repeat), not mirrored: the grid's vertical lines continue unbroken
+    const bool fst = ((st.prim >> 8) & 1) != 0;
+    int lo = 0, hi = 0;
+    for (int i = 1; i < n; ++i) { if (g[i].x < g[lo].x) lo = i; if (g[i].x > g[hi].x) hi = i; }
+    const float dudx = xb - xa > 0.01f ? ((fst ? g[hi].u - g[lo].u : g[hi].s - g[lo].s) / (xb - xa)) : 0.f;
     for (int side = 0; side < 2; ++side) {
       Strip c;
       c.st = st;
       c.n = n;
+      c.st.clamp &= ~3ull;  // (WMS = REPEAT)
       const float edge = side == 0 ? xa : xb;
+      const float tdx = gpuscale::SelectCarTileDx(xa, xb, side == 0);
       for (int i = 0; i < n; ++i) {
         c.v[i] = g[i];
-        c.v[i].x = gpuscale::SelectCarMirrorX(g[i].x, edge, side == 0);  // (mirrored about the edge column's centre: that column is not drawn twice)
+        c.v[i].x = g[i].x + tdx;
+        if (fst) c.v[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
+        else c.v[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
       }
       const std::uint64_t cut = static_cast<std::uint64_t>(std::max(0.f, std::floor(edge + 0.5f)));
       c.st.scissor = (c.st.scissor & ~0x07FF07FFull) | (side == 0 ? (cut ? cut - 1 : 0) << 16 : (cut | (511ull << 16)));

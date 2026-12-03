@@ -597,6 +597,32 @@ inline float LightStripShift(float stripX0, float stripX1, float frameW) { retur
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
+// SelectCarTileDx / TileU: the top strip's side copies are TRANSLATED by one strip width (not mirrored) and their U keeps running with
+// the strip's own slope (repeat wrap), so the grid's vertical lines continue across the join without a cut or a reversed phase.
+inline float SelectCarTileDx(float xa, float xb, bool left) { return left ? -(xb - xa) : (xb - xa); }
+inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
+
+// SelectCarBottomBar: the bottom carousel (brand logos, arrows, highlight, bar segments: rows 372..398) and the "Cars Unlocked / NFS
+// Points" text (rows 366..418). Everything from column 185 on (Help, at x < 185, stays); one rigid group.
+inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  return x0 >= 185.f * s - 0.5f && x1 <= frameW && y0 >= 364.f * k && y1 <= 420.f * k;
+}
+// AlignRightEdge: the dx that puts a group's right edge on `anchor`.
+inline float AlignRightEdge(float anchor, float groupRight) { return anchor - groupRight; }
+// SelectCarBottomBarShift: the group's right edge (the > arrow, column 509 in the shot) lands on the colour column's right edge
+// (column 425 + the colour column's own shift, ShiftRightKeepMargin(448, frameW)). 0 when the piece is not part of the group.
+inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  if (!SelectCarBottomBar(x0, x1, y0, y1, frameW, frameH)) return 0.f;
+  const float s = frameW / 512.f;
+  return AlignRightEdge(425.f * s + ShiftRightKeepMargin(448.f, frameW), 509.f * s);
+}
+// SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
+inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }
+// ForceLinearTex1: TEX1 with MMAG = linear (bit 5) and MMIN = linear (bits 6..8 = 1).
+inline unsigned long long ForceLinearTex1(unsigned long long tex1) { return (tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6); }
 
 // HoldYoungOriginal (Select Car): a texture with no HD copy on the GPU that is not (yet) known as pending - its request may not have
 // been made - is not drawn as its 1x original during its first `window` presents on screen, and only when it is big enough to be
