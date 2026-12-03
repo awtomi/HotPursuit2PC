@@ -2939,7 +2939,21 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       return true;
     }
+    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.w, 512.f, gpuscale::kFrameH)) {  // '<': flush left of the first (shifted) logo
+      const float da = gpuscale::SelectCarLeftArrowShift(xa, xb, 512.f);
+      for (int i = 0; i < n; ++i) g[i].x += da;
+      st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+      return true;
+    }
     const bool logo = ((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH);
+    {  // HP2_SELECTCAR_LOG=1: what the bar group does with each piece (pre-shift box, dx, kept / collapsed)
+      static const bool barLog = [] { const char* e = std::getenv("HP2_SELECTCAR_LOG"); return e && std::atoi(e) != 0; }();
+      static int barLogged = 0;
+      if (barLog && barLogged < 120) {
+        ++barLogged;
+        DiagNote("selcar-bar: x %.1f..%.1f y %.1f..%.1f tex %ux%u dx %.1f logo %d inside %d n %d", xa, xb, ya, yb, tex.w, tex.h, dx, logo ? 1 : 0, (!logo || gpuscale::CarouselLogoInside(xa, xb, 512.f)) ? 1 : 0, n);
+      }
+    }
     const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside [336,454] collapse whole)
     for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
     if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)

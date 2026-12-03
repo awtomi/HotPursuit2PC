@@ -608,7 +608,19 @@ inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, float fra
   const float s = frameW / 512.f, k = frameH / 448.f;
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
-  return x0 >= 185.f * s - 0.5f && x1 <= frameW && y0 >= 364.f * k && y1 <= 420.f * k;
+  // (x1 up to 1.25 frames: the off-window logos (463..575 at 512) belong to the group too, so they collapse instead of staying unshifted)
+  return x0 >= 185.f * s - 0.5f && x1 <= frameW * 1.25f && y0 >= 364.f * k && y1 <= 420.f * k;
+}
+// SelectCarLeftArrow: the carousel's '<' (pre-shift x ~ 240..336, <= 16 columns wide, rows 375..397, any texture but the 64x64 logos).
+inline bool SelectCarLeftArrow(float x0, float x1, float y0, float y1, unsigned texW, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  return texW != 64 && x0 >= 240.f * s && x1 <= 336.f * s && x1 - x0 <= 16.f * s && y0 >= 374.f * k && y1 <= 398.f * k;
+}
+// SelectCarLeftArrowShift: the dx that puts the '<' flush left of the first logo (its left edge on 379*s; the 8-column arrow ends on 387*s).
+inline float SelectCarLeftArrowShift(float x0, float x1, float frameW) {
+  return 379.f * (frameW / 512.f) - (x0 < x1 ? x0 : x1);
 }
 // AlignRightEdge: the dx that puts a group's right edge on `anchor`.
 inline float AlignRightEdge(float anchor, float groupRight) { return anchor - groupRight; }

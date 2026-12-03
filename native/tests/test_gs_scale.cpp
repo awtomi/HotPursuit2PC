@@ -511,6 +511,10 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarBottomBarShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 51.f);
   CHECK(SelectCarBottomBarShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 51.f);  // (the caller tests the text block's own shift first)
   CHECK(SelectCarBottomBarShift(422.f, 512.f, 372.f, 398.f, 512.f, 448.f) == 51.f);
+  CHECK(SelectCarBottomBarShift(557.f, 575.f, 375.f, 397.f, 512.f, 448.f) == 51.f);  // (off-window logo past the frame edge: in the group, collapses)
+  CHECK(SelectCarLeftArrow(248.f, 256.f, 375.f, 397.f, 8, 512.f, 448.f) && !SelectCarLeftArrow(337.f, 359.f, 375.f, 397.f, 64, 512.f, 448.f));
+  CHECK(!SelectCarLeftArrow(187.f, 289.f, 372.f, 398.f, 16, 512.f, 448.f));  // (the bar segment is not the arrow)
+  CHECK(SelectCarLeftArrowShift(248.f, 256.f, 512.f) == 131.f && SelectCarLeftArrowShift(496.f, 512.f, 1024.f) == 262.f);
   CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
