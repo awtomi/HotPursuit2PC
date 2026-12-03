@@ -618,6 +618,17 @@ inline bool SelectCarLeftArrow(float x0, float x1, float y0, float y1, unsigned 
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
   return texW != 64 && x0 >= 240.f * s && x1 <= 336.f * s && x1 - x0 <= 16.f * s && y0 >= 374.f * k && y1 <= 398.f * k;
 }
+// SelectCarCarouselLayer: the carousel UI layer only (z 0.0030..0.0050, SelectCar bar scissor x0 >= 60*s, untextured or a tiny texture):
+// never the 3D car (z 0.0003, tex 512x512, scissor 0..511). Required on top of SelectCarLeftArrow for the '<'.
+inline bool SelectCarCarouselLayer(float z, bool tme, unsigned texW, unsigned texH, unsigned scisX0, float frameW) {
+  const float s = frameW / 512.f;
+  return z >= 0.0030f && z <= 0.0050f && static_cast<float>(scisX0) >= 60.f * s && (!tme || (texW <= 16 && texH <= 16));
+}
+// SelectCarShiftedScissorX1: the right scissor of a shifted carousel / bar piece: at least 564*s, so '>' (505..514) and the bar (63..563) draw whole.
+inline unsigned SelectCarShiftedScissorX1(unsigned scisX1, float frameW) {
+  const unsigned m = static_cast<unsigned>(564.f * (frameW / 512.f));
+  return scisX1 > m ? scisX1 : m;
+}
 // SelectCarLeftArrowShift: the dx that puts the '<' flush left of the first logo (its left edge on 379*s; the 8-column arrow ends on 387*s).
 inline float SelectCarLeftArrowShift(float x0, float x1, float frameW) {
   return 379.f * (frameW / 512.f) - (x0 < x1 ? x0 : x1);

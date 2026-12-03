@@ -516,6 +516,10 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarLeftArrow(187.f, 289.f, 372.f, 398.f, 16, 512.f, 448.f));  // (the bar segment is not the arrow)
   CHECK(SelectCarLeftArrow(244.f, 252.f, 376.f, 396.f, 0, 512.f, 448.f));  // (untextured triangle arrow: tme 0)
   CHECK(SelectCarSegmentRight(SelectCarBottomBarShift(314.f, 422.f, 372.f, 398.f, 512.f, 448.f), 512.f) == 314.f + 51.f);  // (no gap: 187..365 meets 365..563)
+  CHECK(SelectCarCarouselLayer(0.0040f, false, 0, 0, 64, 512.f) && SelectCarCarouselLayer(0.0040f, true, 8, 8, 64, 512.f));
+  CHECK(!SelectCarCarouselLayer(0.0003f, true, 512, 512, 0, 512.f));  // (the 3D car: z 0.0003, tex 512x512, scissor 0..511)
+  CHECK(!SelectCarCarouselLayer(0.0020f, false, 0, 0, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, true, 512, 512, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, false, 0, 0, 0, 512.f));
+  CHECK(SelectCarShiftedScissorX1(511, 512.f) >= 564 && SelectCarShiftedScissorX1(900, 512.f) == 900 && SelectCarShiftedScissorX1(511, 1024.f) >= 1128);
   CHECK(SelectCarLeftArrowShift(248.f, 256.f, 512.f) == 131.f && SelectCarLeftArrowShift(496.f, 512.f, 1024.f) == 262.f);
   CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);

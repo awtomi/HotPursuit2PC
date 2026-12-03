@@ -2939,7 +2939,8 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       return true;
     }
-    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.w, 512.f, gpuscale::kFrameH)) {  // '<': flush left of the first (shifted) logo
+    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.w, 512.f, gpuscale::kFrameH) &&
+        gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f)) {  // '<': flush left of the first (shifted) logo
       const float da = gpuscale::SelectCarLeftArrowShift(xa, xb, 512.f);
       for (int i = 0; i < n; ++i) g[i].x += da;
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
@@ -2957,7 +2958,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside [336,454] collapse whole)
     for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
     if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)
-    st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    st.scissor = (st.scissor & ~0x07FF07FFull) | (static_cast<std::uint64_t>(gpuscale::SelectCarShiftedScissorX1(511u, 512.f)) << 16);  // ('>' and the bar draw whole: >= 564)
     if (logo && inside) {  // logos stay clipped to the shifted window (no overhang over the '<' arrow or past the '>' arrow)
       const std::uint64_t wl = static_cast<std::uint64_t>(336.f + dx), wr = static_cast<std::uint64_t>(std::min(511.f, 454.f + dx));
       st.scissor = (st.scissor & ~0x07FF07FFull) | wl | (wr << 16);
@@ -3149,7 +3150,8 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   Bounds(g, 3, gx0, gx1, gy0, gy1);
   const char* path = "hud";
   // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
-  const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH);
+  const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
+                        gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f);
   if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
   else if ((HalfOfAxisQuad(g) || carArrow) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
   } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
