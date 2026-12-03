@@ -3123,16 +3123,37 @@ void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
 bool FrontEndGridFull() { return g_gridShown.load() && g_hudEdges.load(); }
 bool FrontEndAnchored() { return g_feShown.load() && g_hudEdges.load(); }
 
+// HP2_SELECTCAR_LOG=1: every Select Car primitive that touches the carousel (rows 365..405, columns 230..480 before the move), traced
+// through the whole draw: pre / final x range, the branch it took, frame (FBP / FBW), scissor, texture, tme, n. 200 distinct lines.
+void SelectCarTrace(const char* path, const State& st, const Texture& tex, float px0, float px1, float py0, float py1, const GpuVertex* g, int n) {
+  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_LOG"); return e && std::atoi(e) != 0; }();
+  static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
+  if (!on || g_screenHash.load() != kSelectCar || py1 < 365.f || py0 > 405.f || px1 < 230.f || px0 > 480.f) return;
+  static int logged = 0;
+  static std::set<std::array<int, 6>> seen;
+  float fx0 = g[0].x, fx1 = g[0].x;
+  for (int i = 1; i < n; ++i) { fx0 = std::min(fx0, g[i].x); fx1 = std::max(fx1, g[i].x); }
+  if (logged >= 200 || !seen.insert({static_cast<int>(px0), static_cast<int>(px1), static_cast<int>(py0), static_cast<int>(fx0), static_cast<int>(tex.w), static_cast<int>(st.frame & 0x1FF)}).second) return;
+  ++logged;
+  DiagNote("selcar-trace: %s pre x %.1f..%.1f y %.1f..%.1f -> x %.1f..%.1f | fbp %llu fbw %llu scis %llu..%llu tex %ux%u target %d tme %d n %d z %.4f",
+           path, px0, px1, py0, py1, fx0, fx1, static_cast<unsigned long long>(st.frame & 0x1FF), static_cast<unsigned long long>((st.frame >> 16) & 63),
+           static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), tex.w, tex.h, tex.target ? 1 : 0,
+           static_cast<int>((st.prim >> 4) & 1), n, g[0].z);
+}
+
 void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   ++g_primsNow;
   GpuVertex g[3] = {Gv(v[0]), Gv(v[1]), Gv(v[2])};
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 3, gx0, gx1, gy0, gy1);
-  if (Letterbox(st, tex, g, 3)) ExtendToEdges(s2, g, 3);
-  else if (HalfOfAxisQuad(g) && SelectCarWide(s2, tex, g, 3)) {
-  } else if (FeGrid(s2, tex, g, 3)) {
-  } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) {
+  const char* path = "hud";
+  // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
+  const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH);
+  if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
+  else if ((HalfOfAxisQuad(g) || carArrow) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
+  } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
+  } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 3);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
@@ -3142,6 +3163,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
   Limits(s2, tex, g, 3, g);
+  SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 3);
   Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
 }
@@ -3160,10 +3182,11 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
-  if (Letterbox(st, tex, g, 6)) ExtendToEdges(s2, g, 6);
-  else if (SelectCarWide(s2, tex, g, 6)) {
-  } else if (FeGrid(s2, tex, g, 6)) {
-  } else if (UiAnchor(s2, tex, g, 6)) {
+  const char* path = "hud";
+  if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
+  else if (SelectCarWide(s2, tex, g, 6)) { path = "selcar";
+  } else if (FeGrid(s2, tex, g, 6)) { path = "fegrid";
+  } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 6);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
@@ -3173,6 +3196,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
   Limits(s2, tex, g, 6, g);
+  SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 6);
   Add(s2, tex, g, 6);
   FlushStrips(tex, s2);
 }

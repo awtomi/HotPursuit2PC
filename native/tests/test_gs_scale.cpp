@@ -514,6 +514,8 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarBottomBarShift(557.f, 575.f, 375.f, 397.f, 512.f, 448.f) == 51.f);  // (off-window logo past the frame edge: in the group, collapses)
   CHECK(SelectCarLeftArrow(248.f, 256.f, 375.f, 397.f, 8, 512.f, 448.f) && !SelectCarLeftArrow(337.f, 359.f, 375.f, 397.f, 64, 512.f, 448.f));
   CHECK(!SelectCarLeftArrow(187.f, 289.f, 372.f, 398.f, 16, 512.f, 448.f));  // (the bar segment is not the arrow)
+  CHECK(SelectCarLeftArrow(244.f, 252.f, 376.f, 396.f, 0, 512.f, 448.f));  // (untextured triangle arrow: tme 0)
+  CHECK(SelectCarSegmentRight(SelectCarBottomBarShift(314.f, 422.f, 372.f, 398.f, 512.f, 448.f), 512.f) == 314.f + 51.f);  // (no gap: 187..365 meets 365..563)
   CHECK(SelectCarLeftArrowShift(248.f, 256.f, 512.f) == 131.f && SelectCarLeftArrowShift(496.f, 512.f, 1024.f) == 262.f);
   CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
