@@ -521,6 +521,11 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarCarouselLayer(0.0020f, false, 0, 0, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, true, 512, 512, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, false, 0, 0, 0, 512.f));
   CHECK(SelectCarShiftedScissorX1(511, 512.f) >= 564 && SelectCarShiftedScissorX1(900, 512.f) == 900 && SelectCarShiftedScissorX1(511, 1024.f) >= 1128);
   CHECK(SelectCarLeftArrowShift(248.f, 256.f, 512.f) == 131.f && SelectCarLeftArrowShift(496.f, 512.f, 1024.f) == 262.f);
+  {  // one shift per primitive: logo 337..453 -> 388..504, '>' 454..463 -> 505..514 (+51, never +102); '<' 248..257 lands on 379..388
+    const float dl = SelectCarBottomBarShift(337.f, 453.f, 375.f, 397.f, 512.f, 448.f), dg = SelectCarBottomBarShift(454.f, 463.f, 375.f, 397.f, 512.f, 448.f);
+    CHECK(337.f + dl == 388.f && 453.f + dl == 504.f && 454.f + dg == 505.f && 463.f + dg == 514.f);
+    CHECK(248.f + SelectCarLeftArrowShift(248.f, 257.f, 512.f) == 379.f && 248.f * 2.f + SelectCarLeftArrowShift(496.f, 514.f, 1024.f) == 758.f);
+  }
   CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
