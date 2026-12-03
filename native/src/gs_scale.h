@@ -638,11 +638,24 @@ inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH
   const float k = frameH / 448.f;
   return texW == 64 && texH == 64 && y0 >= 374.f * k && y1 <= 398.f * k;
 }
-// CarouselWindow: the visible x range after the shift ([290*s+dx, 509*s+dx]).
-inline float CarouselWindowLo(float dx, float frameW) { return 336.f * (frameW / 512.f) + dx; }
-inline float CarouselWindowHi(float dx, float frameW) { return 454.f * (frameW / 512.f) + dx; }
-// ClipX: x clamped into [lo, hi]. The texture coordinate follows with TileU(u, ClipX(x) - x, dudx). A quad entirely outside collapses.
-inline float ClipX(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+// CarouselLogoInside: a logo is kept whole when its PRE-shift range lies in [336*s, 454*s]; otherwise it collapses (no partial cut).
+inline bool CarouselLogoInside(float x0, float x1, float frameW) {
+  const float s = frameW / 512.f;
+  return !(x0 < 336.f * s || x1 > 454.f * s);
+}
+// SelectCarSegmentRight: new right edge of the bar segment 187..289: joins the shifted 314..422 segment (314*s + dx) without a gap.
+inline float SelectCarSegmentRight(float dx, float frameW) { return 314.f * (frameW / 512.f) + dx; }
+// SelectCarPodiumKeep: the podium piece x 0..237.5, rows 274.8..292.9 (tex 128x128) stays at its original X (no outward extension).
+inline bool SelectCarPodiumKeep(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  return texW == 128 && texH == 128 && x0 <= 1.f * s && std::fabs(x1 - 237.5f * s) <= 1.f * s && y0 >= 274.f * k && y1 <= 293.5f * k;
+}
+// SelectCarSmokeScissor: the 3D scene's background / smoke draws (z < 0.001) arriving with a 4:3 scissor get the whole framebuffer
+// (x 0..fbWidth-1) so the smoke fades at both frame edges instead of being cut at the band. Other draws keep their scissor.
+inline unsigned long long SelectCarSmokeScissor(unsigned long long scissor, float z, unsigned fbWidth) {
+  if (!(z < 0.001f) || fbWidth == 0) return scissor;
+  return (scissor & ~0x07FF07FFull) | (static_cast<unsigned long long>(fbWidth - 1) << 16);
+}
 // SelectCarPodiumEdge: -1 / +1 when the podium piece touches the frame's left / right edge (to be extended outward), else 0.
 constexpr float kSelectCarPodiumExtend = 64.f;
 inline int SelectCarPodiumEdge(float x0, float x1, float frameW) {

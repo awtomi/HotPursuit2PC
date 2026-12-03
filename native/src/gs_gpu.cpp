@@ -2878,11 +2878,12 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     }
   }
   if (tex.target) return false;
+  if (g[0].z < 0.001f) st.scissor = gpuscale::SelectCarSmokeScissor(st.scissor, g[0].z, static_cast<unsigned>(((st.frame >> 16) & 63) * 64));  // (smoke / background: full width, fades at both edges)
   if (((st.prim >> 4) & 1) && tex.pix && gpuscale::SelectCarPodiumPrim(g[0].z, static_cast<unsigned>(st.scissor & 0x7FF), static_cast<unsigned>((st.scissor >> 16) & 0x7FF)))
   {
     st.tex1 = gpuscale::ForceLinearTex1(st.tex1);  // podium: linear min / mag (no stair-stepped edges while the car changes)
     // the smoke / podium pieces that touch the frame's side edges grow outward (U runs on, clamped to the edge texel): no rectangular cut
-    if (const int edge = gpuscale::SelectCarPodiumEdge(xa, xb, 512.f); edge != 0 && xb - xa > 0.01f) {
+    if (const int edge = gpuscale::SelectCarPodiumEdge(xa, xb, 512.f); edge != 0 && xb - xa > 0.01f && !gpuscale::SelectCarPodiumKeep(xa, xb, ya, yb, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
       const bool fst = ((st.prim >> 8) & 1) != 0;
       int lo = 0, hi = 0;
       for (int i = 1; i < n; ++i) { if (g[i].x < g[lo].x) lo = i; if (g[i].x > g[hi].x) hi = i; }
@@ -2933,27 +2934,15 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   if (const float dx = gpuscale::SelectCarBottomBarShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f) {
     if (gpuscale::SelectCarBottomSegment(xa, xb, ya, yb, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
-      for (int i = 0; i < n; ++i) if (g[i].x > xa + 0.5f) g[i].x += dx;  // (left edge anchored on 187, right edge moves)
+      const float right = gpuscale::SelectCarSegmentRight(dx, 512.f);
+      for (int i = 0; i < n; ++i) if (g[i].x > xa + 0.5f) g[i].x = right;  // (left edge anchored on 187, right edge joins the shifted 314 segment)
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       return true;
     }
-    for (int i = 0; i < n; ++i) g[i].x += dx;
-    if (((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH)) {
-      // logos outside the carousel's visible window [341, 560] are cut at its edge (x and U), or collapse when fully outside
-      // (the window is the real shifted one, between the < and > arrows: no sliver left of the first logo)
-      const float lo = gpuscale::CarouselWindowLo(dx, 512.f), hi = gpuscale::CarouselWindowHi(dx, 512.f);
-      const bool fst = ((st.prim >> 8) & 1) != 0;
-      int a = 0, b = 0;
-      for (int i = 1; i < n; ++i) { if (g[i].x < g[a].x) a = i; if (g[i].x > g[b].x) b = i; }
-      const float w = g[b].x - g[a].x;
-      const float dudx = w > 0.01f ? ((fst ? g[b].u - g[a].u : g[b].s - g[a].s) / w) : 0.f;
-      for (int i = 0; i < n; ++i) {
-        const float nx = gpuscale::ClipX(g[i].x, lo, hi);
-        if (fst) g[i].u = gpuscale::TileU(g[i].u, nx - g[i].x, dudx);
-        else g[i].s = gpuscale::TileU(g[i].s, nx - g[i].x, dudx);
-        g[i].x = nx;
-      }
-    }
+    const bool logo = ((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH);
+    const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside [336,454] collapse whole)
+    for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
+    if (!inside) for (int i = 0; i < n; ++i) g[i].x = g[0].x;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }

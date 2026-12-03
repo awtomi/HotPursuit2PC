@@ -524,9 +524,18 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 64, 64, 512.f, 448.f));
   CHECK(!SelectCarBottomSegment(63.f, 187.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
   CHECK(SelectCarBottomLogo(375.f, 397.f, 64, 64, 448.f) && !SelectCarBottomLogo(375.f, 397.f, 16, 16, 448.f));
-  // carousel window after dx 51: [341, 560]; ClipX cuts at its edges
-  CHECK(CarouselWindowLo(51.f, 512.f) == 387.f && CarouselWindowHi(51.f, 512.f) == 505.f);
-  CHECK(ClipX(243.f, 387.f, 505.f) == 387.f && ClipX(570.f, 387.f, 505.f) == 505.f && ClipX(400.f, 387.f, 505.f) == 400.f);
+  // logo window (pre-shift [336,454]): inside logos stay whole, outside ones collapse
+  CHECK(CarouselLogoInside(337.f, 359.f, 512.f) && CarouselLogoInside(430.f, 453.f, 512.f));
+  CHECK(!CarouselLogoInside(290.f, 336.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
+  CHECK(CarouselLogoInside(672.f, 718.f, 1024.f) && !CarouselLogoInside(580.f, 672.f, 1024.f));
+  // dark bar segment: right edge joins the shifted 314 segment (365)
+  CHECK(SelectCarSegmentRight(51.f, 512.f) == 365.f && SelectCarSegmentRight(102.f, 1024.f) == 730.f);
+  // podium piece 0..237.5 keeps its X; others do not
+  CHECK(SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));
+  CHECK(!SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 64, 64, 512.f, 448.f) && !SelectCarPodiumKeep(439.2f, 511.9f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));
+  // smoke scissor: z < 0.001 gets 0..fbWidth-1; the 3D car (z > 0.001) keeps its own
+  CHECK(SelectCarSmokeScissor(64ull | (447ull << 16) | (5ull << 32), 0.0005f, 512) == (0ull | (511ull << 16) | (5ull << 32)));
+  CHECK(SelectCarSmokeScissor(64ull | (447ull << 16), 0.5f, 512) == (64ull | (447ull << 16)));
   // podium side pieces: extend outward at the frame's edges only
   CHECK(SelectCarPodiumEdge(0.f, 237.5f, 512.f) == -1 && SelectCarPodiumEdge(439.2f, 511.9f, 512.f) == 1);
   CHECK(SelectCarPodiumEdge(378.9f, 463.9f, 512.f) == 0);
