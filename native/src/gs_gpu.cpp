@@ -353,7 +353,7 @@ POut PS(VOut i) {
     st = clamp(st, i.lim.xy, i.lim.zw);  // (flat 2D quads: no sample beyond where the 1x GS's edge pixels sample)
     if (dither.w != 0) {
       const float hd0 = length(st / texs.xy - float2(0.5, 0.5)) * 2.0;
-      haloF = clamp(1.0 - hd0 * hd0, 0.0, 1.0);
+      haloF = pow(clamp(1.0 - hd0, 0.0, 1.0), 2.5);
     }
     float4 t;
     if (misc.w != 0) {
@@ -1561,7 +1561,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       k.srv = GetTexture(tex, c.hd);
       if (c.hd[0] > 0 && (st.prim & 7) >= 3 && (st.prim & 7) <= 5) {  // 3D draws: TEX1.K (signed 1.7.4, bits 32..43) as mip LOD bias so roads keep their grain
         const float kb = static_cast<float>(static_cast<std::int16_t>(static_cast<std::uint16_t>(((st.tex1 >> 32) & 0xFFF) << 4)) >> 4) / 16.0f;
-        c.hd[0] *= std::exp2(std::clamp(kb, -3.0f, 0.0f));
+        c.hd[0] *= std::exp2(std::clamp(kb - 1.5f, -3.0f, -0.75f));  // (HP2 sends K >= 0: a plain clamp(k,-3,0) stayed at 0 and kept the smooth mips)
       }
       {  // Select Car: a car's textures arrive from the pack a few presents after the game uploads them; until then the 1x original
          // (stretched, its bands and steps visible) flashed on screen. A pending replacement holds the draw back for a bounded time.
@@ -3042,6 +3042,12 @@ void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
   // (Cs * As + Cd, or the variants of the white reverse lights: Cs * FIX + Cd, (Cs - Cd) * As + Cd - A = Cs, D = Cd, B = 0 / Cd, C = As / FIX)
   const std::uint64_t a = st.alpha & 0xFF, ea = a & 3, eb = (a >> 2) & 3, ec = (a >> 4) & 3, ed = (a >> 6) & 3;
   if (ea != 0 || ed != 1 || (eb != 2 && eb != 1) || (ec != 0 && ec != 2) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
+  {  // the radar's 10-cell light bar (z > 0.01 too) stays rectangular
+    float x0 = g[0].x, x1 = x0, y0 = g[0].y, y1 = y0;
+    for (int i = 1; i < 3; ++i) { x0 = std::min(x0, g[i].x); x1 = std::max(x1, g[i].x); y0 = std::min(y0, g[i].y); y1 = std::max(y1, g[i].y); }
+    const float cx = 0.5f * (x0 + x1);
+    if (x1 - x0 <= 44.f && y1 - y0 <= 32.f && cx >= 150.f && cx <= 362.f && y0 >= 60.f && y1 <= 135.f) return;
+  }
   st.test &= ~1ull;
   st.test |= 1ull << 62;  // marker (unused TEST bit): the shader applies the radial falloff (dither.w)
 }
