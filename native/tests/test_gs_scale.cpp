@@ -516,7 +516,7 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
   CHECK(AlignRightEdge(489.f, 509.f) == -20.f);
   // text block: own shift 198 (centre 252.5 -> 450.5); other pieces 0
-  CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 194.f);
+  CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 224.f);
   CHECK(SelectCarBottomTextShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomTextShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   // segment 187..289 (16x16): only that piece; logos 64x64 rows 375..397
@@ -526,6 +526,7 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarBottomLogo(375.f, 397.f, 64, 64, 448.f) && !SelectCarBottomLogo(375.f, 397.f, 16, 16, 448.f));
   // logo window (pre-shift [336,454]): inside logos stay whole, outside ones collapse
   CHECK(CarouselLogoInside(337.f, 359.f, 512.f) && CarouselLogoInside(430.f, 453.f, 512.f));
+  CHECK(CarouselLogoInside(360.f, 383.f, 512.f) && CarouselLogoInside(383.f, 406.f, 512.f) && CarouselLogoInside(407.f, 430.f, 512.f));
   CHECK(!CarouselLogoInside(290.f, 336.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
   CHECK(CarouselLogoInside(672.f, 718.f, 1024.f) && !CarouselLogoInside(580.f, 672.f, 1024.f));
   // dark bar segment: right edge joins the shifted 314 segment (365)

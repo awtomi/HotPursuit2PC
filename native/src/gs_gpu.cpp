@@ -2942,7 +2942,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const bool logo = ((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH);
     const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside [336,454] collapse whole)
     for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
-    if (!inside) for (int i = 0; i < n; ++i) g[i].x = g[0].x;
+    if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }

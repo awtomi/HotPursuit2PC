@@ -626,7 +626,7 @@ inline float SelectCarBottomTextShift(float x0, float x1, float y0, float y1, fl
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
   const bool text = x0 >= 184.f * s && x0 <= 186.f * s && x1 - x0 >= 130.f * s && x1 - x0 <= 140.f * s && y0 >= 364.f * k && y1 <= 420.f * k && y1 - y0 >= 40.f * k;
-  return text ? 194.f * s : 0.f;  // (centre 252.5 -> 446.5 = shifted carousel centre 395.5 + 51)
+  return text ? 224.f * s : 0.f;  // (centre 252.5 -> 476.5: no overlap with the shifted carousel 379..514, text centred under it)
 }
 // SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16): its left edge stays on 187, only the right edge moves.
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
@@ -641,7 +641,7 @@ inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH
 // CarouselLogoInside: a logo is kept whole when its PRE-shift range lies in [336*s, 454*s]; otherwise it collapses (no partial cut).
 inline bool CarouselLogoInside(float x0, float x1, float frameW) {
   const float s = frameW / 512.f;
-  return !(x0 < 336.f * s || x1 > 454.f * s);
+  return !(x0 < 336.f * s - 1.f * s || x1 > 454.f * s + 1.f * s);  // (1 column of tolerance: logos 1 and 2 at 337..359 / 360..383 are never lost)
 }
 // SelectCarSegmentRight: new right edge of the bar segment 187..289: joins the shifted 314..422 segment (314*s + dx) without a gap.
 inline float SelectCarSegmentRight(float dx, float frameW) { return 314.f * (frameW / 512.f) + dx; }
