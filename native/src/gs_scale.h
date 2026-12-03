@@ -619,6 +619,37 @@ inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, flo
   const float s = frameW / 512.f;
   return AlignRightEdge(560.f * s, 509.f * s);
 }
+// SelectCarBottomTextShift: the "Cars Unlocked / NFS Points" text block (x 185..320, rows 366..418, tex 128x256): own shift, centre
+// 252.5 -> 450.5 (x 383..518). 0 when the piece is not that block.
+inline float SelectCarBottomTextShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  const bool text = x0 >= 184.f * s && x0 <= 186.f * s && x1 - x0 >= 130.f * s && x1 - x0 <= 140.f * s && y0 >= 364.f * k && y1 <= 420.f * k && y1 - y0 >= 40.f * k;
+  return text ? 198.f * s : 0.f;
+}
+// SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16): its left edge stays on 187, only the right edge moves.
+inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  return texW == 16 && texH == 16 && std::fabs(x0 - 187.f * s) <= 1.f * s && std::fabs(x1 - 289.f * s) <= 1.f * s && y0 >= 371.f * k && y1 <= 399.f * k;
+}
+// SelectCarBottomLogo: a brand logo of the carousel (tex 64x64, rows 375..397).
+inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH, float frameH) {
+  const float k = frameH / 448.f;
+  return texW == 64 && texH == 64 && y0 >= 374.f * k && y1 <= 398.f * k;
+}
+// CarouselWindow: the visible x range after the shift ([290*s+dx, 509*s+dx]).
+inline float CarouselWindowLo(float dx, float frameW) { return 290.f * (frameW / 512.f) + dx; }
+inline float CarouselWindowHi(float dx, float frameW) { return 509.f * (frameW / 512.f) + dx; }
+// ClipX: x clamped into [lo, hi]. The texture coordinate follows with TileU(u, ClipX(x) - x, dudx). A quad entirely outside collapses.
+inline float ClipX(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+// SelectCarPodiumEdge: -1 / +1 when the podium piece touches the frame's left / right edge (to be extended outward), else 0.
+constexpr float kSelectCarPodiumExtend = 64.f;
+inline int SelectCarPodiumEdge(float x0, float x1, float frameW) {
+  if (x0 <= 1.f) return -1;
+  if (x1 >= frameW - 1.f) return 1;
+  return 0;
+}
 // SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
 inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }
 // ForceLinearTex1: TEX1 with MMAG = linear (bit 5) and MMIN = linear (bits 6..8 = 1).
