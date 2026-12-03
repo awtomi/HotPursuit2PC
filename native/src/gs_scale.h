@@ -617,7 +617,7 @@ inline float AlignRightEdge(float anchor, float groupRight) { return anchor - gr
 inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
   if (!SelectCarBottomBar(x0, x1, y0, y1, frameW, frameH)) return 0.f;
   const float s = frameW / 512.f;
-  return AlignRightEdge(425.f * s + ShiftRightKeepMargin(448.f, frameW), 509.f * s);
+  return AlignRightEdge(560.f * s, 509.f * s);
 }
 // SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
 inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }

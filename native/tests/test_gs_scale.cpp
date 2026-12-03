@@ -507,10 +507,10 @@ TEST(select_car_letterbox_runs_edge_to_edge) {
 
 TEST(select_car_bottom_bar_podium_and_tiling) {
   using namespace gpuscale;
-  // bottom carousel group: right edge 509 -> colour column's right edge (425 + 64 = 489), dx -20; Help (x < 185) untouched
-  CHECK(SelectCarBottomBarShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == -20.f);
-  CHECK(SelectCarBottomBarShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == -20.f);
-  CHECK(SelectCarBottomBarShift(422.f, 512.f, 372.f, 398.f, 512.f, 448.f) == -20.f);
+  // bottom carousel group: right edge 509 -> 560*s, dx 51 at s=1; Help (x < 185) untouched
+  CHECK(SelectCarBottomBarShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 51.f);
+  CHECK(SelectCarBottomBarShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 51.f);
+  CHECK(SelectCarBottomBarShift(422.f, 512.f, 372.f, 398.f, 512.f, 448.f) == 51.f);
   CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
