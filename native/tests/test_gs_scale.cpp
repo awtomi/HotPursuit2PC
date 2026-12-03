@@ -516,7 +516,7 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
   CHECK(AlignRightEdge(489.f, 509.f) == -20.f);
   // text block: own shift 198 (centre 252.5 -> 450.5); other pieces 0
-  CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 198.f);
+  CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 194.f);
   CHECK(SelectCarBottomTextShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 0.f);
   CHECK(SelectCarBottomTextShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
   // segment 187..289 (16x16): only that piece; logos 64x64 rows 375..397
@@ -525,8 +525,8 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarBottomSegment(63.f, 187.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
   CHECK(SelectCarBottomLogo(375.f, 397.f, 64, 64, 448.f) && !SelectCarBottomLogo(375.f, 397.f, 16, 16, 448.f));
   // carousel window after dx 51: [341, 560]; ClipX cuts at its edges
-  CHECK(CarouselWindowLo(51.f, 512.f) == 341.f && CarouselWindowHi(51.f, 512.f) == 560.f);
-  CHECK(ClipX(330.f, 341.f, 560.f) == 341.f && ClipX(570.f, 341.f, 560.f) == 560.f && ClipX(400.f, 341.f, 560.f) == 400.f);
+  CHECK(CarouselWindowLo(51.f, 512.f) == 387.f && CarouselWindowHi(51.f, 512.f) == 505.f);
+  CHECK(ClipX(243.f, 387.f, 505.f) == 387.f && ClipX(570.f, 387.f, 505.f) == 505.f && ClipX(400.f, 387.f, 505.f) == 400.f);
   // podium side pieces: extend outward at the frame's edges only
   CHECK(SelectCarPodiumEdge(0.f, 237.5f, 512.f) == -1 && SelectCarPodiumEdge(439.2f, 511.9f, 512.f) == 1);
   CHECK(SelectCarPodiumEdge(378.9f, 463.9f, 512.f) == 0);

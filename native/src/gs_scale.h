@@ -626,7 +626,7 @@ inline float SelectCarBottomTextShift(float x0, float x1, float y0, float y1, fl
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
   const bool text = x0 >= 184.f * s && x0 <= 186.f * s && x1 - x0 >= 130.f * s && x1 - x0 <= 140.f * s && y0 >= 364.f * k && y1 <= 420.f * k && y1 - y0 >= 40.f * k;
-  return text ? 198.f * s : 0.f;
+  return text ? 194.f * s : 0.f;  // (centre 252.5 -> 446.5 = shifted carousel centre 395.5 + 51)
 }
 // SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16): its left edge stays on 187, only the right edge moves.
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
@@ -639,8 +639,8 @@ inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH
   return texW == 64 && texH == 64 && y0 >= 374.f * k && y1 <= 398.f * k;
 }
 // CarouselWindow: the visible x range after the shift ([290*s+dx, 509*s+dx]).
-inline float CarouselWindowLo(float dx, float frameW) { return 290.f * (frameW / 512.f) + dx; }
-inline float CarouselWindowHi(float dx, float frameW) { return 509.f * (frameW / 512.f) + dx; }
+inline float CarouselWindowLo(float dx, float frameW) { return 336.f * (frameW / 512.f) + dx; }
+inline float CarouselWindowHi(float dx, float frameW) { return 454.f * (frameW / 512.f) + dx; }
 // ClipX: x clamped into [lo, hi]. The texture coordinate follows with TileU(u, ClipX(x) - x, dudx). A quad entirely outside collapses.
 inline float ClipX(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 // SelectCarPodiumEdge: -1 / +1 when the podium piece touches the frame's left / right edge (to be extended outward), else 0.

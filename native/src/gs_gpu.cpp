@@ -2891,10 +2891,10 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       for (int i = 0; i < n; ++i) {
         if (std::fabs(g[i].x - (edge < 0 ? xa : xb)) > 0.5f) continue;
         g[i].x += tdx;
+        g[i].a = 0.f;  // (outer vertices fade to A = 0: no vertical cut against the black margins; no clamp, which smeared a dark edge texel)
         if (fst) g[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
         else g[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
       }
-      st.clamp = (st.clamp & ~3ull) | 1ull;  // (WMS = CLAMP)
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     }
   }
@@ -2940,6 +2940,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     for (int i = 0; i < n; ++i) g[i].x += dx;
     if (((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH)) {
       // logos outside the carousel's visible window [341, 560] are cut at its edge (x and U), or collapse when fully outside
+      // (the window is the real shifted one, between the < and > arrows: no sliver left of the first logo)
       const float lo = gpuscale::CarouselWindowLo(dx, 512.f), hi = gpuscale::CarouselWindowHi(dx, 512.f);
       const bool fst = ((st.prim >> 8) & 1) != 0;
       int a = 0, b = 0;
