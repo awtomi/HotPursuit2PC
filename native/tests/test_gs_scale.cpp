@@ -626,4 +626,101 @@ TEST(young_original_hold_is_select_car_only_and_bounded) {
   CHECK(!HoldYoungOriginal(false, false, false, 512, 512, 100, 0, 8));   // other screens never
 }
 
+namespace {
+bool Near(float a, float b, float e = 1e-3f) { return std::fabs(a - b) < e; }
+bool Finite(float v) { return std::isfinite(v); }
+constexpr int kHiScales[] = {6, 8};
+}  // namespace
+
+TEST(axis_limit_edges_are_symmetric_at_6x_and_8x) {
+  for (int n : kHiScales) {
+    const float s = static_cast<float>(n), total = 16.f * s;  // a 16 px quad showing 16*n HD texels
+    float lo = 0, hi = 0;
+    gpuscale::AxisLimit(100.f, 116.f, 0.f, s, 0.f, lo, hi);  // left/right (same maths for top/bottom)
+    CHECK(Near(lo, 0.5f * s));                                // half a pixel in
+    CHECK(Near(hi, total - 0.5f * s));
+    CHECK(Near(lo, total - hi));                              // inset left == inset right
+    float lo2 = 0, hi2 = 0;
+    gpuscale::AxisLimit(40.f, 56.f, 3.f, s, 0.f, lo2, hi2);   // another position, same quad: same insets
+    CHECK(Near(lo2 - 3.f, lo) && Near(hi2 - 3.f, hi));
+  }
+}
+
+TEST(axis_limit_fractional_edges_at_6x_and_8x) {
+  for (int n : kHiScales) {
+    const float s = static_cast<float>(n);
+    float lo = 0, hi = 0;
+    gpuscale::AxisLimit(10.f, 20.3f, 0.f, s, 0.f, lo, hi);  // centres 10.5 .. 19.5
+    CHECK(Near(lo, 0.5f * s) && Near(hi, 9.5f * s));
+    gpuscale::AxisLimit(10.25f, 20.75f, 0.f, s, 0.f, lo, hi);  // first centre 10.5, last 20.5
+    CHECK(Near(lo, (10.5f - 10.25f) * s) && Near(hi, (20.5f - 10.25f) * s));
+    CHECK(lo <= hi && Finite(lo) && Finite(hi));
+  }
+}
+
+TEST(axis_limit_mirrored_quad_at_6x_and_8x) {
+  for (int n : kHiScales) {
+    const float s = static_cast<float>(n);
+    float lo = 0, hi = 0;
+    gpuscale::AxisLimit(0.f, 8.f, 8.f * s, -s, 0.f, lo, hi);  // u runs 8n -> 0
+    CHECK(Near(lo, 0.5f * s) && Near(hi, 7.5f * s));
+    CHECK(Near(lo, 8.f * s - hi));  // symmetric
+  }
+}
+
+TEST(axis_limit_render_target_inset_at_6x_and_8x) {
+  for (int n : kHiScales) {
+    const float s = static_cast<float>(n);
+    float lo = 0, hi = 0;
+    gpuscale::AxisLimit(0.f, 8.f, 0.f, s, 0.5f, lo, hi);  // a whole pixel in on each side
+    CHECK(Near(lo, s) && Near(hi, 7.f * s));
+    gpuscale::AxisLimit(0.f, 8.f, 8.f * s, -s, 0.5f, lo, hi);  // mirrored target
+    CHECK(Near(lo, s) && Near(hi, 7.f * s));
+    gpuscale::AxisLimit(0.f, 1.f, 0.f, s, 0.5f, lo, hi);  // narrower than the inset: the middle
+    CHECK(Near(lo, 0.5f * s) && Near(hi, 0.5f * s));
+  }
+}
+
+TEST(axis_limit_never_gives_nan_or_a_negative_width) {
+  const float edges[][2] = {{0.f, 0.f}, {0.f, 0.4f}, {5.f, 5.9f}, {7.5f, 7.5f}, {10.f, 9.f}, {-3.f, 4.f}, {100.f, 100.01f}};
+  for (int n : kHiScales)
+    for (float inset : {0.f, 0.5f})
+      for (float sgn : {1.f, -1.f})
+        for (const auto& e : edges) {
+          float lo = 0, hi = 0;
+          gpuscale::AxisLimit(e[0], e[1], 0.f, sgn * static_cast<float>(n), inset, lo, hi);
+          CHECK(Finite(lo) && Finite(hi));
+          CHECK(hi - lo >= 0.f);
+        }
+}
+
+TEST(extend_axis_grows_both_edges_equally_at_6x_and_8x) {
+  for (int n : kHiScales) {
+    const float s = static_cast<float>(n);
+    float a0 = 100.f, a1 = 116.f, ua = 0.f, ub = 16.f * s;  // s texels per pixel
+    gpuscale::ExtendAxis(a0, a1, ua, ub, 2, 2);
+    CHECK(Near(100.f - a0, a1 - 116.f));  // symmetric growth, 2 texels = 2/s pixels
+    CHECK(Near(100.f - a0, 2.f / s));
+    CHECK(Near(ua, -2.f) && Near(ub, 16.f * s + 2.f));
+    CHECK(Near((ub - ua) / (a1 - a0), s));  // the texture keeps its scale
+    float b0 = 100.f, b1 = 116.f, ub0 = 16.f * s, ub1 = 0.f;  // mirrored quad
+    gpuscale::ExtendAxis(b0, b1, ub0, ub1, 1, 3);
+    CHECK(Near(b0, 100.f - 3.f / s) && Near(b1, 116.f + 1.f / s));
+    CHECK(Near((ub0 - ub1) / (b1 - b0), s));
+    float z0 = 5.f, z1 = 5.f, zu = 0.f, zv = 4.f;  // zero width: unchanged, no NaN
+    gpuscale::ExtendAxis(z0, z1, zu, zv, 2, 2);
+    CHECK(Near(z0, 5.f) && Near(z1, 5.f) && Finite(zu) && Finite(zv));
+  }
+}
+
+TEST(fit_and_lower_step_through_6x_and_8x) {
+  CHECK_EQ(gpuscale::Lower(8), 6);
+  CHECK_EQ(gpuscale::Lower(6), 4);
+  CHECK_EQ(gpuscale::Fit(8, 10, kH, kL), 8);                  // 640 wide: 5120 x 8192 fits
+  CHECK_EQ(gpuscale::Fit(8, 16, 448, gpuscale::kLimit10), 8);  // 1024 * 8 = 8192, inclusive
+  CHECK_EQ(gpuscale::Fit(8, 17, 448, gpuscale::kLimit10), 6);  // 1088 * 8 > 8192, * 6 fits
+  CHECK_EQ(gpuscale::Fit(8, 22, 448, gpuscale::kLimit10), 4);  // 1408 * 6 = 8448 > 8192
+  CHECK_EQ(gpuscale::Fit(7, 10, 448, kL), 6);                 // between listed: next one down
+}
+
 MINITEST_MAIN()

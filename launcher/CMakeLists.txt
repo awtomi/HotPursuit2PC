@@ -60,6 +60,9 @@ if(BUILD_TESTING)
   # Label fit: shrink to 78 %, then ellipsize, with an injected measure over all six languages' long strings.
   hp2_add_test(test_label_fit SOURCES tests/test_label_fit.cpp "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" LIBS user32)
   target_include_directories(test_label_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  # Spacing tokens and the pure stack / grid helpers of the launcher's layout.
+  hp2_add_test(test_layout SOURCES tests/test_layout.cpp)
+  target_include_directories(test_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The feedback modal's pure logic: opt-in combinations, sanitising, URL escaping and cap, log tail.
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
