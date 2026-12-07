@@ -142,8 +142,13 @@ float4 HdBilinear(float2 st, int level) {
   const int k = int(hd.x) >> level;
   const float2 f = st * k - 0.5, fl = floor(f), w = f - fl;
   const int2 p = int2(fl);
-  return lerp(lerp(HdTexel(p, k, level), HdTexel(p + int2(1, 0), k, level), w.x),
-              lerp(HdTexel(p + int2(0, 1), k, level), HdTexel(p + int2(1, 1), k, level), w.x), w.y);
+  const float4 a = HdTexel(p, k, level), b = HdTexel(p + int2(1, 0), k, level), c = HdTexel(p + int2(0, 1), k, level), d = HdTexel(p + int2(1, 1), k, level);
+  float4 r = lerp(lerp(a, b, w.x), lerp(c, d, w.x), w.y);
+  const float4 bw4 = float4((1 - w.x) * (1 - w.y), w.x * (1 - w.y), (1 - w.x) * w.y, w.x * w.y);  // S1: premultiplied colour
+  const float4 pa = float4(a.a, b.a, c.a, d.a) * bw4;
+  const float ps = pa.x + pa.y + pa.z + pa.w;
+  if (texi.w != 0 && ps > 1e-5) r.rgb = (pa.x * a.rgb + pa.y * b.rgb + pa.z * c.rgb + pa.w * d.rgb) / ps;
+  return r;
 }
 SamplerState HdRR : register(s0);  // the GPU's own filter (hd.z < 0, perf round 3 L10): u/v wrap, clamp
 SamplerState HdRC : register(s1);
@@ -386,6 +391,12 @@ POut PS(VOut i) {
       }
       const float4 t00 = Texel(p), t10 = Texel(p + int2(1, 0)), t01 = Texel(p + int2(0, 1)), t11 = Texel(p + int2(1, 1));
       t = floor(lerp(lerp(t00, t10, w.x), lerp(t01, t11, w.x), w.y));
+      if (hd.w == 0 && texi.w != 0) {  // S1 (ADR 0024): premultiplied colour, so a transparent texel's hidden colour never darkens an edge
+        const float4 bw4 = float4((1 - w.x) * (1 - w.y), w.x * (1 - w.y), (1 - w.x) * w.y, w.x * w.y);
+        const float4 pa = float4(t00.a, t10.a, t01.a, t11.a) * bw4;
+        const float ps = pa.x + pa.y + pa.z + pa.w;
+        if (ps > 1e-4) t.rgb = floor((pa.x * t00.rgb + pa.y * t10.rgb + pa.z * t01.rgb + pa.w * t11.rgb) / ps);
+      }
       if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, fw, hd.w, t);
     } else {
       t = Texel(int2(floor(st)));
