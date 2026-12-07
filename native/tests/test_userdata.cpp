@@ -2,6 +2,7 @@
 // reader, backup rotation, atomic writes that skip unchanged content. Everything happens under the project's own scratch folder
 // (.cache\scratch\userdata-tests) - never on the system drive.
 #include "minitest.h"
+#include <process.h>
 #include "userdata.h"
 
 #include <chrono>
@@ -14,8 +15,18 @@ using namespace userdata;
 
 namespace {
 
+// One folder per test process (pid), so parallel ctest runs never share files; removed when the process ends.
+struct ScratchRoot {
+  fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "userdata-tests" / std::to_string(_getpid());
+  ~ScratchRoot() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+const ScratchRoot g_scratchRoot;
+
 fs::path Scratch(const char* name) {
-  const fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "userdata-tests" / name;
+  const fs::path p = g_scratchRoot.dir / name;
   std::error_code ec;
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);

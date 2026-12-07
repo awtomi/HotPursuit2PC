@@ -1,5 +1,6 @@
 // UI Pack manifest validation (uipack.h, ADR 0027). Packs are built under the project's own scratch folder, never on the system drive.
 #include "minitest.h"
+#include <process.h>
 #include "uipack.h"
 
 #include <cstdio>
@@ -15,8 +16,18 @@ namespace {
 const Version kGame{0, 4, 2}, kLauncher{0, 5, 0};
 const std::string kBytes = "not really a png, just fixed test bytes";
 
+// One folder per test process (pid), so parallel ctest runs never share files; removed when the process ends.
+struct ScratchRoot {
+  fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "uipack-tests" / std::to_string(_getpid());
+  ~ScratchRoot() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+const ScratchRoot g_scratchRoot;
+
 fs::path Scratch(const char* name) {
-  const fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "uipack-tests" / name;
+  const fs::path p = g_scratchRoot.dir / name;
   std::error_code ec;
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);

@@ -3,6 +3,7 @@
 #include "hd_progress.h"
 #include "hd_quality.h"
 #include "minitest.h"
+#include <process.h>
 
 #include <fstream>
 #include <iterator>
@@ -11,8 +12,18 @@ namespace fs = std::filesystem;
 using namespace hdquality;
 
 namespace {
+// One folder per test process (pid), so parallel ctest runs never share files; removed when the process ends.
+struct ScratchRoot {
+  fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "hd-quality-tests" / std::to_string(_getpid());
+  ~ScratchRoot() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+const ScratchRoot g_scratchRoot;
+
 fs::path Scratch(const char* name) {
-  const fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "hd-quality-tests" / name;
+  const fs::path p = g_scratchRoot.dir / name;
   std::error_code ec;
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);

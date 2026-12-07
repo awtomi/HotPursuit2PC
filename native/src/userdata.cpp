@@ -122,8 +122,23 @@ bool SameBytes(const fs::path& file, const std::vector<std::uint8_t>& other) {
   std::vector<std::uint8_t> cur;
   return ReadWholeFile(file, cur) && cur == other;
 }
+// A scanner (antivirus, indexer) can hold a fresh file or folder for a moment: ACCESS_DENIED / SHARING_VIOLATION is retried briefly.
+bool Transient(const std::error_code& ec) { return ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION; }
 bool Replace(const fs::path& temp, const fs::path& target) {
-  return MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  for (int attempt = 0; attempt < 40; ++attempt) {
+    if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) return true;
+    const DWORD err = GetLastError();
+    if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) return false;
+    Sleep(25);
+  }
+  return false;
+}
+void RenameRetry(const fs::path& from, const fs::path& to, std::error_code& ec) {
+  for (int attempt = 0; attempt < 40; ++attempt) {
+    fs::rename(from, to, ec);
+    if (!ec || !Transient(ec)) return;
+    Sleep(25);
+  }
 }
 }  // namespace
 
@@ -409,7 +424,7 @@ bool CopyTreeVerified(const fs::path& src, const fs::path& dst, std::wstring& er
     }
   }
   fs::create_directories(dst.parent_path(), ec);
-  fs::rename(part, dst, ec);
+  RenameRetry(part, dst, ec);
   if (ec) {
     error = Widen(ec.message());
     fs::remove_all(part, ec);
@@ -489,7 +504,7 @@ bool RestoreCard(const fs::path& saves, const fs::path& source, std::wstring& ke
       for (int n = 2; fs::exists(saves / L"backups" / keptAs, ec); ++n) keptAs = stamp + (n < 10 ? L"-0" : L"-") + std::to_wstring(n) + L" (before restoring)";  // (two in a second)
       kept = saves / L"backups" / keptAs;
       fs::create_directories(kept, ec);
-      fs::rename(card, kept / L"mc0", ec);
+      RenameRetry(card, kept / L"mc0", ec);
       if (ec) {
         error = L"The memory card could not be moved aside: " + Widen(ec.message());
         keptAs.clear();
@@ -501,12 +516,12 @@ bool RestoreCard(const fs::path& saves, const fs::path& source, std::wstring& ke
     }
   }
   // 3. swap in; on failure the old card comes back
-  fs::rename(incoming / L"mc0", card, ec);
+  RenameRetry(incoming / L"mc0", card, ec);
   if (ec) {
     error = L"The restored card could not be put in place: " + Widen(ec.message());
     if (!kept.empty()) {
       std::error_code back;
-      fs::rename(kept / L"mc0", card, back);
+      RenameRetry(kept / L"mc0", card, back);
       if (!back) fs::remove_all(kept, back);
       keptAs.clear();
     }

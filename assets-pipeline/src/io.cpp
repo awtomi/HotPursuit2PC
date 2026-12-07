@@ -177,7 +177,15 @@ void write_file_replacing(const fs::path& path, ByteView data) {
   }
   FlushFileBuffers(h);
   CloseHandle(h);
-  if (!MoveFileExW(win_path(tmp).c_str(), win_path(path).c_str(), MOVEFILE_REPLACE_EXISTING))
+  // A scanner (antivirus, indexer) can hold the fresh file for a moment: ACCESS_DENIED / SHARING_VIOLATION is retried briefly.
+  bool moved = false;
+  for (int attempt = 0; attempt < 40 && !moved; ++attempt) {
+    moved = MoveFileExW(win_path(tmp).c_str(), win_path(path).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    const DWORD err = moved ? 0 : GetLastError();
+    if (!moved && err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) break;
+    if (!moved) Sleep(25);
+  }
+  if (!moved)
     fail("cannot move '{}' into place as '{}': {}", to_utf8(tmp), to_utf8(path), last_error_text());
 }
 
