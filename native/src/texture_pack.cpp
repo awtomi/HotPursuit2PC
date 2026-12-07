@@ -3,6 +3,7 @@
 #include "hd_option.h"
 
 #include "bc7.h"
+#include "gs_colormath.h"
 #include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
@@ -273,6 +274,15 @@ void Queue(std::function<void()> job) {
   g_wake.notify_one();
 }
 
+// Colour of the visible texels dilated into the fully transparent ones (S1, ADR 0024): a filter that mixes a transparent texel's
+// hidden colour in (a dark halo around smoke) finds the neighbour's colour instead. Alpha untouched; texels with alpha > 0 untouched.
+static void BleedHidden(Image& img) {
+  bool any = false;
+  for (const u32 t : img.texels)
+    if ((t >> 24) == 0) { any = true; break; }
+  if (any) gscolor::AlphaBleed(reinterpret_cast<std::uint8_t*>(img.texels.data()), static_cast<int>(img.w), static_cast<int>(img.h), 4);
+}
+
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
 // From the prepared cache instead when it holds this file (ADR 0024).
 std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
@@ -321,6 +331,7 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
            std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
     if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   }
+  BleedHidden(*img);
   BuildMips(*img);
   DropTopLevels(*img, MipSkipFor(scale));
   return img;
@@ -375,6 +386,7 @@ void AutoMake(u64 hash, u32 w, u32 h, const std::shared_ptr<const u32[]>& origin
     big = {};
     RestoreHiddenColour(*img, original.get());
     SeamlessWrap(*img, original.get());
+    BleedHidden(*img);
     BuildMips(*img);
     DropTopLevels(*img, MipSkipFor(scale));
     if (img->w % 4 == 0 && img->h % 4 == 0) {  // BC7, as the prepared cache holds it
