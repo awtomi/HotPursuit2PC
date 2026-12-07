@@ -282,7 +282,7 @@ TEST(classify_flat_and_photo) {
 TEST(png_round_trip) {
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
-  const std::wstring path = std::wstring(tmp) + L"hp2_texpack_test.png";
+  const std::wstring path = std::wstring(tmp) + L"hp2_texpack_test_" + std::to_wstring(GetCurrentProcessId()) + L".png"  /* per process: parallel ctest runs must not share the file */;
   std::vector<std::uint32_t> img = Pattern(16, 8);
   REQUIRE(texpack::WritePng(path, 16, 8, img));
   std::uint32_t w = 0, h = 0;
@@ -356,7 +356,7 @@ TEST(pad_to_full_repeats_the_last_row_and_column) {
 TEST(hd_methods_at_run_time) {
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
-  const std::filesystem::path root = std::filesystem::path(tmp) / L"hp2_hdmethods_test";
+  const std::filesystem::path root = std::filesystem::path(tmp) / (L"hp2_hdmethods_test_" + std::to_wstring(GetCurrentProcessId()));
   std::error_code ec;
   std::filesystem::remove_all(root, ec);  // (this test's own folder from an earlier run)
   std::filesystem::create_directories(root / L"replace" / L"disc", ec);

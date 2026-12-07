@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <process.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -24,8 +25,8 @@ class TempDir {
     static int counter = 0;
     std::error_code ec;
     path_ = fs::temp_directory_path() / "hp2pc-tests" /
-            (label + "-" + std::to_string(static_cast<long long>(std::time(nullptr))) + "-" +
-             std::to_string(++counter));
+            (label + "-" + std::to_string(static_cast<long long>(std::time(nullptr))) + "-" + std::to_string(_getpid()) + "-" +
+             std::to_string(++counter));  // (pid: parallel ctest processes share label, second and counter)
     fs::remove_all(path_, ec);
     fs::create_directories(path_);
   }
