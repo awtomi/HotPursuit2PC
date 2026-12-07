@@ -1631,7 +1631,7 @@ void PaintSettings(Graphics& gr) {
       Button(gr, kSetReset, RectF(colX[c], y, 300, rowH), L"Reset to Defaults", nav++, 0, 19, true, Align::Left);
     }
   };
-  if (!stack) resetControl(prm.top, 1);
+  bool resetDrawn = stack;  // (two columns: Reset tops the right column, so it comes in the focus order right before its first group)
   const bool dim169 = g.set.aspect != 0;  // the 16:9 layout options do nothing in 4:3 (dimmed only)
   for (int r = 0; r < kRowCount; ++r) {
     const int group = kRows[r].group;
@@ -1640,6 +1640,10 @@ void PaintSettings(Graphics& gr) {
     const bool open = hp2groups::IsOpen(prm.mask, group);
     if (group != lastGroup) {
       lastGroup = group;
+      if (!resetDrawn && rp.col == 1) {
+        resetDrawn = true;
+        resetControl(prm.top, 1);
+      }
       const RectF band(x, plan.headY[group], w, rowH);
       const bool hf = hp2groups::Collapsible(group) && Add(kSetGroup + group, band, nav++, 0);
       if (hf) focusedGroup = group;

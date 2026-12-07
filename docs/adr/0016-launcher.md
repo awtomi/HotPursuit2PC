@@ -93,3 +93,21 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
   no frames while minimised or while the game runs; double buffered through the existing memory DC, so no flicker). Without
   screenshots, with only unreadable ones, or with the option set to Classic, the previous opaque background is used.
   Cost: GDI+ scales a window-sized picture in about 10 ms (25 ms with its "Bilinear" mode) but copies 1:1 in under 1 ms, so the slow zoom is rendered into a layer slightly larger than the window only about 4 times a second and every frame pans that layer with whole-pixel 1:1 copies (Ken Burns drift and parallax). Measured at 1280x720 with the layer approach: about 13% of one core (the first, per-frame scaled version took about 70%).
+
+## Addendum 2026-12-07: progressive disclosure, button weights, layout tokens
+- **Progressive disclosure.** Settings keeps only Picture always open; Filters, 16:9 Layout, General and Launcher fold under a header
+  (triangle, title, option count, rule), closed by default. The same mechanism serves Setup ("Versions": Check for Updates, Older
+  Versions) and Textures ("Advanced": Real-ESRGAN Folder, Retry Low-Quality, Clear HD Textures, Open Textures Folder). Rows of a
+  closed group are not added as widgets: no hit-test, no keyboard/pad focus. A group header is a normal focus stop (Enter/A toggles).
+  An armed "press again" button is disarmed when a group toggles, and an armed Clear keeps Advanced visible. Closing a group clamps
+  the page scroll to the new end.
+- **Persistence.** `[launcher] group.<id> = open|closed` (ids: filters, layout, general, launcher, versions, advanced; Picture is
+  always open). Parsed in `LoadConfig`, written in `SaveConfig` (`Config::groupsOpen` bit mask); unknown values keep the default.
+  Pure logic and y-layout live in `launcher/src/settings_groups.h` (test_settings_groups).
+- **Button weights.** Primary (accent fill: Play, Back Up Now, Check All Files, wizard Let's Go / Play Now / Try Again), Secondary
+  (everything else), Danger (red outline: Clear HD Textures, Clean Caches; both confirm with "press again"). Colours come from
+  `Theme::btn` (`ButtonColors`, `theme.cpp FillButtons`); Performance Mode flattens them to opaque and nothing animates.
+- **Layout tokens.** `launcher/src/layout.h` (`hp2layout`): spacing tokens (kGapXS/S/M/L = 8/12/20/32, kRowH 34, kBtnH 44) and pure
+  `VStack/HStack/Grid` helpers (test_layout). Home, Saves, Setup, About, Wizard and Textures use them.
+- **Themes.** Game, Simple and System (light/dark) share the same layout; only palettes and `ButtonColors` differ. `--selftest`
+  renders all of them with groups closed and open and checks overlaps, hidden controls and panel bounds.

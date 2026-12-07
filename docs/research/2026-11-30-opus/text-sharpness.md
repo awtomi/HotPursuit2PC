@@ -90,3 +90,13 @@ scales the same path through the Graphics transform (vector, re-rasterised each 
 vídeo" row has the same edge quality as unzoomed rows (L_zoom.png). Scale & Memory section (textures-memory, es) fully
 legible, no ellipsis. The F1 overlay renders vectors at window size (overlay.cpp:364-382), not upscaled. Cosmetic only:
 the "g" descender of the Settings title meets the red rule in launcher and overlay (design, not sharpness).
+
+## A1 result 2026-12-07
+`HP2_RES` 0..5 = 1x, 2x, 3x, 4x, 6x, 8x. Measured vertical stems (menu 'l' of Ultimate, 'L' of Lap) at 1x/4x/6x/8x in 16:9 and 4:3:
+- Max edge jump 0.25 internal px (HUD 16:9 8x) = 0.03 px at 1x equivalent; 0 steps > 0.5 px per row.
+- Item 4 (1.9-2.6 px) NOT reproduced in game-frame dumps (maybe window-output postprocess, or curved/diagonal glyphs, not measured).
+- Constant edge offset between 1x and >= 4x: 0.2 px (1x units).
+- The stem thickens ~0.4 px (1x) in the 4:3 HUD (hint: glyph grow, gs_gpu.cpp:1787-1830).
+- Grid-scene samples are invalid (the text animates).
+- A2 (gs_gpu.cpp changes) therefore NOT applied.
+- Repro scripts: .cache/scratch/ui4k/a1 (run.ps1, measure.py).
