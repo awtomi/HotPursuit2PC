@@ -12,8 +12,8 @@ bool Near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
 // The real page's shape: 7 Picture rows, 5 Filters, 3 16:9 Layout, 8 General, 1 Launcher.
 std::vector<int> Rows() {
   std::vector<int> r;
-  const int counts[kCount] = {7, 5, 3, 8, 1};
-  for (int g = 0; g < kCount; ++g)
+  const int counts[kCount] = {7, 5, 3, 8, 1};  // (Versions / Advanced belong to other pages: no Settings rows)
+  for (int g = 0; g < kSettingsGroups; ++g)
     for (int i = 0; i < counts[g]; ++i) r.push_back(g);
   return r;
 }
@@ -35,6 +35,26 @@ TEST(ini_values_parse_and_unknown_keeps_the_default) {
   CHECK(ParseOpen(L"", true) && !ParseOpen(L"banana", false));
   for (int g = 0; g < kCount; ++g) CHECK(ParseOpen(OpenText(true), false) && !ParseOpen(OpenText(false), true));
   CHECK(std::wstring(Id(kLayout169)) == L"layout");
+}
+
+TEST(versions_and_advanced_groups_have_ids_defaults_and_persist) {
+  CHECK_EQ(static_cast<int>(kVersions), static_cast<int>(kLauncher) + 1);
+  CHECK_EQ(static_cast<int>(kAdvanced), static_cast<int>(kVersions) + 1);
+  CHECK_EQ(static_cast<int>(kCount), static_cast<int>(kAdvanced) + 1);
+  CHECK(std::wstring(Id(kVersions)) == L"versions" && std::wstring(Id(kAdvanced)) == L"advanced");
+  CHECK(std::wstring(Title(kVersions)) == L"Versions" && std::wstring(Title(kAdvanced)) == L"Advanced");
+  for (int g : {static_cast<int>(kVersions), static_cast<int>(kAdvanced)}) {
+    CHECK(Collapsible(g) && !DefaultOpen(g) && !IsOpen(DefaultMask(), g));  // closed by default
+    CHECK(IsOpen(Toggle(DefaultMask(), g), g) && Toggle(Toggle(DefaultMask(), g), g) == DefaultMask());
+    CHECK(IsOpen(AllOpen(), g));
+    // the ini round trip, as tasks.cpp reads group.<id>
+    unsigned mask = DefaultMask();
+    if (ParseOpen(OpenText(true), DefaultOpen(g))) mask |= 1u << g;
+    CHECK(IsOpen(mask, g) && !IsOpen(DefaultMask(), g));
+    CHECK(!ParseOpen(L"", DefaultOpen(g)) && !ParseOpen(L"garbage", DefaultOpen(g)));  // a missing / bad value keeps closed
+  }
+  CHECK(!IsOpen(Toggle(DefaultMask(), kVersions), kAdvanced));  // independent of each other
+  CHECK(std::wstring(Id(kCount)).empty());
 }
 
 TEST(collapsed_layout_hides_rows_but_keeps_headers_and_fits_the_viewport) {
@@ -72,7 +92,7 @@ TEST(expanding_a_group_grows_only_its_column_and_rows_never_overlap) {
     const RowPos& b = open.rows[i];
     if (a.col == b.col) CHECK(b.y >= a.y + a.h - 1e-3f);
   }
-  for (int g = 1; g < kCount; ++g) {  // a header sits above its first row
+  for (int g = 1; g < kSettingsGroups; ++g) {  // a header sits above its first row
     std::size_t first = 0;
     while (rows[first] != g) ++first;
     CHECK(open.rows[first].y >= open.headY[g] + p.headH - 1e-3f);

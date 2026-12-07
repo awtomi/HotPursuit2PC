@@ -1559,10 +1559,11 @@ void LockIcon(Graphics& gr, float x, float y, ARGB c) {
 int g_settingsFocusRow = -1;    // the row under the focus (the explanation plate is drawn outside the scrolled view)
 int g_settingsFocusGroup = -1;  // or the group header under it
 
-// Opens / closes a Settings group (the choice is kept in launcher.ini).
+// Opens / closes a collapsible group (Settings, Setup's Versions, Textures' Advanced; the choice is kept in launcher.ini).
 void ToggleGroup(int group) {
   if (!hp2groups::Collapsible(group)) return;
   CloseDrop();
+  g.armed = -1;  // (a "press again" button inside a group that folds away is disarmed)
   g.cfg.groupsOpen = hp2groups::Toggle(g.cfg.groupsOpen, group);
   SaveConfig(g.paths, g.cfg);
   g.dirty = true;
@@ -2052,7 +2053,7 @@ void PaintTextures(Graphics& gr) {
   const float guideY = narrow ? 388.0f + dyR : 478.0f;
   const float afterGuide = guideY + guideH + 6.0f;
   const float dyU = narrow ? afterGuide - 262.0f : 0.0f;  // the Upscaler block (left column; below the guide text when stacked)
-  const float dyT = narrow ? 536.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
+  const float dyT = narrow ? 506.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
   const int method = g.hd.method;
   Section(gr, L"Method", x, 154, std::min(300.0f, w));
   row(kTexMethod, 1, 180, L"HD Textures", method == 1 ? L"Real Time" : method == 2 ? L"Both" : L"From Your Disc", true);
@@ -2093,23 +2094,23 @@ void PaintTextures(Graphics& gr) {
     st::Plain(gr, F(L"8x: {0}", {T(lock)}), RectF(hx, 329 + dyR, hw, 20), 14, pal.orangeHi);
   Body(gr, scaleGuide, RectF(x, guideY, availW, guideH), pal.dim, 14);  // (the 2x / 4x / 8x guide, under the scale selector)
   Section(gr, L"Upscaler", x, 262 + dyU, std::min(300.0f, w));
-  row(kTexFolder, 5, 288 + dyU, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
-  row(kTexGpu, 6, 318 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
-  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 350 + dyU, w, 34), pal.dim, 14);
+  // (the Real-ESRGAN Folder row lives in the Advanced group below Generate)
+  row(kTexGpu, 6, 288 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
+  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 320 + dyU, w, 34), pal.dim, 14);
   {  // Hardware Usage: the share of this PC the generation may use (threads, video memory per batch)
     const int k = UsageIndex();
-    row(kTexUsage, 7, 384 + dyU, L"Hardware Usage", kUsageNames[k], true);
+    row(kTexUsage, 7, 354 + dyU, L"Hardware Usage", kUsageNames[k], true);
     const auto up = UsageNow(k);
     const std::wstring uses = i18n::Plural(up.threads, L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Uses {0} CPU threads and up to {1} of video memory per batch",
                                            {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)});
     if (narrow) {
-      Body(gr, kUsageText[k], RectF(x, 416 + dyU, w, 38), pal.dim, 14);
-      Body(gr, uses, RectF(x, 458 + dyU, w, 40), pal.dim, 14);
-      Button(gr, kTexGuide, RectF(x, 502 + dyU, std::min(w, 360.0f), 34), L"Real-ESRGAN Guide", 8, 0, 18);  // (narrow: drawn under Hardware Usage, before Generate: row 8, Generate moves to row 9)
+      Body(gr, kUsageText[k], RectF(x, 386 + dyU, w, 38), pal.dim, 14);
+      Body(gr, uses, RectF(x, 428 + dyU, w, 40), pal.dim, 14);
+      Button(gr, kTexGuide, RectF(x, 472 + dyU, std::min(w, 360.0f), 34), L"Real-ESRGAN Guide", 8, 0, 18);  // (narrow: drawn under Hardware Usage, before Generate: row 8, Generate moves to row 9)
     } else {
       Button(gr, kTexGuide, RectF(hx, 386, std::min(hw, 360.0f), 34), L"Real-ESRGAN Guide", 5, 1, 18);
       Body(gr, uses, RectF(hx, 424, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
-      Body(gr, kUsageText[k], RectF(x, 416 + dyU, w, 38), pal.dim, 14);  // (left column only: never under the right column)
+      Body(gr, kUsageText[k], RectF(x, 386 + dyU, w, 38), pal.dim, 14);  // (left column only: never under the right column)
     }
   }
   // Status: what the folder holds now (the prepared cache is part of Generate)
@@ -2129,37 +2130,55 @@ void PaintTextures(Graphics& gr) {
   const bool anyJob = g.job.running && g.job.job != Job::CheckPackage;
   const bool canGenerate = !anyJob && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty() && method != 1 && !hdOff;
   const bool canClear = !anyJob && !g.game && (g.hd.generated || g.hd.extracted || tc.exists);
-  const bool wrapButtons = availW < 3 * 290 + 2 * 16;  // (the third button goes on a line of its own)
-  const float btnLine = wrapButtons ? 50.0f : 0.0f;
+  // The main flow stays in view: Generate (or the running job and Cancel). Under it the collapsible Advanced group (closed by default):
+  // Real-ESRGAN Folder, Retry Low-Quality, Clear HD Textures and Open Textures Folder.
+  const bool wrapCancel = availW < 860.0f;  // (Cancel goes under the progress bar when the page is narrow)
   const int rg = narrow ? 1 : 0;  // (the narrow layout's Guide button takes row 7 above the action buttons)
+  const float y0 = 482 + dyT;
+  float flowEnd = y0 + 42.0f;
   if (busy) {
-    PaintJob(gr, x, 482 + dyT, std::min(640.0f, availW));
-    Button(gr, kJobCancel, RectF(wrapButtons ? x : x + 680, 474 + dyT + (wrapButtons ? 62.0f : 0.0f), 180, 40), L"Cancel", 8 + rg, 0, 21);
+    PaintJob(gr, x, y0, std::min(640.0f, availW));
+    Button(gr, kJobCancel, RectF(wrapCancel ? x : x + 680, y0 - 8 + (wrapCancel ? 82.0f : 0.0f), 180, 40), L"Cancel", 8 + rg, 0, 21);
+    flowEnd = y0 + (wrapCancel ? 82.0f + 32.0f : 78.0f);
   } else {
-    Button(gr, kTexGenerate, RectF(x, 482 + dyT, 290, 42),
+    Button(gr, kTexGenerate, RectF(x, y0, 290, 42),
            ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
-    Button(gr, kTexClear, RectF(x + 306, 482 + dyT, 290, 42), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", 8 + rg, 1, 21, canClear);
-    Button(gr, kTexOpen, RectF(wrapButtons ? x : x + 612, 482 + dyT + btnLine, 290, 42), L"Open Textures Folder", 8 + rg + (wrapButtons ? 1 : 0), wrapButtons ? 0 : 2, 21);
   }
-  // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
-  // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
-  float retryDy = 0.0f;
-  if (!busy && method != 1 && !hdOff && g.hd.generated && !ScaleChanged() && !g.esrgan.empty()) {
-    RefreshRetry();
-    if (hdRetry.hasRecord) {
-      const float ry = 482 + dyT + btnLine + 52;
-      const int retryRow = 9 + rg + (wrapButtons ? 1 : 0);
-      if (hdRetry.retryable > 0)
-        Button(gr, kTexRetry, RectF(x, ry, std::min(availW, 520.0f), 38), F(L"Retry Low-Quality Textures ({0})", {std::to_wstring(hdRetry.retryable)}), retryRow, 0, 19, canGenerate,
-               Align::Left);
-      else {
-        const st::FitResult fit = st::FitPlain(gr, L"All generated textures already meet the target quality.", availW - 8, 15);
-        st::Plain(gr, fit.text, RectF(x, ry + 8, availW, 22), fit.size, pal.dim);
+  const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear;  // (an armed Clear stays in sight)
+  const RectF advHead(x, flowEnd + hp2layout::kGapM, std::min(w, 600.0f), static_cast<float>(hp2layout::kRowH));
+  {
+    const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kAdvanced), advHead, 9 + rg, 0);
+    GroupHeader(gr, hp2groups::kAdvanced, 4, advOpen, advHead, hf, std::wstring());
+  }
+  float contentEnd = advHead.GetBottom();
+  if (advOpen) {
+    const float gap = static_cast<float>(hp2layout::kGapS);
+    float ay = advHead.GetBottom() + gap;
+    int nr = 10 + rg;
+    row(kTexFolder, nr++, ay, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
+    ay += rh + gap - 3.0f;  // (the row band is rh - 3 high)
+    // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
+    // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
+    if (!busy && method != 1 && !hdOff && g.hd.generated && !ScaleChanged() && !g.esrgan.empty()) {
+      RefreshRetry();
+      if (hdRetry.hasRecord) {
+        if (hdRetry.retryable > 0) {
+          Button(gr, kTexRetry, RectF(x, ay, std::min(availW, 520.0f), 38), F(L"Retry Low-Quality Textures ({0})", {std::to_wstring(hdRetry.retryable)}), nr++, 0, 19, canGenerate,
+                 Align::Left);
+          ay += 38.0f + gap;
+        } else {
+          const st::FitResult fit = st::FitPlain(gr, L"All generated textures already meet the target quality.", availW - 8, 15);
+          st::Plain(gr, fit.text, RectF(x, ay, availW, 22), fit.size, pal.dim);
+          ay += 22.0f + gap;
+        }
       }
-      retryDy = 46.0f;
     }
+    const auto bc = hp2layout::HStack({x, ay, std::min(availW, 2 * 290.0f + gap), 42}, 2, gap);
+    Button(gr, kTexClear, ToRectF(bc[0]), g.armed == kTexClear ? L"Press again to delete" : L"Clear HD Textures", nr, 0, 21, canClear, Align::Center, Weight::Danger);
+    Button(gr, kTexOpen, ToRectF(bc[1]), L"Open Textures Folder", nr, 1, 21);
+    contentEnd = ay + 42.0f;
   }
-  const float noteY = 528 + dyT + btnLine + retryDy;
+  const float noteY = contentEnd + hp2layout::kGapM;
   std::wstring note;
   ARGB colour = pal.text;
   if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
@@ -2183,7 +2202,7 @@ void PaintTextures(Graphics& gr) {
     colour = pal.dim;
   }
   const float textW = std::min(900.0f, availW);
-  float footY = 574 + dyT + btnLine + retryDy;
+  float footY = contentEnd + hp2layout::kGapM;
   if (!busy) {
     const float noteLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, note, 15) / (textW - 8)));
     const float noteH = noteLines * 21.0f + 4.0f;
@@ -2254,11 +2273,11 @@ void PaintGuide(Graphics& gr) {
 void PaintSetup(Graphics& gr) {
   float y = 154;
   auto row = [&](const std::wstring& label, const std::wstring& value, int ok) {  // ok: 1 tick, 0 cross, -1 none
-    st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, 40), false);
-    st::Item(gr, label, RectF(kIn0 + 14, y, 200, 40), 19, false);
-    if (ok >= 0) st::Mark(gr, kIn0 + 214, y + 10, 20, ok == 1);
-    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, kIn1 - kIn0 - 260, 40), 16, pal.text);
-    y += 43;
+    st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, 36), false);
+    st::Item(gr, label, RectF(kIn0 + 14, y, 200, 36), 19, false);
+    if (ok >= 0) st::Mark(gr, kIn0 + 214, y + 8, 20, ok == 1);
+    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, kIn1 - kIn0 - 260, 36), 16, pal.text);
+    y += 39;
   };
   const DiscCheck& dc = g.disc;
   row(L"Disc Folder", g.cfg.disc.empty() ? L"(none)" : g.cfg.disc, dc.state == DiscState::Ok ? 1 : 0);
@@ -2281,12 +2300,14 @@ void PaintSetup(Graphics& gr) {
   row(L"Game Folder", g.paths.dir.wstring(), -1);
   row(L"Recompiler", g.paths.recomp.empty() ? L"hp2recomp.exe not found" : g.paths.recomp.filename().wstring(), g.paths.recomp.empty() ? 0 : 1);
   const bool busy = g.job.running && g.job.job != Job::CheckPackage;
+  const bool versionsOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kVersions);
   if (busy) {
-    PaintJob(gr, kIn0, 440, 640);
-    Button(gr, kJobCancel, RectF(kIn0 + 680, 432, 180, 40), L"Cancel", 0, 0, 21);
+    PaintJob(gr, kIn0, 412, 640);
+    Button(gr, kJobCancel, RectF(kIn0 + 680, 404, 180, 40), L"Cancel", 0, 0, 21);
   } else {
-    // 3 x 3 grid, kGapM between columns, kGapS between rows
-    const auto cells = hp2layout::Grid({kIn0, 440, 910, 150}, 3, 3, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
+    // 3 x 2 grid (kGapM between columns, kGapS between rows); under it the collapsible Versions group (closed by default)
+    const float gridY = 400, gridH = 2 * 42 + hp2layout::kGapS;
+    const auto cells = hp2layout::Grid({kIn0, gridY, 910, gridH}, 3, 2, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
     auto at = [&](int i) { return ToRectF(cells[static_cast<std::size_t>(i)]); };
     Button(gr, kSetupCheck, at(0), L"Check All Files", 0, 0, 21, dc.state == DiscState::Ok, Align::Center, Weight::Primary);
     Button(gr, kSetupPrepare, at(1), L"Prepare Again", 0, 1, 21, dc.state == DiscState::Ok);
@@ -2296,10 +2317,17 @@ void PaintSetup(Graphics& gr) {
     Button(gr, kSetupCaches, at(5),
            g.armed == kSetupCaches ? std::wstring(T(L"Press again to clean")) : g.cacheBytes ? F(L"Clean Caches ({0})", {FormatBytes(g.cacheBytes)}) : std::wstring(T(L"Clean Caches")),
            1, 2, 21, g.cacheBytes != 0, Align::Center, Weight::Danger);  // (confirms with "press again")
-    Button(gr, kSetupUpdate, at(6), L"Check for Updates", 2, 0, 21, !g.updBusy);
-    Button(gr, kSetupOlder, at(7), L"Older Versions", 2, 1, 21);
+    const RectF head(kIn0, gridY + gridH + hp2layout::kGapS, 910, static_cast<float>(hp2layout::kRowH));
+    const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kVersions), head, 2, 0);
+    GroupHeader(gr, hp2groups::kVersions, 2, versionsOpen, head, hf, std::wstring());
+    if (versionsOpen) {
+      const auto vc = hp2layout::HStack({kIn0, head.GetBottom() + hp2layout::kGapS, 910, 42}, 3, static_cast<float>(hp2layout::kGapM));
+      Button(gr, kSetupUpdate, ToRectF(vc[0]), L"Check for Updates", 3, 0, 21, !g.updBusy);
+      Button(gr, kSetupOlder, ToRectF(vc[1]), L"Older Versions", 3, 1, 21);
+    }
   }
-  Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, 598, 900, 30), pal.faint, 14, false);
+  const float noteY = busy ? 598.0f : versionsOpen ? 608.0f : 560.0f;
+  Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, noteY, 900, 22), pal.faint, 14, false);
 }
 
 void PaintAbout(Graphics& gr) {
@@ -4566,6 +4594,48 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
 
 // The Settings widgets just painted: the Picture rows and the four group headers are there; the rows of the other groups only when
 // `allOpen` (a closed group's rows take no hit-test and no focus); nothing overlaps; the collapsed page needs no scrolling.
+int CountOverlaps(const wchar_t* theme) {
+  int failures = 0;
+  for (std::size_t i = 0; i < g.widgets.size(); ++i)
+    for (std::size_t j = i + 1; j < g.widgets.size(); ++j) {
+      const RectF& a = g.widgets[i].r;
+      const RectF& b = g.widgets[j].r;
+      if (g.widgets[i].col < 0 || g.widgets[j].col < 0) continue;  // (the page rail)
+      if (a.X + 0.5f < b.GetRight() && b.X + 0.5f < a.GetRight() && a.Y + 0.5f < b.GetBottom() && b.Y + 0.5f < a.GetBottom()) {
+        fwprintf(stderr, L"theme %ls: controls %d and %d overlap\n", theme, g.widgets[i].id, g.widgets[j].id);
+        ++failures;
+      }
+    }
+  return failures;
+}
+
+// Setup / Textures with their group closed or open: the header is always there, the hidden controls only when the group is open
+// (a closed group's controls take no hit-test and no focus); nothing overlaps; Setup stays inside the panel.
+int CheckPageGroup(Page page, bool open, const wchar_t* theme) {
+  int failures = 0;
+  const bool setup = page == Page::Setup;
+  const int header = kSetGroup + (setup ? static_cast<int>(hp2groups::kVersions) : static_cast<int>(hp2groups::kAdvanced));
+  const int hidden[] = {setup ? kSetupUpdate : kTexFolder, setup ? kSetupOlder : kTexClear, setup ? kSetupFolder : kTexOpen};
+  if (!Find(header)) {
+    fwprintf(stderr, L"theme %ls: %ls group header is missing\n", theme, setup ? L"Versions" : L"Advanced");
+    ++failures;
+  }
+  for (int i = 0; i < 3; ++i) {
+    const bool want = open || (setup && i == 2);  // (Setup's Open Game Folder stays visible; every Advanced control hides)
+    if ((Find(hidden[i]) != nullptr) != want) {
+      fwprintf(stderr, L"theme %ls: control %d %ls\n", theme, hidden[i], want ? L"is missing" : L"is there although its group is closed");
+      ++failures;
+    }
+  }
+  if (setup)
+    for (const Widget& w : g.widgets)
+      if (w.col >= 0 && (w.r.X < kPanelX || w.r.GetRight() > kPanelR || w.r.Y < kPanelY || w.r.GetBottom() > kPanelB)) {
+        fwprintf(stderr, L"theme %ls: setup control %d sticks out of the panel\n", theme, w.id);
+        ++failures;
+      }
+  return failures + CountOverlaps(theme);
+}
+
 int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
   int failures = 0;
   for (int r = 0; r < kRowCount; ++r) {
@@ -4575,21 +4645,12 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
       ++failures;
     }
   }
-  for (int grp = 1; grp < hp2groups::kCount; ++grp)
+  for (int grp = 1; grp < hp2groups::kSettingsGroups; ++grp)
     if (!Find(kSetGroup + grp)) {
       fwprintf(stderr, L"theme %ls: the header of group %d is missing\n", theme, grp);
       ++failures;
     }
-  for (std::size_t i = 0; i < g.widgets.size(); ++i)
-    for (std::size_t j = i + 1; j < g.widgets.size(); ++j) {
-      const RectF& a = g.widgets[i].r;
-      const RectF& b = g.widgets[j].r;
-      if (g.widgets[i].col < 0 || g.widgets[j].col < 0) continue;  // (the page rail)
-      if (a.X + 0.5f < b.GetRight() && b.X + 0.5f < a.GetRight() && a.Y + 0.5f < b.GetBottom() && b.Y + 0.5f < a.GetBottom()) {
-        fwprintf(stderr, L"theme %ls: settings controls %d and %d overlap\n", theme, g.widgets[i].id, g.widgets[j].id);
-        ++failures;
-      }
-    }
+  failures += CountOverlaps(theme);
   if (!allOpen && vw.maxScroll > 0.0f) {  // collapsed: everything fits without scrolling at Interface Scale 100
     fwprintf(stderr, L"theme %ls: the collapsed Settings page scrolls (%.0f)\n", theme, vw.maxScroll);
     ++failures;
@@ -4602,8 +4663,8 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
@@ -4634,8 +4695,18 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         const bool ps2 = shot == kHomePs2Shot || shot == kSettingsPs2;
         g.cfg.profile = ps2 ? 1 : 0;  // (the pictures of the profile that is not the player's: values and the lock, nothing is saved)
         g.set = ps2 ? profiles::Ps2(profiles::Values{set0, 1, 1}).set : set0;
-        g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : Page::Settings;
-        g.cfg.groupsOpen = shot == kDropAbove || shot == kSettingsOpen || shot == kSettingsOpenEnd ? hp2groups::AllOpen() : hp2groups::DefaultMask();  // (the list above a row needs its group open)
+        const bool texShot = shot == kTexShot || shot == kTexOpenShot;
+        g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : shot == kSetupShot || shot == kSetupOpenShot ? Page::Setup : texShot ? Page::Textures : Page::Settings;
+        g.hd = HdState{};
+        g.texCache = texcache::Status{};
+        if (texShot) {  // a generated 4x pack, so Clear is offered
+          g.hd.extracted = g.hd.generated = true;
+          g.hd.scale = 4;
+          g.hd.count = 3274;
+          g.texCache.exists = g.texCache.valid = g.texCache.upToDate = true;
+          g.texCache.bytes = 2400ull << 20;
+        }
+        g.cfg.groupsOpen = shot == kDropAbove || shot == kSettingsOpen || shot == kSettingsOpenEnd || shot == kSetupOpenShot || shot == kTexOpenShot ? hp2groups::AllOpen() : hp2groups::DefaultMask();  // (the list above a row needs its group open)
         vw.scroll = vw.target = 0;
         g.focusRail = false;
         g.focus = shot == kHome            ? kPlay
@@ -4644,11 +4715,13 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
                   : shot == kSpeed                      ? kSetRow + rowOf(-7)
                   : shot == kSettingsPs2                ? kSetRow + rowOf(1)
                   : shot == kSettingsOpenEnd            ? kSetRow + rowOf(-6)
+                  : shot == kSetupShot || shot == kSetupOpenShot ? kSetupCheck
+                  : texShot                             ? kTexGenerate
                   : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
         for (int pass = 0; pass < 2; ++pass) {
           if (pass == 1 && ((shot >= kDropBelow && shot <= kResolution) || shot == kSpeed)) OpenDrop(g.focus);
           if (pass == 1 && shot == kPrompt) OpenPrompt();
-          if (pass == 1 && shot == kSettingsOpenEnd) vw.scroll = vw.target = vw.maxScroll;  // (the end of the page, after the first pass measured it)
+          if (pass == 1 && (shot == kSettingsOpenEnd || texShot)) vw.scroll = vw.target = vw.maxScroll;  // (the end of the page, after the first pass measured it)
           Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
           Graphics gr(&b);
           PaintAll(gr);
@@ -4662,6 +4735,8 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
           ++failures;
         }
         if (shot == kSettings || shot == kSettingsOpen) failures += CheckSettingsGroups(shot == kSettingsOpen, v.name);
+        if (shot == kSetupShot || shot == kSetupOpenShot) failures += CheckPageGroup(Page::Setup, shot == kSetupOpenShot, v.name);
+        if (texShot) failures += CheckPageGroup(Page::Textures, shot == kTexOpenShot, v.name);
         if (g.drop.id >= 0) {  // the list stays inside the page (below the title strip, above the ticker) and inside the window
           const RectF& l = g.drop.list;
           if (l.X < kPanelX || l.GetRight() > kPanelR || l.Y < kPanelY || l.GetBottom() > kTickerY) {
