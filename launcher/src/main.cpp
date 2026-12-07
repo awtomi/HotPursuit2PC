@@ -62,6 +62,7 @@
 #include "tasks.h"
 #include "tex_cache.h"
 #include "theme.h"
+#include "settings_groups.h"
 #include "ui_scale.h"
 #include "units.h"
 #include "updater.h"
@@ -98,7 +99,7 @@ enum : int {
   kRail = 100,  // + page
   kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomeEnhanced, kHomePs2,
   kSetRow = 10,  // + row
-  kSetReset = 30,
+  kSetReset = 400, kSetGroup = 410,  // (+ group: the Settings group headers; clear of the rows' ids 10..34)
   kSaveBackup = 40, kSaveFolder, kSaveExport, kSaveImport, kSaveDataFolder, kSaveRow = 500,  // + backup (up to 50)
   kShotFolder = 60, kShot = 1000,                 // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
@@ -1390,6 +1391,8 @@ void EndView(Graphics& gr, GraphicsState saved) {
   const float maxScroll = uiscale::MaxScroll(contentH, vw.vp.Height);
   if (std::fabs(maxScroll - vw.maxScroll) > 0.5f) {
     vw.maxScroll = maxScroll;
+    vw.scroll = std::min(vw.scroll, maxScroll);  // (a group closed: the page never stays scrolled past its new end)
+    vw.target = std::min(vw.target, maxScroll);
     g.dirty = true;
   }
   if (maxScroll <= 0.0f) return;
@@ -1553,38 +1556,100 @@ void LockIcon(Graphics& gr, float x, float y, ARGB c) {
   gr.FillRectangle(&body, x, y + 5.0f, 12.0f, 8.0f);
 }
 
-int g_settingsFocusRow = -1;  // the row under the focus (the explanation plate is drawn outside the scrolled view)
+int g_settingsFocusRow = -1;    // the row under the focus (the explanation plate is drawn outside the scrolled view)
+int g_settingsFocusGroup = -1;  // or the group header under it
+
+// Opens / closes a Settings group (the choice is kept in launcher.ini).
+void ToggleGroup(int group) {
+  if (!hp2groups::Collapsible(group)) return;
+  CloseDrop();
+  g.cfg.groupsOpen = hp2groups::Toggle(g.cfg.groupsOpen, group);
+  SaveConfig(g.paths, g.cfg);
+  g.dirty = true;
+}
+
+// A group's header: the triangle (right: closed, down: open), the title with its option count, a thin rule under it. The Picture group
+// is always open: no triangle, nothing to press. `note` is a short remark at the right end.
+void GroupHeader(Graphics& gr, int group, int count, bool open, const RectF& r, bool f, const std::wstring& note) {
+  const bool fold = hp2groups::Collapsible(group);
+  const int id = kSetGroup + group;
+  const ARGB tone = f ? pal.orangeHi : pal.orange;
+  if (fold) FxRow(gr, id, r, f);
+  const float cx = r.X + 11, cy = r.Y + r.Height / 2;
+  SolidBrush mark(fold ? Color(tone) : Ca(pal.steelHi, 200));
+  if (!fold) {
+    gr.FillRectangle(&mark, cx - 3, cy - 3, 6.0f, 6.0f);
+  } else if (open) {
+    const PointF tri[] = {{cx - 5, cy - 3}, {cx + 5, cy - 3}, {cx, cy + 4}};
+    gr.FillPolygon(&mark, tri, 3);
+  } else {
+    const PointF tri[] = {{cx - 3, cy - 5}, {cx - 3, cy + 5}, {cx + 4, cy}};
+    gr.FillPolygon(&mark, tri, 3);
+  }
+  const std::wstring title = T(hp2groups::Title(group));
+  const RectF text(r.X + 22, r.Y, r.Width - 22, r.Height);
+  MenuText(gr, id, title, text, 22, f, tone, Align::Left);
+  if (fold) st::Plain(gr, L"(" + std::to_wstring(count) + L")", RectF(r.X + 22 + st::ItemWidth(gr, title, 22) + 10, r.Y, 60, r.Height), 16, pal.dim);
+  if (!note.empty()) st::Plain(gr, note, RectF(r.GetRight() - 230, r.Y, 224, r.Height), 14, pal.dim, Align::Right);
+  Pen rule(Ca(tone, f ? 170 : 110), 1.0f);
+  gr.DrawLine(&rule, r.X, r.GetBottom() + 1.5f, r.GetRight(), r.GetBottom() + 1.5f);
+}
 
 void PaintSettings(Graphics& gr) {
   // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
-  // the general options at the right; the explanation of the focused row on a plate along the bottom. The rows scroll (wheel) inside
-  // the viewport above the plate; with a large Interface Scale the two columns stack into one.
+  // the general options at the right; the explanation of the focused row on a plate along the bottom. Picture is always open; the
+  // other groups fold under a header (closed by default). The rows scroll (wheel) inside the viewport above the plate; with a large
+  // Interface Scale the two columns stack into one. Rows of a closed group are not added: no hit-test, no focus.
   const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, 524 - (kPanelY + 4));
   const GraphicsState view = BeginView(gr, viewport);
   const float availW = (kIn1 - kIn0) / vw.s;  // the width of the page in page units
   const bool stack = uiscale::StackColumns(kIn1 - kIn0, 900.0f, vw.s);
-  const float colGap = 20, colWide = stack ? availW : (availW - colGap) / 2;
-  const float colX[2] = {kIn0, stack ? kIn0 : kIn0 + colWide + colGap}, colW[2] = {colWide, colWide}, rh = 26;
-  float colY[2] = {150, 150};
-  const wchar_t* heads[] = {L"Picture", L"Filters", L"16:9 Layout", L"General", L"Launcher"};
-  int focusedRow = -1, lastGroup = -1;
+  const float colGap = hp2layout::kGapM, colWide = stack ? availW : (availW - colGap) / 2;
+  const float colX[2] = {kIn0, stack ? kIn0 : kIn0 + colWide + colGap}, w = colWide;
+  const float rowH = static_cast<float>(hp2layout::kRowH);
+  int rowGroup[kRowCount], groupCount[hp2groups::kCount] = {};
   for (int r = 0; r < kRowCount; ++r) {
-    const int group = kRows[r].group, c = stack ? 0 : group >= 2 ? 1 : 0;
-    const float x = colX[c], w = colW[c];
-    float& y = colY[c];
-    if (group != lastGroup) {  // a group heading with its rule
-      if (group == 4) y += 12;  // the Launcher section stands apart at the end
-      Section(gr, heads[group], x, y, w);
-      y += 26;
-      if (group == 4) {  // its subtitle: these options change only this window
-        const std::wstring sub = T(L"Reduces animations and blur inside this launcher window only (does not affect in-game FPS).");
-        const float lines = std::max(1.0f, std::ceil(st::PlainWidth(gr, sub, 14) / (w - 8)));
-        Body(gr, sub, RectF(x + 4, y, w - 4, lines * 20.0f), pal.dim, 14);
-        y += lines * 20.0f + 6;
-      }
-      lastGroup = group;
+    rowGroup[r] = kRows[r].group;
+    ++groupCount[kRows[r].group];
+  }
+  hp2groups::Params prm;
+  prm.stack = stack;
+  prm.mask = g.cfg.groupsOpen;
+  prm.leadingRight = Ps2On() ? 60.0f : rowH + hp2layout::kGapM;  // the Reset button (or its note) tops the right column
+  const std::wstring sub = T(L"Reduces animations and blur inside this launcher window only (does not affect in-game FPS).");
+  const float subLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, sub, 14) / (w - 8)));
+  prm.subtitleH[hp2groups::kLauncher] = subLines * 20.0f + 6;  // (shown under the Launcher header while it is open)
+  const hp2groups::Plan plan = hp2groups::Compute(rowGroup, kRowCount, prm);
+
+  int nav = 0, focusedRow = -1, focusedGroup = -1, lastGroup = -1;
+  auto resetControl = [&](float y, int c) {
+    if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
+      Body(gr, L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.", RectF(colX[c], y, w, 48),
+           pal.orangeHi, 14);
+    } else {
+      Button(gr, kSetReset, RectF(colX[c], y, 300, rowH), L"Reset to Defaults", nav++, 0, 19, true, Align::Left);
     }
-    const RectF row(x, y, w, rh - 3);
+  };
+  if (!stack) resetControl(prm.top, 1);
+  const bool dim169 = g.set.aspect != 0;  // the 16:9 layout options do nothing in 4:3 (dimmed only)
+  for (int r = 0; r < kRowCount; ++r) {
+    const int group = kRows[r].group;
+    const hp2groups::RowPos& rp = plan.rows[static_cast<std::size_t>(r)];
+    const float x = colX[rp.col];
+    const bool open = hp2groups::IsOpen(prm.mask, group);
+    if (group != lastGroup) {
+      lastGroup = group;
+      const RectF band(x, plan.headY[group], w, rowH);
+      const bool hf = hp2groups::Collapsible(group) && Add(kSetGroup + group, band, nav++, 0);
+      if (hf) focusedGroup = group;
+      const bool note = group == hp2groups::kLayout169 && dim169;
+      GroupHeader(gr, group, groupCount[group], open, band, hf, note ? T(L"Applies to 16:9 only") : std::wstring());
+      if (group == hp2groups::kLauncher && open)  // its subtitle: these options change only this window
+        Body(gr, sub, RectF(x + 4, plan.headY[group] + prm.headH, w - 4, subLines * 20.0f), pal.dim, 14);
+    }
+    if (!rp.visible) continue;
+    const float y = rp.y;
+    const RectF row(x, y, w, rowH);
     int count = 0;
     const int v = RowValue(r, nullptr, &count);
     const int setting = kRows[r].setting;
@@ -1601,8 +1666,8 @@ void PaintSettings(Graphics& gr) {
                                          : ui::Setting(setting).names[v];
     const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
     const RectF boxR = ValueBox(gr, row, value, 20, nameEnd);
-    const RectF valueR(boxR.X + 6, y, boxR.Width - 36, rh - 3);
-    const bool f = Add(kSetRow + r, row, r, 0, true, boxR, nameEnd);
+    const RectF valueR(boxR.X + 6, y, boxR.Width - 36, rowH);
+    const bool f = Add(kSetRow + r, row, nav++, 0, true, boxR, nameEnd);
     if (f) focusedRow = r;
     FxRow(gr, kSetRow + r, row, f);
     if (f && hp2style::look.kind != hp2style::LookKind::System) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
@@ -1610,35 +1675,40 @@ void PaintSettings(Graphics& gr) {
       gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
     }
     const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
+    const bool dimmed = !locked && dim169 && group == hp2groups::kLayout169;
     // the label gets the room the value leaves it (a long translation shrinks to 78 %, then is cut with "...")
     const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), std::max(80.0f, boxR.X - 12 - (x + 16)), 20);
     if (locked) {
-      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rh - 3), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
-      st::Outlined(gr, value, RectF(x + w * 0.34f, y, w * 0.66f - 34, rh - 3), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
-      LockIcon(gr, row.GetRight() - 22, y + (rh - 3) / 2 - 7, f ? pal.dim : pal.faint);
+      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      st::Outlined(gr, value, RectF(x + w * 0.34f, y, w * 0.66f - 34, rowH), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
+      LockIcon(gr, row.GetRight() - 22, y + rowH / 2 - 7, f ? pal.dim : pal.faint);
+    } else if (dimmed) {  // still changeable, drawn quiet
+      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
+      st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
+      DropArrow(gr, kSetRow + r, boxR, false);
     } else {
-      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, w - 150, rh - 3), lab.size, f, Align::Left);
+      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, w - 150, rowH), lab.size, f, Align::Left);
       // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
       ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
       st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
       DropArrow(gr, kSetRow + r, boxR, f);
     }
     if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
-      const PointF d[] = {{x + 8, y + 12}, {x + 12, y + 8}, {x + 16, y + 12}, {x + 12, y + 16}};
+      const float cy = y + rowH / 2;
+      const PointF d[] = {{x + 8, cy}, {x + 12, cy - 4}, {x + 16, cy}, {x + 12, cy + 4}};
       SolidBrush amber{Color(pal.orangeHi)};
       gr.FillPolygon(&amber, d, 4);
     }
-    y += rh;
   }
-  const int rc = stack ? 0 : 1;  // the column the Reset button ends
-  if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
-    Body(gr, L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.",
-         RectF(colX[rc], colY[rc] + 4, colW[rc], 40), pal.orangeHi, 14);
-  } else {
-    Button(gr, kSetReset, RectF(colX[rc], colY[rc] + 6, 300, 32), L"Reset to Defaults", kRowCount, rc, 19, true, Align::Left);
+  float bottom = std::max(plan.colEnd[0], plan.colEnd[1]);
+  if (stack) {
+    resetControl(bottom + hp2layout::kGapM, 0);
+    bottom += hp2layout::kGapM + (Ps2On() ? 48.0f : rowH);
   }
-  vw.bottom = std::max(colY[0], colY[rc]) + 50;
+  vw.bottom = bottom + hp2layout::kGapM;
   g_settingsFocusRow = focusedRow;
+  g_settingsFocusGroup = focusedGroup;
   EndView(gr, view);
 }
 
@@ -1666,6 +1736,12 @@ void PaintSettingsPlate(Graphics& gr) {
       st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, pal.orangeHi,
                 Align::Right);
     }
+  } else if (g_settingsFocusGroup >= 0) {
+    const bool open = hp2groups::IsOpen(g.cfg.groupsOpen, g_settingsFocusGroup);
+    Section(gr, hp2groups::Title(g_settingsFocusGroup), plate.X + 16, plate.Y + 8, 300);
+    Body(gr, open ? T(L"Press Enter (or A) to hide this group's options. Your choice is remembered.")
+                  : T(L"Press Enter (or A) to show this group's options. Your choice is remembered."),
+         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
   } else {
     Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
   }
@@ -3711,6 +3787,7 @@ void JobDone(Job job);
 
 void Activate(int id) {
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
+  if (id >= kSetGroup && id < kSetGroup + static_cast<int>(hp2groups::kCount)) return ToggleGroup(id - kSetGroup);
   if (id >= kSetRow && id < kSetRow + kRowCount) {
     if (RowLocked(kRows[id - kSetRow].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
     return OpenDrop(id);
@@ -4487,13 +4564,46 @@ bool EncoderClsid(const wchar_t* mime, CLSID* out) {
   return false;
 }
 
+// The Settings widgets just painted: the Picture rows and the four group headers are there; the rows of the other groups only when
+// `allOpen` (a closed group's rows take no hit-test and no focus); nothing overlaps; the collapsed page needs no scrolling.
+int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
+  int failures = 0;
+  for (int r = 0; r < kRowCount; ++r) {
+    const bool want = allOpen || kRows[r].group == hp2groups::kPicture;
+    if ((Find(kSetRow + r) != nullptr) != want) {
+      fwprintf(stderr, L"theme %ls: settings row %d %ls\n", theme, r, want ? L"is missing" : L"is there although its group is closed");
+      ++failures;
+    }
+  }
+  for (int grp = 1; grp < hp2groups::kCount; ++grp)
+    if (!Find(kSetGroup + grp)) {
+      fwprintf(stderr, L"theme %ls: the header of group %d is missing\n", theme, grp);
+      ++failures;
+    }
+  for (std::size_t i = 0; i < g.widgets.size(); ++i)
+    for (std::size_t j = i + 1; j < g.widgets.size(); ++j) {
+      const RectF& a = g.widgets[i].r;
+      const RectF& b = g.widgets[j].r;
+      if (g.widgets[i].col < 0 || g.widgets[j].col < 0) continue;  // (the page rail)
+      if (a.X + 0.5f < b.GetRight() && b.X + 0.5f < a.GetRight() && a.Y + 0.5f < b.GetBottom() && b.Y + 0.5f < a.GetBottom()) {
+        fwprintf(stderr, L"theme %ls: settings controls %d and %d overlap\n", theme, g.widgets[i].id, g.widgets[j].id);
+        ++failures;
+      }
+    }
+  if (!allOpen && vw.maxScroll > 0.0f) {  // collapsed: everything fits without scrolling at Interface Scale 100
+    fwprintf(stderr, L"theme %ls: the collapsed Settings page scrolls (%.0f)\n", theme, vw.maxScroll);
+    ++failures;
+  }
+  return failures;
+}
+
 // Home, Settings (closed, a dropdown open below its row, one open above its row, the Picture Quality list with the resolutions) and the
 // first-start prompt, in every theme and in Normal and Performance Mode: pictures plus checks that nothing sticks out of the page.
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
@@ -4503,6 +4613,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   const int theme0 = g.cfg.theme, mode0 = g.cfg.systemMode, perf0 = g.cfg.performance, profile0 = g.cfg.profile;
   const ui::Settings set0 = g.set;
   const int speed0 = g.speedUnits;
+  const unsigned groups0 = g.cfg.groupsOpen;
   g.vramBytes = 8ull << 30;
   g.freeDisk = 100ull << 30;
   g.hd = HdState{};
@@ -4524,16 +4635,20 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         g.cfg.profile = ps2 ? 1 : 0;  // (the pictures of the profile that is not the player's: values and the lock, nothing is saved)
         g.set = ps2 ? profiles::Ps2(profiles::Values{set0, 1, 1}).set : set0;
         g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : Page::Settings;
+        g.cfg.groupsOpen = shot == kDropAbove || shot == kSettingsOpen || shot == kSettingsOpenEnd ? hp2groups::AllOpen() : hp2groups::DefaultMask();  // (the list above a row needs its group open)
+        vw.scroll = vw.target = 0;
         g.focusRail = false;
         g.focus = shot == kHome            ? kPlay
                   : shot == kHomePs2Shot   ? kHomePs2
                   : shot == kSavesShot                  ? kSaveExport
                   : shot == kSpeed                      ? kSetRow + rowOf(-7)
                   : shot == kSettingsPs2                ? kSetRow + rowOf(1)
+                  : shot == kSettingsOpenEnd            ? kSetRow + rowOf(-6)
                   : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
         for (int pass = 0; pass < 2; ++pass) {
           if (pass == 1 && ((shot >= kDropBelow && shot <= kResolution) || shot == kSpeed)) OpenDrop(g.focus);
           if (pass == 1 && shot == kPrompt) OpenPrompt();
+          if (pass == 1 && shot == kSettingsOpenEnd) vw.scroll = vw.target = vw.maxScroll;  // (the end of the page, after the first pass measured it)
           Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
           Graphics gr(&b);
           PaintAll(gr);
@@ -4546,6 +4661,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
           fwprintf(stderr, L"theme %ls %ls %ls: no controls\n", v.name, perf ? L"perf" : L"normal", shotNames[shot]);
           ++failures;
         }
+        if (shot == kSettings || shot == kSettingsOpen) failures += CheckSettingsGroups(shot == kSettingsOpen, v.name);
         if (g.drop.id >= 0) {  // the list stays inside the page (below the title strip, above the ticker) and inside the window
           const RectF& l = g.drop.list;
           if (l.X < kPanelX || l.GetRight() > kPanelR || l.Y < kPanelY || l.GetBottom() > kTickerY) {
@@ -4569,6 +4685,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   g.cfg.profile = profile0;
   g.set = set0;
   g.speedUnits = speed0;
+  g.cfg.groupsOpen = groups0;
   ApplyTheme();
   return failures;
 }

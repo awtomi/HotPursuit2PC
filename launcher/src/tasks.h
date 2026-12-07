@@ -41,6 +41,7 @@ struct Config {
   int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
   int uiScale = 100;            // [launcher] ui_scale: Interface Scale in percent (75, 90, 100, 110, 125, 150; ui_scale.h)
   int cinematic = 1;            // [launcher] cinematic: 1 slow looping camera movement over the background pictures, 0 still
+  unsigned groupsOpen = 1;      // [launcher] group.<id> = open|closed: the Settings groups' state as a bit mask (bit 0 Picture, always set; settings_groups.h)
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;

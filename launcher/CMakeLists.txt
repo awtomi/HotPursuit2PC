@@ -63,6 +63,9 @@ if(BUILD_TESTING)
   # Spacing tokens and the pure stack / grid helpers of the launcher's layout.
   hp2_add_test(test_layout SOURCES tests/test_layout.cpp)
   target_include_directories(test_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Settings page groups: default open state, ini parsing, collapsed / expanded y-layout.
+  hp2_add_test(test_settings_groups SOURCES tests/test_settings_groups.cpp)
+  target_include_directories(test_settings_groups PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The feedback modal's pure logic: opt-in combinations, sanitising, URL escaping and cap, log tail.
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
