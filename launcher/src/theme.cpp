@@ -17,6 +17,20 @@ std::uint32_t Pack(std::uint32_t a, std::uint32_t r, std::uint32_t g, std::uint3
 std::uint32_t Lighten(std::uint32_t c, float t) { return Mix(c, 0xFFFFFFFFu, t) | 0xFF000000u; }
 std::uint32_t Darken(std::uint32_t c, float t) { return Mix(c, 0xFF000000u, t) | 0xFF000000u; }
 
+// The button weights of a theme whose palette and look are filled in: the accent fills Primary, the row surface Secondary, the "bad" red
+// outlines Danger.
+void FillButtons(Theme& t, std::uint32_t danger, std::uint32_t primaryText) {
+  const hp2style::Palette& p = t.pal;
+  ButtonColors& b = t.btn;
+  b.primaryFill = Mix(Mix(p.ink, p.orangeLo, 0.35f), p.orange, 0.55f) | 0xFF000000u;
+  b.primaryEdge = p.orangeHi;
+  b.primaryText = primaryText;
+  b.secondaryFill = t.look.rowFill;
+  b.secondaryEdge = (p.steelHi & 0x00FFFFFFu) | 0x96000000u;
+  b.dangerEdge = danger | 0xFF000000u;
+  b.dangerFill = Mix(p.ink, danger, 0.22f) | 0xFF000000u;
+}
+
 Theme MakeGame() {
   Theme t;  // the defaults of Palette and Look are the own look of the game
   t.kind = ThemeKind::Game;
@@ -36,6 +50,7 @@ Theme MakeGame() {
   t.look.stripEdge = 0xC8000000;
   t.look.popup = 0xFF141A22;
   t.look.popupEdge = hp2style::col::steel;
+  FillButtons(t, 0xFFD2452F, 0xFFFFFFFF);
   return t;
 }
 
@@ -57,6 +72,7 @@ Theme MakeSimple() {
   t.look.stripEdge = 0xFF000000;
   t.look.popup = 0xFF111A25;
   t.look.popupEdge = hp2style::col::steel;
+  FillButtons(t, 0xFFD2452F, 0xFFFFFFFF);
   return t;
 }
 
@@ -152,6 +168,8 @@ Theme MakeSystem(bool dark, std::uint32_t accent) {
     l.tintA = Mix(0xFFF3F3F3, accent, 0.16f) | 0xFF000000u;
     l.tintB = 0xFFF3F3F3;
   }
+  FillButtons(t, p.bad, 0xFFFFFFFF);
+  if (!dark) t.btn.primaryFill = accent;  // (light surfaces: the plain accent, white lettering)
   return t;
 }
 
@@ -217,6 +235,10 @@ Theme MakePerformance(Theme t) {
   p.hero = Flatten(p.hero, ink);
   p.boxA = Flatten(p.boxA, ink);
   p.boxB = Flatten(p.boxB, ink);
+  t.btn.secondaryFill = Flatten(t.btn.secondaryFill, panel);
+  t.btn.secondaryEdge = Flatten(t.btn.secondaryEdge, panel);
+  t.btn.primaryFill = Flatten(t.btn.primaryFill, panel);
+  t.btn.dangerFill = Flatten(t.btn.dangerFill, panel);
   t.echo = false;
   return t;
 }

@@ -112,6 +112,25 @@ TEST(apply_writes_the_live_palette_and_look) {
   CHECK(!hp2style::look.flat);
 }
 
+TEST(button_weights_have_distinct_valid_colours_in_every_theme) {
+  const Env env;
+  for (int k = 0; k < kThemeCount; ++k)
+    for (int m = 0; m < kModeCount; ++m)
+      for (bool perf : {false, true}) {
+        const ButtonColors& b = Resolve(static_cast<ThemeKind>(k), static_cast<SystemMode>(m), env, perf).btn;
+        CHECK(Opaque(b.primaryFill) && Opaque(b.primaryEdge) && Opaque(b.primaryText));
+        CHECK(Opaque(b.dangerFill) && Opaque(b.dangerEdge));
+        CHECK(b.secondaryFill != 0 && b.secondaryEdge != 0);
+        CHECK(b.primaryFill != b.secondaryFill && b.primaryFill != b.dangerFill && b.secondaryFill != b.dangerFill);
+        CHECK(b.primaryEdge != b.secondaryEdge && b.dangerEdge != b.secondaryEdge && b.dangerEdge != b.primaryEdge);
+        CHECK(b.primaryFill != b.primaryText);
+        if (perf) CHECK(Opaque(b.secondaryFill) && Opaque(b.secondaryEdge));
+      }
+  // Simple copies the colours of Game
+  CHECK_EQ(ThemeAt(ThemeKind::Simple).btn.primaryFill, ThemeAt(ThemeKind::Game).btn.primaryFill);
+  CHECK(ThemeAt(ThemeKind::System).btn.primaryFill != ThemeAt(ThemeKind::Game).btn.primaryFill);
+}
+
 TEST(flatten_and_mix) {
   CHECK_EQ(Flatten(0xFF123456, 0xFF000000), 0xFF123456u);
   CHECK_EQ(Flatten(0x00123456, 0xFF204060), 0xFF204060u);

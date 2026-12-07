@@ -18,6 +18,13 @@ enum class SystemMode { Auto = 0, Light = 1, Dark = 2 };
 inline constexpr int kThemeCount = 3;
 inline constexpr int kModeCount = 3;
 
+// Colours of the three button weights (Primary: the one main action, Secondary: everything else, Danger: destructive). Opaque in Performance Mode.
+struct ButtonColors {
+  std::uint32_t primaryFill = 0, primaryEdge = 0, primaryText = 0;
+  std::uint32_t secondaryFill = 0, secondaryEdge = 0;
+  std::uint32_t dangerFill = 0, dangerEdge = 0;
+};
+
 struct Theme {
   ThemeKind kind = ThemeKind::Game;
   const wchar_t* key = L"game";               // launcher.ini [launcher] theme=
@@ -26,6 +33,7 @@ struct Theme {
   bool dark = true;
   hp2style::Palette pal;
   hp2style::Look look;
+  ButtonColors btn;
 };
 
 // What Windows says (read once, when the launcher starts).

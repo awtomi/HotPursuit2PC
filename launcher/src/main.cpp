@@ -55,6 +55,7 @@
 #include "hd_estimate.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
+#include "layout.h"
 #include "hwinfo.h"
 #include "i18n.h"
 #include "overlay.h"
@@ -445,8 +446,17 @@ bool Add(int id, RectF r, int row, int c, bool option = false, RectF value = Rec
 }
 
 // A button in the game's menu style: a band with the label, orange and underlined when it has the focus.
+// Visual weight: Primary = the page's one main action (accent fill), Secondary = everything else, Danger = destructive (red outline).
+// The colours come from the theme (ui::ButtonColors); Performance Mode makes them opaque and none of this animates.
+enum class Weight { Primary, Secondary, Danger };
+void WeightBand(Graphics& gr, const RectF& band, Weight w, bool focused) {
+  if (focused || w == Weight::Secondary) return;
+  SolidBrush fill(Color(w == Weight::Primary ? g.theme.btn.primaryFill : g.theme.btn.dangerFill));
+  gr.FillRectangle(&fill, band);
+}
+RectF ToRectF(const hp2layout::Rect& r) { return RectF(r.x, r.y, r.w, r.h); }
 void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, int c, float size = 22, bool enabled = true,
-            Align a = Align::Center) {
+            Align a = Align::Center, Weight weight = Weight::Secondary) {
   const bool f = enabled && Add(id, r, row, c);  // a disabled button takes no focus
   // Hover / focus: the band grows by up to 2 px in 120 ms (the text is never scaled, so it stays sharp); Performance Mode: no zoom.
   float zoom = 0.0f;
@@ -457,14 +467,17 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
   }
   const RectF band(r.X - 2.0f * zoom, r.Y - 1.0f * zoom, r.Width + 4.0f * zoom, r.Height + 2.0f * zoom);
   FxRow(gr, id, band, f);
-  {  // a clean 1 px border: steel at rest, orange on hover / focus, light gold while pressed, grey when disabled
-    const ARGB bc = !enabled ? Ca(pal.faint, 70).GetValue() : FxFlash(id) > 0.0f ? pal.orangeHi : f ? pal.orange : Ca(pal.steelHi, 150).GetValue();
+  if (enabled) WeightBand(gr, band, weight, f);
+  {  // a clean 1 px border: steel at rest (accent for Primary, red for Danger), orange on hover / focus, light gold while pressed, grey when disabled
+    const ui::ButtonColors& bt = g.theme.btn;
+    const ARGB rest = weight == Weight::Primary ? bt.primaryEdge : weight == Weight::Danger ? bt.dangerEdge : bt.secondaryEdge;
+    const ARGB bc = !enabled ? Ca(pal.faint, 70).GetValue() : FxFlash(id) > 0.0f ? pal.orangeHi : f ? pal.orange : rest;
     Pen border(Color(bc), 1.0f);
     gr.DrawRectangle(&border, band.X + 0.5f, band.Y + 0.5f, band.Width - 1.0f, band.Height - 1.0f);
   }
   const RectF t(r.X + 16, r.Y, r.Width - 32, r.Height);
   const st::FitResult fit = st::FitOutlined(gr, label, t.Width, size);  // (every language fits its button: shrink to 78 %, then "...")
-  if (enabled) MenuItem(gr, id, fit.text, t, fit.size, f, a);
+  if (enabled) MenuText(gr, id, fit.text, t, fit.size, f, f ? pal.orange : weight == Weight::Primary ? g.theme.btn.primaryText : pal.text, a);
   else st::Outlined(gr, fit.text, t, st::ItemFamily(), FontStyleBold, fit.size, pal.faint, a, 0.0f, 0.0f);
 }
 
@@ -1272,26 +1285,37 @@ void PaintHome(Graphics& gr) {
   const RectF play(kIn0, 166, 600, 96);
   const bool f = Add(kPlay, play, 0, 0);
   FxRow(gr, kPlay, play, f);
+  if (!preparing) {  // the one Primary of the page
+    WeightBand(gr, play, Weight::Primary, f);
+    if (!f) {
+      Pen edge(Color(g.theme.btn.primaryEdge), 1.0f);
+      gr.DrawRectangle(&edge, play.X + 0.5f, play.Y + 0.5f, play.Width - 1.0f, play.Height - 1.0f);
+    }
+  }
   if (preparing) {
     st::Item(gr, L"Preparing...", RectF(play.X + 24, play.Y + 4, 560, 56), 44, true);
     st::Progress(gr, RectF(play.X + 24, play.Y + 64, 540, 16), g.job.fraction);
   } else {
     MenuText(gr, kPlay, needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height),
-             needPrep ? 52.0f : 66.0f, f, f ? pal.orange : pal.text, Align::Left, 0.12f);
-    Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : pal.dim, 3, 0.3f);
+             needPrep ? 52.0f : 66.0f, f, f ? pal.orange : g.theme.btn.primaryText, Align::Left, 0.12f);
+    Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : g.theme.btn.primaryText, 3, 0.3f);
   }
   PaintProfileSwitch(gr, RectF(kIn0 + 620, 166, 304, 96));
-  Button(gr, kHomeSettings, RectF(kIn0, 276, 290, 44), L"Settings", 1, 0, 23, true, Align::Left);
-  Button(gr, kHomeFolder, RectF(kIn0 + 310, 276, 290, 44), L"Game Folder", 1, 1, 23, true, Align::Left);
+  {  // the secondary row: Settings, Game Folder, Send Feedback (equal, kGapM apart), kGapL under the Play band
+    const auto row = hp2layout::HStack({kIn0, 262.0f + hp2layout::kGapM, 910.0f, static_cast<float>(hp2layout::kBtnH)}, 3,
+                                       static_cast<float>(hp2layout::kGapM));
+    Button(gr, kHomeSettings, ToRectF(row[0]), L"Settings", 1, 0, 23, true, Align::Left);
+    Button(gr, kHomeFolder, ToRectF(row[1]), L"Game Folder", 1, 1, 23, true, Align::Left);
+    Button(gr, kHomeFeedback, ToRectF(row[2]), L"Send Feedback", 1, 2, 23, true, Align::Left);
+  }
   const std::wstring stats = g.cfg.sessions ? F(L"Last played {0}  ·  {1} behind the wheel",
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
                                             : L"Not played yet - have a good race!";
-  Body(gr, stats, RectF(kIn0 + 4, 330, 600, 26), pal.dim, 16, false);
-  Button(gr, kHomeFeedback, RectF(kIn0 + 620, 328, 300, 36), L"Send Feedback", 1, 2, 18);
+  Body(gr, stats, RectF(kIn0 + 4, 282.0f + hp2layout::kBtnH + hp2layout::kGapL, 600, 26), pal.dim, 16, false);  // (kGapL under the buttons)
 
   // status, in cells like the game's music list
-  Section(gr, L"Status", kIn0, 388, 300);
-  float y = 416;
+  Section(gr, L"Status", kIn0, 396, 300);
+  float y = 424;
   auto cell = [&](const std::wstring& s, int ok) {  // ok: 1 tick, 0 cross, -1 none
     st::Cell(gr, RectF(kIn0, y, 400, 34), false);  // 400: "HD textures off · VRAM Auto (3.0 GB)" fits in es/fr/pt/it too
     if (ok >= 0) st::Mark(gr, kIn0 + 10, y + 8, 18, ok == 1);
@@ -1314,17 +1338,18 @@ void PaintHome(Graphics& gr) {
 
   const float rx = kIn0 + 420, rw = kIn1 - rx;
   if (!g.problem.empty()) {
-    Section(gr, L"Something went wrong", rx, 388, rw);
-    st::Cell(gr, RectF(rx, 416, rw, 70), false);
-    st::Mark(gr, rx + 10, 428, 18, false);
-    st::Plain(gr, g.problem, RectF(rx + 38, 420, rw - 50, 62), 15, pal.text, Align::Left, true);
-    Button(gr, kHomeLog, RectF(rx, 498, 220, 40), L"Open Log", 2, 0, 20);
-    Button(gr, kHomeReport, RectF(rx + 236, 498, 250, 40), L"Report a Problem", 2, 1, 20);
+    Section(gr, L"Something went wrong", rx, 396, rw);
+    st::Cell(gr, RectF(rx, 424, rw, 70), false);
+    st::Mark(gr, rx + 10, 436, 18, false);
+    st::Plain(gr, g.problem, RectF(rx + 38, 428, rw - 50, 62), 15, pal.text, Align::Left, true);
+    // (About has the same two actions; they stay here too, Secondary, while there is a problem to report)
+    Button(gr, kHomeLog, RectF(rx, 494 + hp2layout::kGapS, 220, 40), L"Open Log", 2, 0, 20);
+    Button(gr, kHomeReport, RectF(rx + 220 + hp2layout::kGapS, 494 + hp2layout::kGapS, 250, 40), L"Report a Problem", 2, 1, 20);
   } else {
-    Section(gr, L"In the game", rx, 388, rw);
+    Section(gr, L"In the game", rx, 396, rw);
     const wchar_t* keys[][2] = {{L"F1", L"Settings and Quit game"}, {L"F12", L"Screenshot"}, {L"Alt+Enter", L"Full screen"},
                                 {L"Select + Start", L"Settings (controller)"}};
-    float ky = 416;
+    float ky = 424;
     for (const auto& k : keys) {
       st::Cell(gr, RectF(rx, ky, rw, 34), false);
       st::Item(gr, k[0], RectF(rx + 14, ky, 150, 34), 18, false);
@@ -1748,13 +1773,14 @@ void PaintSaves(Graphics& gr) {
     st::Plain(gr, FormatBytes(s.bytes) + L" · " + FormatAgo(s.time), RectF(kIn0 + lw - 180, y, 166, 38), 14, pal.dim, Align::Right);
   }
   // the buttons: a backup (folder) or an export (.zip) now, the two folders, a restore from a file
-  const float bw = (lw - 12) / 2;
-  Button(gr, kSaveBackup, RectF(kIn0, 470, bw, 38), L"Back Up Now", 1, 0, 19, !g.saves.empty());
-  Button(gr, kSaveExport, RectF(kIn0 + bw + 12, 470, bw, 38), L"Export Backup", 1, 1, 19, !g.saves.empty());
-  Button(gr, kSaveFolder, RectF(kIn0, 516, bw, 38), L"Open Saves Folder", 2, 0, 19);
-  Button(gr, kSaveDataFolder, RectF(kIn0 + bw + 12, 516, bw, 38), L"Open Data Folder", 2, 1, 19);
-  Button(gr, kSaveImport, RectF(kIn0, 562, lw, 38), L"Restore From a .zip...", 3, 0, 19);
-  Body(gr, L"A restore keeps the card as it was (the last 10 are kept).", RectF(kIn0 + 4, 604, lw, 24), pal.dim, 13, false);
+  const float gap = static_cast<float>(hp2layout::kGapS), bh = 34;  // (kGapS between every pair of buttons)
+  const float bw = (lw - gap) / 2, y1 = 472, y2 = y1 + bh + gap, y3 = y2 + bh + gap;
+  Button(gr, kSaveBackup, RectF(kIn0, y1, bw, bh), L"Back Up Now", 1, 0, 19, !g.saves.empty(), Align::Center, Weight::Primary);
+  Button(gr, kSaveExport, RectF(kIn0 + bw + gap, y1, bw, bh), L"Export Backup", 1, 1, 19, !g.saves.empty());
+  Button(gr, kSaveFolder, RectF(kIn0, y2, bw, bh), L"Open Saves Folder", 2, 0, 19);
+  Button(gr, kSaveDataFolder, RectF(kIn0 + bw + gap, y2, bw, bh), L"Open Data Folder", 2, 1, 19);
+  Button(gr, kSaveImport, RectF(kIn0, y3, lw, bh), L"Restore From a .zip...", 3, 0, 19);  // (a file dialog, no "press again": Secondary)
+  Body(gr, L"A restore keeps the card as it was (the last 10 are kept).", RectF(kIn0 + 4, y3 + bh + gap - 2, lw, 20), pal.dim, 13, false);
 
   const float bx = kIn0 + lw + 40, bw2 = kIn1 - bx;
   Section(gr, L"Backups", bx, 154, bw2);
@@ -2183,16 +2209,19 @@ void PaintSetup(Graphics& gr) {
     PaintJob(gr, kIn0, 440, 640);
     Button(gr, kJobCancel, RectF(kIn0 + 680, 432, 180, 40), L"Cancel", 0, 0, 21);
   } else {
-    Button(gr, kSetupCheck, RectF(kIn0, 440, 290, 42), L"Check All Files", 0, 0, 21, dc.state == DiscState::Ok);
-    Button(gr, kSetupPrepare, RectF(kIn0 + 306, 440, 290, 42), L"Prepare Again", 0, 1, 21, dc.state == DiscState::Ok);
-    Button(gr, kSetupDisc, RectF(kIn0 + 612, 440, 290, 42), L"Change Disc...", 0, 2, 21);
-    Button(gr, kSetupFolder, RectF(kIn0, 494, 290, 42), L"Open Game Folder", 1, 0, 21);
-    Button(gr, kSetupShortcut, RectF(kIn0 + 306, 494, 290, 42), L"Desktop Shortcut", 1, 1, 21);
-    Button(gr, kSetupCaches, RectF(kIn0 + 612, 494, 290, 42),
+    // 3 x 3 grid, kGapM between columns, kGapS between rows
+    const auto cells = hp2layout::Grid({kIn0, 440, 910, 150}, 3, 3, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
+    auto at = [&](int i) { return ToRectF(cells[static_cast<std::size_t>(i)]); };
+    Button(gr, kSetupCheck, at(0), L"Check All Files", 0, 0, 21, dc.state == DiscState::Ok, Align::Center, Weight::Primary);
+    Button(gr, kSetupPrepare, at(1), L"Prepare Again", 0, 1, 21, dc.state == DiscState::Ok);
+    Button(gr, kSetupDisc, at(2), L"Change Disc...", 0, 2, 21);
+    Button(gr, kSetupFolder, at(3), L"Open Game Folder", 1, 0, 21);
+    Button(gr, kSetupShortcut, at(4), L"Desktop Shortcut", 1, 1, 21);
+    Button(gr, kSetupCaches, at(5),
            g.armed == kSetupCaches ? std::wstring(T(L"Press again to clean")) : g.cacheBytes ? F(L"Clean Caches ({0})", {FormatBytes(g.cacheBytes)}) : std::wstring(T(L"Clean Caches")),
-           1, 2, 21, g.cacheBytes != 0);
-    Button(gr, kSetupUpdate, RectF(kIn0, 548, 290, 42), L"Check for Updates", 2, 0, 21, !g.updBusy);
-    Button(gr, kSetupOlder, RectF(kIn0 + 306, 548, 290, 42), L"Older Versions", 2, 1, 21);
+           1, 2, 21, g.cacheBytes != 0, Align::Center, Weight::Danger);  // (confirms with "press again")
+    Button(gr, kSetupUpdate, at(6), L"Check for Updates", 2, 0, 21, !g.updBusy);
+    Button(gr, kSetupOlder, at(7), L"Older Versions", 2, 1, 21);
   }
   Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, 598, 900, 30), pal.faint, 14, false);
 }
@@ -2225,12 +2254,14 @@ void PaintAbout(Graphics& gr) {
         L"Not affiliated with, sponsored by or endorsed by Electronic Arts or Sony. Need for Speed and Hot Pursuit 2 are "
         L"trademarks of Electronic Arts Inc.; PlayStation is a trademark of Sony Interactive Entertainment.",
         44);
-  Button(gr, kAboutProject, RectF(kIn0, 580, 214, 40), L"Project Page", 0, 0, 20);
-  Button(gr, kAboutGuide, RectF(kIn0 + 230, 580, 214, 40), L"Getting Started", 0, 1, 20);
-  Button(gr, kAboutReport, RectF(kIn0 + 460, 580, 230, 40), L"Report a Problem", 0, 2, 20);
-  Button(gr, kAboutLog, RectF(kIn0 + 706, 580, 214, 40), L"Open Log", 0, 3, 20);
+  // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
   st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
-  Button(gr, kAboutFeedback, RectF(kIn0 + 706, 534, 214, 36), L"Send Feedback", -1, 3, 18);
+  Button(gr, kAboutFeedback, RectF(kIn0 + 706, 540, 214, 32), L"Send Feedback", -1, 3, 18);
+  const float rowY = 540 + 32 + static_cast<float>(hp2layout::kGapS);
+  Button(gr, kAboutProject, RectF(kIn0, rowY, 214, 40), L"Project Page", 0, 0, 20);
+  Button(gr, kAboutGuide, RectF(kIn0 + 230, rowY, 214, 40), L"Getting Started", 0, 1, 20);
+  Button(gr, kAboutReport, RectF(kIn0 + 460, rowY, 230, 40), L"Report a Problem", 0, 2, 20);
+  Button(gr, kAboutLog, RectF(kIn0 + 706, rowY, 214, 40), L"Open Log", 0, 3, 20);
 }
 
 // --------------------------------------------------------------------------------------------------- the wizard ----
@@ -2258,7 +2289,7 @@ void PaintWizard(Graphics& gr) {
                L"disc of the North American release (SLUS-20362) - in a DVD drive, or as an .iso image of your disc. Its files "
                L"are copied and checked, then the game's program is translated for your processor. Nothing is downloaded.",
            RectF(x0 + 2, ty + 90, 760, 160), pal.text, 17);
-      Button(gr, kWizStart, RectF(x0, 500, 320, 60), L"Let's Go", 0, 0, 34, true, Align::Left);
+      Button(gr, kWizStart, RectF(x0, 500, 320, 60), L"Let's Go", 0, 0, 34, true, Align::Left, Weight::Primary);
       break;
     case Step::Disc: {
       heading(L"Your Disc", L"Insert your disc and it shows up here by itself. Already have an image of it? Select the .iso file: "
@@ -2284,10 +2315,10 @@ void PaintWizard(Graphics& gr) {
       Button(gr, kWizIso, RectF(x0, y + 6, 520, 46), L"Select an .iso file...", row, 0, 22, true, Align::Left);
       if (!g.cfg.iso.empty())  // the image chosen last time (the dialog opens there)
         st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 46), 14, pal.faint);
-      Button(gr, kWizFolder, RectF(x0, y + 58, 520, 46), L"Choose a Folder With the Disc's Files...", row + 1, 0, 22, true, Align::Left);
+      Button(gr, kWizFolder, RectF(x0, y + 52 + hp2layout::kGapS, 520, 46), L"Choose a Folder With the Disc's Files...", row + 1, 0, 22, true, Align::Left);
       if (!g.discError.empty()) {
-        st::Mark(gr, x0, y + 122, 20, false);
-        Body(gr, g.discError, RectF(x0 + 30, y + 120, 900, 60), pal.bad, 16);
+        st::Mark(gr, x0, y + 130, 20, false);
+        Body(gr, g.discError, RectF(x0 + 30, y + 128, 900, 60), pal.bad, 16);
       }
       break;
     }
@@ -2310,7 +2341,7 @@ void PaintWizard(Graphics& gr) {
       } else {
         st::Mark(gr, x0, 324, 20, false);
         Body(gr, g.job.Error(), RectF(x0 + 30, 320, 900, 60), pal.bad, 16);
-        Button(gr, kWizRetry, RectF(x0, 400, 220, 44), L"Try Again", 0, 0, 24);
+        Button(gr, kWizRetry, RectF(x0, 400, 220, 44), L"Try Again", 0, 0, 24, true, Align::Center, Weight::Primary);
       }
       break;
     case Step::Ready: {
@@ -2327,8 +2358,8 @@ void PaintWizard(Graphics& gr) {
       line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), g.set.frameRate ? L"60" : L"30",
                                                            T(ui::Setting(6).names[g.set.aspect]),
                                                            T(g.set.fullscreen ? L"full screen" : L"in a window")}));
-      Button(gr, kWizPlay, RectF(x0, 452, 300, 60), L"Play Now", 0, 0, 34, true, Align::Left);
-      Button(gr, kWizLauncher, RectF(x0 + 320, 460, 300, 46), L"Open the Launcher", 0, 1, 22, true, Align::Left);
+      Button(gr, kWizPlay, RectF(x0, 452, 300, 60), L"Play Now", 0, 0, 34, true, Align::Left, Weight::Primary);
+      Button(gr, kWizLauncher, RectF(x0 + 300 + hp2layout::kGapM, 460, 300, 46), L"Open the Launcher", 0, 1, 22, true, Align::Left);
       break;
     }
   }
