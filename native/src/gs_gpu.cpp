@@ -2939,7 +2939,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       return true;
     }
-    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.w, 512.f, gpuscale::kFrameH) &&
+    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
         gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f)) {  // '<': flush left of the first (shifted) logo
       const float da = gpuscale::SelectCarLeftArrowShift(xa, xb, 512.f);
       for (int i = 0; i < n; ++i) g[i].x += da;

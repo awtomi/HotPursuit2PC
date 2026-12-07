@@ -46,3 +46,4 @@ desktop.ini
 
 # --- local deletion staging ---
 /_to_delete/
+*.log
