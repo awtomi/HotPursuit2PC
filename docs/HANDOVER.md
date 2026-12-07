@@ -207,3 +207,6 @@ filtering, aspect, widescreen) and where requirement 2's in-game options menu ho
 - Seen on screen (frame dumps): EA logo, the intro movie with the "EA GAMES TRAX" caption. The game is still in the intro; I have not yet seen
   the title screen or a menu (scripted Start presses at 12-13 s had no visible effect before the movie ended - not investigated).
 - Next: confirm the title/menu appears and responds to the pad; sound; GPU back end + owner's QoL (see Stage 4 next list).
+
+## 2026-12-07 smoke S1
+- Premultiplied bilinear in PS (TCC=1) + AlphaBleed on HD packs (ADR 0034). Banding phase discarded (CT32). Smoke A/B capture pending (no smoke in scripted runs). Parallel ctest flakes: test_userdata, gui_convert_dump.

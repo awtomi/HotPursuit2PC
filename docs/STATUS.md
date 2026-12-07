@@ -245,3 +245,5 @@ Recompiler analysis (R1a, `docs/recomp-analysis.md`):
 - **v0.7.0 (goal: multi-region and demos):** support all commercial variants — USA SLUS-20362 (current), Europe/PAL
   SLES-50731, Asia/Japan/Korea (SLPM/SLPS/SCKA serials) — and PS2 demo discs (standalone, magazine/OPM, kiosk). Implies
   per-region recompilation packages, region-specific patches/addresses and ISO detection; no copyrighted material in the repo.
+
+- 2026-12-07: smoke halo fix S1 (ADR 0034); A/B capture pending; per-pid temp names in tests.
