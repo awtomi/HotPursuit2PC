@@ -158,7 +158,8 @@ TEST(opaque_fill_keeps_a_hidden_picture) {
   std::vector<std::uint32_t> cut(16 * 16, 0x00000000u);
   for (std::uint32_t i = 0; i < 128; ++i) cut[i] = 0xFF8090A0u;
   CHECK(!texup::HiddenColourIsPicture(cut, 16, 16));
-  CHECK_EQ(texup::OpaqueFilled(cut, 16, 16)[200], 0xFF8090A0u);
+  const auto cutFilled = texup::OpaqueFilled(cut, 16, 16);  // (a named vector: CHECK_EQ binds a reference, and [200] of a temporary dangles)
+  CHECK_EQ(cutFilled[200], 0xFF8090A0u);
 }
 
 TEST(replacement_gets_the_colour_under_transparent_texels_back) {

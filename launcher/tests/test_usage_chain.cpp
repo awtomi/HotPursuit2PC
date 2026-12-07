@@ -8,12 +8,22 @@
 
 #include <windows.h>
 
+#include <process.h>
 #include <filesystem>
 
 namespace {
+// This process's own data folder in the build tree (per pid: parallel ctest runs never share files); removed when the process ends.
+struct DataRoot {
+  std::filesystem::path dir = std::filesystem::path(HP2_TEST_DATA_DIR) / std::to_string(_getpid());
+  ~DataRoot() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+};
+const DataRoot g_dataRoot;
 launcher::Paths TestPaths() {
   launcher::Paths p;
-  p.data = std::filesystem::path(HP2_TEST_DATA_DIR);  // (a folder in the build tree)
+  p.data = g_dataRoot.dir;
   std::error_code ec;
   std::filesystem::create_directories(p.data, ec);
   return p;
@@ -150,7 +160,7 @@ TEST(estimate_text_formats_minutes_hours_and_a_name_parser_reads_the_dump_names)
 
 TEST(pending_pixels_count_only_what_is_not_made_yet) {
   namespace fs = std::filesystem;
-  const fs::path root = fs::path(HP2_TEST_DATA_DIR) / L"pending";
+  const fs::path root = g_dataRoot.dir / L"pending";
   std::error_code ec;
   fs::remove_all(root, ec);
   fs::create_directories(root / L"disc", ec);

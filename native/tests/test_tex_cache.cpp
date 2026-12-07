@@ -64,7 +64,7 @@ struct Pack {
   Pack() {
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
-    root = fs::path(tmp) / L"hp2_texcache_test";
+    root = fs::path(tmp) / (L"hp2_texcache_test-" + std::to_wstring(GetCurrentProcessId()));  // (per process: parallel ctest runs)
     std::error_code ec;
     fs::remove_all(root, ec);  // (this test's own folder from an earlier run)
     fs::create_directories(root / L"replace" / L"sub", ec);
@@ -368,10 +368,10 @@ TEST(folder_precedence_user_over_disc_over_auto_and_method_filter) {  // ADR 002
   REQUIRE(only.size() == 1);
   CHECK_EQ(only[0].rank, texcache::kRankUser);
   // the method's filter: disc skips auto, real time skips disc; the player's files always stay
-  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank, texcache::kRankUser);
+  CHECK_EQ(static_cast<int>(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank), static_cast<int>(texcache::kRankUser));
   fs::remove(p.root / L"replace" / L"sub" / name, ec);  // (this test's own file)
-  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank, texcache::kRankDisc);
-  CHECK_EQ(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankDisc)[0].rank, texcache::kRankAuto);
+  CHECK_EQ(static_cast<int>(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank), static_cast<int>(texcache::kRankDisc));
+  CHECK_EQ(static_cast<int>(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankDisc)[0].rank), static_cast<int>(texcache::kRankAuto));
   CHECK(texcache::ScanReplace(p.root / L"replace", (1u << texcache::kRankDisc) | (1u << texcache::kRankAuto)).empty());
   CHECK_EQ(texcache::RankOf(fs::path(L"Disc") / name), texcache::kRankDisc);
   CHECK_EQ(texcache::RankOf(fs::path(name)), texcache::kRankUser);
