@@ -1257,6 +1257,22 @@ const Row kRows[] = {
     {L"Windowed", L"Ventana", L"Janela", L"Fenêtré", L"Fenster", L"Finestra"},
     {L"Maximized", L"Maximizada", L"Maximizada", L"Maximisé", L"Maximiert", L"Massimizzata"},
     {L"Fullscreen", L"Pantalla completa", L"Tela cheia", L"Plein écran", L"Vollbild", L"Schermo intero"},
+    // ---- collapsible launcher groups ----
+    {L"Versions", L"Versiones", L"Versões", L"Versions", L"Versionen", L"Versioni"},
+    {L"Advanced", L"Avanzado", L"Avançado", L"Avancé", L"Erweitert", L"Avanzate"},
+    {L"Applies to 16:9 only", L"Solo se aplica a 16:9", L"Aplica-se apenas a 16:9", L"Uniquement pour le 16:9", L"Gilt nur für 16:9", L"Solo per il 16:9"},
+    {L"Press Enter (or A) to hide this group's options. Your choice is remembered.",
+     L"Pulsa Intro (o A) para ocultar las opciones de este grupo. Tu elección se recuerda.",
+     L"Pressione Enter (ou A) para ocultar as opções deste grupo. Sua escolha é lembrada.",
+     L"Appuyez sur Entrée (ou A) pour masquer les options de ce groupe. Votre choix est mémorisé.",
+     L"Drücken Sie Eingabe (oder A), um die Optionen dieser Gruppe auszublenden. Ihre Wahl wird gespeichert.",
+     L"Premi Invio (o A) per nascondere le opzioni di questo gruppo. La tua scelta viene ricordata."},
+    {L"Press Enter (or A) to show this group's options. Your choice is remembered.",
+     L"Pulsa Intro (o A) para mostrar las opciones de este grupo. Tu elección se recuerda.",
+     L"Pressione Enter (ou A) para mostrar as opções deste grupo. Sua escolha é lembrada.",
+     L"Appuyez sur Entrée (ou A) pour afficher les options de ce groupe. Votre choix est mémorisé.",
+     L"Drücken Sie Eingabe (oder A), um die Optionen dieser Gruppe anzuzeigen. Ihre Wahl wird gespeichert.",
+     L"Premi Invio (o A) per mostrare le opzioni di questo gruppo. La tua scelta viene ricordata."},
     {L"Feedback summary copied to clipboard.", L"Resumen de comentarios copiado al portapapeles.", L"Resumo de feedback copiado para a área de transferência.", L"Résumé des commentaires copié dans le presse-papiers.", L"Feedback-Zusammenfassung in die Zwischenablage kopiert.", L"Riepilogo feedback copiato negli appunti."},
 };
 
