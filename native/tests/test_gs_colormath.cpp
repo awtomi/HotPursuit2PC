@@ -2,6 +2,8 @@
 #include "gs_colormath.h"
 
 #include <cstdint>
+#include <cstdlib>
+#include <utility>
 #include <cstdio>
 #include <vector>
 
@@ -69,6 +71,25 @@ int main() {
     }
     AlphaBleed(nullptr, 3, 3, 1);  // guards: no crash
     AlphaBleed(a.data(), 0, 3, 1);
+  }
+
+  // AlphaBleed on non-square, non-multiple-of-4 images: rows keep their own columns (no stride / w-h mix-up), size untouched
+  for (const auto& wh : {std::pair<int, int>{64, 16}, {16, 64}, {7, 5}, {5, 7}}) {
+    const int w = wh.first, h = wh.second;
+    std::vector<std::uint8_t> a(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
+    const int ox = w / 2, oy = h / 2;  // one opaque texel, colour (10 + x, 20 + y, 30)
+    const std::size_t o = (static_cast<std::size_t>(oy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox)) * 4;
+    a[o] = static_cast<std::uint8_t>(10 + ox); a[o + 1] = static_cast<std::uint8_t>(20 + oy); a[o + 2] = 30; a[o + 3] = 255;
+    AlphaBleed(a.data(), w, h, 1);
+    CHECK(a.size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4;
+        const bool inRing = std::abs(x - ox) <= 1 && std::abs(y - oy) <= 1;  // the 8-neighbourhood plus the texel itself
+        CHECK(a[i + 3] == (x == ox && y == oy ? 255 : 0));
+        if (inRing) CHECK(a[i] == 10 + ox && a[i + 1] == 20 + oy && a[i + 2] == 30);
+        else CHECK(a[i] == 0 && a[i + 1] == 0 && a[i + 2] == 0);
+      }
   }
 
   // Halo regression: transparent black next to opaque white
