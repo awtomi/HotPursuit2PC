@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,6 +47,7 @@
 #include "anim.h"
 #include "cache_clean.h"
 #include "recycle.h"
+#include "shots.h"
 #include "storage.h"
 #include "controls.h"
 #include "dropdown.h"
@@ -91,6 +93,7 @@ constexpr float kTitleH = 36;                    // the window's own title bar
 constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanelY = 140, kPanelR = 1252, kPanelB = 632;
 constexpr float kTickerY = 642, kTickerH = 30;
 constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
+constexpr int kShotCols = 5, kShotRows = 3, kThumbCap = 120;  // the Screenshots grid, and how many decoded thumbnails stay in memory
 
 enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, Storage, About, Count };
 enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready };
@@ -103,7 +106,7 @@ enum : int {
   kSetRow = 10,  // + row
   kSetReset = 400, kSetGroup = 410,  // (+ group: the Settings group headers; clear of the rows' ids 10..34)
   kSaveBackup = 40, kSaveFolder, kSaveExport, kSaveImport, kSaveDataFolder, kSaveRow = 500,  // + backup (up to 50)
-  kShotFolder = 60, kShot = 1000,                 // + screenshot
+  kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry,
@@ -140,10 +143,12 @@ struct Storage {  // the Storage page: what the data root holds, measured on a t
 
 struct Thumbs {  // screenshots decoded on a thread of their own (a 4K PNG takes a moment)
   std::mutex m;
-  std::map<std::wstring, std::unique_ptr<Bitmap>> ready;  // path -> 448x252 thumbnail
+  std::map<std::wstring, std::unique_ptr<Bitmap>> ready;  // path -> 448x252 thumbnail (only around the visible rows, at most kThumbCap)
+  std::set<std::wstring> failed;                          // pictures that could not be decoded (drawn as such, not retried until the next listing)
   std::unique_ptr<Bitmap> hero;                           // the newest screenshot, 1920x1080 cover
   std::wstring heroPath;
   int heroVersion = 0;
+  std::atomic<bool> busy{false}, again{false};  // a pass is running / the grid moved meanwhile: one more pass follows
   std::thread worker;
 };
 
@@ -180,6 +185,17 @@ struct App {
   std::vector<fs::path> shots;
   int viewer = -1;     // screenshot shown full size
   int shotScroll = 0;  // first visible row
+  std::vector<hp2shots::Item> shotInfo;  // size and date of g.shots[i]
+  hp2shots::Selection sel;               // the multi-selection of the grid
+  int shotCur = -1;                      // the thumbnail that last had the focus (the target when nothing is selected)
+  std::vector<std::wstring> armSig;      // the screenshots a pressed-once Delete is about to remove
+  float clickX = -1, clickY = -1;        // where the mouse click that is being handled landed (-1: keyboard / controller)
+  struct {
+    bool active = false;
+    std::wstring text, error;
+    fs::path target;
+    double since = 0;
+  } ren;                                 // the rename box
   bool controller = false;
   bool perf = false;       // Performance Mode in force: no animation, no translucency or other effects (theme.h)
   ui::Env env;             // what Windows says about light / dark and the accent (read when the launcher starts)
@@ -819,7 +835,21 @@ void StartThumbs();
 void RefreshLists() {
   g.saves = ListSaves(g.paths);
   g.backups = ListBackups(g.paths);
-  g.shots = ListScreenshots(g.paths);
+  g.shotInfo = hp2shots::List(g.paths.data / L"screenshots");  // (newest first, like ListScreenshots)
+  g.shots.clear();
+  for (const hp2shots::Item& i : g.shotInfo) g.shots.push_back(i.path);
+  g.sel.Resize(static_cast<int>(g.shots.size()));
+  g.sel.Clear();
+  g.shotCur = -1;
+  g.armSig.clear();
+  {
+    std::lock_guard l(g.thumbs.m);  // (a new listing: unreadable ones may be readable now; thumbnails of files that are gone are dropped)
+    g.thumbs.failed.clear();
+    const std::set<std::wstring> now(g.shots.begin(), g.shots.end());
+    for (auto it = g.thumbs.ready.begin(); it != g.thumbs.ready.end();)
+      it = now.count(it->first) ? std::next(it) : g.thumbs.ready.erase(it);
+  }
+  g.shotScroll = std::clamp(g.shotScroll, 0, std::max(0, (static_cast<int>(g.shots.size()) + kShotCols - 1) / kShotCols - kShotRows));
   StartThumbs();
 }
 
@@ -1156,22 +1186,48 @@ void DrawCover(Graphics& gr, Bitmap* src, RectF dst) {
   gr.DrawImage(src, dst, (sw - w) / 2, (sh - h) / 2, w, h, UnitPixel);
 }
 
+// Thumbnails: only for the rows on screen and a little around them (a folder can hold thousands), decoded off the UI thread, the
+// rest dropped once more than kThumbCap are held. A pass already running is followed by one more (kThumbsReady asks for it).
 void StartThumbs() {
+  if (g.thumbs.busy) {
+    g.thumbs.again = true;
+    return;
+  }
   if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
+  const int n = static_cast<int>(g.shots.size());
+  const int first = std::clamp((g.shotScroll - 1) * kShotCols, 0, n), last = std::clamp((g.shotScroll + kShotRows + 2) * kShotCols, 0, n);
   std::vector<fs::path> todo;
   {
     std::lock_guard l(g.thumbs.m);
-    for (const fs::path& p : g.shots)
-      if (!g.thumbs.ready.count(p.wstring())) todo.push_back(p);
-    if (!g.shots.empty() && g.thumbs.heroPath != g.shots[0].wstring()) todo.insert(todo.begin(), g.shots[0]);
+    if (static_cast<int>(g.thumbs.ready.size()) > kThumbCap) {  // keep the window (and the hero's source) only
+      std::set<std::wstring> keep;
+      for (int i = first; i < last; ++i) keep.insert(g.shots[static_cast<std::size_t>(i)].wstring());
+      for (auto it = g.thumbs.ready.begin(); it != g.thumbs.ready.end();)
+        it = keep.count(it->first) ? std::next(it) : g.thumbs.ready.erase(it);
+    }
+    for (int i = first; i < last; ++i) {
+      const std::wstring k = g.shots[static_cast<std::size_t>(i)].wstring();
+      if (!g.thumbs.ready.count(k) && !g.thumbs.failed.count(k)) todo.push_back(g.shots[static_cast<std::size_t>(i)]);
+    }
+    if (!g.shots.empty() && g.thumbs.heroPath != g.shots[0].wstring() && !g.thumbs.failed.count(g.shots[0].wstring()) &&
+        std::find(todo.begin(), todo.end(), g.shots[0]) == todo.end())
+      todo.insert(todo.begin(), g.shots[0]);
   }
   if (todo.empty()) return;
   const std::wstring heroPath = g.shots.empty() ? L"" : g.shots[0].wstring();
   HWND wnd = g.wnd;
+  g.thumbs.busy = true;
   g.thumbs.worker = std::thread([todo, heroPath, wnd] {
     for (const fs::path& p : todo) {
       Bitmap src(p.c_str());
-      if (src.GetLastStatus() != Ok || !src.GetWidth()) continue;
+      if (src.GetLastStatus() != Ok || !src.GetWidth() || !src.GetHeight()) {  // corrupt, not an image, or gone: drawn as unreadable
+        {
+          std::lock_guard l(g.thumbs.m);
+          g.thumbs.failed.insert(p.wstring());
+        }
+        PostMessageW(wnd, kThumbsReady, 0, 0);
+        continue;
+      }
       auto make = [&](int w, int h) {
         auto b = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
         Graphics tg(b.get());
@@ -1193,6 +1249,8 @@ void StartThumbs() {
       }
       PostMessageW(wnd, kThumbsReady, 0, 0);
     }
+    g.thumbs.busy = false;
+    PostMessageW(wnd, kThumbsReady, 0, 0);  // (the handler starts the follow-up pass when the grid moved meanwhile)
   });
 }
 
@@ -1922,42 +1980,122 @@ void PaintSaves(Graphics& gr) {
   }
 }
 
+// ---- Screenshots manager (C1) -------------------------------------------------------------------------------------------
+fs::path ShotsFolder() { return g.paths.data / L"screenshots"; }
+
+// What an action applies to: the picture in the viewer, else the selection, else the thumbnail that last had the focus.
+std::vector<int> ShotTargets() {
+  const int n = static_cast<int>(g.shots.size());
+  if (g.viewer >= 0 && g.viewer < n) return {g.viewer};
+  if (g.sel.Count() > 0) return g.sel.Indices();
+  if (g.shotCur >= 0 && g.shotCur < n) return {g.shotCur};
+  return {};
+}
+std::wstring ShotCount(int n) { return n == 1 ? std::wstring(T(L"1 screenshot")) : F(L"{0} screenshots", {std::to_wstring(n)}); }
+std::uint64_t ShotBytes(const std::vector<int>& t) {
+  std::uint64_t b = 0;
+  for (int i : t)
+    if (i >= 0 && i < static_cast<int>(g.shotInfo.size())) b += g.shotInfo[static_cast<std::size_t>(i)].bytes;
+  return b;
+}
+std::vector<std::wstring> ShotSig(const std::vector<int>& t) {
+  std::vector<std::wstring> v;
+  for (int i : t) v.push_back(g.shots[static_cast<std::size_t>(i)].wstring());
+  return v;
+}
+// The line under an armed Delete (page and viewer): what goes where, and the one more press it needs.
+std::wstring ShotDeleteNote() {
+  const std::vector<int> t = ShotTargets();
+  const std::wstring what = ShotCount(static_cast<int>(t.size())) + L" (" + FormatBytes(ShotBytes(t)) + L")";
+  return g.permWarn ? F(L"This drive has no Recycle Bin: {0} would be deleted PERMANENTLY. Press again to confirm.", {what})
+                    : F(L"{0} will go to the Recycle Bin. Press again to confirm.", {what});
+}
+
 void PaintScreenshots(Graphics& gr) {
-  Button(gr, kShotFolder, RectF(kIn1 - 200, 152, 200, 38), L"Open Folder", 0, 0, 20);
-  if (g.shots.empty()) {
-    Section(gr, L"No screenshots yet", kIn0, 154, 600);
-    Body(gr, L"Press F12 while you play. Your newest one also shows up on the Play page.", RectF(kIn0, 184, 640, 60), pal.dim);
+  Button(gr, kShotFolder, RectF(kIn1 - 190, 142, 190, 36), L"Open Folder", 0, 5, 19);
+  const int n = static_cast<int>(g.shots.size());
+  {  // how many, how big, how many selected; and the folder itself (the player's pictures live there)
+    std::wstring info = n == 0 ? std::wstring(T(L"No screenshots yet")) : n == 1 ? std::wstring(T(L"1 screenshot")) + L"  ·  " + FormatBytes(hp2shots::TotalBytes(g.shotInfo))
+                                                                         : F(L"{0} screenshots  ·  {1}", {std::to_wstring(n), FormatBytes(hp2shots::TotalBytes(g.shotInfo))});
+    if (g.sel.Count() > 0) info += L"  ·  " + F(L"{0} selected", {std::to_wstring(g.sel.Count())});
+    Section(gr, info, kIn0, 148, kIn1 - kIn0 - 210);
+    const st::FitResult p = st::FitPlain(gr, ShotsFolder().wstring(), kIn1 - kIn0, 14);
+    st::Plain(gr, p.text, RectF(kIn0, 180, kIn1 - kIn0, 22), p.size, pal.dim);
+  }
+  if (n == 0) {
+    Body(gr, L"Press F12 while you play. Your newest one also shows up on the Play page.", RectF(kIn0, 220, 640, 60), pal.dim);
     return;
   }
-  Body(gr, L"Taken with F12 in the game.", RectF(kIn0, 156, 600, 30), pal.dim, 16, false);
-  const int cols = 4, visibleRows = 3;
-  const float tw = 212, th = 119.25f, gapX = 16, top = 200, stepY = th + 22;
+  const std::vector<int> targets = ShotTargets();
+  {  // the actions (on the selection, else the focused picture)
+    const float bw = (kIn1 - kIn0 - 4 * 10.0f) / 5.0f, by = 206, bh = 36;
+    const bool one = targets.size() == 1, some = !targets.empty();
+    auto x = [&](int i) { return kIn0 + i * (bw + 10.0f); };
+    Button(gr, kShotAll, RectF(x(0), by, bw, bh), g.sel.AllSelected() ? L"Clear selection" : L"Select all", 1, 0, 18);
+    Button(gr, kShotRename, RectF(x(1), by, bw, bh), L"Rename", 1, 1, 18, one);
+    Button(gr, kShotCopy, RectF(x(2), by, bw, bh), L"Copy image", 1, 2, 18, one);
+    Button(gr, kShotShow, RectF(x(3), by, bw, bh), L"Show in Explorer", 1, 3, 18, some);
+    Button(gr, kShotDelete, RectF(x(4), by, bw, bh),
+           g.armed == kShotDelete ? F(L"Press again to delete ({0})", {std::to_wstring(targets.size())}) : std::wstring(T(L"Delete")), 1, 4, 18, some,
+           Align::Center, Weight::Danger);
+  }
+  const float gapX = 12, tw = (kIn1 - kIn0 - (kShotCols - 1) * gapX) / kShotCols, th = tw * 9.0f / 16.0f, top = 252, stepY = th + 14;
+  const bool marks = g.sel.Count() > 0;
   std::lock_guard l(g.thumbs.m);
-  for (int i = 0; i < static_cast<int>(g.shots.size()); ++i) {
-    const int row = i / cols, c = i % cols;
-    if (row < g.shotScroll || row >= g.shotScroll + visibleRows) {
-      g.widgets.push_back({kShot + i, RectF(-1000, -1000, 1, 1), row + 1, c, false});  // reachable by keys
+  for (int i = 0; i < n; ++i) {
+    const int row = i / kShotCols, c = i % kShotCols;
+    if (row < g.shotScroll || row >= g.shotScroll + kShotRows) {
+      g.widgets.push_back({kShot + i, RectF(-1000, -1000, 1, 1), row + 2, c, false});  // reachable by keys
       continue;
     }
     const float x = kIn0 + c * (tw + gapX), y = top + (row - g.shotScroll) * stepY;
-    const bool f = Add(kShot + i, RectF(x, y, tw, th), row + 1, c);
-    auto it = g.thumbs.ready.find(g.shots[i].wstring());
-    if (it != g.thumbs.ready.end()) gr.DrawImage(it->second.get(), RectF(x, y, tw, th));
-    else st::Cell(gr, RectF(x, y, tw, th), false);
-    Pen border(Color(f ? pal.orange : 0x66000000), f ? 3.0f : 1.0f);
+    const bool f = Add(kShot + i, RectF(x, y, tw, th), row + 2, c);
+    if (f) g.shotCur = i;
+    const bool picked = g.sel.Has(i);
+    const std::wstring key = g.shots[static_cast<std::size_t>(i)].wstring();
+    auto it = g.thumbs.ready.find(key);
+    if (it != g.thumbs.ready.end()) {
+      gr.DrawImage(it->second.get(), RectF(x, y, tw, th));
+    } else {
+      st::Cell(gr, RectF(x, y, tw, th), false);
+      if (g.thumbs.failed.count(key)) st::Plain(gr, T(L"Could not read this picture"), RectF(x + 6, y, tw - 12, th), 13, pal.dim, Align::Center);
+    }
+    if (picked) {  // amber wash and a thick amber edge
+      SolidBrush wash(Ca(pal.orange, 70));
+      gr.FillRectangle(&wash, x, y, tw, th);
+    }
+    Pen border(Color(f || picked ? (f ? pal.orangeHi : pal.orange) : 0x66000000), f || picked ? 3.0f : 1.0f);
     gr.DrawRectangle(&border, x, y, tw, th);
+    if (f || picked || marks) {  // the tick box (also the mouse's way to select without a key)
+      const RectF cb(x + 5, y + 5, 20, 20);
+      SolidBrush back(Color(picked ? pal.orange : 0xA0000000));
+      gr.FillRectangle(&back, cb);
+      Pen cbp(Color(f ? pal.orangeHi : pal.silver), 1.5f);
+      gr.DrawRectangle(&cbp, cb.X, cb.Y, cb.Width, cb.Height);
+      if (picked) {
+        Pen tick(Color(0xFF101418), 2.5f);
+        const PointF pts[3] = {{cb.X + 4, cb.Y + 10}, {cb.X + 8.5f, cb.Y + 15}, {cb.X + 16, cb.Y + 5}};
+        gr.DrawLines(&tick, pts, 3);
+      }
+    }
     if (f) {
-      std::wstring name = g.shots[i].stem().wstring();
+      std::wstring name = g.shots[static_cast<std::size_t>(i)].stem().wstring();
       if (name.rfind(L"Hot Pursuit 2 ", 0) == 0) name = name.substr(14);
-      st::Cell(gr, RectF(x, y + th - 24, tw, 24), true);
-      st::Plain(gr, name, RectF(x + 8, y + th - 24, tw - 12, 24), 13, pal.text);
+      st::Cell(gr, RectF(x, y + th - 22, tw, 22), true);
+      st::Plain(gr, name, RectF(x + 6, y + th - 22, tw - 10, 22), 12, pal.text);
     }
   }
-  const int rows = (static_cast<int>(g.shots.size()) + cols - 1) / cols;
-  if (rows > visibleRows)
-    st::Plain(gr, F(L"Row {0}-{1} of {2}", {std::to_wstring(g.shotScroll + 1), std::to_wstring(std::min(rows, g.shotScroll + visibleRows)),
-                                             std::to_wstring(rows)}),
-              RectF(kIn0, 600, 300, 24), 14, pal.faint);
+  {  // the line under the grid: the Delete confirmation, else how to select, and which rows are shown
+    const int rows = (n + kShotCols - 1) / kShotCols;
+    if (g.armed == kShotDelete) {
+      Body(gr, ShotDeleteNote(), RectF(kIn0, 584, kIn1 - kIn0, 40), pal.orange, 15);
+    } else {
+      Body(gr, T(L"Click opens a picture. Ctrl-click or Shift-click selects several; X toggles one."), RectF(kIn0, 584, kIn1 - kIn0 - 220, 40), pal.dim, 14);
+      if (rows > kShotRows)
+        st::Plain(gr, F(L"Row {0}-{1} of {2}", {std::to_wstring(g.shotScroll + 1), std::to_wstring(std::min(rows, g.shotScroll + kShotRows)), std::to_wstring(rows)}),
+                  RectF(kIn1 - 210, 584, 210, 24), 14, pal.faint, Align::Right);
+    }
+  }
 }
 
 void PaintViewer(Graphics& gr) {
@@ -1969,15 +2107,45 @@ void PaintViewer(Graphics& gr) {
     g.viewerPath = p.wstring();
   }
   Bitmap* full = g.viewerBmp.get();
-  if (full && full->GetLastStatus() == Ok && full->GetWidth()) {
+  if (full && full->GetLastStatus() == Ok && full->GetWidth() && full->GetHeight()) {
     const float sw = static_cast<float>(full->GetWidth()), sh = static_cast<float>(full->GetHeight());
     const float s = std::min(1200 / sw, 610 / sh);
     gr.SetInterpolationMode(InterpolationModeHighQualityBilinear);
     gr.DrawImage(full, RectF((kW - sw * s) / 2, 48, sw * s, sh * s));
+  } else {
+    st::Plain(gr, T(L"Could not read this picture"), RectF(40, 300, kW - 80, 40), 22, pal.dim, Align::Center);
   }
-  st::Plain(gr, F(L"{0}   ·   {1} of {2}   ·   \u2190 \u2192 browse   ·   Esc close",
+  if (g.armed == kShotDelete) {
+    st::Plain(gr, ShotDeleteNote(), RectF(40, 672, kW - 80, 32), 16, pal.orange, Align::Center);
+    return;
+  }
+  st::Plain(gr, F(L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close",
                   {p.filename().wstring(), std::to_wstring(g.viewer + 1), std::to_wstring(g.shots.size())}),
             RectF(40, 672, kW - 80, 32), 15, pal.dim, Align::Center);
+}
+
+// The rename box: a themed popup over the dimmed page with a text field; the keys are handled in WM_CHAR / WM_KEYDOWN.
+void PaintRename(Graphics& gr) {
+  if (!g.ren.active) return;
+  SolidBrush scrim{Color(pal.scrim)};
+  gr.FillRectangle(&scrim, 0.0f, kTitleH, kW, kH - kTitleH);
+  const RectF b(330, 214, 620, 262);
+  st::Popup(gr, b);
+  if (hp2style::look.kind != hp2style::LookKind::System) {
+    SolidBrush top{Color(pal.orange)};
+    gr.FillRectangle(&top, b.X, b.Y, b.Width, 3.0f);
+  }
+  Section(gr, T(L"Rename screenshot"), b.X + 28, b.Y + 20, b.Width - 56);
+  Body(gr, F(L"Type the new name. The extension {0} is kept.", {g.ren.target.extension().wstring()}), RectF(b.X + 28, b.Y + 58, b.Width - 56, 44), pal.body, 16);
+  const RectF box(b.X + 28, b.Y + 112, b.Width - 56, 44);
+  st::Cell(gr, box, true);
+  Pen edge(Color(pal.orange), 1.5f);
+  gr.DrawRectangle(&edge, box.X, box.Y, box.Width, box.Height);
+  const st::FitResult fit = st::FitPlain(gr, g.ren.text + L"|", box.Width - 24 - 56, 20);
+  st::Plain(gr, fit.text, RectF(box.X + 12, box.Y, box.Width - 24 - 56, box.Height), fit.size, pal.text);
+  st::Plain(gr, g.ren.target.extension().wstring(), RectF(box.X + box.Width - 68, box.Y, 56, box.Height), 18, pal.dim, Align::Right);
+  if (!g.ren.error.empty()) Body(gr, g.ren.error, RectF(b.X + 28, b.Y + 164, b.Width - 56, 44), pal.bad, 15);
+  st::Plain(gr, T(L"Enter: rename   ·   Esc: cancel"), RectF(b.X + 28, b.Y + 218, b.Width - 56, 26), 15, pal.dim);
 }
 
 void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar and status
@@ -2803,6 +2971,7 @@ void PaintUi(Graphics& gr) {
   PaintTicker(gr);
   PaintHints(gr);
   PaintToast(gr);
+  PaintRename(gr);
   PaintPrompt(gr);
   // keep the focus on something that exists
   auto exists = [](int id) { return std::any_of(g.widgets.begin(), g.widgets.end(), [id](const Widget& w) { return w.id == id; }); };
@@ -3950,6 +4119,184 @@ void DropMouse(float x, float y, bool click) {
 
 void JobDone(Job job);
 
+// ---- Screenshots manager: the actions ----------------------------------------------------------------------------------------
+// Copy to the clipboard as a DIB (opaque 32-bit, bottom-up), which every picture program takes.
+bool CopyImageToClipboard(const fs::path& p) {
+  Bitmap src(p.c_str());
+  if (src.GetLastStatus() != Ok || !src.GetWidth() || !src.GetHeight()) return false;
+  const UINT w = src.GetWidth(), h = src.GetHeight();
+  if (static_cast<std::uint64_t>(w) * h > (96ull << 20)) return false;  // (a sane limit: 96 megapixels)
+  BitmapData bd{};
+  const Rect rc(0, 0, static_cast<INT>(w), static_cast<INT>(h));
+  if (src.LockBits(&rc, ImageLockModeRead, PixelFormat32bppARGB, &bd) != Ok) return false;
+  bool ok = false;
+  HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + static_cast<SIZE_T>(w) * h * 4);
+  if (mem) {
+    if (BYTE* base = static_cast<BYTE*>(GlobalLock(mem))) {
+      BITMAPINFOHEADER bi{};
+      bi.biSize = sizeof(bi);
+      bi.biWidth = static_cast<LONG>(w);
+      bi.biHeight = static_cast<LONG>(h);  // (positive: bottom-up rows)
+      bi.biPlanes = 1;
+      bi.biBitCount = 32;
+      bi.biCompression = BI_RGB;
+      bi.biSizeImage = w * h * 4;
+      std::memcpy(base, &bi, sizeof(bi));
+      for (UINT y = 0; y < h; ++y) {
+        const std::uint32_t* s = reinterpret_cast<const std::uint32_t*>(static_cast<const BYTE*>(bd.Scan0) + static_cast<std::ptrdiff_t>(bd.Stride) * y);
+        std::uint32_t* d = reinterpret_cast<std::uint32_t*>(base + sizeof(bi)) + static_cast<std::size_t>(h - 1 - y) * w;
+        for (UINT x = 0; x < w; ++x) d[x] = s[x] | 0xFF000000u;
+      }
+      GlobalUnlock(mem);
+      if (OpenClipboard(g.wnd)) {
+        EmptyClipboard();
+        ok = SetClipboardData(CF_DIB, mem) != nullptr;  // (the clipboard owns the memory after this)
+        CloseClipboard();
+      }
+    }
+    if (!ok) GlobalFree(mem);
+  }
+  src.UnlockBits(&bd);
+  return ok;
+}
+
+void ShotsSelectAll() {
+  if (g.shots.empty()) return;
+  if (g.sel.AllSelected()) g.sel.Clear();
+  else g.sel.SelectAll();
+  g.armed = -1;
+}
+
+void ShotsToggle() {  // the focused picture in or out of the selection (keyboard X / Insert, pad X)
+  const int n = static_cast<int>(g.shots.size());
+  const int i = g.focus >= kShot && g.focus < kShot + n ? g.focus - kShot : g.shotCur;
+  if (i < 0 || i >= n) return;
+  g.sel.Toggle(i);
+  g.armed = -1;
+}
+
+void ShotsCopy() {
+  const std::vector<int> t = ShotTargets();
+  if (t.size() != 1) return Toast(T(L"Select a single screenshot for this."));
+  Toast(std::wstring(CopyImageToClipboard(g.shots[static_cast<std::size_t>(t[0])]) ? T(L"Copied to the clipboard.") : T(L"Could not copy the picture.")));
+}
+
+void ShotsShow() {  // Explorer with the (first) picture selected
+  const std::vector<int> t = ShotTargets();
+  if (t.empty()) return;
+  const std::wstring arg = L"/select,\"" + g.shots[static_cast<std::size_t>(t[0])].wstring() + L"\"";
+  ShellExecuteW(g.wnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+void ShotsDelete() {
+  const std::vector<int> t = ShotTargets();
+  if (t.empty()) return;
+  const std::vector<std::wstring> sig = ShotSig(t);
+  if (g.armed != kShotDelete || g.armSig != sig) {  // the first press names what goes where; the second does it
+    g.armed = kShotDelete;
+    g.armSig = sig;
+    g.permWarn = false;
+    return;
+  }
+  std::vector<fs::path> files;  // (explicit per-file action: only real images of the screenshots folder, never folders or links)
+  for (int i : t) {
+    const fs::path& p = g.shots[static_cast<std::size_t>(i)];
+    if (hp2shots::IsShotOf(ShotsFolder(), p)) files.push_back(p);
+  }
+  if (files.size() != t.size()) {
+    g.armed = -1;
+    g.armSig.clear();
+    return Toast(T(L"Only screenshots of this folder can be deleted here. Nothing was removed."));
+  }
+  const std::wstring what = ShotCount(static_cast<int>(files.size()));
+  g.viewerBmp.reset();  // (the viewer holds its file open)
+  g.viewerPath.clear();
+  const hp2recycle::Result r = hp2recycle::Recycle(ShotsFolder(), files, g.permWarn);
+  if (r.status == hp2recycle::Status::NoRecycleBin) {
+    g.permWarn = true;  // nothing was deleted: the note now says PERMANENTLY, and one more press is needed
+    return Toast(T(L"This drive has no Recycle Bin, so the screenshots would be deleted permanently. Nothing was removed."));
+  }
+  g.armed = -1;
+  g.armSig.clear();
+  g.permWarn = false;
+  const int viewerWas = g.viewer;
+  RefreshLists();
+  if (viewerWas >= 0) g.viewer = g.shots.empty() ? -1 : std::min(viewerWas, static_cast<int>(g.shots.size()) - 1);
+  if (g.viewer < 0) g.focus = g.shots.empty() ? kShotFolder : kShot + std::min(t.front(), static_cast<int>(g.shots.size()) - 1);
+  if (r.status == hp2recycle::Status::Refused) return Toast(T(L"Only screenshots of this folder can be deleted here. Nothing was removed."));
+  if (r.status == hp2recycle::Status::Failed) return Toast(F(L"Some screenshots could not be removed ({0} left).", {std::to_wstring(r.failed.size())}));
+  Toast(r.permanent ? F(L"{0} deleted permanently.", {what}) : F(L"{0} sent to the Recycle Bin.", {what}));
+}
+
+void ShotsRenameStart() {
+  const std::vector<int> t = ShotTargets();
+  if (t.size() != 1) return Toast(T(L"Select a single screenshot for this."));
+  const fs::path& p = g.shots[static_cast<std::size_t>(t[0])];
+  if (!hp2shots::IsShotOf(ShotsFolder(), p)) return Toast(T(L"Could not rename it."));
+  g.viewerBmp.reset();  // (the viewer holds its file open)
+  g.viewerPath.clear();
+  g.ren.active = true;
+  g.ren.target = p;
+  g.ren.text = p.stem().wstring();
+  g.ren.error.clear();
+  g.ren.since = Clock();
+  g.armed = -1;
+}
+
+void ShotsRenameCommit() {
+  fs::path np;
+  const hp2shots::RenameResult r = hp2shots::Rename(g.ren.target, g.ren.text, &np);
+  using R = hp2shots::RenameResult;
+  switch (r) {
+    case R::Ok: break;
+    case R::Empty: g.ren.error = T(L"Type a name."); return;
+    case R::BadChars: g.ren.error = T(L"A name cannot contain \\ / : * ? \" < > | or end with a dot or a space."); return;
+    case R::Reserved: g.ren.error = T(L"That name is reserved by Windows."); return;
+    case R::TooLong: g.ren.error = T(L"That name is too long."); return;
+    case R::Exists: g.ren.error = T(L"A screenshot with that name already exists."); return;
+    case R::Unchanged: g.ren.error = T(L"That is already its name."); return;
+  }
+  g.ren.active = false;
+  const bool inViewer = g.viewer >= 0;
+  RefreshLists();
+  for (std::size_t i = 0; i < g.shots.size(); ++i)
+    if (g.shots[i] == np) {
+      g.shotCur = static_cast<int>(i);
+      if (inViewer) g.viewer = static_cast<int>(i);
+      else g.focus = kShot + static_cast<int>(i);
+    }
+  Toast(F(L"Renamed to {0}.", {np.filename().wstring()}));
+}
+
+// The page's keys beyond arrows and Enter: Delete, F2, Ctrl+C / Ctrl+E / Ctrl+A, X or Insert. True when the key was used.
+bool ShotsKey(WPARAM w) {
+  if (g.wizard || g.prompt || g.drop.id >= 0 || g.ren.active || g.shots.empty()) return false;
+  const bool grid = g.page == Page::Screenshots && g.viewer < 0, view = g.viewer >= 0;
+  if (!grid && !view) return false;
+  const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+  switch (w) {
+    case VK_DELETE: ShotsDelete(); return true;
+    case VK_F2: ShotsRenameStart(); return true;
+    case 'C':
+      if (!ctrl) return false;
+      ShotsCopy();
+      return true;
+    case 'E':
+      if (!ctrl) return false;
+      ShotsShow();
+      return true;
+    case 'A':
+      if (!ctrl || !grid) return false;
+      ShotsSelectAll();
+      return true;
+    case 'X': case VK_INSERT:
+      if (!grid) return false;
+      ShotsToggle();
+      return true;
+    default: return false;
+  }
+}
+
 void Activate(int id) {
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
   if (id >= kSetGroup && id < kSetGroup + static_cast<int>(hp2groups::kCount)) return ToggleGroup(id - kSetGroup);
@@ -3969,7 +4316,16 @@ void Activate(int id) {
     return Toast(msg);
   }
   if (id >= kShot && id < kShot + 100000) {
-    g.viewer = id - kShot;
+    const int i = id - kShot;
+    const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    const Widget* w = Find(id);
+    const bool box = g.clickX >= 0 && w && g.clickX < w->r.X + 30 && g.clickY < w->r.Y + 30;  // the tick box in the corner
+    if (ctrl || shift || box) {  // selecting: Ctrl toggles, Shift extends from the anchor, the tick box toggles
+      g.sel.Click(i, ctrl || (box && !shift), shift);
+      g.armed = -1;
+      return;
+    }
+    g.viewer = i;
     return;
   }
   if (id >= kWizDrive && id < kWizDrive + 26) {
@@ -4047,6 +4403,11 @@ void Activate(int id) {
       return Toast(msg);
     }
     case kShotFolder: return OpenFolder(g.paths.data / L"screenshots");
+    case kShotAll: return ShotsSelectAll();
+    case kShotRename: return ShotsRenameStart();
+    case kShotCopy: return ShotsCopy();
+    case kShotShow: return ShotsShow();
+    case kShotDelete: return ShotsDelete();
     case kSetupCheck: StartVerify(g.job, g.cfg.disc, g.wnd, kJobDone); return;
     case kSetupPrepare:
       g.pkg = Pkg::Stale;
@@ -4147,14 +4508,20 @@ void Move(int dRow, int dCol) {
   if (!best) return;
   g.focus = best->id;
   if (rail) GoPage(static_cast<Page>(best->id - kRail), true);
-  if (g.page == Page::Screenshots && best->id >= kShot) {  // keep the focused thumbnail on screen
-    if (best->row - 1 < g.shotScroll) g.shotScroll = best->row - 1;
-    if (best->row - 1 >= g.shotScroll + 3) g.shotScroll = best->row - 3;
+  if (g.page == Page::Screenshots && best->id >= kShot) {  // keep the focused thumbnail on screen (thumbnail rows start at widget row 2)
+    const int r = best->row - 2;
+    if (r < g.shotScroll) g.shotScroll = r;
+    if (r >= g.shotScroll + kShotRows) g.shotScroll = r - kShotRows + 1;
+    StartThumbs();
   }
 }
 
 void Input(In in) {
   g.dirty = true;
+  if (g.ren.active) {  // the rename box: typing goes through WM_CHAR; B / Esc cancels (a pad cannot type)
+    if (in == In::Back) g.ren.active = false;
+    return;
+  }
   if (g.prompt && g.promptKind == 3) {  // feedback modal: boxes and buttons, Page keys / wheel scroll the preview, Esc / B closes
     const Widget* cur = Find(g.focus);
     switch (in) {
@@ -4211,10 +4578,14 @@ void Input(In in) {
   }
   if (g.viewer >= 0) {
     const int n = static_cast<int>(g.shots.size());
+    g.armed = -1;
     if (in == In::Left) g.viewer = (g.viewer + n - 1) % n;
     else if (in == In::Right) g.viewer = (g.viewer + 1) % n;
     else if (in == In::Back || in == In::Accept) {
       g.focus = kShot + g.viewer;
+      g.shotCur = g.viewer;
+      g.shotScroll = std::clamp(g.shotScroll, std::max(0, g.viewer / kShotCols - kShotRows + 1), g.viewer / kShotCols);  // (the grid shows it)
+      StartThumbs();
       g.viewer = -1;
     }
     return;
@@ -4278,6 +4649,7 @@ void Input(In in) {
 }
 
 void ClickAt(float x, float y, bool click) {
+  if (g.ren.active) return;  // (the rename box takes everything)
   if (g.drop.id >= 0) return DropMouse(x, y, click);  // an open list: hover, choose, or close it
   for (const Widget& w : g.widgets) {
     if (!w.r.Contains(x, y)) continue;
@@ -4294,8 +4666,11 @@ void ClickAt(float x, float y, bool click) {
     g.focus = w.id;
     g.focusRail = w.col < 0;
     PressFx(w.id);
+    g.clickX = x;
+    g.clickY = y;
     if (w.option) OpenDrop(w.id);
     else Activate(w.id);
+    g.clickX = g.clickY = -1;
     g.dirty = true;
     return;
   }
@@ -4376,6 +4751,11 @@ void PollController() {
   if (fire & XINPUT_GAMEPAD_LEFT_SHOULDER) Input(In::PrevPage);
   if (fire & XINPUT_GAMEPAD_RIGHT_SHOULDER) Input(In::NextPage);
   if (fire & XINPUT_GAMEPAD_START) Input(In::Start);
+  if ((fire & XINPUT_GAMEPAD_X) && ShotsKey('X')) g.dirty = true;                // select / unselect the focused screenshot
+  if ((fire & XINPUT_GAMEPAD_Y) && !g.wizard && g.page == Page::Screenshots && g.viewer < 0 && !g.ren.active && !g.prompt && g.drop.id < 0) {
+    ShotsSelectAll();  // Y: select all / none
+    g.dirty = true;
+  }
 }
 
 // ------------------------------------------------------------------------------------------------------- jobs ----
@@ -4656,14 +5036,39 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         vw.target = std::clamp(vw.target - static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / 120.0f * 54.0f, 0.0f, vw.maxScroll);
         return 0;
       }
-      if (!g.wizard && g.page == Page::Screenshots && g.viewer < 0) {
-        const int rows = (static_cast<int>(g.shots.size()) + 3) / 4;
-        g.shotScroll = std::clamp(g.shotScroll + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1), 0, std::max(0, rows - 3));
+      if (!g.wizard && g.page == Page::Screenshots && g.viewer < 0 && !g.ren.active) {
+        const int rows = (static_cast<int>(g.shots.size()) + kShotCols - 1) / kShotCols;
+        g.shotScroll = std::clamp(g.shotScroll + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1), 0, std::max(0, rows - kShotRows));
+        g.dirty = true;
+        StartThumbs();
+      }
+      return 0;
+    case WM_CHAR:  // text for the rename box
+      if (g.ren.active && w >= 32 && w != 127 && g.ren.text.size() < 130) {
+        g.ren.text.push_back(static_cast<wchar_t>(w));
+        g.ren.error.clear();
         g.dirty = true;
       }
       return 0;
     case WM_KEYDOWN:
       WakeTimer();
+      if (g.ren.active) {  // the rename box: Enter renames, Esc cancels, Backspace / Delete erase
+        if (w == VK_ESCAPE) {
+          g.ren.active = false;
+        } else if (w == VK_RETURN) {
+          ShotsRenameCommit();  // (a refused name leaves its reason in g.ren.error)
+        } else if (w == VK_BACK || w == VK_DELETE) {
+          if (w == VK_DELETE) g.ren.text.clear();
+          else if (!g.ren.text.empty()) g.ren.text.pop_back();
+          g.ren.error.clear();
+        }
+        g.dirty = true;
+        return 0;
+      }
+      if (ShotsKey(w)) {
+        g.dirty = true;
+        return 0;
+      }
       if (g.capture.action >= 0 && g.capture.pad && w == VK_ESCAPE) {  // Esc also cancels waiting for a controller input
         g.capture.action = -1;
         g.dirty = true;
@@ -4693,6 +5098,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case kJobDone: JobDone(static_cast<Job>(w)); return 0;
     case kGameEnded: GameEnded(); return 0;
     case kThumbsReady:
+      g.dirty = true;
+      if (!g.thumbs.busy && g.thumbs.again.exchange(false)) StartThumbs();  // the grid moved while a pass ran
+      return 0;
     case kStorageMeasured: g.dirty = true; return 0;
     case kUpdateChecked: OnUpdateChecked(w != 0); return 0;
     case kUpdateInstalled: OnUpdateInstalled(static_cast<int>(w)); return 0;
@@ -4923,6 +5331,8 @@ int DrawScreens(const fs::path* outDir) {
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
+      {L"screenshots-selected", false, Step::Welcome, Page::Screenshots}, {L"screenshots-delete-armed", false, Step::Welcome, Page::Screenshots},
+      {L"screenshots-viewer", false, Step::Welcome, Page::Screenshots}, {L"screenshots-rename", false, Step::Welcome, Page::Screenshots},
       {L"setup", false, Step::Welcome, Page::Setup},        {L"storage", false, Step::Welcome, Page::Storage}, {L"about", false, Step::Welcome, Page::About},
       {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
       {L"settings-lowend", false, Step::Welcome, Page::Settings, 0, 8, -1, 1},
@@ -5013,6 +5423,29 @@ int DrawScreens(const fs::path* outDir) {
       g.job.job = Job::HdGenerate;
       g.job.fraction = 0.4;
       g.job.SetStatus(F(L"Making HD textures: {0} of {1}", {L"1310", L"3274"}));
+    }
+    {  // the Screenshots page's states (they show something only when the data folder has screenshots)
+      const std::wstring nm = s.name;
+      g.ren.active = false;
+      g.sel.Resize(static_cast<int>(g.shots.size()));
+      g.sel.Clear();
+      if (nm.rfind(L"screenshots-", 0) == 0 && g.shots.size() > 3) {
+        g.sel.Click(1, false, false);
+        g.sel.Click(3, false, true);
+        g.sel.Click(7 < static_cast<int>(g.shots.size()) ? 7 : 0, true, false);
+        g.shotCur = 1;
+        if (nm == L"screenshots-delete-armed") {
+          g.armed = kShotDelete;
+          g.armSig = ShotSig(ShotTargets());
+        } else if (nm == L"screenshots-viewer") {
+          g.viewer = 2;
+        } else if (nm == L"screenshots-rename") {
+          g.ren.active = true;
+          g.ren.target = g.shots[1];
+          g.ren.text = L"My best chase";
+          g.ren.error = T(L"A screenshot with that name already exists.");
+        }
+      }
     }
     for (int pass = 0; pass < 2; ++pass) {  // the second pass draws the focus chosen by the first
       Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);

@@ -1,5 +1,6 @@
 // The launcher's work behind the screens (ADR 0016). See tasks.h.
 #include "tasks.h"
+#include "shots.h"
 
 #include "hd_gen_usage.h"
 #include "hd_progress.h"
@@ -1107,16 +1108,8 @@ bool RestoreSaves(const Paths& p, const fs::path& source, std::wstring& message)
 }
 
 std::vector<fs::path> ListScreenshots(const Paths& p) {
-  std::vector<std::pair<fs::file_time_type, fs::path>> found;
-  std::error_code ec;
-  for (const auto& f : fs::directory_iterator(p.data / L"screenshots", ec)) {
-    std::wstring ext = f.path().extension().wstring();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-    if (f.is_regular_file(ec) && (ext == L".png" || ext == L".bmp" || ext == L".jpg")) found.emplace_back(f.last_write_time(ec), f.path());
-  }
-  std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
   std::vector<fs::path> out;
-  for (auto& f : found) out.push_back(f.second);
+  for (const hp2shots::Item& i : hp2shots::List(p.data / L"screenshots")) out.push_back(i.path);  // (newest first)
   return out;
 }
 
