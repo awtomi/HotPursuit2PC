@@ -1642,6 +1642,39 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
                    static_cast<unsigned>(g_screenHash.load()), gt->second.glyph ? 1 : 0);
         }
       }
+      if (static const int wrapLog = [] { const char* e = std::getenv("HP2_UI_WRAP_LOG"); return e ? std::max(0, std::atoi(e) == 1 ? 12 : std::atoi(e)) : 0; }(); wrapLog > 0) {
+        // HP2_UI_WRAP_LOG=1 (or =N lines): per distinct texture hash, the first draw's TEX0/CLAMP, the crop and the HD image it got
+        static int logged = 0;
+        static std::set<std::pair<std::uint64_t, bool>> seen;  // (a hash is logged again once its replacement is on the GPU)
+        const auto gt = g_textures.find(tex.pix.get());
+        if (logged < wrapLog && gt != g_textures.end() && gt->second.fullHash != 0 && seen.insert({gt->second.fullHash, gt->second.hdSrv != nullptr}).second) {
+          ++logged;
+          const GpuTexture& ge = gt->second;
+          UINT iw = 0, ih = 0, il = 0;
+          int fmt = 0;
+          if (ge.hdSrv) {
+            ID3D11Resource* res = nullptr;
+            ge.hdSrv->GetResource(&res);
+            ID3D11Texture2D* t2 = nullptr;
+            if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t2)))) {
+              D3D11_TEXTURE2D_DESC hdDesc = {};
+              t2->GetDesc(&hdDesc);
+              iw = hdDesc.Width;
+              ih = hdDesc.Height;
+              il = hdDesc.MipLevels;
+              fmt = hdDesc.Format == DXGI_FORMAT_BC7_UNORM ? 1 : 0;
+            }
+            Release(t2);
+            Release(res);
+          }
+          DiagNote("wrap: %llX %llX tbp %u tbw %u psm %02X tw %ux%u clamp %u%u %u-%u %u-%u 1x %ux%u crop %ux%u pad %ux%u cp %d hd %ux%u s%.0f l%u f%d p%d prim %llX",
+                   static_cast<unsigned long long>(ge.fullHash), static_cast<unsigned long long>(ge.hash), static_cast<unsigned>(tex0 & 0x3FFF), static_cast<unsigned>((tex0 >> 14) & 63),
+                   static_cast<unsigned>((tex0 >> 20) & 0x3F), 1u << ((tex0 >> 26) & 15), 1u << ((tex0 >> 30) & 15), static_cast<unsigned>(st.clamp & 3), static_cast<unsigned>((st.clamp >> 2) & 3),
+                   static_cast<unsigned>((st.clamp >> 4) & 0x3FF), static_cast<unsigned>((st.clamp >> 14) & 0x3FF), static_cast<unsigned>((st.clamp >> 24) & 0x3FF),
+                   static_cast<unsigned>((st.clamp >> 34) & 0x3FF), tex.w, tex.h, ge.w, ge.h, ge.padW, ge.padH, ge.cropKeep ? 1 : 0, iw, ih, static_cast<double>(ge.hd[0]), il, fmt,
+                   ge.pending ? 1 : 0, static_cast<unsigned long long>(st.prim));
+        }
+      }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
         const auto gt = g_textures.find(tex.pix.get());
         if (gt != g_textures.end() && gt->second.glyph && gt->second.ink[7] > 0) {
