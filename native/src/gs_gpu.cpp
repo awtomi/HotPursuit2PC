@@ -167,7 +167,8 @@ float4 HdSample(float2 st, float2 dx, float2 dy) {
   // Anisotropic: the pixel's footprint is an ellipse (ground at a grazing angle is long and thin). The level follows the SHORT
   // axis (an isotropic filter takes the long one and blurs the road into the distance), and up to hd.z taps along the long axis
   // cover the rest (ADR 0023).
-  const float2 gx = dx * hd.x, gy = dy * hd.x;  // fine texels per pixel
+  const float bias = exp2(ink0.x);  // asphalt LOD bias (3D draws; 0 elsewhere): the footprint scales by 2^bias, hd.x stays the integer texel scale
+  const float2 gx = dx * hd.x * bias, gy = dy * hd.x * bias;  // fine texels per pixel
   const float lx = length(gx), ly = length(gy);
   const float lmaj = max(lx, ly), lmin = max(min(lx, ly), 1e-6);
   const float taps = clamp(ceil(lmaj / lmin - 0.01), 1.0, max(abs(hd.z), 1.0));
@@ -1586,7 +1587,9 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       k.srv = GetTexture(tex, c.hd);
       if (c.hd[0] > 0 && (st.prim & 7) >= 3 && (st.prim & 7) <= 5) {  // 3D draws: TEX1.K (signed 1.7.4, bits 32..43) as mip LOD bias so roads keep their grain
         const float kb = static_cast<float>(static_cast<std::int16_t>(static_cast<std::uint16_t>(((st.tex1 >> 32) & 0xFFF) << 4)) >> 4) / 16.0f;
-        c.hd[0] *= std::exp2(std::clamp(kb - 1.5f, -3.0f, -0.75f));  // (HP2 sends K >= 0: a plain clamp(k,-3,0) stayed at 0 and kept the smooth mips)
+        // hd.x stays the integer scale (the shader's texel index k = int(hd.x) >> level); the bias travels in ink0.x (free on the HD path, glyph
+        // inks are written only when hd.x == 0) and HdSample scales its footprint by 2^ink0.x (HP2 sends K >= 0: a plain clamp(k,-3,0) kept the smooth mips)
+        c.ink0[0] = gpuscale::AsphaltLodBias(kb);
       }
       {  // Select Car: a car's textures arrive from the pack a few presents after the game uploads them; until then the 1x original
          // (stretched, its bands and steps visible) flashed on screen. A pending replacement holds the draw back for a bounded time.

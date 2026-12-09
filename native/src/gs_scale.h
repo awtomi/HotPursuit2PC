@@ -750,4 +750,12 @@ inline Aniso AnisoPlan(float major, float minor, float maxTaps, float lastLevel)
   return {taps, lod};
 }
 
+// Asphalt LOD bias for 3D draws (TEX1.K as float `kb`): the exponent of the footprint factor 2^bias, clamp(kb - 1.5, -3, -0.75). It is
+// carried apart from the HD scale: hd.x must stay the integer texel scale (the shader indexes the replacement with int(hd.x) >> level),
+// and gx/gy = d * hd.x * 2^bias equal the old d * (hd.x * 2^bias), so the LOD is unchanged.
+inline float AsphaltLodBias(float kb) {
+  const float v = kb - 1.5f;
+  return v < -3.0f ? -3.0f : (v > -0.75f ? -0.75f : v);
+}
+
 }  // namespace gpuscale
