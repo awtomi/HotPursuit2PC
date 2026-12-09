@@ -3,8 +3,10 @@
 // bytes of 4-bit samples. A voice reaching a block with bit 0 jumps to its loop start when bit 1 is set, else it stops.
 #include "audio.h"
 
+#include "audio_gain.h"
 #include "hwinfo.h"
 #include "perf.h"
+#include "userdata.h"
 
 #include <windows.h>
 #include <xaudio2.h>
@@ -20,6 +22,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -163,8 +166,26 @@ void Refill(std::unique_lock<std::mutex>& lock, int id, std::vector<std::uint8_t
   }
 }
 
+// Volume sliders (audio_gain.h): Master x one gain per class, percent 0..100, set from any thread. Classes by source:
+//   effects = the SPU2 voices (sound memory banks), music = disc stream 0 (the soundtrack AND the AVI movies' sound: a movie is the
+//   soundtrack of a cut scene, so it follows Music), radio = disc stream 2 (the speech / radio channel: police radio, narrator).
+// Each class's gain moves linearly over one buffer (~5 ms) from where the last buffer ended: no zipper noise.
+enum Class { kEffects, kMusic, kRadio };
+std::atomic<int> g_percent[4] = {audiogain::kDefault, audiogain::kDefault, audiogain::kDefault, audiogain::kDefault};  // Volumes order
+float g_classGain[3] = {1, 1, 1};  // the gain at the end of the last buffer (Mix only)
+bool g_classGainKnown = false;
+
 void Mix(float* out) {  // kFrames stereo frames, lock held
   std::memset(out, 0, sizeof(float) * kFrames * 2);
+  const float master = audiogain::GainFromPercent(g_percent[0]);
+  const float target[3] = {master * audiogain::GainFromPercent(g_percent[2]), master * audiogain::GainFromPercent(g_percent[1]),
+                           master * audiogain::GainFromPercent(g_percent[3])};
+  if (!g_classGainKnown) {  // the first buffer starts at the wanted gain
+    std::copy(target, target + 3, g_classGain);
+    g_classGainKnown = true;
+  }
+  const float from[3] = {g_classGain[0], g_classGain[1], g_classGain[2]};
+  std::copy(target, target + 3, g_classGain);
   // development: HP2_AUDIO_ONLY=voices (sound effects) or =streams (music and speech) mixes only that part
   static const char* only = std::getenv("HP2_AUDIO_ONLY");
   static const bool noVoices = only && std::strcmp(only, "streams") == 0, noStreams = only && std::strcmp(only, "voices") == 0;
@@ -172,8 +193,9 @@ void Mix(float* out) {  // kFrames stereo frames, lock held
     if (noVoices) break;
     if (v.tailL != 0 || v.tailR != 0) {
       for (std::uint32_t f = 0; f < kFrames; ++f) {
-        out[f * 2] += v.tailL;
-        out[f * 2 + 1] += v.tailR;
+        const float gfx = audiogain::RampAt(from[kEffects], target[kEffects], f, kFrames);
+        out[f * 2] += v.tailL * gfx;
+        out[f * 2 + 1] += v.tailR * gfx;
         v.tailL *= 0.97f;
         v.tailR *= 0.97f;
       }
@@ -199,12 +221,15 @@ void Mix(float* out) {  // kFrames stereo frames, lock held
       }
       v.outL = s * v.left * v.env;
       v.outR = s * v.right * v.env;
-      out[f * 2] += v.outL;
-      out[f * 2 + 1] += v.outR;
+      const float gfx = audiogain::RampAt(from[kEffects], target[kEffects], f, kFrames);
+      out[f * 2] += v.outL * gfx;
+      out[f * 2 + 1] += v.outR * gfx;
     }
     if (!v.on) v.outL = v.outR = 0;
   }
-  for (Stream& s : g_stream) {
+  for (int id = 0; id < static_cast<int>(kStreams); ++id) {
+    Stream& s = g_stream[id];
+    const int cls = id == 2 ? kRadio : kMusic;
     if (!s.on || s.paused) continue;
     if (!s.eof && s.Available() < kDecodedAhead / 2) g_feed.notify_one();
     if (!s.eof && s.Available() == 0) perf::Add(perf::g.audioStarve, 1);  // (stutter.log: the feeder is late)
@@ -233,8 +258,9 @@ void Mix(float* out) {  // kFrames stereo frames, lock held
       if (s.left != s.wantLeft) s.left = s.left < s.wantLeft ? std::min(s.left + kStep, s.wantLeft) : std::max(s.left - kStep, s.wantLeft);
       if (s.right != s.wantRight)
         s.right = s.right < s.wantRight ? std::min(s.right + kStep, s.wantRight) : std::max(s.right - kStep, s.wantRight);
-      out[f * 2] += o[0] * s.left;
-      out[f * 2 + 1] += o[1] * s.right;
+      const float gc = audiogain::RampAt(from[cls], target[cls], f, kFrames);
+      out[f * 2] += o[0] * s.left * gc;
+      out[f * 2 + 1] += o[1] * s.right * gc;
     }
   }
 }
@@ -322,11 +348,42 @@ void Worker() {
 
 }  // namespace
 
+Volumes LoadVolumes() {
+  Volumes v;
+  const std::wstring ini = userdata::IniPath().wstring();
+  int* f[4] = {&v.master, &v.music, &v.effects, &v.radio};
+  for (int i = 0; i < 4; ++i) {
+    *f[i] = audiogain::Clamp(static_cast<int>(GetPrivateProfileIntW(audiogain::kSection, audiogain::kKeys[i], audiogain::kDefault, ini.c_str())));
+    int e;
+    if (audiogain::ParseEnv(std::getenv(audiogain::kEnv[i]), e)) *f[i] = e;  // tests: without touching the file
+  }
+  return v;
+}
+
+void SaveVolumes(const Volumes& v) {
+  const std::wstring ini = userdata::IniPath().wstring();
+  const int f[4] = {v.master, v.music, v.effects, v.radio};
+  for (int i = 0; i < 4; ++i) {
+    wchar_t old[16] = {};
+    const std::wstring now = std::to_wstring(audiogain::Clamp(f[i]));
+    GetPrivateProfileStringW(audiogain::kSection, audiogain::kKeys[i], L"", old, 16, ini.c_str());
+    if (now != old) WritePrivateProfileStringW(audiogain::kSection, audiogain::kKeys[i], now.c_str(), ini.c_str());
+  }
+}
+
+void SetVolumes(const Volumes& v) {
+  g_percent[0] = audiogain::Clamp(v.master);
+  g_percent[1] = audiogain::Clamp(v.music);
+  g_percent[2] = audiogain::Clamp(v.effects);
+  g_percent[3] = audiogain::Clamp(v.radio);
+}
+
 char g_error[128] = "";
 const char* LastError() { return g_error; }
 
 bool Init() {
   if (g_out) return true;
+  SetVolumes(LoadVolumes());
   HMODULE dll = LoadLibraryW(L"xaudio2_9.dll");
   if (!dll) dll = LoadLibraryW(L"xaudio2_8.dll");
   const auto create = dll ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(dll, "XAudio2Create"))) : nullptr;

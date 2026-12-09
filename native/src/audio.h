@@ -9,6 +9,15 @@ namespace audio {
 
 using Reader = bool (*)(std::uint64_t offset, void* out, std::uint64_t count);  // thread-safe disc read
 
+// Volume sliders in percent 0..100 (audio_gain.h): Master, Music (soundtrack and movie sound), Effects (SPU2 voices), Radio (speech
+// channel). Stored in hp2native.ini [audio]; HP2_VOL_MASTER / MUSIC / FX / RADIO win. Init applies LoadVolumes(); SetVolumes is live.
+struct Volumes {
+  int master = 100, music = 100, effects = 100, radio = 100;
+};
+Volumes LoadVolumes();
+void SaveVolumes(const Volumes& v);  // writes only what changed
+void SetVolumes(const Volumes& v);   // thread-safe, takes effect within one buffer (ramped)
+
 bool Init();  // false: no audio device or XAudio2 missing (the runtime stays silent)
 void Shutdown();
 bool Available();
