@@ -52,6 +52,7 @@
 #include "storage.h"
 #include "controls.h"
 #include "dropdown.h"
+#include "dropclass.h"
 #include "feedback.h"
 #include "gs_scale.h"
 #include "hp2_style.h"
@@ -1181,6 +1182,35 @@ void ChooseIso() {
   if (path.empty()) return;
   if (!g.wizard) StartWizard(Step::Disc);
   UseIsoFile(path);
+}
+
+// A disc folder or image dropped on the window: the same start functions as the pickers; one item only, never while a job runs.
+void HandleDrop(HDROP drop) {
+  std::vector<dropclass::Item> items;
+  const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+  for (UINT i = 0; i < n && i < 2; ++i) {
+    const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+    std::wstring path(len + 1, L'\0');
+    path.resize(DragQueryFileW(drop, i, path.data(), len + 1));
+    std::error_code ec;
+    items.push_back({path, fs::is_directory(path, ec)});
+  }
+  DragFinish(drop);
+  if (n > 2) items.resize(2);
+  if (g.job.running || g.game) return Toast(T(L"Wait for the current task to finish before dropping a disc."));
+  switch (dropclass::Classify(items)) {
+    case dropclass::Kind::Folder:
+      if (!g.wizard) StartWizard(Step::Disc);
+      UseDiscFolder(items[0].path);
+      break;
+    case dropclass::Kind::Iso:
+      if (!g.wizard) StartWizard(Step::Disc);
+      UseIsoFile(items[0].path);
+      break;
+    case dropclass::Kind::Multiple: Toast(T(L"Drop a single disc folder or image.")); break;
+    case dropclass::Kind::Unsupported: Toast(T(L"Only a disc folder or an .iso, .bin or .img image can be dropped.")); break;
+    case dropclass::Kind::None: break;
+  }
 }
 
 // The Real-ESRGAN zip the player downloaded, chosen with the system's file chooser (where it opens is the system's choice); empty when cancelled.
@@ -5149,6 +5179,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return HTCLIENT;
     }
     case WM_SIZE: Resize(LOWORD(l), HIWORD(l)); return 0;
+    case WM_DROPFILES: HandleDrop(reinterpret_cast<HDROP>(w)); return 0;
     case WM_DPICHANGED: {
       const RECT* r = reinterpret_cast<const RECT*>(l);
       SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -5858,6 +5889,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                           work.left + ((work.right - work.left) - ww) / 2, work.top + ((work.bottom - work.top) - wh) / 2, ww, wh,
                           nullptr, nullptr, inst, nullptr);
   if (!g.wnd) return 1;
+  if (!selftest && !screenshot) {  // drops from Explorer; allowed through UIPI when elevated (best effort)
+    ChangeWindowMessageFilterEx(g.wnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(g.wnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
+    DragAcceptFiles(g.wnd, TRUE);
+  }
   const MARGINS margins{0, 0, 0, 1};  // the system's shadow around a window without a frame
   DwmExtendFrameIntoClientArea(g.wnd, &margins);
   const int round = 2;                // DWMWCP_ROUND (Windows 11)
