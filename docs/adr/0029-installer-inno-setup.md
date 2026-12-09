@@ -17,5 +17,17 @@ administrator rights and without losing saves on update.
 - `package-release.ps1` builds the installer only when `ISCC.exe` is found (PATH, per-user or x86 Program Files); otherwise it prints
   that the step was skipped and the zip is still produced.
 
+## Addendum (I1, 2026-12): classic wizard, art, uninstall
+- `WizardStyle=classic`, window caption "Hot Pursuit 2 PC Setup Wizard" (no third-party installer branding). Pages: Welcome, License (MIT),
+  Information (`installer/legal-note.txt`: the disc is not included, own SLUS-20362 required), Destination, Components (launcher + game +
+  recompiler fixed; hp2-texup optional), Tasks (Start menu, desktop), Ready, Install, Finish ("Launch Hot Pursuit 2 PC launcher").
+- Wizard images (`installer/art/*.bmp`, 24-bit; side banner 164x314 and 2x, header 55x55 and 2x) come from `tools/make-installer-art.ps1`
+  (System.Drawing; launcher palette, abstract shapes and the text "HP2 PC" only, no game assets). The 2x banner (~600 KB) is git-ignored
+  and regenerated on demand.
+- The uninstaller removes only installed program files (+ `installed.flag`, `hp2code.dll`). The data root (saves, screenshots, settings,
+  textures, caches) is never deleted by it; it tells the player where the data stays.
+- `package-release.ps1 -Installer -IsccPath <ISCC.exe>` builds the setup; the path is never searched for and a missing path fails early.
+  This supersedes the PATH/Program Files lookup above.
+
 ## Consequences
 The updater (ADR 0028) prefers the setup asset. The version is passed with `/DAppVersion`: one source for zip and setup names.

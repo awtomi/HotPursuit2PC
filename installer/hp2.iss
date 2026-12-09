@@ -1,5 +1,5 @@
 ; Inno Setup 6 script for HotPursuit2PC.
-; Build:  ISCC.exe /DAppVersion=0.5.4 installer\hp2.iss   (tools\package-release.ps1 does it when ISCC.exe is found)
+; Build:  ISCC.exe /DAppVersion=0.5.4 installer\hp2.iss   (tools\package-release.ps1 -Installer -IsccPath <ISCC.exe> does it; art: tools\make-installer-art.ps1 -> installer\art\)
 ; Input:  the release folder that tools\package-release.ps1 makes, .cache\dist\HotPursuit2PC-v<version>-win64\
 ;         (launcher, game, hp2recomp, hp2-texup, license, notices, read-me). Pass /DSourceDir=<folder> to use another one.
 ; Output: HotPursuit2PC-v<version>-setup.exe next to that folder.
@@ -18,37 +18,58 @@
 [Setup]
 ; never change the AppId: updates and the uninstaller recognise the program by it
 AppId={{6F1D3B7E-2C84-4A59-9E0B-5A7C14D83F62}
-AppName=HotPursuit2PC
+AppName=Hot Pursuit 2 PC
 AppVersion={#AppVersion}
-AppVerName=HotPursuit2PC {#AppVersion}
+AppVerName=Hot Pursuit 2 PC {#AppVersion}
 AppPublisher=HotPursuit2PC project
 AppPublisherURL=https://github.com/awtomi/HotPursuit2PC
 AppSupportURL=https://github.com/awtomi/HotPursuit2PC/issues
 AppUpdatesURL=https://github.com/awtomi/HotPursuit2PC/releases
 DefaultDirName={autopf}\HotPursuit2PC
-DefaultGroupName=HotPursuit2PC
+DefaultGroupName=Hot Pursuit 2 PC
 DisableProgramGroupPage=yes
+; the folder name stays HotPursuit2PC so installs made by earlier setups are updated in place
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 LicenseFile={#SourceDir}\LICENSE.txt
+InfoBeforeFile=legal-note.txt
 OutputDir={#SourceDir}\..
 OutputBaseFilename=HotPursuit2PC-v{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+; classic multi-step wizard (side image on Welcome/Finish, small header image on the inner pages); art made by tools\make-installer-art.ps1
+WizardStyle=classic
+WizardImageFile=art\wizard-banner.bmp,art\wizard-banner-2x.bmp
+WizardSmallImageFile=art\wizard-small.bmp,art\wizard-small-2x.bmp
 UninstallDisplayIcon={app}\HotPursuit2Launcher.exe
-UninstallDisplayName=HotPursuit2PC
+UninstallDisplayName=Hot Pursuit 2 PC
 CloseApplications=yes
 RestartApplications=no
 VersionInfoVersion={#AppVersion}
-VersionInfoDescription=HotPursuit2PC setup
+VersionInfoDescription=Hot Pursuit 2 PC setup
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[Messages]
+english.SetupWindowTitle=Hot Pursuit 2 PC Setup Wizard
+spanish.SetupWindowTitle=Asistente de instalación de Hot Pursuit 2 PC
+english.UninstallAppFullTitle=Hot Pursuit 2 PC Uninstall
+spanish.UninstallAppFullTitle=Desinstalar Hot Pursuit 2 PC
+
+[Types]
+Name: "full"; Description: "Complete"
+Name: "compact"; Description: "Compact (launcher, game and recompiler only)"
+Name: "custom"; Description: "Custom"; Flags: iscustom
+
+[Components]
+; hp2recomp.exe is needed: the launcher uses it to prepare the game from the player's disc
+Name: "main"; Description: "Hot Pursuit 2 PC launcher, game runtime and recompiler"; Types: full compact custom; Flags: fixed
+Name: "texup"; Description: "HD texture pack maker (hp2-texup, optional)"; Types: full
 
 [CustomMessages]
 english.AboutDisc=You need your own disc of the North American PlayStation 2 release (SLUS-20362). No game files are installed.
@@ -57,6 +78,7 @@ english.KeptData=Your saves, settings and textures were kept in %LOCALAPPDATA%\H
 spanish.KeptData=Tus partidas, ajustes y texturas se conservaron en %LOCALAPPDATA%\HotPursuit2PC.
 
 [Tasks]
+Name: "startmenuicon"; Description: "Create a Start menu shortcut"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Dirs]
@@ -64,18 +86,20 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "{app}"; Permissions: users-modify
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "hp2-texup.exe"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: main
+Source: "{#SourceDir}\hp2-texup.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: texup
 
 [Icons]
-Name: "{group}\HotPursuit2PC"; Filename: "{app}\HotPursuit2Launcher.exe"
-Name: "{group}\{cm:UninstallProgram,HotPursuit2PC}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\HotPursuit2PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: desktopicon
+Name: "{group}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: startmenuicon
+Name: "{group}\{cm:UninstallProgram,Hot Pursuit 2 PC}"; Filename: "{uninstallexe}"; Tasks: startmenuicon
+Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,HotPursuit2PC}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC launcher}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; only what the installer or the launcher made next to the program; the player's data folder is not touched
+; only what the installer or the launcher made next to the program; the player's data folder (saves, screenshots,
+; textures, caches in %LOCALAPPDATA%\HotPursuit2PC) is never touched
 Type: files; Name: "{app}\installed.flag"
 Type: files; Name: "{app}\hp2code.dll"
 

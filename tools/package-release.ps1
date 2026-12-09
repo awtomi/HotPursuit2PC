@@ -12,16 +12,24 @@
   5. zips it next to the folder and prints the zip's SHA-256.
   The player unzips it anywhere and starts HotPursuit2Launcher.exe, which asks for their own disc and makes
   hp2code.dll from it on their PC.
+  With -Installer -IsccPath <ISCC.exe> it also regenerates the wizard art and compiles installer\hp2.iss into
+  .cache\dist\HotPursuit2PC-v<version>-setup.exe (ISCC.exe is never searched for).
 .EXAMPLE
   pwsh tools/package-release.ps1 -Version 0.5.0
+  pwsh tools/package-release.ps1 -Version 0.5.0 -Installer -IsccPath "<path>\ISCC.exe"
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)] [string]$Version,
-  [switch]$NoBuild
+  [switch]$NoBuild,
+  [switch]$Installer,
+  [string]$IsccPath
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+if ($Installer -and (-not $IsccPath -or -not (Test-Path -LiteralPath $IsccPath -PathType Leaf))) {
+  throw "-Installer needs -IsccPath <full path to ISCC.exe of Inno Setup 6>; it was not given or does not exist: '$IsccPath'. ISCC is never searched for."
+}
 
 if (-not $NoBuild) {
   $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset release -NoTest 2>&1
@@ -133,21 +141,16 @@ Write-Host "SHA-256 $hash"
 Write-Host "Paste this as the LAST line of the release notes:"
 Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $zip), $hash)
 
-# Optional: the Inno Setup 6 installer (installer\hp2.iss), when ISCC.exe is already installed (nothing is installed or downloaded here).
-$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
-if (-not $iscc) {
-  foreach ($dir in @((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6'), (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'))) {
-    $c = Join-Path $dir 'ISCC.exe'
-    if (Test-Path -LiteralPath $c) { $iscc = $c; break }
-  }
-}
-if ($iscc) {
-  & $iscc "/DAppVersion=$Version" "/DSourceDir=$out" /Q (Join-Path $repo 'installer\hp2.iss')
-  if ($LASTEXITCODE -ne 0) { throw 'ISCC failed to compile installer\hp2.iss.' }
+# Optional: the Inno Setup 6 installer (installer\hp2.iss). Only with -Installer; the path to ISCC.exe is always given
+# explicitly (nothing is searched, installed or downloaded here).
+if ($Installer) {
+  $setupArt = Join-Path $PSScriptRoot "make-installer-art.ps1"
+  & pwsh -NoProfile -File $setupArt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not generate the installer art (tools\make-installer-art.ps1)." }
+  & $IsccPath "/DAppVersion=$Version" "/DSourceDir=$out" /Q (Join-Path $repo "installer\hp2.iss")
+  if ($LASTEXITCODE -ne 0) { throw "ISCC failed to compile installer\hp2.iss." }
   $setup = Join-Path $dist "HotPursuit2PC-v$Version-setup.exe"
   $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
   Write-Host $setup
   Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $setup), $setupHash)
-} else {
-  Write-Host 'Inno Setup 6 (ISCC.exe) not found: installer step skipped.'
 }
