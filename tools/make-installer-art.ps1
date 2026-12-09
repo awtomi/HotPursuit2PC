@@ -4,7 +4,7 @@
   amber accent, angled translucent panels, Bahnschrift headings. Original art only: shapes, stripes and the text
   "HP2 PC"; no game logo, screenshot or trademark.
 .DESCRIPTION
-  Output: wizard-banner.bmp (164x314), wizard-banner-2x.bmp (328x628), wizard-small.bmp (55x55), wizard-small-2x.bmp (110x110).
+  Also writes hp2.ico (fallback app icon, committed). Output: wizard-banner.bmp (164x314), wizard-banner-2x.bmp (328x628), wizard-small.bmp (55x55), wizard-small-2x.bmp (110x110).
   The 2x banner is about 600 KB and is not committed (.gitignore); tools\package-release.ps1 -Installer runs this script first.
 .EXAMPLE
   pwsh tools/make-installer-art.ps1
@@ -92,3 +92,66 @@ Banner 1 'wizard-banner.bmp'
 Banner 2 'wizard-banner-2x.bmp'
 Small 1 'wizard-small.bmp'
 Small 2 'wizard-small-2x.bmp'
+
+# --- hp2.ico: repo-safe fallback application icon (setup icon) --------------------------------------------------------------
+# Original art: steel shield badge, amber chevrons (the launcher's own mark, see MakeIcon in launcher\src\main.cpp) and a checkered
+# strip. No game logo, no publisher mark, no text. Sizes 16,20,24,32,40,48,64 as 32-bit DIB entries, 256 as a PNG entry.
+function Draw-Icon([int]$n) {
+  $bmp = New-Object System.Drawing.Bitmap $n, $n, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
+  $k = [single]($n / 32.0); $g.ScaleTransform($k, $k)
+  $shield = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $shield.AddLine(4, 3, 28, 3); $shield.AddLine(28, 3, 28, 16)
+  $shield.AddBezier(28, 16, 28, 23, 22, 27.5, 16, 30); $shield.AddBezier(16, 30, 10, 27.5, 4, 23, 4, 16)
+  $shield.CloseFigure()
+  $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 4, 3), (New-Object System.Drawing.PointF 28, 30), (C 255 '6A7884'), (C 255 '131B23')
+  $g.FillPath($bg, $shield)
+  if ($n -ge 32) {  # checkered strip, clipped to the shield
+    $g.SetClip($shield)
+    $dark = New-Object System.Drawing.SolidBrush (C 255 '05080B'); $light = New-Object System.Drawing.SolidBrush (C 255 'E6EAEE')
+    for ($r = 0; $r -lt 2; $r++) { for ($c = 0; $c -lt 6; $c++) {
+      $br = if ((($r + $c) % 2) -eq 0) { $light } else { $dark }
+      $g.FillRectangle($br, (4 + 4 * $c), (21 + 2 * $r), 4, 2) } }
+    $g.ResetClip()
+  }
+  # amber chevrons (same geometry as Chevrons(): w = .42h, t = .22h, two of them, fading)
+  $h = 12.0; $w = $h * 0.42; $t = $h * 0.22
+  for ($i = 0; $i -lt 2; $i++) {
+    $ox = 8.5 + $i * ($w + $t * 0.35); $y = 5.5
+    $br = New-Object System.Drawing.SolidBrush (C ([int](255 - 90 * $i)) 'E47C08')
+    Poly $g $br @($ox, $y, ($ox + $w), ($y + $h / 2), $ox, ($y + $h), ($ox + $t), ($y + $h), ($ox + $w + $t), ($y + $h / 2), ($ox + $t), $y)
+  }
+  $pen = New-Object System.Drawing.Pen (C 255 'FF9A2A'), ([single]1.2); $pen.LineJoin = 'Round'
+  $g.DrawPath($pen, $shield)
+  $g.Dispose()
+  return $bmp
+}
+
+function Icon-Entry([System.Drawing.Bitmap]$bmp, [bool]$png) {
+  $n = $bmp.Width
+  if ($png) { $ms = New-Object System.IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); return , $ms.ToArray() }
+  $ms = New-Object System.IO.MemoryStream; $bw = New-Object System.IO.BinaryWriter $ms
+  $bw.Write([uint32]40); $bw.Write([int32]$n); $bw.Write([int32](2 * $n)); $bw.Write([uint16]1); $bw.Write([uint16]32)
+  $bw.Write([uint32]0); $bw.Write([uint32]($n * $n * 4)); $bw.Write([int32]0); $bw.Write([int32]0); $bw.Write([uint32]0); $bw.Write([uint32]0)
+  for ($y = $n - 1; $y -ge 0; $y--) { for ($x = 0; $x -lt $n; $x++) {
+    $p = $bmp.GetPixel($x, $y); $bw.Write([byte]$p.B); $bw.Write([byte]$p.G); $bw.Write([byte]$p.R); $bw.Write([byte]$p.A) } }
+  $mask = New-Object byte[] ((([int][Math]::Ceiling($n / 32.0)) * 4) * $n)  # 1-bpp AND mask, all 0 (alpha rules)
+  $bw.Write($mask); $bw.Flush(); return , $ms.ToArray()
+}
+
+$sizes = 16, 20, 24, 32, 40, 48, 64, 256
+$blobs = foreach ($n in $sizes) { $b = Draw-Icon $n; $e = Icon-Entry $b ($n -eq 256); $b.Dispose(); , $e }
+$ico = New-Object System.IO.MemoryStream; $w = New-Object System.IO.BinaryWriter $ico
+$w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$sizes.Count)
+$off = 6 + 16 * $sizes.Count
+for ($i = 0; $i -lt $sizes.Count; $i++) {
+  $n = $sizes[$i]; $d = if ($n -ge 256) { 0 } else { $n }
+  $w.Write([byte]$d); $w.Write([byte]$d); $w.Write([byte]0); $w.Write([byte]0); $w.Write([uint16]1); $w.Write([uint16]32)
+  $w.Write([uint32]$blobs[$i].Length); $w.Write([uint32]$off); $off += $blobs[$i].Length
+}
+foreach ($b in $blobs) { $w.Write($b) }
+$w.Flush()
+$icoPath = Join-Path $OutDir 'hp2.ico'
+[System.IO.File]::WriteAllBytes($icoPath, $ico.ToArray())
+Write-Host ("{0}  {1} bytes ({2} sizes)" -f $icoPath, (Get-Item -LiteralPath $icoPath).Length, $sizes.Count)

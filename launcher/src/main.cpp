@@ -68,6 +68,7 @@
 #include "tex_cache.h"
 #include "theme.h"
 #include "settings_groups.h"
+#include "shortcut_plan.h"
 #include "ui_scale.h"
 #include "units.h"
 #include "updater.h"
@@ -1262,15 +1263,39 @@ void ChooseEsrganFolder() {
                          : L"Real-ESRGAN found: it will be used");
 }
 
-bool MakeShortcut() {  // Desktop shortcut to the launcher (the user presses the button for it)
-  PWSTR desktop = nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop))) return false;
-  const fs::path link = fs::path(desktop) / L"Hot Pursuit 2 (PC).lnk";
-  CoTaskMemFree(desktop);
+// Does the .lnk at `link` exist and point at `exe`? (reads the link, never changes it)
+bool ShortcutPointsAt(const fs::path& link, const wchar_t* exe) {
+  std::error_code ec;
+  if (!fs::exists(link, ec)) return false;
   IShellLinkW* sl = nullptr;
   if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return false;
+  IPersistFile* pf = nullptr;
+  bool same = false;
+  if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Load(link.c_str(), STGM_READ))) {
+    wchar_t target[MAX_PATH] = {};
+    if (SUCCEEDED(sl->GetPath(target, MAX_PATH, nullptr, SLGP_RAWPATH))) same = _wcsicmp(target, exe) == 0;
+  }
+  if (pf) pf->Release();
+  sl->Release();
+  return same;
+}
+
+// Desktop shortcut to the launcher (the user presses the button for it). Same name as the installer's icon; an existing one is
+// refreshed, an own legacy "Hot Pursuit 2 (PC).lnk" is never deleted or duplicated. Returns 0 failed, 1 made / refreshed,
+// 2 made / refreshed with the legacy one left in place, 3 only the legacy one exists (nothing written).
+int MakeShortcut() {
+  PWSTR desktop = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop))) return 0;
+  const fs::path dir = desktop;
+  CoTaskMemFree(desktop);
+  const fs::path link = dir / shortcutplan::kName;
   wchar_t self[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, self, MAX_PATH);
+  std::error_code ec;
+  const shortcutplan::Plan plan = shortcutplan::Decide(fs::exists(link, ec), ShortcutPointsAt(dir / shortcutplan::kLegacyName, self));
+  if (plan.action == shortcutplan::Action::KeepLegacy) return 3;
+  IShellLinkW* sl = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return 0;
   sl->SetPath(self);
   sl->SetWorkingDirectory(fs::path(self).parent_path().c_str());
   sl->SetDescription(L"Need for Speed: Hot Pursuit 2, native PC version (HotPursuit2PC)");
@@ -1278,7 +1303,7 @@ bool MakeShortcut() {  // Desktop shortcut to the launcher (the user presses the
   bool ok = SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Save(link.c_str(), TRUE));
   if (pf) pf->Release();
   sl->Release();
-  return ok;
+  return ok ? (plan.legacyLeft ? 2 : 1) : 0;
 }
 
 // ------------------------------------------------------------------------------------------------ thumbnails ----
@@ -4600,7 +4625,13 @@ void Activate(int id) {
       StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
       return;
     case kSetupDisc: return ChooseFolder();
-    case kSetupShortcut: return Toast(MakeShortcut() ? L"Shortcut \"Hot Pursuit 2 (PC)\" placed on the desktop" : L"The shortcut could not be made");
+    case kSetupShortcut:
+      switch (MakeShortcut()) {
+        case 1: return Toast(L"Shortcut \"Hot Pursuit 2 PC\" placed on the desktop");
+        case 2: return Toast(L"Shortcut \"Hot Pursuit 2 PC\" placed on the desktop; the older \"Hot Pursuit 2 (PC)\" one was left as it is");
+        case 3: return Toast(L"The desktop already has a \"Hot Pursuit 2 (PC)\" shortcut to this game: no duplicate was made");
+        default: return Toast(L"The shortcut could not be made");
+      }
     case kJobCancel: g.job.cancel = true; return;
     case kTexMethod: case kTexGpu: case kTexUsage: return OpenDrop(id);
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);

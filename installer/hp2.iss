@@ -43,6 +43,7 @@ SolidCompression=yes
 WizardStyle=classic
 WizardImageFile=art\wizard-banner.bmp,art\wizard-banner-2x.bmp
 WizardSmallImageFile=art\wizard-small.bmp,art\wizard-small-2x.bmp
+SetupIconFile=art\hp2.ico
 UninstallDisplayIcon={app}\HotPursuit2Launcher.exe
 UninstallDisplayName=Hot Pursuit 2 PC
 CloseApplications=yes
