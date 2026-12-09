@@ -64,6 +64,9 @@ if(BUILD_TESTING)
   # The HD generation's ETA tracker (hp2-texup's plan / work lines in, a monotonic countdown out).
   hp2_add_test(test_hd_eta SOURCES tests/test_hd_eta.cpp)
   target_include_directories(test_hd_eta PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  # Desktop shortcut name and duplicate rules (pure).
+  hp2_add_test(test_shortcut_plan SOURCES tests/test_shortcut_plan.cpp)
+  target_include_directories(test_shortcut_plan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Label fit: shrink to 78 %, then ellipsize, with an injected measure over all six languages' long strings.
   hp2_add_test(test_label_fit SOURCES tests/test_label_fit.cpp "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" LIBS user32)
   target_include_directories(test_label_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
