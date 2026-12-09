@@ -17,7 +17,8 @@ param(
   [ValidateSet('dev', 'release', 'profile')] [string]$Preset = 'dev',
   [switch]$NoTest,
   [switch]$Fresh,
-  [string]$TestFilter = ''
+  [string]$TestFilter = '',
+  [int]$Jobs = [Math]::Min(16, [Environment]::ProcessorCount)   # ctest parallelism (tests use per-pid scratch dirs)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -59,7 +60,7 @@ try {
   & cmake --build --preset $Preset
   if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
   if (-not $NoTest) {
-    $t = @('--preset', $Preset)
+    $t = @('--preset', $Preset, '-j', $Jobs)
     if ($TestFilter) { $t += @('-R', $TestFilter) }
     & ctest @t
     if ($LASTEXITCODE -ne 0) { throw "tests failed ($LASTEXITCODE)" }
