@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "recycle.h"
+
 namespace cacheclean {
 namespace fs = std::filesystem;
 
@@ -26,8 +28,10 @@ struct Entry {
 std::vector<Entry> Scan(const fs::path& dataRoot);
 std::uint64_t Total(const std::vector<Entry>& e);
 
-// Removes the listed files (each re-checked: a regular file, inside one of the two folders, of a cache extension). Returns the
-// bytes freed; `failed` (when given) counts files that could not be removed.
-std::uint64_t Clean(const fs::path& dataRoot, const std::vector<Entry>& e, int* failed = nullptr);
+// Sends the listed files (each re-checked: a regular file, inside one of the two folders, of a cache extension) to the Recycle
+// Bin (recycle.h). Returns the bytes freed; `failed` (when given) counts files that could not be removed. `status` (when given)
+// is NoRecycleBin when the volume has none and allowPermanent is false: nothing was deleted, the UI must warn and ask first.
+std::uint64_t Clean(const fs::path& dataRoot, const std::vector<Entry>& e, int* failed = nullptr, hp2recycle::Status* status = nullptr,
+                    bool allowPermanent = false);
 
 }  // namespace cacheclean

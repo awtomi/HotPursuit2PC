@@ -8,6 +8,7 @@
 #include "tex_cache.h"
 #include "ui_scale.h"
 #include "settings_groups.h"
+#include "storage.h"
 #include "iso_disc.h"
 #include "overlay.h"
 #include "userdata.h"
@@ -890,10 +891,10 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
 // real-time method's results (textures\replace\auto) and the prepared cache. Files are matched by kind (*.png, *.png.part,
 // generated.ini, manifest.ini, .texup-work*), never whole folders blindly: anything else in them, the player's own files in
 // textures\replace and textures\archive, screenshots, saves and hp2native.ini are not touched.
-bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder) {
+bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder, hp2recycle::Status* status, bool allowPermanent) {
   const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
-  std::uint64_t bytes = 0;
-  std::size_t files = 0;
+  // The guard root of the Recycle Bin helper: the data root (the textures folder normally lives in it), else the textures root.
+  const fs::path guard = hp2storage::IsInsideRoot(p.data, root) ? p.data : root;
   std::error_code ec;
   const auto ours = [](const fs::path& f) {
     std::wstring n = f.filename().wstring();
@@ -901,31 +902,43 @@ bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& text
     const auto ends = [&](const wchar_t* s) { const std::size_t k = std::wcslen(s); return n.size() >= k && n.compare(n.size() - k, k, s) == 0; };
     return ends(L".png") || ends(L".png.part") || n == L"generated.ini" || n == L"manifest.ini";
   };
-  bool ok = true;
-  for (const fs::path& dir : {root / L"disc", root / L"replace" / L"disc", root / L"replace" / L"auto"}) {
+  std::vector<fs::path> batch, dirs;  // (batch: files and .texup-work folders for the Recycle Bin; dirs: the folders, removed if left empty)
+  std::vector<std::uint64_t> sizes;
+  for (const auto& d : hp2storage::kHdGeneratedDirs) {
+    const fs::path dir = hp2storage::HdGeneratedPath(root, d);
     if (!fs::is_directory(dir, ec)) continue;
-    std::vector<fs::path> mine, work;
+    dirs.push_back(dir);
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
       if (it->is_directory(ec)) {
-        if (it->path().filename().wstring().rfind(L".texup-work", 0) == 0) work.push_back(it->path());  // (hp2-texup's own work folder)
+        if (it->path().filename().wstring().rfind(L".texup-work", 0) == 0) batch.push_back(it->path()), sizes.push_back(0);  // (hp2-texup's own work folder)
       } else if (it->is_regular_file(ec) && ours(it->path())) {
-        mine.push_back(it->path());
+        batch.push_back(it->path());
+        sizes.push_back(fs::file_size(it->path(), ec));
       }
     }
-    for (const fs::path& f : mine) {
-      const std::uint64_t size = fs::file_size(f, ec);
-      if (fs::remove(f, ec)) bytes += size, ++files;
-      else ok = false;
-    }
-    for (const fs::path& w : work) fs::remove_all(w, ec);
-    fs::remove(dir, ec);  // (only when empty: fails quietly otherwise)
   }
-  for (const fs::path& f : {texcache::CachePath(root), fs::path(texcache::CachePath(root).wstring() + L".part")}) {
+  const fs::path prepared = texcache::CachePath(root);
+  for (const fs::path& f : {prepared, fs::path(prepared.wstring() + L".part")}) {
     if (!fs::is_regular_file(f, ec)) continue;
-    const std::uint64_t size = fs::file_size(f, ec);
-    if (fs::remove(f, ec)) bytes += size, ++files;
-    else ok = false;
+    batch.push_back(f);
+    sizes.push_back(fs::file_size(f, ec));
   }
+  const hp2recycle::Result r = hp2recycle::Recycle(guard, batch, allowPermanent);
+  if (status) *status = r.status;
+  if (r.status == hp2recycle::Status::NoRecycleBin) {
+    message = i18n::T(L"This drive has no Recycle Bin, so the files would be deleted permanently. Nothing was removed.");
+    return false;
+  }
+  if (r.status == hp2recycle::Status::Refused) {
+    message = i18n::T(L"Some files are outside the data folder and were not touched. Nothing was removed.");
+    return false;
+  }
+  std::uint64_t bytes = 0;
+  std::size_t files = 0;
+  for (std::size_t i = 0; i < batch.size(); ++i)
+    if (std::find(r.failed.begin(), r.failed.end(), batch[i]) == r.failed.end() && !fs::is_directory(batch[i], ec)) bytes += sizes[i], ++files;
+  for (const fs::path& dir : dirs) fs::remove(dir, ec);  // (only when empty: fails quietly otherwise)
+  const bool ok = r.status == hp2recycle::Status::Ok;
   message = ok ? i18n::F(L"{0} generated files removed ({1} freed). Generate HD Textures makes them again from your disc.", {std::to_wstring(files), FormatBytes(bytes)})
                : i18n::F(L"Some generated files could not be removed ({0} removed).", {std::to_wstring(files)});
   return ok;

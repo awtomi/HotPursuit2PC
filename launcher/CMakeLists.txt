@@ -21,7 +21,7 @@ endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
 add_executable(hp2-frontend WIN32 src/main.cpp src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
-               src/cache_clean.cpp src/cache_clean.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
+               src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
@@ -48,13 +48,13 @@ if(BUILD_TESTING)
   hp2_add_test(test_profile SOURCES tests/test_profile.cpp LIBS user32)
   target_include_directories(test_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   # Cache cleanup (only the regenerable folders), the updater's pure parts (canned JSON, no network), older installed versions.
-  hp2_add_test(test_cache_clean SOURCES tests/test_cache_clean.cpp src/cache_clean.cpp)
+  hp2_add_test(test_cache_clean SOURCES tests/test_cache_clean.cpp src/cache_clean.cpp src/recycle.cpp LIBS shell32)
   target_include_directories(test_cache_clean PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  hp2_add_test(test_storage SOURCES tests/test_storage.cpp)
+  hp2_add_test(test_storage SOURCES tests/test_storage.cpp src/recycle.cpp LIBS shell32)
   target_include_directories(test_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/updater.cpp LIBS winhttp bcrypt)
+  hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/recycle.cpp src/updater.cpp LIBS winhttp bcrypt shell32)
   target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The HD generation's ETA tracker (hp2-texup's plan / work lines in, a monotonic countdown out).
   hp2_add_test(test_hd_eta SOURCES tests/test_hd_eta.cpp)
@@ -72,7 +72,7 @@ if(BUILD_TESTING)
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # launcher.ini -> hp2-texup's arguments (Hardware Usage chain); links the launcher's task code without its GUI.
-  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/tasks.cpp src/iso_disc.cpp
+  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"

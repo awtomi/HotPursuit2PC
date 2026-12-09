@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "minitest.h"
+#include "recycle.h"
 #include "storage.h"
 
 using namespace hp2storage;
@@ -136,6 +137,59 @@ TEST(storage_junction_is_not_followed) {
   }
   Drop(outside);
   Drop(r);
+}
+
+// The shared lists (storage.h) agree with the classifier: whatever the launcher removes is deletable, and only that.
+TEST(storage_shared_lists_match_classifier) {
+  for (const RelDir& d : kCacheDirs) CHECK(ClassifyRelative(fs::path(d.a) / d.b / L"x.bin") == Category::Cache);
+  for (const auto& d : kHdGeneratedDirs) {
+    const fs::path rel = fs::path(L"textures") / HdGeneratedPath(L"", d) / L"x.png";
+    CHECK(ClassifyRelative(rel) == Category::HdTextures);
+  }
+  CHECK(ClassifyRelative(fs::path(L"cache") / kHdPrepared) == Category::HdTextures);
+  CHECK(ClassifyRelative(fs::path(L"cache") / (std::wstring(kHdPrepared) + L".part")) == Category::HdTextures);
+}
+
+TEST(recycle_refuses_outside_root_and_root_itself) {
+  const fs::path r = Scratch() / L"root";
+  const fs::path outside = Scratch() / L"outside";
+  Put(r / L"cache" / L"shaders" / L"a.bin", 10);
+  Put(outside / L"keep.txt", 10);
+  using hp2recycle::Status;
+  CHECK(hp2recycle::Recycle(r, {r}).status == Status::Refused);
+  CHECK(hp2recycle::Recycle(r, {outside / L"keep.txt"}).status == Status::Refused);
+  CHECK(hp2recycle::Recycle(r, {r / L".." / L"outside" / L"keep.txt"}).status == Status::Refused);
+  CHECK(hp2recycle::Recycle(r, {fs::path(LR"(C:\Windows\notepad.exe)")}).status == Status::Refused);
+  // one bad path among good ones: nothing at all is touched
+  CHECK(hp2recycle::Recycle(r, {r / L"cache" / L"shaders" / L"a.bin", outside / L"keep.txt"}).status == Status::Refused);
+  CHECK(fs::exists(r / L"cache" / L"shaders" / L"a.bin"));
+  CHECK(fs::exists(outside / L"keep.txt"));
+  Drop(r.parent_path());
+}
+
+TEST(recycle_moves_fake_tree_or_reports_no_bin) {
+  const fs::path base = Scratch();
+  const fs::path r = base / L"root";
+  Put(r / L"cache" / L"shaders" / L"a.bin", 10);
+  Put(r / L"cache" / L"shaders" / L"b.bin", 10);
+  Put(r / L"saves" / L"mc0" / L"keep.bin", 10);
+  using hp2recycle::Status;
+  const std::vector<fs::path> victims = {r / L"cache" / L"shaders" / L"a.bin", r / L"cache" / L"shaders"};
+  if (hp2recycle::HasRecycleBin(r)) {
+    const hp2recycle::Result res = hp2recycle::Recycle(r, victims);
+    CHECK(res.status == Status::Ok);
+    CHECK(!res.permanent);
+    CHECK(!fs::exists(r / L"cache" / L"shaders"));
+  } else {  // no bin on this volume: nothing is deleted without the explicit permanent flag
+    CHECK(hp2recycle::Recycle(r, victims).status == Status::NoRecycleBin);
+    CHECK(fs::exists(r / L"cache" / L"shaders" / L"a.bin"));
+    const hp2recycle::Result res = hp2recycle::Recycle(r, victims, true);
+    CHECK(res.status == Status::Ok && res.permanent);
+    CHECK(!fs::exists(r / L"cache" / L"shaders"));
+  }
+  CHECK(fs::exists(r / L"saves" / L"mc0" / L"keep.bin"));  // untouched
+  CHECK(hp2recycle::Recycle(r, {r / L"cache" / L"shaders" / L"gone.bin"}).status == Status::Ok);  // missing = done
+  Drop(base);
 }
 
 MINITEST_MAIN()

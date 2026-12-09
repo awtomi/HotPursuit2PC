@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cwctype>
 
+#include "recycle.h"
+#include "storage.h"
+
 namespace cacheclean {
 namespace {
 
@@ -17,8 +20,7 @@ bool CacheExtension(const fs::path& f) {
 }
 
 struct Place {
-  const wchar_t* a;
-  const wchar_t* b;
+  const hp2storage::RelDir* dir;  // the shared list (storage.h), same order as the labels below
   const wchar_t* label;
   bool (*accept)(const fs::path&);
 };
@@ -27,8 +29,8 @@ bool ShaderFile(const fs::path& f) {
   return e == L".bin" || e == L".tmp" || e == L".part";
 }
 const Place kPlaces[] = {
-    {L"cache", L"shaders", L"Shader cache", ShaderFile},
-    {L"updates", L"downloads", L"Update downloads", CacheExtension},
+    {&hp2storage::kCacheDirs[0], L"Shader cache", ShaderFile},
+    {&hp2storage::kCacheDirs[1], L"Update downloads", CacheExtension},
 };
 
 bool SamePath(const fs::path& a, const fs::path& b) { return Lower(a.lexically_normal().wstring()) == Lower(b.lexically_normal().wstring()); }
@@ -54,7 +56,7 @@ std::vector<Entry> Scan(const fs::path& dataRoot) {
   std::vector<Entry> out;
   std::error_code ec;
   for (const Place& p : kPlaces) {
-    const fs::path dir = dataRoot / p.a / p.b;
+    const fs::path dir = hp2storage::DirPath(dataRoot, *p.dir);
     if (!fs::is_directory(dir, ec) || fs::is_symlink(dir, ec)) continue;
     Entry e;
     e.folder = dir;
@@ -76,14 +78,17 @@ std::uint64_t Total(const std::vector<Entry>& e) {
   return t;
 }
 
-std::uint64_t Clean(const fs::path& dataRoot, const std::vector<Entry>& e, int* failed) {
+std::uint64_t Clean(const fs::path& dataRoot, const std::vector<Entry>& e, int* failed, hp2recycle::Status* status, bool allowPermanent) {
   std::uint64_t freed = 0;
+  if (status) *status = hp2recycle::Status::Ok;
+  std::vector<fs::path> batch;
+  std::vector<std::uint64_t> sizes;
   if (failed) *failed = 0;
   std::error_code ec;
   for (const Entry& x : e) {
     const Place* place = nullptr;  // the entry's folder must be exactly one of the two places under this root
     for (const Place& p : kPlaces)
-      if (SamePath(x.folder, dataRoot / p.a / p.b)) place = &p;
+      if (SamePath(x.folder, hp2storage::DirPath(dataRoot, *p.dir))) place = &p;
     if (!place) {
       if (failed) *failed += static_cast<int>(x.files.size());
       continue;
@@ -93,10 +98,17 @@ std::uint64_t Clean(const fs::path& dataRoot, const std::vector<Entry>& e, int* 
         if (failed) ++*failed;
         continue;
       }
-      const std::uint64_t size = fs::file_size(f, ec);
-      if (fs::remove(f, ec)) freed += size;
-      else if (failed) ++*failed;
+      batch.push_back(f);
+      sizes.push_back(fs::file_size(f, ec));
     }
+  }
+  // To the Recycle Bin (never a silent permanent delete: see recycle.h).
+  const hp2recycle::Result r = hp2recycle::Recycle(dataRoot, batch, allowPermanent);
+  if (status) *status = r.status;
+  for (std::size_t i = 0; i < batch.size(); ++i) {
+    const bool left = std::find(r.failed.begin(), r.failed.end(), batch[i]) != r.failed.end();
+    if (!left) freed += sizes[i];
+    else if (failed) ++*failed;
   }
   return freed;
 }

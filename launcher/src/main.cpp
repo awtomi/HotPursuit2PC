@@ -163,6 +163,7 @@ struct App {
   std::wstring toast;
   double toastAt = -10;
   int armed = -1;  // a control waiting for its confirmation press
+  bool permWarn = false;  // the armed delete was told "no Recycle Bin: permanent" and now waits for its second confirmation
   std::vector<SaveEntry> saves, backups;
   std::vector<fs::path> shots;
   int viewer = -1;     // screenshot shown full size
@@ -3580,11 +3581,18 @@ void OlderAnswer(int id) {
 void CleanCaches() {
   if (g.armed != kSetupCaches) {
     g.armed = kSetupCaches;
+    g.permWarn = false;
     return;
   }
-  g.armed = -1;
   int failed = 0;
-  const std::uint64_t freed = cacheclean::Clean(g.paths.data, cacheclean::Scan(g.paths.data), &failed);
+  hp2recycle::Status st = hp2recycle::Status::Ok;
+  const std::uint64_t freed = cacheclean::Clean(g.paths.data, cacheclean::Scan(g.paths.data), &failed, &st, g.permWarn);
+  if (st == hp2recycle::Status::NoRecycleBin) {  // nothing was deleted: warn, and delete for good only after one more press
+    g.permWarn = true;
+    return Toast(T(L"This drive has no Recycle Bin: the files would be deleted permanently. Press again to confirm."));
+  }
+  g.armed = -1;
+  g.permWarn = false;
   RefreshCaches();
   Toast(failed ? F(L"Some cache files could not be removed ({0} freed).", {FormatBytes(freed)}) : F(L"{0} freed. The caches are made again when needed.", {FormatBytes(freed)}));
 }
@@ -3953,11 +3961,18 @@ void Activate(int id) {
     case kTexClear: {  // the one deleting button: asks first, then removes only what Generate can make again
       if (g.armed != id) {
         g.armed = id;
+        g.permWarn = false;
         return;
       }
-      g.armed = -1;
       std::wstring message;
-      ClearHdTextures(g.paths, message);
+      hp2recycle::Status st = hp2recycle::Status::Ok;
+      ClearHdTextures(g.paths, message, {}, &st, g.permWarn);
+      if (st == hp2recycle::Status::NoRecycleBin) {  // nothing was deleted: warn, and delete for good only after one more press
+        g.permWarn = true;
+        return Toast(T(L"This drive has no Recycle Bin: the files would be deleted permanently. Press again to confirm."));
+      }
+      g.armed = -1;
+      g.permWarn = false;
       RefreshTextures();
       g.texResult = message;
       g.texBad = false;

@@ -11,6 +11,7 @@
 
 #include "hd_eta.h"
 #include "profile.h"
+#include "recycle.h"
 
 namespace launcher {
 namespace fs = std::filesystem;
@@ -135,7 +136,9 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder = {});
 // textures\replace\auto, the prepared cache). The owner's explicit exception to the project's "never delete" rule, for this
 // one action and only for those regenerable files; the player's own files, screenshots, saves, hp2native.ini and the disc are
 // never touched. The UI asks for confirmation first. `message` says what was done.
-bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder = {});
+// The files go to the Recycle Bin (recycle.h); `status` NoRecycleBin = nothing removed, ask the player before allowPermanent.
+bool ClearHdTextures(const Paths& p, std::wstring& message, const fs::path& texturesFolder = {}, hp2recycle::Status* status = nullptr,
+                     bool allowPermanent = false);
 void CleanTexturePackTemp(const fs::path& replace);
 // Prepare Textures (ADR 0024): `hp2-texup --prebuild` makes the prepared texture cache from textures\replace (status from
 // texcache::Check). Cancel leaves an earlier cache as it was. `texturesFolder` defaults to p.textures (tests pass their own).

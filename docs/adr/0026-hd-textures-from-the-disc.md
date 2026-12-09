@@ -81,3 +81,14 @@ around a smaller picture). The disc holds every texture in its texture packs, an
   worker CPU each on average), 324 files kept in `replace\auto`, images switch from the original to HD as they are ready, 59.9
   refreshes/s in every window (same as the disc run), 268 replacements on the GPU (101 MB).
 - Hybrid was not run in game (its two parts are the runs above).
+
+## Addendum: Recycle Bin deletes (S3)
+- Clear HD Textures and Clean Caches no longer call `fs::remove`: `launcher/src/recycle.{h,cpp}` sends the files to the Windows
+  Recycle Bin (`SHFileOperationW`, `FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI`; the launcher asks first).
+- Root guard: every path must pass `hp2storage::IsInsideRoot(dataRoot, p)` (also through links/junctions). The root itself or
+  any path outside it refuses the whole call (`Status::Refused`) and nothing is touched.
+- No Recycle Bin on the volume (`HasRecycleBin`: not a fixed drive, or `SHQueryRecycleBinW` fails): the call returns
+  `Status::NoRecycleBin` and deletes nothing. The UI warns ("deleted permanently") and needs one more explicit press; only then
+  `allowPermanent = true` deletes for good. Never silent.
+- One source of truth: `storage.h` (`kCacheDirs`, `kHdGeneratedDirs`, `kHdPrepared`) feeds cache_clean.cpp, ClearHdTextures and the
+  classifier; `test_storage` checks they agree. Windows may still delete permanently a file larger than the bin's size limit.

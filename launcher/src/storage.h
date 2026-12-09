@@ -35,6 +35,28 @@ struct Usage {
 };
 using Report = std::map<Category, Usage>;
 
+// Single source of truth for what the launcher may delete (cache_clean.cpp and tasks.cpp ClearHdTextures use these; the
+// classifier below agrees with them, and test_storage checks that). Folders relative to the data root, 2 or 3 parts.
+struct RelDir {
+  const wchar_t* a;
+  const wchar_t* b;
+  const wchar_t* c;  // nullptr when the folder has two parts
+};
+inline constexpr RelDir kCacheDirs[] = {{L"cache", L"shaders", nullptr}, {L"updates", L"downloads", nullptr}};
+// Folders whose generated files ClearHdTextures removes (relative to the TEXTURES root = <data root>\textures).
+inline constexpr const wchar_t* kHdGeneratedDirs[][2] = {{L"disc", nullptr}, {L"replace", L"disc"}, {L"replace", L"auto"}};
+inline constexpr const wchar_t* kHdPrepared = L"hd-pack.hp2tc";  // <data root>\cache\ (+ ".part" while being written)
+inline fs::path DirPath(const fs::path& root, const RelDir& d) {
+  fs::path p = root / d.a / d.b;
+  if (d.c) p /= d.c;
+  return p;
+}
+inline fs::path HdGeneratedPath(const fs::path& texRoot, const wchar_t* const (&d)[2]) {
+  fs::path p = texRoot / d[0];
+  if (d[1]) p /= d[1];
+  return p;
+}
+
 // Only regenerable data may be offered for deletion.
 inline bool IsDeletable(Category c) { return c == Category::Cache || c == Category::HdTextures; }
 
@@ -85,13 +107,14 @@ inline Category ClassifyRelative(const fs::path& rel) {
   if (a == L"disc") return Category::Disc;
   if (EndsWith(last, L".iso") || a == L"rom") return Category::Disc;
   if (p.size() == 1 && (a == L"hotpursuit2native.exe" || a == L"hp2code.dll")) return Category::BaseGame;
+  for (const RelDir& d : kCacheDirs)
+    if (two && a == d.a && p[1] == d.b) return Category::Cache;
   if (a == L"cache") {
-    if (two && p[1] == L"shaders") return Category::Cache;
-    if (two && p[1] == L"hd-pack.hp2tc") return Category::HdTextures;
-    if (two && p[1] == L"hd-pack.hp2tc.part") return Category::HdTextures;
+    const std::wstring prep = kHdPrepared;
+    if (two && (p[1] == prep || p[1] == prep + L".part")) return Category::HdTextures;
     return Category::Other;
   }
-  if (a == L"updates") return (two && p[1] == L"downloads") ? Category::Cache : Category::Other;
+  if (a == L"updates") return Category::Other;
   if (a == L"textures") {
     if (two && (p[1] == L"replace" || p[1] == L"disc" || p[1] == L"dump" || p[1] == L"archive")) return Category::HdTextures;
     return Category::Other;  // glyphs.txt etc.: the player's own
