@@ -1,0 +1,141 @@
+// The storage classifier (storage.h): categories, sizes, the deletable predicate, and the data-root escape guard.
+#include <process.h>
+
+#include <fstream>
+
+#include "minitest.h"
+#include "storage.h"
+
+using namespace hp2storage;
+
+namespace {
+fs::path Scratch() {
+  fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / (std::string("test-storage-") + std::to_string(_getpid()));
+  std::error_code ec;
+  fs::remove_all(p, ec);
+  fs::create_directories(p);
+  return p;
+}
+void Put(const fs::path& f, std::size_t n) {
+  fs::create_directories(f.parent_path());
+  std::ofstream(f, std::ios::binary) << std::string(n, 'x');
+}
+void Drop(const fs::path& p) {
+  std::error_code ec;
+  fs::remove_all(p, ec);
+}
+}  // namespace
+
+TEST(storage_classify_every_category) {
+  CHECK(ClassifyRelative(L"cache/shaders/a.bin") == Category::Cache);
+  CHECK(ClassifyRelative(L"updates/downloads/x-setup.exe") == Category::Cache);
+  CHECK(ClassifyRelative(L"hp2native.log") == Category::Cache);
+  CHECK(ClassifyRelative(L"cache/hd-pack.hp2tc") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"textures/replace/auto/t.png") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"textures/replace/disc/generated.ini") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"textures/disc/manifest.ini") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"textures/dump/d.png") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"textures/archive/o.png") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"tools/realesrgan/realesrgan-ncnn-vulkan.exe") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"HotPursuit2Native.exe") == Category::BaseGame);
+  CHECK(ClassifyRelative(L"hp2code.dll") == Category::BaseGame);
+  CHECK(ClassifyRelative(L"saves/mc0/slot.bin") == Category::Saves);
+  CHECK(ClassifyRelative(L"saves/backups/b/mc0/s.bin") == Category::Saves);
+  CHECK(ClassifyRelative(L"screenshots/a.png") == Category::Screenshots);
+  CHECK(ClassifyRelative(L"disc/SLUS_203.62") == Category::Disc);
+  CHECK(ClassifyRelative(L"game.iso") == Category::Disc);
+  CHECK(ClassifyRelative(L"ROM/x/SLUS_203.62") == Category::Disc);
+  CHECK(ClassifyRelative(L"hp2native.ini") == Category::Other);
+  CHECK(ClassifyRelative(L"launcher.ini") == Category::Other);
+  CHECK(ClassifyRelative(L"textures/glyphs.txt") == Category::Other);
+  CHECK(ClassifyRelative(L"cache/unknown/z.bin") == Category::Other);
+  CHECK(ClassifyRelative(L"../cache/shaders/a.bin") == Category::Other);
+  CHECK(ClassifyRelative(L"C:/cache/shaders/a.bin") == Category::Other);
+}
+
+TEST(storage_deletable_predicate) {
+  CHECK(IsDeletable(Category::Cache));
+  CHECK(IsDeletable(Category::HdTextures));
+  CHECK(!IsDeletable(Category::BaseGame));
+  CHECK(!IsDeletable(Category::Saves));
+  CHECK(!IsDeletable(Category::Screenshots));
+  CHECK(!IsDeletable(Category::Disc));
+  CHECK(!IsDeletable(Category::Other));
+}
+
+TEST(storage_measure_sizes_and_counts) {
+  const fs::path r = Scratch();
+  Put(r / L"cache" / L"shaders" / L"a.bin", 100);
+  Put(r / L"cache" / L"shaders" / L"b.bin", 50);
+  Put(r / L"updates" / L"downloads" / L"u.zip", 1000);
+  Put(r / L"hp2native.log", 5);
+  Put(r / L"cache" / L"hd-pack.hp2tc", 4000);
+  Put(r / L"textures" / L"replace" / L"auto" / L"t.png", 300);
+  Put(r / L"textures" / L"disc" / L"o.png", 200);
+  Put(r / L"HotPursuit2Native.exe", 70);
+  Put(r / L"hp2code.dll", 30);
+  Put(r / L"saves" / L"mc0" / L"s.bin", 9);
+  Put(r / L"screenshots" / L"1.png", 11);
+  Put(r / L"screenshots" / L"2.png", 12);
+  Put(r / L"disc" / L"SLUS_203.62", 8);
+  Put(r / L"hp2native.ini", 3);
+  std::error_code ec;
+  const Report rep = Measure(r, ec);
+  CHECK(!ec);
+  CHECK_EQ(rep.at(Category::Cache).bytes, static_cast<std::uint64_t>(1155));
+  CHECK_EQ(rep.at(Category::Cache).files, static_cast<std::uint64_t>(4));
+  CHECK_EQ(rep.at(Category::HdTextures).bytes, static_cast<std::uint64_t>(4500));
+  CHECK_EQ(rep.at(Category::HdTextures).files, static_cast<std::uint64_t>(3));
+  CHECK_EQ(rep.at(Category::BaseGame).bytes, static_cast<std::uint64_t>(100));
+  CHECK_EQ(rep.at(Category::Saves).bytes, static_cast<std::uint64_t>(9));
+  CHECK_EQ(rep.at(Category::Screenshots).bytes, static_cast<std::uint64_t>(23));
+  CHECK_EQ(rep.at(Category::Screenshots).files, static_cast<std::uint64_t>(2));
+  CHECK_EQ(rep.at(Category::Disc).bytes, static_cast<std::uint64_t>(8));
+  CHECK_EQ(rep.at(Category::Other).bytes, static_cast<std::uint64_t>(3));
+  CHECK_EQ(TotalOf(rep, true).bytes, static_cast<std::uint64_t>(5655));
+  CHECK_EQ(TotalOf(rep).files, static_cast<std::uint64_t>(14));
+  // A missing root measures as empty, without throwing.
+  const Report none = Measure(r / L"does-not-exist", ec);
+  CHECK_EQ(TotalOf(none).files, static_cast<std::uint64_t>(0));
+  Drop(r);
+}
+
+TEST(storage_root_escape_guard) {
+  const fs::path r = Scratch();
+  Put(r / L"cache" / L"shaders" / L"a.bin", 1);
+  Put(r.parent_path() / (r.filename().wstring() + L"-sibling") / L"x.bin", 1);
+  CHECK(IsInsideRoot(r, r / L"cache" / L"shaders" / L"a.bin"));
+  CHECK(IsInsideRoot(r, L"cache/shaders"));                       // relative to the root
+  CHECK(IsInsideRoot(r, r / L"cache" / L"not-yet" / L"new.bin"));  // may not exist yet
+  CHECK(!IsInsideRoot(r, r));                                      // the root itself is never a target
+  CHECK(!IsInsideRoot(r, r / L".."));
+  CHECK(!IsInsideRoot(r, r / L"cache" / L".." / L".." / L"x"));
+  CHECK(!IsInsideRoot(r, L"../outside.bin"));
+  CHECK(!IsInsideRoot(r, r.parent_path()));
+  CHECK(!IsInsideRoot(r, r.parent_path() / (r.filename().wstring() + L"-sibling") / L"x.bin"));  // prefix-sharing sibling
+  CHECK(!IsInsideRoot(r, L"C:/Windows/System32/cmd.exe"));
+  CHECK(!IsInsideRoot(r, fs::path()));
+  CHECK(!IsInsideRoot(fs::path(), r));
+  CHECK(Classify(r, r / L"cache" / L"shaders" / L"a.bin") == Category::Cache);
+  CHECK(Classify(r, L"C:/Windows/System32/cmd.exe") == Category::Other);
+  CHECK(Classify(r, r / L".." / L"x.bin") == Category::Other);
+  Drop(r.parent_path() / (r.filename().wstring() + L"-sibling"));
+  Drop(r);
+}
+
+TEST(storage_junction_is_not_followed) {
+  const fs::path r = Scratch();
+  const fs::path outside = r.parent_path() / (r.filename().wstring() + L"-out");
+  Put(outside / L"big.bin", 500);
+  fs::create_directories(r / L"cache");
+  std::error_code ec;
+  fs::create_directory_symlink(outside, r / L"cache" / L"shaders", ec);
+  if (!ec) {  // (symlinks need a privilege on Windows: skipped when unavailable)
+    CHECK(!IsInsideRoot(r, r / L"cache" / L"shaders" / L"big.bin"));
+    CHECK_EQ(TotalOf(Measure(r)).bytes, static_cast<std::uint64_t>(0));
+  }
+  Drop(outside);
+  Drop(r);
+}
+
+MINITEST_MAIN()

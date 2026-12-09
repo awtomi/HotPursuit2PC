@@ -50,6 +50,8 @@ if(BUILD_TESTING)
   # Cache cleanup (only the regenerable folders), the updater's pure parts (canned JSON, no network), older installed versions.
   hp2_add_test(test_cache_clean SOURCES tests/test_cache_clean.cpp src/cache_clean.cpp)
   target_include_directories(test_cache_clean PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_storage SOURCES tests/test_storage.cpp)
+  target_include_directories(test_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/updater.cpp LIBS winhttp bcrypt)
