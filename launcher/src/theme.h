@@ -8,6 +8,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "hp2_style.h"
 
@@ -42,6 +43,15 @@ struct Env {
   std::uint32_t accent = 0xFF0078D4;  // DwmGetColorizationColor, else Windows 11's default blue
 };
 Env ReadEnv();
+
+// WCAG 2.x relative luminance of an ARGB colour (alpha ignored) and the contrast ratio (1..21) of two opaque colours.
+double Luminance(std::uint32_t argb);
+double Contrast(std::uint32_t a, std::uint32_t b);
+// `fg` nudged toward white (dark surfaces) or black (light ones), as little as possible, until it reaches `minRatio` against every surface.
+std::uint32_t EnsureContrast(std::uint32_t fg, const std::vector<std::uint32_t>& surfaces, double minRatio);
+// The opaque surfaces text is drawn on in `t` (page, panel, row, selected row, cell, list, strip, title bar), each flattened over what is under it.
+std::vector<std::uint32_t> TextSurfaces(const Theme& t);
+inline constexpr double kMinTextContrast = 4.5;  // WCAG AA for normal text (F1)
 
 // The three instances (System UI as its dark variant with the default accent).
 const Theme& ThemeAt(ThemeKind kind);

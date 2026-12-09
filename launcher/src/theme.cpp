@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace ui {
@@ -31,6 +32,33 @@ void FillButtons(Theme& t, std::uint32_t danger, std::uint32_t primaryText) {
   b.dangerFill = Mix(p.ink, danger, 0.22f) | 0xFF000000u;
 }
 
+// Text on the Primary fill: the wanted colour when it reads (>= 4.5:1), else black or white, whichever reads better.
+void FixPrimaryText(Theme& t) {
+  ButtonColors& b = t.btn;
+  if (Contrast(b.primaryText, b.primaryFill) >= kMinTextContrast) return;
+  b.primaryText = Contrast(0xFFFFFFFFu, b.primaryFill) >= Contrast(0xFF000000u, b.primaryFill) ? 0xFFFFFFFFu : 0xFF000000u;
+}
+
+// F1: every text colour of the palette is nudged (as little as possible, toward white on dark surfaces, toward black on light ones) until it
+// reaches 4.5:1 (WCAG AA) on every surface it can be drawn on (TextSurfaces). The selection colour `orange` is also a fill and a border:
+// the adjusted value keeps its hue, and System UI keeps the exact accent in `red`. Call it last, once the surfaces and buttons are set.
+void AdjustText(Theme& t) {
+  hp2style::Palette& p = t.pal;
+  std::vector<std::uint32_t> surfaces = TextSurfaces(t);
+  surfaces.push_back(t.btn.dangerFill | 0xFF000000u);  // (the label of a Danger button)
+  // (dark themes: the selection colour first moves toward its own bright variant, which keeps the amber / accent hue instead of greying it)
+  if (t.dark) {
+    const Gdiplus::ARGB base = p.orange | 0xFF000000u;
+    for (int k = 1; k <= 10 && EnsureContrast(p.orange, surfaces, kMinTextContrast) != (p.orange | 0xFF000000u); ++k) p.orange = Mix(base, p.orangeHi, 0.1f * static_cast<float>(k));
+  }
+  for (Gdiplus::ARGB* c : {&p.text, &p.body, &p.value, &p.silver, &p.faint, &p.dim, &p.orange, &p.orangeHi, &p.ok, &p.bad})
+    *c = EnsureContrast(*c, surfaces, kMinTextContrast);
+  // (keep the hierarchy: dim stays visibly apart from faint, whichever way they were nudged)
+  if (std::abs(Luminance(p.dim) - Luminance(p.faint)) < 0.03) p.dim = Mix(p.dim, p.text, 0.4f) | 0xFF000000u;
+  p.toastText = EnsureContrast(p.toastText, {Flatten(p.toast, p.ink | 0xFF000000u)}, kMinTextContrast);
+  FixPrimaryText(t);
+}
+
 Theme MakeGame() {
   Theme t;  // the defaults of Palette and Look are the own look of the game
   t.kind = ThemeKind::Game;
@@ -51,6 +79,7 @@ Theme MakeGame() {
   t.look.popup = 0xFF141A22;
   t.look.popupEdge = hp2style::col::steel;
   FillButtons(t, 0xFFD2452F, 0xFFFFFFFF);
+  AdjustText(t);
   return t;
 }
 
@@ -73,6 +102,7 @@ Theme MakeSimple() {
   t.look.popup = 0xFF111A25;
   t.look.popupEdge = hp2style::col::steel;
   FillButtons(t, 0xFFD2452F, 0xFFFFFFFF);
+  AdjustText(t);
   return t;
 }
 
@@ -170,6 +200,7 @@ Theme MakeSystem(bool dark, std::uint32_t accent) {
   }
   FillButtons(t, p.bad, 0xFFFFFFFF);
   if (!dark) t.btn.primaryFill = accent;  // (light surfaces: the plain accent, white lettering)
+  AdjustText(t);
   return t;
 }
 
@@ -187,6 +218,52 @@ std::uint32_t Mix(std::uint32_t a, std::uint32_t b, float t) {
 std::uint32_t Flatten(std::uint32_t c, std::uint32_t under) {
   const float a = static_cast<float>(Chan(c, 24)) / 255.0f;
   return Mix(under | 0xFF000000u, c | 0xFF000000u, a) | 0xFF000000u;
+}
+
+double Luminance(std::uint32_t c) {
+  auto lin = [](std::uint32_t v) {
+    const double s = static_cast<double>(v) / 255.0;
+    return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(Chan(c, 16)) + 0.7152 * lin(Chan(c, 8)) + 0.0722 * lin(Chan(c, 0));
+}
+
+double Contrast(std::uint32_t a, std::uint32_t b) {
+  const double la = Luminance(a), lb = Luminance(b);
+  return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+std::uint32_t EnsureContrast(std::uint32_t fg, const std::vector<std::uint32_t>& surfaces, double minRatio) {
+  auto worst = [&](std::uint32_t c) {
+    double w = 1000.0;
+    for (std::uint32_t s : surfaces) w = std::min(w, Contrast(c, s));
+    return w;
+  };
+  fg |= 0xFF000000u;
+  if (surfaces.empty() || worst(fg) >= minRatio) return fg;
+  double avg = 0.0;
+  for (std::uint32_t s : surfaces) avg += Luminance(s);
+  const std::uint32_t toward = avg / static_cast<double>(surfaces.size()) < 0.4 ? 0xFFFFFFFFu : 0xFF000000u;
+  for (int i = 1; i <= 100; ++i) {  // 1 % steps toward white (dark surfaces) or black (light ones)
+    const std::uint32_t c = Mix(fg, toward, static_cast<float>(i) / 100.0f) | 0xFF000000u;
+    if (worst(c) >= minRatio) return c;
+  }
+  return toward;
+}
+
+std::vector<std::uint32_t> TextSurfaces(const Theme& t) {
+  const hp2style::Palette& p = t.pal;
+  const hp2style::Look& l = t.look;
+  const std::uint32_t ink = p.ink | 0xFF000000u, panel = Flatten(l.panelFill, ink);
+  return {ink,
+          panel,
+          Flatten(l.rowFill, panel),
+          Flatten(l.rowSel, panel),
+          Flatten(l.cellFill, panel),
+          Flatten(l.cellSel, panel),
+          l.popup | 0xFF000000u,
+          Flatten(l.strip, ink),
+          Flatten(p.titleBar, ink)};
 }
 
 Env ReadEnv() {

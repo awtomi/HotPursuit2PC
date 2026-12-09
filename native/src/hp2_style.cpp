@@ -35,9 +35,11 @@ void MakeFonts() {
     g_item = Pick({L"Bahnschrift SemiBold Condensed", L"Bahnschrift Condensed", L"Arial Narrow", L"Bahnschrift SemiBold",
                    L"Segoe UI Variable Display", L"Segoe UI Semibold"});
     g_body = Pick({L"Bahnschrift", L"Segoe UI Variable Text", L"Segoe UI"});
-    g_sys = Pick({L"Segoe UI Variable Text", L"Segoe UI"});  // the System look's own face
+    g_sys = Pick({L"Segoe UI Variable Text", L"Segoe UI Variable", L"Segoe UI"});  // the System look's face, and the launcher's body / rows / help text (F1)
   });
 }
+
+constexpr float kRowFaceScale = 0.86f;  // the launcher's row text (Segoe UI Variable) vs the sizes laid out for the condensed face
 
 BYTE Scale(ARGB c, float alpha) { return static_cast<BYTE>(std::clamp(static_cast<float>((c >> 24) & 0xFF) * alpha, 0.0f, 255.0f)); }
 Color With(ARGB c, float alpha) {
@@ -112,8 +114,10 @@ void Startup() {
 }
 
 FontFamily* TitleFamily() { MakeFonts(); return g_title.get(); }
-FontFamily* ItemFamily() { MakeFonts(); return g_item.get(); }
-FontFamily* BodyFamily() { MakeFonts(); return look.kind == LookKind::System ? g_sys.get() : g_body.get(); }
+FontFamily* ItemFamily() { MakeFonts(); return launcherFonts ? g_sys.get() : g_item.get(); }
+FontFamily* HeaderFamily() { MakeFonts(); return g_item.get(); }
+FontFamily* BodyFamily() { MakeFonts(); return look.kind == LookKind::System || launcherFonts ? g_sys.get() : g_body.get(); }
+float Floor(float size) { return std::max(size, minTextSize); }
 std::wstring FamilyNames() { MakeFonts(); return g_names; }
 
 void Grid(Graphics& g, RectF area, float cell, float alpha) {
@@ -177,7 +181,11 @@ void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family
     if (g_sys) family = g_sys.get();
     size *= look.textScale;
     lean = 0.0f;
+  } else if (launcherFonts) {  // Game / Simple look: rows in Segoe UI are wider than the condensed face, so they are set smaller (as System UI does)
+    MakeFonts();
+    if (family == g_sys.get()) size *= kRowFaceScale;
   }
+  size = Floor(size);
   const wchar_t* s = i18n::T(text.c_str());  // every drawn string is shown in the chosen language (i18n.h)
   GraphicsPath path(FillModeWinding);  // winding: the fonts' overlapping contours stay filled
   path.AddString(s, -1, family, style, size, r, Format(a, false));
@@ -295,6 +303,7 @@ void Item(Graphics& g, const std::wstring& s, RectF r, float size, bool selected
 }
 
 void Plain(Graphics& g, const std::wstring& s, RectF r, float size, ARGB c, Align a, bool wrap, bool bold) {
+  size = Floor(size);
   Font font(BodyFamily(), size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
   const Font* f = &font;
   Font fallback(BodyFamily(), size, FontStyleRegular, UnitPixel);
@@ -304,6 +313,7 @@ void Plain(Graphics& g, const std::wstring& s, RectF r, float size, ARGB c, Alig
 }
 
 float PlainWidth(Graphics& g, const std::wstring& s, float size, bool bold) {
+  size = Floor(size);
   Font font(BodyFamily(), size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
   RectF out;
   g.MeasureString(i18n::T(s.c_str()), -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
@@ -316,7 +326,11 @@ float ItemWidth(Graphics& g, const std::wstring& s, float size) {
     MakeFonts();
     if (g_sys) family = g_sys.get();
     size *= look.textScale;
+  } else if (launcherFonts) {
+    MakeFonts();
+    if (family == g_sys.get()) size *= kRowFaceScale;
   }
+  size = Floor(size);
   Font font(family, size, FontStyleBold, UnitPixel);
   RectF out;
   g.MeasureString(i18n::T(s.c_str()), -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
@@ -327,7 +341,9 @@ namespace {
 // The text a fit draws: unchanged `s` (so the drawing function still translates it) when it fits, else the translated, cut string.
 FitResult FitIn(const std::wstring& s, float maxW, float size, const MeasureFn& measure) {
   const std::wstring shown = i18n::T(s.c_str());
-  FitResult r = FitLabel(shown, maxW, size, measure);
+  // (never shrunk below the launcher's minimum text size: a label that does not fit gets its "..." instead)
+  const float minScale = minTextSize > 0 && size > 0 ? std::clamp(minTextSize / size, 0.78f, 1.0f) : 0.78f;
+  FitResult r = FitLabel(shown, maxW, size, measure, minScale);
   if (!r.ellipsized) r.text = s;
   return r;
 }

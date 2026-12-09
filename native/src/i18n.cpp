@@ -1345,8 +1345,8 @@ const Row kRows[] = {
     HP2_EN6("Warning: the upscaler did not start for a quick check. It may need a Vulkan graphics driver."),
     HP2_EN6("Real-ESRGAN is not included with the game. Open the GitHub page, download realesrgan-ncnn-vulkan-20220424-windows.zip (Releases, v0.2.5.0), then press Import downloaded upscaler and choose the file: the launcher installs it for you. Licence: see About. The game and the launcher never download or send anything."),
     HP2_EN6("Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: you download release v0.2.5.0 (realesrgan-ncnn-vulkan-20220424-windows.zip) yourself and import it here. It needs a Vulkan graphics card."),
-    HP2_EN6("In Advanced, press Open GitHub page and download the .zip (a .rar also works if Windows can read it)."),
-    HP2_EN6("Press Import downloaded upscaler and choose that file: the launcher checks it and installs it into tools\realesrgan. Nothing to unzip."),
+    HP2_EN6("In Advanced, press Open GitHub page and download the .zip."),
+    HP2_EN6("Press Import downloaded upscaler and choose that file. Nothing to unzip."),
 #undef HP2_EN6
 };
 

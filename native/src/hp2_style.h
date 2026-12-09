@@ -83,6 +83,11 @@ struct Look {
   Gdiplus::ARGB tintA = 0, tintB = 0;  // System: the Mica-like background gradient (corner -> corner)
 };
 inline Look look;
+// The launcher's text rules (F1, set once at its start; the in-game menu leaves them off): body / row / help text in Segoe UI Variable
+// (Segoe UI when the Variable face is missing) with Bahnschrift kept for titles, headers and the Play button (HeaderFamily), and no
+// text below minTextSize (logical px at 100 %: the launcher scales its whole page with the DPI / Interface Scale).
+inline bool launcherFonts = false;
+inline float minTextSize = 0;
 // True when the launcher's Game look runs the red focus echo and gold press flash.
 inline bool GameLike() { return look.kind != LookKind::System; }
 
@@ -93,7 +98,8 @@ void Startup();
 
 // Fonts, created on first use: title (heavy, drawn leaning), item (condensed bold), body (regular), small (regular).
 Gdiplus::FontFamily* TitleFamily();
-Gdiplus::FontFamily* ItemFamily();
+Gdiplus::FontFamily* ItemFamily();    // rows and buttons (launcherFonts: Segoe UI Variable)
+Gdiplus::FontFamily* HeaderFamily();  // always the condensed Bahnschrift: titles, section headers, the Play button
 Gdiplus::FontFamily* BodyFamily();
 std::wstring FamilyNames();  // for diagnostics: the families that were found
 

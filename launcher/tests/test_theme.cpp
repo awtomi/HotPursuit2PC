@@ -1,5 +1,11 @@
 // The launcher's themes (theme.h): Game UI Inspired is exactly the look of the game, Performance Mode makes every surface opaque,
 // System UI follows the light / dark choice and the accent, the ini names round-trip.
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "minitest.h"
 #include "theme.h"
 
@@ -18,9 +24,10 @@ TEST(game_theme_is_the_look_of_the_game) {
   CHECK(t.look.outline);
   CHECK(t.echo);
   CHECK_EQ(t.pal.ink, col::ink);
-  CHECK_EQ(t.pal.orange, col::orange);
+  // (the colours are the game's, nudged only as far as 4.5:1 text contrast needs: amber stays amber, grey stays grey)
+  CHECK(Contrast(t.pal.orange, col::orange) < 1.35 && ((t.pal.orange >> 16) & 0xFF) > ((t.pal.orange >> 8) & 0xFF) && ((t.pal.orange >> 8) & 0xFF) > (t.pal.orange & 0xFF));
   CHECK_EQ(t.pal.text, col::text);
-  CHECK_EQ(t.pal.dim, col::dim);
+  CHECK(Contrast(t.pal.dim, col::dim) < 2.2);
   CHECK_EQ(t.pal.steelHi, col::steelHi);
   CHECK_EQ(t.pal.red, col::red);
   // the process starts with the same look in force (what the in-game menu always uses)
@@ -39,7 +46,7 @@ TEST(three_themes_with_distinct_looks) {
   CHECK(s.look.radius < y.look.radius);
   CHECK_EQ(y.look.radius, 6.0f);
   CHECK(s.echo && !y.echo);
-  CHECK_EQ(s.pal.orange, g.pal.orange);  // Simple keeps the colours of the game
+  CHECK(Contrast(s.pal.orange, g.pal.orange) < 1.2);  // Simple keeps the colours of the game
 }
 
 TEST(performance_mode_makes_surfaces_opaque_and_turns_effects_off) {
@@ -82,7 +89,8 @@ TEST(system_theme_follows_the_mode_and_the_accent) {
   env.systemLight = true;
   Theme t = Resolve(ThemeKind::System, SystemMode::Auto, env, false);
   CHECK(!t.dark);
-  CHECK_EQ(t.pal.orange, 0xFF2E7D32u);  // the accent is the selection colour
+  CHECK_EQ(t.pal.red, 0xFF2E7D32u);  // the accent is the selection colour (`orange` is it nudged to 4.5:1 text contrast)
+  CHECK(Contrast(t.pal.orange, 0xFF2E7D32u) < 1.6);
   CHECK_EQ(t.pal.ink, 0xFFF3F3F3u);
   env.systemLight = false;
   t = Resolve(ThemeKind::System, SystemMode::Auto, env, false);
@@ -106,9 +114,10 @@ TEST(apply_writes_the_live_palette_and_look) {
   Apply(Resolve(ThemeKind::System, SystemMode::Dark, env, true));
   CHECK(hp2style::look.kind == hp2style::LookKind::System);
   CHECK(hp2style::look.performance);
-  CHECK_EQ(hp2style::pal.orange, 0xFF0078D4u);
+  CHECK_EQ(hp2style::pal.red, 0xFF0078D4u);  // (the exact accent; the selection text colour `orange` is the accent nudged for 4.5:1)
+  CHECK(Contrast(hp2style::pal.orange, 0xFF0078D4u) < 3.0);
   Apply(ThemeAt(ThemeKind::Game));  // (back to the default for the other checks)
-  CHECK_EQ(hp2style::pal.orange, col::orange);
+  CHECK(Contrast(hp2style::pal.orange, col::orange) < 1.35);
   CHECK(!hp2style::look.flat);
 }
 
@@ -127,7 +136,7 @@ TEST(button_weights_have_distinct_valid_colours_in_every_theme) {
         if (perf) CHECK(Opaque(b.secondaryFill) && Opaque(b.secondaryEdge));
       }
   // Simple copies the colours of Game
-  CHECK_EQ(ThemeAt(ThemeKind::Simple).btn.primaryFill, ThemeAt(ThemeKind::Game).btn.primaryFill);
+  CHECK(Contrast(ThemeAt(ThemeKind::Simple).btn.primaryFill, ThemeAt(ThemeKind::Game).btn.primaryFill) < 1.2);
   CHECK(ThemeAt(ThemeKind::System).btn.primaryFill != ThemeAt(ThemeKind::Game).btn.primaryFill);
 }
 
@@ -155,6 +164,64 @@ TEST(ini_names_round_trip) {
   SystemMode m;
   CHECK(!ParseTheme(L"neon", k));
   CHECK(!ParseMode(L"", m));
+}
+
+namespace {
+struct Role {
+  const char* name;
+  Gdiplus::ARGB hp2style::Palette::*field;
+};
+const Role kRoles[] = {{"text", &hp2style::Palette::text},       {"dim", &hp2style::Palette::dim},         {"faint", &hp2style::Palette::faint},
+                       {"body", &hp2style::Palette::body},       {"value", &hp2style::Palette::value},     {"silver", &hp2style::Palette::silver},
+                       {"orange", &hp2style::Palette::orange},   {"orangeHi", &hp2style::Palette::orangeHi}, {"ok", &hp2style::Palette::ok},
+                       {"bad", &hp2style::Palette::bad}};
+
+// Every theme variant the launcher can show: the three themes, System UI light and dark with a few accents, Performance Mode on and off.
+std::vector<std::pair<std::string, Theme>> AllVariants() {
+  std::vector<std::pair<std::string, Theme>> v;
+  for (bool perf : {false, true}) {
+    for (ThemeKind k : {ThemeKind::Game, ThemeKind::Simple}) v.push_back({std::string(k == ThemeKind::Game ? "game" : "simple") + (perf ? "+perf" : ""), Resolve(k, SystemMode::Dark, Env{}, perf)});
+    for (SystemMode m : {SystemMode::Light, SystemMode::Dark})
+      for (std::uint32_t accent : {0xFF0078D4u, 0xFFE81123u, 0xFFFFB900u, 0xFF107C10u, 0xFF881798u}) {
+        Env env;
+        env.accent = accent;
+        v.push_back({std::string("system-") + (m == SystemMode::Light ? "light" : "dark") + "-" + std::to_string(accent & 0xFFFFFF) + (perf ? "+perf" : ""),
+                     Resolve(ThemeKind::System, m, env, perf)});
+      }
+  }
+  return v;
+}
+}  // namespace
+
+TEST(contrast_helpers_match_wcag) {
+  CHECK(std::abs(Contrast(0xFF000000, 0xFFFFFFFF) - 21.0) < 0.01);
+  CHECK(std::abs(Contrast(0xFF777777, 0xFFFFFFFF) - 4.48) < 0.02);  // the classic #777 on white
+  CHECK(Contrast(0xFF123456, 0xFF123456) < 1.001);
+  const std::vector<std::uint32_t> dark = {0xFF101010}, light = {0xFFF0F0F0};
+  CHECK(Contrast(EnsureContrast(0xFF404040, dark, 4.5), dark[0]) >= 4.5);
+  CHECK(Contrast(EnsureContrast(0xFFB0B0B0, light, 4.5), light[0]) >= 4.5);
+  CHECK_EQ(EnsureContrast(0xFFFFFFFF, dark, 4.5), 0xFFFFFFFFu);  // already fine: unchanged
+}
+
+// F1: every text colour reaches 4.5:1 (WCAG AA) on every surface it can be drawn on, in every theme.
+TEST(every_text_role_has_aa_contrast_on_every_surface) {
+  for (const auto& [name, t] : AllVariants()) {
+    const std::vector<std::uint32_t> surfaces = TextSurfaces(t);
+    for (const Role& r : kRoles)
+      for (std::size_t i = 0; i < surfaces.size(); ++i) {
+        const double c = Contrast(t.pal.*r.field, surfaces[i]);
+        if (c < kMinTextContrast) std::printf("  low contrast %.2f: %s %s on surface %zu (%08X on %08X)\n", c, name.c_str(), r.name, i, static_cast<unsigned>(t.pal.*r.field), static_cast<unsigned>(surfaces[i]));
+        CHECK(c >= kMinTextContrast);
+      }
+    const std::uint32_t toast = Flatten(t.pal.toast, t.pal.ink | 0xFF000000u);
+    CHECK(Contrast(t.pal.toastText, toast) >= kMinTextContrast);
+    CHECK(Contrast(t.btn.primaryText, t.btn.primaryFill) >= kMinTextContrast);
+  }
+}
+
+// The launcher's text floor (hp2_style.h): 16 logical px, i.e. 16 px at 100 % and more with the DPI / Interface Scale.
+TEST(text_size_floor_is_16) {
+  CHECK(hp2style::minTextSize == 0.0f);  // (the process default: the in-game menu is untouched; the launcher sets 16 at its start)
 }
 
 MINITEST_MAIN()

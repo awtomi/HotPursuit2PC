@@ -395,13 +395,13 @@ Fx* FxStep(int id, bool f) {
 }
 
 // The outline of menu lettering laid out as st::Outlined lays it (the same layout flags as hp2style's Format(a, false)).
-void TextPath(GraphicsPath& path, const std::wstring& s, const RectF& r, float size, Align a, float lean) {
+void TextPath(GraphicsPath& path, const std::wstring& s, const RectF& r, float size, Align a, float lean, FontFamily* family) {
   StringFormat fmt(StringFormat::GenericTypographic());
   fmt.SetAlignment(a == Align::Left ? StringAlignmentNear : a == Align::Center ? StringAlignmentCenter : StringAlignmentFar);
   fmt.SetLineAlignment(StringAlignmentCenter);
   fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
   fmt.SetTrimming(StringTrimmingEllipsisCharacter);
-  path.AddString(T(s.c_str()), -1, st::ItemFamily(), FontStyleBold, size, r, &fmt);
+  path.AddString(T(s.c_str()), -1, family, FontStyleBold, size, r, &fmt);
   if (lean != 0.0f) {
     const float cy = r.Y + r.Height / 2;
     Matrix m(1, 0, -lean, 1, lean * cy, 0);
@@ -413,13 +413,14 @@ void TextPath(GraphicsPath& path, const std::wstring& s, const RectF& r, float s
 // (see above). The echo is a copy scaled about the ink's centre, clipped to the text's row band.
 void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, bool f, ARGB fill, Align a = Align::Left,
               float lean = 0.0f) {
+  FontFamily* family = id == kPlay ? st::HeaderFamily() : st::ItemFamily();  // (Bahnschrift for the Play button, the row face for the rest)
   const Fx* x = !FlashOn() || s.empty() ? nullptr : FxStep(id, f);
   if (x && EchoOn() && x->echoAge < kEchoTime) {
     const float u = x->echoAge / kEchoTime, e = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
     const float fade = u < 0.4f ? 1.0f : 1.0f - (u - 0.4f) / 0.6f;
     const BYTE alpha = static_cast<BYTE>(std::clamp(0.85f * fade, 0.0f, 1.0f) * 255.0f);
     GraphicsPath path(FillModeWinding);
-    TextPath(path, s, r, size, a, lean);
+    TextPath(path, s, r, size, a, lean, family);
     RectF ink;
     path.GetBounds(&ink);
     const float cx = ink.X + ink.Width / 2, cy = ink.Y + ink.Height / 2;
@@ -432,7 +433,7 @@ void MenuText(Graphics& gr, int id, const std::wstring& s, RectF r, float size, 
     gr.FillPath(&brush, &path);
     gr.Restore(saved);
   }
-  st::Outlined(gr, s, r, st::ItemFamily(), FontStyleBold, size, fill, a, lean);
+  st::Outlined(gr, s, r, family, FontStyleBold, size, fill, a, lean);
 }
 
 // st::Item with the focus echo: grey, or orange when focused.
@@ -517,7 +518,7 @@ void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, i
 
 // A small orange heading (like the game's section labels).
 void Section(Graphics& gr, const std::wstring& s, float x, float y, float w) {
-  st::Outlined(gr, s, RectF(x, y, w, 24), st::ItemFamily(), FontStyleBold, 18, pal.orange, Align::Left, 0.1f, 2.0f);
+  st::Outlined(gr, s, RectF(x, y, w, 24), st::HeaderFamily(), FontStyleBold, 18, pal.orange, Align::Left, 0.1f, 2.0f);
   Pen rule(Ca(pal.orange, 110), 1.0f);  // a thin amber rule under the heading groups what follows
   gr.DrawLine(&rule, x, y + 25.5f, x + w, y + 25.5f);
 }
@@ -1343,8 +1344,8 @@ void PaintTitleBar(Graphics& gr) {
   SolidBrush dark{Color(pal.titleBar)};
   gr.FillRectangle(&dark, 0.0f, 0.0f, kW, kTitleH);
   Chevrons(gr, 14, 9, 15, pal.orange, 2, 0.35f);
-  st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::ItemFamily(), FontStyleBold, 17, pal.silver, Align::Left, 0.0f, 0.0f);
-  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(152, 0, 200, kTitleH), 13, pal.faint);
+  st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::HeaderFamily(), FontStyleBold, 17, pal.silver, Align::Left, 0.0f, 0.0f);
+  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(42 + st::ItemWidth(gr, L"HotPursuit2PC", 17) + 8, 0, 200, kTitleH), 13, pal.faint);  // (beside the name, whatever face and size it has)
   const float bw = 46;
   for (int i = 0; i < 2; ++i) {
     const float x = kW - bw * (2 - i);
@@ -1372,7 +1373,8 @@ void PaintRail(Graphics& gr) {
     const bool f = Add(kRail + i, r, i, -1);
     FxRow(gr, kRail + i, r, sel || f);  // the page shown keeps its band; only the focus is orange (as in the game, one at a time)
     const RectF t(r.X + 16, r.Y, r.Width - 24, r.Height);
-    MenuText(gr, kRail + i, names[i], t, 25, f, f ? pal.orange : sel ? pal.silver : pal.text, Align::Left, 0.1f);  // (a slight lean, as the game's lettering)
+    const st::FitResult fit = st::FitOutlined(gr, names[i], t.Width - 8, 25);  // (the wider row face shrinks a long name before it cuts it)
+    MenuText(gr, kRail + i, fit.text, t, fit.size, f, f ? pal.orange : sel ? pal.silver : pal.text, Align::Left, 0.1f);  // (a slight lean, as the game's lettering)
   }
 }
 
@@ -1385,7 +1387,7 @@ void PaintTicker(Graphics& gr) {
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
-  st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::ItemFamily(), FontStyleBold, 19, pal.silver, Align::Left, 0.2f, 2.4f);
+  st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::HeaderFamily(), FontStyleBold, 19, pal.silver, Align::Left, 0.2f, 2.4f);
 }
 
 // The legend at the bottom: the buttons of the device in use (a controller when one is connected, else the keyboard).
@@ -1446,8 +1448,8 @@ void PaintProfileSwitch(Graphics& gr, const RectF& box) {
     }
     const ARGB c = f ? pal.orangeHi : s.on ? pal.text : pal.dim;
     const bool two = s.bottom[0] != 0;
-    st::Outlined(gr, T(s.top), RectF(s.r.X + 6, s.r.Y + (two ? 14 : 28), s.r.Width - 12, 30), st::ItemFamily(), FontStyleBold, two ? 18.0f : 24.0f, c, Align::Center, 0.0f);
-    if (two) st::Outlined(gr, T(s.bottom), RectF(s.r.X + 6, s.r.Y + 42, s.r.Width - 12, 30), st::ItemFamily(), FontStyleBold, 18.0f, c, Align::Center, 0.0f);
+    st::Outlined(gr, T(s.top), RectF(s.r.X + 6, s.r.Y + (two ? 14 : 28), s.r.Width - 12, 30), st::HeaderFamily(), FontStyleBold, two ? 18.0f : 24.0f, c, Align::Center, 0.0f);
+    if (two) st::Outlined(gr, T(s.bottom), RectF(s.r.X + 6, s.r.Y + 42, s.r.Width - 12, 30), st::HeaderFamily(), FontStyleBold, 18.0f, c, Align::Center, 0.0f);
     st::Plain(gr, s.on ? T(L"In use") : T(L"Switch"), RectF(s.r.X + 6, s.r.GetBottom() - 26, s.r.Width - 12, 20), 13, s.on ? pal.orangeHi : pal.faint, Align::Center);
   }
 }
@@ -2340,7 +2342,7 @@ void PaintTextures(Graphics& gr) {
   const float guideY = narrow ? 388.0f + dyR : 478.0f;
   const float afterGuide = guideY + guideH + 6.0f;
   const float dyU = narrow ? afterGuide - 262.0f : 0.0f;  // the Upscaler block (left column; below the guide text when stacked)
-  const float dyT = narrow ? 506.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
+  const float dyT = narrow ? 518.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
   const int method = g.hd.method;
   Section(gr, L"Method", x, 154, std::min(300.0f, w));
   row(kTexMethod, 1, 180, L"HD Textures", method == 1 ? L"Real Time" : method == 2 ? L"Both" : L"From Your Disc", true);
@@ -2354,12 +2356,12 @@ void PaintTextures(Graphics& gr) {
   Section(gr, L"Scale and Memory", hx, 154 + dyR, hw);
   auto sideRow = [&](int id, int r, float y, const wchar_t* label, const std::wstring& value) {
     const RectF rc(hx, y + dyR, hw, 30);
-    const RectF box = ValueBox(gr, rc, value, 18, hx + 120);
-    const bool f = Add(id, rc, r, 1, true, box, hx + 120);
+    const RectF box = ValueBox(gr, rc, value, 18, hx + 142);
+    const bool f = Add(id, rc, r, 1, true, box, hx + 142);
     FxRow(gr, id, rc, f);
     const RectF valueR(box.X + 6, y + dyR, box.Width - 36, 30);
-    const st::FitResult fit = st::FitOutlined(gr, label, 112, 18);
-    MenuItem(gr, id, fit.text, RectF(hx + 16, y + dyR, 130, 30), fit.size, f, Align::Left);  // (16 px inset at both ends, as the other rows)
+    const st::FitResult fit = st::FitOutlined(gr, label, 134, 18);
+    MenuItem(gr, id, fit.text, RectF(hx + 16, y + dyR, 152, 30), fit.size, f, Align::Left);  // (16 px inset at both ends, as the other rows)
     ValueBoxFrame(gr, box, f || g.drop.id == id);
     st::Item(gr, value, valueR, 18, f, Align::Right);
     DropArrow(gr, id, box, f);
@@ -2383,21 +2385,21 @@ void PaintTextures(Graphics& gr) {
   Section(gr, L"Upscaler", x, 262 + dyU, std::min(300.0f, w));
   // (the Real-ESRGAN Folder row lives in the Advanced group below Generate)
   row(kTexGpu, 6, 288 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
-  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 320 + dyU, w, 34), pal.dim, 14);
+  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 320 + dyU, w, 44), pal.dim, 14);  // (two lines of the 16 px floor)
   {  // Hardware Usage: the share of this PC the generation may use (threads, video memory per batch)
     const int k = UsageIndex();
-    row(kTexUsage, 7, 354 + dyU, L"Hardware Usage", kUsageNames[k], true);
+    row(kTexUsage, 7, 362 + dyU, L"Hardware Usage", kUsageNames[k], true);
     const auto up = UsageNow(k);
     const std::wstring uses = i18n::Plural(up.threads, L"Uses 1 CPU thread and up to {1} of video memory per batch", L"Uses {0} CPU threads and up to {1} of video memory per batch",
                                            {std::to_wstring(up.threads), FormatBytes(static_cast<std::uint64_t>(up.vramBudgetMb) << 20)});
     if (narrow) {
-      Body(gr, kUsageText[k], RectF(x, 386 + dyU, w, 38), pal.dim, 14);
-      Body(gr, uses, RectF(x, 428 + dyU, w, 40), pal.dim, 14);
-      Button(gr, kTexGuide, RectF(x, 472 + dyU, std::min(w, 360.0f), 34), L"Real-ESRGAN Guide", 8, 0, 18);  // (narrow: drawn under Hardware Usage, before Generate: row 8, Generate moves to row 9)
+      Body(gr, kUsageText[k], RectF(x, 394 + dyU, w, 44), pal.dim, 14);
+      Body(gr, uses, RectF(x, 438 + dyU, w, 44), pal.dim, 14);
+      Button(gr, kTexGuide, RectF(x, 484 + dyU, std::min(w, 360.0f), 34), L"Real-ESRGAN Guide", 8, 0, 18);  // (narrow: drawn under Hardware Usage, before Generate: row 8, Generate moves to row 9)
     } else {
       Button(gr, kTexGuide, RectF(hx, 386, std::min(hw, 360.0f), 34), L"Real-ESRGAN Guide", 5, 1, 18);
       Body(gr, uses, RectF(hx, 424, hw, 48), pal.dim, 14);  // (right column, under the Guide button)
-      Body(gr, kUsageText[k], RectF(x, 386 + dyU, w, 38), pal.dim, 14);  // (left column only: never under the right column)
+      Body(gr, kUsageText[k], RectF(x, 394 + dyU, w, 44), pal.dim, 14);  // (left column only: never under the right column)
     }
   }
   // Status: what the folder holds now (the prepared cache is part of Generate)
@@ -2556,12 +2558,12 @@ void PaintGuide(Graphics& gr) {
   text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: you download release v0.2.5.0 "
          L"(realesrgan-ncnn-vulkan-20220424-windows.zip) yourself and import it here. It needs a Vulkan graphics card.", 0, pal.text);
   y += 4;
-  const wchar_t* steps[] = {L"In Advanced, press Open GitHub page and download the .zip (a .rar also works if Windows can read it).",
-                            L"Press Import downloaded upscaler and choose that file: the launcher checks it and installs it into tools\\realesrgan. Nothing to unzip.",
+  const wchar_t* steps[] = {L"In Advanced, press Open GitHub page and download the .zip.",
+                            L"Press Import downloaded upscaler and choose that file. Nothing to unzip.",
                             L"Choose the HD Scale, then the Method.",
                             L"Press Generate HD Textures. You can stop and play; it continues where it stopped.", L"Play."};
   for (int i = 0; i < 5; ++i) {
-    st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::ItemFamily(), FontStyleBold, 20, pal.orange, Align::Left, 0.0f, 2.0f);
+    st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::HeaderFamily(), FontStyleBold, 20, pal.orange, Align::Left, 0.0f, 2.0f);
     text(steps[i], 30, pal.text);
   }
   y += 4;
@@ -2766,13 +2768,13 @@ void PaintWizard(Graphics& gr) {
   for (int i = 0; i < 4; ++i) {
     const RectF r(x0 + i * 248.0f, kPanelY, 236, 36);
     st::Cell(gr, r, i == cur);
-    st::Outlined(gr, std::to_wstring(i + 1) + L"  " + T(steps[i]), RectF(r.X + 16, r.Y, r.Width - 20, r.Height), st::ItemFamily(),
+    st::Outlined(gr, std::to_wstring(i + 1) + L"  " + T(steps[i]), RectF(r.X + 16, r.Y, r.Width - 20, r.Height), st::HeaderFamily(),
                  FontStyleBold, 20, i == cur ? pal.orange : i < cur ? pal.text : pal.faint, Align::Left, 0.0f, 2.0f);
   }
   st::Panel(gr, RectF(x0 - 20, 190, x1 - x0 + 40, kPanelB - 190));
   const float ty = 210;
   auto heading = [&](const std::wstring& t, const std::wstring& sub) {
-    st::Outlined(gr, t, RectF(x0, ty, x1 - x0, 50), st::ItemFamily(), FontStyleBold, 40, pal.text, Align::Left, 0.12f);
+    st::Outlined(gr, t, RectF(x0, ty, x1 - x0, 50), st::HeaderFamily(), FontStyleBold, 40, pal.text, Align::Left, 0.12f);
     Body(gr, sub, RectF(x0 + 2, ty + 56, x1 - x0 - 120, 60), pal.dim, 16.5f);
   };
   switch (g.step) {
@@ -5689,6 +5691,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   }
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   hp2style::Startup();
+  hp2style::launcherFonts = true;  // Segoe UI Variable body / rows, Bahnschrift headers + Play; nothing below 16 px (F1)
+  hp2style::minTextSize = 16.0f;
 
   g.paths = FindPaths();
   {  // an installed build copies the old folder's saves into the data root once (the game does the same; whoever starts first)
