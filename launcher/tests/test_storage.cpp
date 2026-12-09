@@ -192,4 +192,38 @@ TEST(recycle_moves_fake_tree_or_reports_no_bin) {
   Drop(base);
 }
 
+TEST(storage_collect_targets_are_deletable_only) {
+  const fs::path r = Scratch();
+  Put(r / L"cache" / L"shaders" / L"a.bin", 10);
+  Put(r / L"cache" / L"hd-pack.hp2tc", 100);
+  Put(r / L"updates" / L"downloads" / L"u.zip", 20);
+  Put(r / L"hp2native.log", 5);
+  Put(r / L"textures" / L"replace" / L"auto" / L"t.png", 30);
+  Put(r / L"textures" / L"dump" / L"d.png", 40);
+  Put(r / L"textures" / L"glyphs.txt", 1);
+  Put(r / L"saves" / L"mc0" / L"s.bin", 7);
+  Put(r / L"screenshots" / L"p.png", 7);
+  Put(r / L"disc" / L"SLUS_203.62", 7);
+  Put(r / L"HotPursuit2Native.exe", 7);
+  Put(r / L"hp2native.ini", 7);
+  for (Category c : kAllCategories) {
+    const std::vector<fs::path> t = CollectTargets(r, c);
+    if (!IsDeletable(c)) CHECK(t.empty());
+    for (const fs::path& p : t) {  // everything offered, and everything under it, classifies as that category
+      CHECK(IsInsideRoot(r, p));
+      std::error_code ec;
+      if (fs::is_directory(p, ec)) {
+        for (const auto& e : fs::recursive_directory_iterator(p))
+          if (e.is_regular_file()) CHECK(ClassifyRelative(e.path().lexically_relative(r)) == c);
+      } else {
+        CHECK(ClassifyRelative(p.lexically_relative(r)) == c);
+      }
+    }
+  }
+  CHECK_EQ(MeasureTargets(r, Category::Cache).bytes, static_cast<std::uint64_t>(35));
+  CHECK_EQ(MeasureTargets(r, Category::HdTextures).bytes, static_cast<std::uint64_t>(170));
+  CHECK_EQ(MeasureTargets(r, Category::Saves).bytes, static_cast<std::uint64_t>(0));
+  Drop(r);
+}
+
 MINITEST_MAIN()

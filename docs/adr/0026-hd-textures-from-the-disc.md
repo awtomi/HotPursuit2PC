@@ -92,3 +92,7 @@ around a smaller picture). The disc holds every texture in its texture packs, an
   `allowPermanent = true` deletes for good. Never silent.
 - One source of truth: `storage.h` (`kCacheDirs`, `kHdGeneratedDirs`, `kHdPrepared`) feeds cache_clean.cpp, ClearHdTextures and the
   classifier; `test_storage` checks they agree. Windows may still delete permanently a file larger than the bin's size limit.
+- Storage page (S2): rail page between Disc & Setup and About. Sizes and file counts per category come from `hp2storage::Measure`
+  on a worker thread (Refresh re-measures). "Delete all cache" and "Delete all HD textures (keep base game)" press-again buttons
+  name the size and the Recycle Bin, then send `hp2storage::CollectTargets(root, category)` to the Recycle Bin (only Cache and
+  HdTextures are deletable; saves, screenshots, disc copy, base game and settings are never targets).

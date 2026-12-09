@@ -45,6 +45,8 @@ struct RelDir {
 inline constexpr RelDir kCacheDirs[] = {{L"cache", L"shaders", nullptr}, {L"updates", L"downloads", nullptr}};
 // Folders whose generated files ClearHdTextures removes (relative to the TEXTURES root = <data root>\textures).
 inline constexpr const wchar_t* kHdGeneratedDirs[][2] = {{L"disc", nullptr}, {L"replace", L"disc"}, {L"replace", L"auto"}};
+// Folders of <data root>	extures the Storage page's "Delete all HD textures" removes (generated, dumped, archived, replacements).
+inline constexpr const wchar_t* kHdTextureDirs[] = {L"replace", L"disc", L"dump", L"archive"};
 inline constexpr const wchar_t* kHdPrepared = L"hd-pack.hp2tc";  // <data root>\cache\ (+ ".part" while being written)
 inline fs::path DirPath(const fs::path& root, const RelDir& d) {
   fs::path p = root / d.a / d.b;
@@ -116,7 +118,8 @@ inline Category ClassifyRelative(const fs::path& rel) {
   }
   if (a == L"updates") return Category::Other;
   if (a == L"textures") {
-    if (two && (p[1] == L"replace" || p[1] == L"disc" || p[1] == L"dump" || p[1] == L"archive")) return Category::HdTextures;
+    for (const wchar_t* d : kHdTextureDirs)
+      if (two && p[1] == d) return Category::HdTextures;
     return Category::Other;  // glyphs.txt etc.: the player's own
   }
   if (a == L"tools") return (two && p[1] == L"realesrgan") ? Category::HdTextures : Category::Other;
@@ -186,6 +189,55 @@ inline Report Measure(const fs::path& root, std::error_code& ec) {
 inline Report Measure(const fs::path& root) {
   std::error_code ec;
   return Measure(root, ec);
+}
+
+// What "delete all <category>" sends to the Recycle Bin: the existing top-level folders/files of that category under `root`
+// (never a link). Empty for categories that are not deletable (saves, screenshots, disc copy, base game, other).
+inline std::vector<fs::path> CollectTargets(const fs::path& root, Category c) {
+  std::vector<fs::path> out;
+  if (!IsDeletable(c)) return out;
+  std::error_code ec;
+  const auto add = [&](const fs::path& p) {
+    if (fs::exists(fs::symlink_status(p, ec)) && !fs::is_symlink(p, ec)) out.push_back(p);
+  };
+  if (c == Category::Cache) {
+    for (const RelDir& d : kCacheDirs) add(DirPath(root, d));
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code e2;
+      if (it->is_regular_file(e2) && detail::EndsWith(detail::Lower(it->path().filename().wstring()), L".log")) add(it->path());
+    }
+  } else {
+    for (const wchar_t* d : kHdTextureDirs) add(root / L"textures" / d);
+    add(root / L"cache" / kHdPrepared);
+    add(root / L"cache" / (std::wstring(kHdPrepared) + L".part"));
+  }
+  return out;
+}
+
+// Bytes and files under exactly those targets (what deleting would free; links are neither counted nor entered).
+inline Usage MeasureTargets(const fs::path& root, Category c) {
+  Usage u;
+  for (const fs::path& t : CollectTargets(root, c)) {
+    std::error_code ec;
+    if (fs::is_regular_file(t, ec)) {
+      u.bytes += fs::file_size(t, ec);
+      ++u.files;
+      continue;
+    }
+    for (fs::recursive_directory_iterator it(t, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code e2;
+      if (it->is_symlink(e2)) {
+        if (it->is_directory(e2)) it.disable_recursion_pending();
+        continue;
+      }
+      if (!it->is_regular_file(e2)) continue;
+      const std::uintmax_t size = it->file_size(e2);
+      if (e2) continue;
+      u.bytes += size;
+      ++u.files;
+    }
+  }
+  return u;
 }
 
 inline Usage TotalOf(const Report& r, bool deletableOnly = false) {

@@ -45,6 +45,8 @@
 
 #include "anim.h"
 #include "cache_clean.h"
+#include "recycle.h"
+#include "storage.h"
 #include "controls.h"
 #include "dropdown.h"
 #include "feedback.h"
@@ -80,7 +82,7 @@ constexpr const wchar_t* kVersion = L"0.5.5";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
-constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5;
+constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5, kStorageMeasured = WM_APP + 6;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
@@ -90,7 +92,7 @@ constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanel
 constexpr float kTickerY = 642, kTickerH = 30;
 constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
 
-enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, About, Count };
+enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, Storage, About, Count };
 enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready };
 enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 
@@ -110,6 +112,7 @@ enum : int {
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder,
+  kStorFolder = 980, kStorRefresh, kStorCache, kStorHd,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback,  // the feedback modal and the buttons that open it
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
@@ -125,6 +128,15 @@ struct Widget {
 };
 
 const Widget* Find(int id);
+
+struct Storage {  // the Storage page: what the data root holds, measured on a thread of its own (a texture pack is thousands of files)
+  std::mutex m;
+  hp2storage::Report report;
+  hp2storage::Usage cacheTargets, hdTargets;  // exactly what "Delete all cache" / "Delete all HD textures" would send to the Recycle Bin
+  bool have = false;
+  std::atomic<bool> measuring{false}, again{false};
+  std::thread worker;
+};
 
 struct Thumbs {  // screenshots decoded on a thread of their own (a 4K PNG takes a moment)
   std::mutex m;
@@ -211,6 +223,7 @@ struct App {
   POINT lastMouse{-1, -1};
   int hoverTitle = 0;  // 1 minimise, 2 close
   Thumbs thumbs;
+  Storage stor;
   std::unique_ptr<Bitmap> bg;  // cached background (grid, strips) of the current size
   std::unique_ptr<Bitmap> top;  // slideshow: darkening, grid, strips and the whole interface in one transparent layer (repainted when dirty)
   std::vector<std::uint32_t> topPx;  // its pixels (premultiplied BGRA, read by the slideshow compositor)
@@ -812,6 +825,33 @@ void RefreshLists() {
 
 void RefreshDisc() { g.disc = QuickCheck(g.cfg.disc); }
 void RefreshCaches() { g.cacheBytes = cacheclean::Total(cacheclean::Scan(g.paths.data)); }
+void StartMeasure() {
+  if (g.stor.measuring) {
+    g.stor.again = true;  // (the running pass measures once more when it ends)
+    return;
+  }
+  if (g.stor.worker.joinable()) g.stor.worker.join();
+  g.stor.measuring = true;
+  const fs::path root = g.paths.data;
+  HWND wnd = g.wnd;
+  g.stor.worker = std::thread([root, wnd] {
+    do {
+      g.stor.again = false;
+      hp2storage::Report rep = hp2storage::Measure(root);
+      const hp2storage::Usage c = hp2storage::MeasureTargets(root, hp2storage::Category::Cache);
+      const hp2storage::Usage h = hp2storage::MeasureTargets(root, hp2storage::Category::HdTextures);
+      {
+        std::lock_guard l(g.stor.m);
+        g.stor.report = std::move(rep);
+        g.stor.cacheTargets = c;
+        g.stor.hdTargets = h;
+        g.stor.have = true;
+      }
+      if (wnd) PostMessageW(wnd, kStorageMeasured, 0, 0);
+    } while (g.stor.again);
+    g.stor.measuring = false;
+  });
+}
 std::string Narrow(const std::wstring& w) {
   if (w.empty()) return {};
   const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -924,6 +964,7 @@ void GoPage(Page p, bool toRail) {
       RefreshCaches();
     }
     if (p == Page::Textures) RefreshTextures();
+    if (p == Page::Storage) StartMeasure();
   }
   g.focusRail = toRail;
   g.focus = toRail ? kRail + static_cast<int>(p) : -1;
@@ -1165,7 +1206,7 @@ void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
 }
 
 // --------------------------------------------------------------------------------------------------- chrome ----
-const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"About"};
+const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"Storage", L"About"};
 
 void PaintTitleBar(Graphics& gr) {
   SolidBrush dark{Color(pal.titleBar)};
@@ -1193,7 +1234,7 @@ void PaintTitleBar(Graphics& gr) {
 void PaintPageTitle(Graphics& gr, const std::wstring& title) { st::Title(gr, title, 300, kStripY - 22, 62); }
 
 void PaintRail(Graphics& gr) {
-  const wchar_t* names[] = {L"Play", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"About"};
+  const wchar_t* names[] = {L"Play", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"Storage", L"About"};
   for (int i = 0; i < static_cast<int>(Page::Count); ++i) {
     const RectF r(18, kPanelY + 6 + i * 50.0f, 240, 44);
     const bool sel = static_cast<int>(g.page) == i;
@@ -2335,6 +2376,89 @@ void PaintSetup(Graphics& gr) {
   Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, noteY, 900, 22), pal.faint, 14, false);
 }
 
+// Storage (ADR 0026 addendum): what the data root holds by category, and the two deletes. Only regenerable data (cache, HD
+// textures) is ever offered; the buttons confirm with "press again" naming the size and the Recycle Bin.
+void PaintStorage(Graphics& gr) {
+  using hp2storage::Category;
+  hp2storage::Report rep;
+  hp2storage::Usage cacheT, hdT;
+  bool have = false;
+  {
+    std::lock_guard l(g.stor.m);
+    rep = g.stor.report;
+    cacheT = g.stor.cacheTargets;
+    hdT = g.stor.hdTargets;
+    have = g.stor.have;
+  }
+  const bool measuring = g.stor.measuring;
+  float y = 154;
+  const float w = kIn1 - kIn0;
+  st::Cell(gr, RectF(kIn0, y, w, 36), false);
+  st::Item(gr, L"Data Folder", RectF(kIn0 + 14, y, 200, 36), 19, false);
+  st::Plain(gr, g.paths.data.wstring(), RectF(kIn0 + 214, y, w - 230, 36), 16, pal.text);
+  y += 43;
+  for (Category c : hp2storage::kAllCategories) {
+    st::Cell(gr, RectF(kIn0, y, w, 36), false);
+    st::Item(gr, hp2storage::CategoryName(c), RectF(kIn0 + 14, y, 220, 36), 19, false);
+    const hp2storage::Usage u = rep.count(c) ? rep[c] : hp2storage::Usage{};
+    st::Plain(gr, have ? FormatBytes(u.bytes) : std::wstring(T(L"Measuring...")), RectF(kIn0 + 240, y, 150, 36), 16, pal.text);
+    st::Plain(gr, have ? i18n::Plural(static_cast<unsigned>(std::min<std::uint64_t>(u.files, 1000000u)), L"{0} file", L"{0} files", {std::to_wstring(u.files)}) : std::wstring(),
+              RectF(kIn0 + 400, y, 170, 36), 16, pal.silver);
+    const bool del = hp2storage::IsDeletable(c);
+    st::Plain(gr, T(del ? L"Can be deleted" : L"Protected"), RectF(kIn0 + 590, y, w - 606, 36), 16, del ? pal.orange : pal.silver);
+    y += 39;
+  }
+  const auto top = hp2layout::HStack({kIn0, 482, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
+  Button(gr, kStorFolder, ToRectF(top[0]), L"Open Data Folder", 0, 0, 21);
+  Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", 0, 1, 21, !measuring);
+  const bool busy = g.job.running && g.job.job != Job::CheckPackage;
+  const auto low = hp2layout::HStack({kIn0, 530, w, 42}, 2, static_cast<float>(hp2layout::kGapM));
+  Button(gr, kStorCache, ToRectF(low[0]),
+         g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), 1, 0, 21,
+         have && !busy && cacheT.files != 0, Align::Center, Weight::Danger);
+  Button(gr, kStorHd, ToRectF(low[1]),
+         g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures (keep base game)")), 1, 1, 21,
+         have && !busy && hdT.files != 0, Align::Center, Weight::Danger);
+  std::wstring note = T(L"Deleted items go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched.");
+  ARGB nc = pal.faint;
+  if (g.armed == kStorCache || g.armed == kStorHd) {
+    const hp2storage::Usage& u = g.armed == kStorCache ? cacheT : hdT;
+    nc = pal.orange;
+    note = g.permWarn ? F(L"This drive has no Recycle Bin: {0} in {1} files would be deleted PERMANENTLY. Press again to confirm.", {FormatBytes(u.bytes), std::to_wstring(u.files)})
+                      : F(L"{0} in {1} files will go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched. Press again to confirm.",
+                          {FormatBytes(u.bytes), std::to_wstring(u.files)});
+  }
+  Body(gr, note, RectF(kIn0, 580, w, 44), nc, 14);
+}
+
+// Delete all cache / Delete all HD textures: the first press arms (the page names size and Recycle Bin), the second sends the
+// category's targets (storage.h CollectTargets: deletable categories only, all inside the data root) to the Recycle Bin. On a
+// drive without one nothing happens until a further explicit press (permWarn), never a silent permanent delete.
+void StorageDelete(int id) {
+  const hp2storage::Category c = id == kStorCache ? hp2storage::Category::Cache : hp2storage::Category::HdTextures;
+  if (!hp2storage::IsDeletable(c)) return;  // (always true here; the guard stays if a third button is ever added)
+  if (g.armed != id) {
+    g.armed = id;
+    g.permWarn = false;
+    return;
+  }
+  const std::vector<fs::path> targets = hp2storage::CollectTargets(g.paths.data, c);
+  const hp2storage::Usage u = hp2storage::MeasureTargets(g.paths.data, c);
+  const hp2recycle::Result r = hp2recycle::Recycle(g.paths.data, targets, g.permWarn);
+  if (r.status == hp2recycle::Status::NoRecycleBin) {
+    g.permWarn = true;
+    return Toast(T(L"This drive has no Recycle Bin: the files would be deleted permanently. Press again to confirm."));
+  }
+  g.armed = -1;
+  g.permWarn = false;
+  RefreshCaches();
+  if (c == hp2storage::Category::HdTextures) RefreshTextures();
+  StartMeasure();
+  if (r.status == hp2recycle::Status::Refused) return Toast(T(L"Some files are outside the data folder and were not touched. Nothing was removed."));
+  if (r.status == hp2recycle::Status::Failed) return Toast(F(L"Some items could not be removed ({0} left).", {std::to_wstring(r.failed.size())}));
+  Toast(r.permanent ? F(L"{0} deleted permanently.", {FormatBytes(u.bytes)}) : F(L"{0} sent to the Recycle Bin.", {FormatBytes(u.bytes)}));
+}
+
 void PaintAbout(Graphics& gr) {
   const float w = kIn1 - kIn0;
   float y = 150;
@@ -2668,6 +2792,7 @@ void PaintUi(Graphics& gr) {
       case Page::Screenshots: PaintScreenshots(gr); break;
       case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
       case Page::Setup: PaintSetup(gr); break;
+      case Page::Storage: PaintStorage(gr); break;
       case Page::About: PaintAbout(gr); break;
       case Page::Count: break;
     }
@@ -3935,6 +4060,10 @@ void Activate(int id) {
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
     case kOldMove: case kOldKeep: return OlderAnswer(id);
     case kSetupCaches: return CleanCaches();
+    case kStorFolder: return OpenFolder(g.paths.data);
+    case kStorRefresh: return StartMeasure();
+    case kStorCache:
+    case kStorHd: return StorageDelete(id);
     case kSetupUpdate: return StartUpdateCheck(true);
     case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
@@ -4563,7 +4692,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     case kJobDone: JobDone(static_cast<Job>(w)); return 0;
     case kGameEnded: GameEnded(); return 0;
-    case kThumbsReady: g.dirty = true; return 0;
+    case kThumbsReady:
+    case kStorageMeasured: g.dirty = true; return 0;
     case kUpdateChecked: OnUpdateChecked(w != 0); return 0;
     case kUpdateInstalled: OnUpdateInstalled(static_cast<int>(w)); return 0;
     case WM_CLOSE:
@@ -4793,7 +4923,7 @@ int DrawScreens(const fs::path* outDir) {
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
-      {L"setup", false, Step::Welcome, Page::Setup},        {L"about", false, Step::Welcome, Page::About},
+      {L"setup", false, Step::Welcome, Page::Setup},        {L"storage", false, Step::Welcome, Page::Storage}, {L"about", false, Step::Welcome, Page::About},
       {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
       {L"settings-lowend", false, Step::Welcome, Page::Settings, 0, 8, -1, 1},
       {L"settings-oldgpu", false, Step::Welcome, Page::Settings, 0, 8, -1, 2},
@@ -4932,6 +5062,7 @@ int DrawScreens(const fs::path* outDir) {
 
 void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the process ends
   if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
+  if (g.stor.worker.joinable()) g.stor.worker.join();
   StopSlides();
   g.bg.reset();
   g.viewerBmp.reset();
@@ -5085,6 +5216,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g.scale = screenshot ? shotScale : 1.0f;
     RefreshLists();
     if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
+    StartMeasure();  // (the Storage page drawn with its numbers)
+    if (g.stor.worker.joinable()) g.stor.worker.join();
     g.drives = FindDiscDrives();
     g.pkg = Pkg::Ok;
     RefreshDisc();
