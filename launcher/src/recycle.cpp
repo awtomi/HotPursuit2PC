@@ -24,9 +24,24 @@ bool Exists(const fs::path& p) {
   return fs::exists(fs::symlink_status(p, ec)) && !ec;
 }
 
+bool g_testMode = false;
+
+bool InScratch(const fs::path& p) {
+  const fs::path abs = p.lexically_normal();
+  bool cache = false;
+  for (const fs::path& part : abs) {
+    if (cache && part == L"scratch") return true;
+    cache = part == L".cache";
+  }
+  return false;
+}
+
 }  // namespace
 
+void SetTestMode(bool on) { g_testMode = on; }
+
 bool HasRecycleBin(const fs::path& p) {
+  if (g_testMode) return true;  // (the deletion itself is then permanent, see Recycle)
   const std::wstring root = DriveRoot(p);
   if (root.size() < 3 || root[1] != L':') return false;  // UNC / unknown: no bin
   if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) return false;
@@ -48,6 +63,15 @@ Result Recycle(const fs::path& dataRoot, const std::vector<fs::path>& paths, boo
     if (Exists(abs)) todo.push_back(abs);
   }
   if (todo.empty()) return r;
+  if (g_testMode) {
+    for (const fs::path& p : todo) {
+      if (!InScratch(p)) {
+        r.status = Status::Refused;
+        r.failed = paths;
+        return r;
+      }
+    }
+  }
   const bool bin = HasRecycleBin(todo.front());
   if (!bin && !allowPermanent) {
     r.status = Status::NoRecycleBin;
@@ -55,6 +79,17 @@ Result Recycle(const fs::path& dataRoot, const std::vector<fs::path>& paths, boo
     return r;
   }
   r.permanent = !bin;
+
+  if (g_testMode) {  // permanent, inside .cache/scratch only (checked above)
+    for (const fs::path& p : todo) {
+      std::error_code ec;
+      fs::remove_all(p, ec);
+      if (Exists(p)) r.failed.push_back(p);
+      else ++r.moved;
+    }
+    if (!r.failed.empty()) r.status = Status::Failed;
+    return r;
+  }
 
   std::wstring list;  // double-null terminated
   for (const fs::path& p : todo) {

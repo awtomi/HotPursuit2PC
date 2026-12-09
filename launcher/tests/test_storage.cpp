@@ -1,6 +1,7 @@
 // The storage classifier (storage.h): categories, sizes, the deletable predicate, and the data-root escape guard.
 #include <process.h>
 
+#include <cstdlib>
 #include <fstream>
 
 #include "minitest.h"
@@ -10,6 +11,8 @@
 using namespace hp2storage;
 
 namespace {
+// Routine runs delete permanently inside .cache/scratch: nothing reaches the real Recycle Bin.
+[[maybe_unused]] const bool kTestMode = (hp2recycle::SetTestMode(true), true);
 fs::path Scratch() {
   fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / (std::string("test-storage-") + std::to_string(_getpid()));
   std::error_code ec;
@@ -189,6 +192,28 @@ TEST(recycle_moves_fake_tree_or_reports_no_bin) {
   }
   CHECK(fs::exists(r / L"saves" / L"mc0" / L"keep.bin"));  // untouched
   CHECK(hp2recycle::Recycle(r, {r / L"cache" / L"shaders" / L"gone.bin"}).status == Status::Ok);  // missing = done
+  Drop(base);
+}
+
+TEST(recycle_test_mode_only_deletes_inside_scratch) {
+  const fs::path base = Scratch();
+  Put(base / L"root" / L"cache" / L"shaders" / L"a.bin", 10);
+  const hp2recycle::Result res = hp2recycle::Recycle(base / L"root", {base / L"root" / L"cache" / L"shaders"});
+  CHECK(res.status == hp2recycle::Status::Ok && !res.permanent);
+  CHECK(!fs::exists(base / L"root" / L"cache" / L"shaders"));
+  Drop(base);
+}
+
+// Optional: sends a fake file to the REAL Recycle Bin. Skipped unless HP2_TEST_REAL_RECYCLE=1.
+TEST(recycle_real_bin_optional) {
+  const char* env = std::getenv("HP2_TEST_REAL_RECYCLE");
+  if (!env || std::string(env) != "1") return;
+  hp2recycle::SetTestMode(false);
+  const fs::path base = Scratch();
+  Put(base / L"root" / L"cache" / L"shaders" / L"real-bin-test.bin", 10);
+  const hp2recycle::Result res = hp2recycle::Recycle(base / L"root", {base / L"root" / L"cache" / L"shaders" / L"real-bin-test.bin"});
+  CHECK(res.status == hp2recycle::Status::Ok || res.status == hp2recycle::Status::NoRecycleBin);
+  hp2recycle::SetTestMode(true);
   Drop(base);
 }
 

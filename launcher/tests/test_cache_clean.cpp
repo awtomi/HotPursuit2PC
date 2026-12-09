@@ -7,6 +7,8 @@
 using namespace cacheclean;
 
 namespace {
+// Routine runs delete permanently inside .cache/scratch: nothing reaches the real Recycle Bin (see test_storage for the gated real test).
+[[maybe_unused]] const bool kTestMode = (hp2recycle::SetTestMode(true), true);
 fs::path Scratch(const char* name) {
   fs::path p = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / (std::string("test-cache-") + name);
   std::error_code ec;

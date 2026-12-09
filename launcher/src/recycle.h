@@ -23,6 +23,10 @@ struct Result {
   bool permanent = false;        // they were deleted for good (no bin + allowPermanent)
 };
 
+// Test seam (never called by the launcher): when on, the guard/target logic runs as usual but the deletion is permanent and only
+// allowed for paths under a ".cache/scratch" folder (anything else is Refused), so test runs leave nothing in the Recycle Bin.
+void SetTestMode(bool on);
+
 // True when deleting on the volume of `p` goes to a Recycle Bin (fixed drive and SHQueryRecycleBinW answers for it).
 bool HasRecycleBin(const fs::path& p);
 
