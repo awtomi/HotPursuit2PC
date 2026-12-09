@@ -13,6 +13,11 @@ constexpr const wchar_t* kSection = L"audio";
 constexpr const wchar_t* kKeys[4] = {L"master", L"music", L"effects", L"radio"};
 constexpr const char* kEnv[4] = {"HP2_VOL_MASTER", "HP2_VOL_MUSIC", "HP2_VOL_FX", "HP2_VOL_RADIO"};
 
+struct Volumes {  // percent 0..100 each
+  int master = kDefault, music = kDefault, effects = kDefault, radio = kDefault;
+  int* Field(int i) { return i == 0 ? &master : i == 1 ? &music : i == 2 ? &effects : &radio; }  // kKeys order
+};
+
 inline int Clamp(int percent) { return std::clamp(percent, kMin, kMax); }
 
 // Perceptual curve: 0 % = silence, 100 % = unity, x^2 in between (monotonic).

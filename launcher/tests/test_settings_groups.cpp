@@ -9,10 +9,10 @@ using namespace hp2groups;
 
 namespace {
 bool Near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
-// The real page's shape: 7 Picture rows, 5 Filters, 3 16:9 Layout, 8 General, 1 Launcher.
+// The real page's shape: 7 Picture rows, 5 Filters, 3 16:9 Layout, 8 General, 4 Audio, 1 Launcher.
 std::vector<int> Rows() {
   std::vector<int> r;
-  const int counts[kCount] = {7, 5, 3, 8, 1};  // (Versions / Advanced belong to other pages: no Settings rows)
+  const int counts[kCount] = {7, 5, 3, 8, 4, 1};  // (Versions / Advanced belong to other pages: no Settings rows)
   for (int g = 0; g < kSettingsGroups; ++g)
     for (int i = 0; i < counts[g]; ++i) r.push_back(g);
   return r;

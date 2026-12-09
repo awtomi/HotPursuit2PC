@@ -1,5 +1,6 @@
 #include "gs.h"
 
+#include "audio.h"
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
@@ -603,6 +604,7 @@ void ApplyHdTextures() {
 }
 void SettingsChanged(HWND h) {
   g_settingsDirty = true;
+  audio::SetVolumes(g_settings.vol);
   PublishRendererSettings(g_settings);
   ApplyHdTextures();
   ApplyDisplayMode(h);

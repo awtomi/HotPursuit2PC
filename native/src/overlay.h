@@ -1,6 +1,8 @@
 // Native settings overlay (ADR 0013): the graphics options, their storage (hp2native.ini next to the executable) and the
 // in-game menu drawn in Hot Pursuit 2's visual language. All functions run on the window thread.
 #pragma once
+#include "audio_gain.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -28,6 +30,7 @@ struct Settings {
   int hdFilter = 0;        // hd_filter: texture-pack textures filtered by 0 the shader (ADR 0023), 1 the GPU's sampler (weak GPUs)
   int autoResolution = 1;  // auto_resolution: 1 the internal resolution steps down when rendering keeps the game slow (never up)
   int hdTextures = 2;  // [textures] (not saved by Save): 0 Original (1x / Off) = replace=0, 1 2x, 2 4x, 3 8x = replace=1 + hd_scale (hd_option.h)
+  audiogain::Volumes vol;  // [audio] master / music / effects / radio, percent: changed live in the menu Audio panel (no Apply)
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
 };
 

@@ -3,6 +3,8 @@
 // 48 kHz, loops from the blocks' flags), and disc streams (the EA streamer's music and speech) decoded from the disc.
 // All functions are thread-safe; without an audio device (Init failed or not called) voices and streams do not play.
 #pragma once
+#include "audio_gain.h"
+
 #include <cstdint>
 
 namespace audio {
@@ -11,9 +13,7 @@ using Reader = bool (*)(std::uint64_t offset, void* out, std::uint64_t count);  
 
 // Volume sliders in percent 0..100 (audio_gain.h): Master, Music (soundtrack and movie sound), Effects (SPU2 voices), Radio (speech
 // channel). Stored in hp2native.ini [audio]; HP2_VOL_MASTER / MUSIC / FX / RADIO win. Init applies LoadVolumes(); SetVolumes is live.
-struct Volumes {
-  int master = 100, music = 100, effects = 100, radio = 100;
-};
+using Volumes = audiogain::Volumes;
 Volumes LoadVolumes();
 void SaveVolumes(const Volumes& v);  // writes only what changed
 void SetVolumes(const Volumes& v);   // thread-safe, takes effect within one buffer (ramped)

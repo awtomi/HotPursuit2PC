@@ -4,6 +4,7 @@
 #include "audio.h"
 
 #include "audio_gain.h"
+#include "audio_ini.h"
 #include "hwinfo.h"
 #include "perf.h"
 #include "userdata.h"
@@ -348,28 +349,8 @@ void Worker() {
 
 }  // namespace
 
-Volumes LoadVolumes() {
-  Volumes v;
-  const std::wstring ini = userdata::IniPath().wstring();
-  int* f[4] = {&v.master, &v.music, &v.effects, &v.radio};
-  for (int i = 0; i < 4; ++i) {
-    *f[i] = audiogain::Clamp(static_cast<int>(GetPrivateProfileIntW(audiogain::kSection, audiogain::kKeys[i], audiogain::kDefault, ini.c_str())));
-    int e;
-    if (audiogain::ParseEnv(std::getenv(audiogain::kEnv[i]), e)) *f[i] = e;  // tests: without touching the file
-  }
-  return v;
-}
-
-void SaveVolumes(const Volumes& v) {
-  const std::wstring ini = userdata::IniPath().wstring();
-  const int f[4] = {v.master, v.music, v.effects, v.radio};
-  for (int i = 0; i < 4; ++i) {
-    wchar_t old[16] = {};
-    const std::wstring now = std::to_wstring(audiogain::Clamp(f[i]));
-    GetPrivateProfileStringW(audiogain::kSection, audiogain::kKeys[i], L"", old, 16, ini.c_str());
-    if (now != old) WritePrivateProfileStringW(audiogain::kSection, audiogain::kKeys[i], now.c_str(), ini.c_str());
-  }
-}
+Volumes LoadVolumes() { return audioini::Load(userdata::IniPath().wstring()); }
+void SaveVolumes(const Volumes& v) { audioini::Save(userdata::IniPath().wstring(), v); }
 
 void SetVolumes(const Volumes& v) {
   g_percent[0] = audiogain::Clamp(v.master);

@@ -3,6 +3,7 @@
 // the selection in orange and underlined, and a steel ticker with the keys.
 #include "overlay.h"
 
+#include "audio_ini.h"
 #include "hd_option.h"
 #include "hp2_style.h"
 #include "i18n.h"
@@ -20,7 +21,8 @@ namespace {
 
 std::atomic<bool> g_visible{false};
 int g_selected = 0;
-enum class Mode { List, ConfirmApply, ConfirmQuit };
+enum class Mode { List, ConfirmApply, ConfirmQuit, Audio };
+int g_audioSel = 0;  // Audio panel: 0..3 the sliders (Master, Music, Effects, Radio), 4 Back
 Mode g_mode = Mode::List;
 int g_choice = 0;                   // the selected button of a confirmation panel
 bool g_fromGame = false;            // opened from the game's Options > Display entry
@@ -58,12 +60,13 @@ constexpr int kListCount = kItemCount + 1;  // the settings of the list: kItems 
 const Item& Row(int p) { return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : kItems[p - 1]; }
 std::atomic<bool> g_hdLive{true};  // turning HD textures on takes effect at once (else after a restart: the pack was not read)
 // the rows: the settings, then Apply changes, Back, and (in a panel of its own) Quit to Windows
-constexpr int kRowApply = kListCount, kRowBack = kListCount + 1, kRowQuit = kListCount + 2, kRows = kListCount + 3;
+// (the "Audio" row opens a panel of live sliders; it sits right under the settings)
+constexpr int kRowAudio = kListCount, kRowApply = kListCount + 1, kRowBack = kListCount + 2, kRowQuit = kListCount + 3, kRows = kListCount + 4;
 Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 // The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
-constexpr float kX0 = 290, kX1 = 990, kY0 = 16, kRowH = 24.5f, kGap = 10;  // (18 settings: the card still ends inside the 720-high design space)
-constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * kListCount + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
+constexpr float kX0 = 290, kX1 = 990, kY0 = 16, kRowH = 23.2f, kGap = 10;  // (18 settings + Audio: the card still ends inside the 720-high design space)
+constexpr float kListY = kY0 + 102, kApplyY = kListY + kRowH * (kListCount + 1) + kGap, kQuitY = kApplyY + 2 * kRowH + 14;
 constexpr float kFootY = kQuitY + 34 + 14, kY1 = kFootY + 30 + 8;
 constexpr float kDlgW = 540, kDlgH = 200;
 float RowTop(int i) { return i < kRowApply ? kListY + i * kRowH : i == kRowQuit ? kQuitY : kApplyY + (i - kRowApply) * kRowH; }
@@ -73,6 +76,8 @@ Gdiplus::RectF DialogButton(int count, int i) {
   const float bw = (kDlgW - 56 - gap * (count - 1)) / count;
   return Gdiplus::RectF(x + 28 + i * (bw + gap), y + kDlgH - 56, bw, 36);
 }
+// the Audio panel slider bar: from the row left edge + kBarX0 to its right edge - kBarX1 (design space)
+constexpr float kBarX0 = 330, kBarX1 = 96;
 float g_splitX = -1;                // the selected value's text centre (design space), measured by Render: left of it = previous value
 int g_splitRow = -1;
 
@@ -100,6 +105,7 @@ Settings Load() {
     if (const char* e = std::getenv("HP2_HD_SCALE")) scale = std::atoi(e);
     s.hdTextures = hdopt::FromIni(replace, scale);
   }
+  s.vol = audioini::Load(ini);  // [audio] (HP2_VOL_* win)
   s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
@@ -130,6 +136,7 @@ void Save(const Settings& s) {
   i18n::Set(s.language);
   const std::wstring ini = IniPath();
   for (int i = 0; i < kItemCount; ++i) WriteIfChanged(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field), ini);
+  audioini::Save(ini, s.vol);
 }
 
 void SaveHd(int option) {
@@ -193,6 +200,11 @@ std::uint64_t Signature(const Settings& s) {
   mix(static_cast<std::uint64_t>(g_selected));
   mix(static_cast<std::uint64_t>(g_mode));
   mix(static_cast<std::uint64_t>(g_choice));
+  mix(static_cast<std::uint64_t>(g_audioSel));
+  {
+    audiogain::Volumes v = s.vol, p = g_pend.vol;
+    for (int i = 0; i < 4; ++i) mix(static_cast<std::uint64_t>(*v.Field(i) * 256 + *p.Field(i)));
+  }
   mix(g_fromGame ? 1 : 0);
   mix(g_wideActive ? 1 : 0);
   mix(g_hdLive ? 1 : 0);
@@ -208,6 +220,20 @@ std::uint64_t Signature(const Settings& s) {
 bool Navigate(Input in, Settings& s) {
   if (!g_visible) return false;
   Sync(s);
+  if (g_mode == Mode::Audio) {  // the sliders change at once (no Apply): Left / Right by 5 %, Back / Accept on the last row return
+    if (in == Input::Back || (in == Input::Accept && g_audioSel == 4)) {
+      g_mode = Mode::List;
+      return false;
+    }
+    if (in == Input::Up || in == Input::Down) g_audioSel = (g_audioSel + (in == Input::Up ? 4 : 1)) % 5;
+    if (g_audioSel >= 4 || (in != Input::Left && in != Input::Right)) return false;
+    int& v = *s.vol.Field(g_audioSel);
+    const int nv = audiogain::Clamp(v + (in == Input::Left ? -audiogain::kStep : audiogain::kStep));
+    if (nv == v) return false;
+    v = nv;
+    *g_pend.vol.Field(g_audioSel) = nv;
+    return true;
+  }
   if (g_mode != Mode::List) {  // a confirmation panel: only Left/Right, Accept and Back count
     const int n = g_mode == Mode::ConfirmApply ? 3 : 2;
     if (in == Input::Left) g_choice = std::max(0, g_choice - 1);
@@ -239,6 +265,11 @@ bool Navigate(Input in, Settings& s) {
   }
   if (in == Input::Back || (in == Input::Accept && g_selected == kRowBack)) {
     RequestBack(s);
+    return false;
+  }
+  if (in == Input::Accept && g_selected == kRowAudio) {
+    g_mode = Mode::Audio;
+    g_audioSel = 0;
     return false;
   }
   if (in == Input::Accept && g_selected == kRowQuit) {
@@ -286,6 +317,12 @@ int ChoiceAt(float dx, float dy) {
 bool MouseMove(int px, int py, int w, int h) {
   float dx, dy;
   if (!g_visible || !ToDesign(px, py, w, h, dx, dy)) return false;
+  if (g_mode == Mode::Audio) {
+    const int r = RowAt(dx, dy);
+    if (r < 0 || r > 4 || r == g_audioSel) return false;
+    g_audioSel = r;
+    return true;
+  }
   if (g_mode != Mode::List) {
     const int c = ChoiceAt(dx, dy);
     if (c < 0 || c == g_choice) return false;
@@ -304,6 +341,19 @@ bool MouseButton(MouseBtn b, int px, int py, int w, int h, Settings& s) {
   if (b == MouseBtn::Right) return Navigate(Input::Back, s);
   if (!ToDesign(px, py, w, h, dx, dy)) return false;
   Sync(s);
+  if (g_mode == Mode::Audio) {
+    const int r = RowAt(dx, dy);
+    if (r < 0 || r > 4) return false;
+    g_audioSel = r;
+    if (r == 4) return Navigate(Input::Accept, s);
+    const Gdiplus::RectF row = RowRect(r);
+    const float x0 = row.X + kBarX0, x1 = row.GetRight() - kBarX1;
+    if (dx < x0 - 10 || dx > x1 + 10) return false;
+    const int nv = audiogain::Clamp(static_cast<int>(std::lround((dx - x0) / (x1 - x0) * 20.0f)) * audiogain::kStep);  // (the click place, in steps)
+    if (nv == *s.vol.Field(r)) return false;
+    *s.vol.Field(r) = *g_pend.vol.Field(r) = nv;
+    return true;
+  }
   if (g_mode != Mode::List) {
     const int c = ChoiceAt(dx, dy);
     if (c < 0) return false;
@@ -326,6 +376,11 @@ bool MouseWheel(int delta, int px, int py, int w, int h, Settings& s) {
   float dx, dy;
   if (!g_visible || delta == 0 || !ToDesign(px, py, w, h, dx, dy)) return false;
   Sync(s);
+  if (g_mode == Mode::Audio) {  // wheel up = previous = lower, as elsewhere in the menu
+    const int r = RowAt(dx, dy);
+    if (r >= 0 && r < 4) g_audioSel = r;
+    return Navigate(delta > 0 ? Input::Left : Input::Right, s);
+  }
   if (g_mode != Mode::List) return Navigate(delta > 0 ? Input::Left : Input::Right, s);
   const int r = RowAt(dx, dy);
   if (r >= 0 && r < kListCount && dx >= RowRect(r).X + 300) {  // over a value: change it (wheel up = previous)
@@ -365,6 +420,7 @@ bool GlintNow(int w, int h, Glint& out) {
   if (g_mode == Mode::List) {
     const Gdiplus::RectF row = RowRect(g_selected);
     const wchar_t* label = g_selected < kListCount ? Row(g_selected).label
+                           : g_selected == kRowAudio ? L"Audio"
                            : g_selected == kRowApply ? L"Apply changes"
                            : g_selected == kRowBack ? (g_fromGame ? L"Back to Display menu" : L"Back to game") : L"Quit to Windows";
     const float len = std::min(300.0f, 11.5f * static_cast<float>(std::wstring(i18n::T(label)).size()) + 24);
@@ -431,7 +487,7 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
     g.ScaleTransform(k, k);
 
     const float x0 = kX0, x1 = kX1, y0 = kY0, gap = kGap, applyY = kApplyY, footY = kFootY, y1 = kY1;
-    const bool dim = g_mode != Mode::List;
+    const bool dim = g_mode == Mode::ConfirmApply || g_mode == Mode::ConfirmQuit;  // (a confirmation panel over the list)
     {
       const GraphicsState clip = g.Save();
       g.SetClip(RectF(x0, y0, x1 - x0, y1 - y0));
@@ -439,9 +495,29 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       g.Restore(clip);
     }
     st::SteelStrip(g, RectF(x0, y0 + 32, x1 - x0, 42));
-    st::Title(g, L"Settings", x0 + 28, y0 + 12, 56);
+    st::Title(g, g_mode == Mode::Audio ? L"Audio" : L"Settings", x0 + 28, y0 + 12, 56);
     st::Rules(g, x0, x1, y0 + 80, x0 + 16);
 
+    if (g_mode == Mode::Audio) {
+      static const wchar_t* const kNames[5] = {L"Master volume", L"Music", L"Sound effects", L"Radio and speech", L"Back"};
+      for (int i = 0; i < 5; ++i) {
+        const bool sel = i == g_audioSel;
+        const RectF row = RowRect(i);
+        st::Row(g, row, sel);
+        if (i == 4) {
+          st::Item(g, kNames[i], RectF(row.X + 16, row.Y, row.Width - 32, row.Height), 21, sel);
+          continue;
+        }
+        const int pct = *g_pend.vol.Field(i);
+        st::Item(g, kNames[i], RectF(row.X + 16, row.Y, kBarX0 - 24, row.Height), 21, sel);
+        const float bx = row.X + kBarX0, bw = row.Width - kBarX0 - kBarX1, by = row.Y + row.Height / 2 - 4;
+        SolidBrush track{Color(120, 20, 24, 28)};
+        g.FillRectangle(&track, bx, by, bw, 8.0f);
+        SolidBrush fillBar{Color(sel ? hp2style::col::orange : hp2style::col::text)};
+        g.FillRectangle(&fillBar, bx, by, bw * static_cast<float>(pct) / 100.0f, 8.0f);
+        st::Item(g, std::to_wstring(pct) + L" %", RectF(bx + bw + 8, row.Y, kBarX1 - 12, row.Height), 19, sel, st::Align::Right);
+      }
+    } else
     for (int i = 0; i < kRows; ++i) {
       const bool sel = i == g_selected && !dim;
       const float y = RowTop(i);
@@ -457,6 +533,11 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
         continue;
       }
       st::Row(g, row, sel);
+      if (i == kRowAudio) {
+        st::Item(g, L"Audio", label, 21, sel);
+        st::Item(g, sel ? L"‹  ...  ›" : L"...", value, 19, sel, st::Align::Right);
+        continue;
+      }
       if (i == kRowApply) {
         const bool pending = AnyPending(s);
         const ARGB c = !pending ? hp2style::col::faint : sel ? hp2style::col::orange : hp2style::col::text;
@@ -487,7 +568,7 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
         g_splitRow = i;
       }
     }
-    {  // a faint rule between the settings and the action rows
+    if (g_mode != Mode::Audio) {  // a faint rule between the settings and the action rows
       Pen rule(Color(90, 200, 200, 200), 1.0f);
       g.DrawLine(&rule, x0 + 16, applyY - gap / 2, x1 - 16, applyY - gap / 2);
     }

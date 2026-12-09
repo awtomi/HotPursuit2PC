@@ -1705,7 +1705,7 @@ void FollowFocus() {
 struct SettingRow {
   int setting;        // index into ui::Setting(), -1: the launcher's own "after the game", -2: its background
   const wchar_t* key; // the setting's ini key (checked against ui::Setting() by the self-test: the indices cannot drift)
-  int group;          // 0 Picture, 1 Filters (left column); 2 16:9 layout, 3 General, 4 Launcher (right column)
+  int group;          // 0 Picture, 1 Filters (left column); 2 16:9 layout, 3 General, 4 Audio, 5 Launcher (right column)
   const wchar_t* help;
 };
 const SettingRow kRows[] = {
@@ -1762,13 +1762,31 @@ const SettingRow kRows[] = {
     {-9, L"", 3,
      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off "
      L"keeps the picture still. Not used while Launcher Performance Mode is on."},
-    {-6, L"", 4,
+    {-10, L"", 4, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
+    {-11, L"", 4, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
+    {-12, L"", 4, L"The loudness of engines, tyres, crashes and the other sound effects."},
+    {-13, L"", 4, L"The loudness of the police radio and the other spoken voices."},
+    {-6, L"", 5,
      L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for "
      L"snappier menus on slow PCs."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
+// The Audio group's rows (-10 .. -13): Master, Music, Effects, Radio; the value is shown in steps of 5 % (hp2native.ini [audio]).
+const wchar_t* const kAudioLabels[4] = {L"Master Volume", L"Music Volume", L"Effects Volume", L"Radio Volume"};
+bool IsAudioRow(int setting) { return setting <= -10 && setting >= -13; }
+void SetVolume(int which, int percent) {
+  *g.set.vol.Field(which) = audiogain::Clamp(percent);
+  ui::Save(g.set);
+  IniDirty();
+}
+
 int RowValue(int row, int** field, int* count) {
+  if (IsAudioRow(kRows[row].setting)) {
+    if (field) *field = nullptr;
+    if (count) *count = audiogain::kMax / audiogain::kStep + 1;
+    return *g.set.vol.Field(-10 - kRows[row].setting) / audiogain::kStep;
+  }
   if (kRows[row].setting == -3) {  // the performance preset: derived from the options (no field of its own)
     if (field) *field = nullptr;
     if (count) *count = hw::kPresetCount + 1;
@@ -1810,6 +1828,7 @@ std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
          : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Launcher Performance Mode"
          : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background"
+         : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
@@ -1951,6 +1970,7 @@ void PaintSettings(Graphics& gr) {
                          : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
                          : setting == -9 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
+                         : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                          : ui::Setting(setting).names[v];
     const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
@@ -3813,6 +3833,10 @@ void ChangeOption(int id, int delta) {
     SetUiScale(uiscale::kSteps[std::clamp(uiscale::IndexOf(g.cfg.uiScale) + delta, 0, uiscale::kStepCount - 1)]);
     return;
   }
+  if (IsAudioRow(kRows[row].setting)) {  // stepping, no wrap: 0% .. 100%
+    SetVolume(-10 - kRows[row].setting, *g.set.vol.Field(-10 - kRows[row].setting) + delta * audiogain::kStep);
+    return;
+  }
   int* field = nullptr;
   int count = 0;
   RowValue(row, &field, &count);
@@ -4245,6 +4269,8 @@ bool DropFill(int id, Drop& d) {
     } else if (setting == -6 || setting == -9) {
       add(L"Off");
       add(L"On");
+    } else if (IsAudioRow(setting)) {
+      for (int k = 0; k < count; ++k) add(std::to_wstring(k * audiogain::kStep) + L"%", true, L"", k == count - 1);
     } else if (setting == -8) {
       for (int k = 0; k < uiscale::kStepCount; ++k) add(std::to_wstring(uiscale::kSteps[k]) + L"%", true, L"", uiscale::kSteps[k] == uiscale::kDefault);
     } else if (setting == -7) {  // speed units: Auto shows what this PC's region makes of it
@@ -4307,6 +4333,7 @@ void DropApply(int id, int idx) {
   }
   if (setting == -6) return SetPerformance(idx == 1);
   if (setting == -8) return SetUiScale(uiscale::kSteps[std::clamp(idx, 0, uiscale::kStepCount - 1)]);
+  if (IsAudioRow(setting)) return SetVolume(-10 - setting, idx * audiogain::kStep);
   if (RowLocked(setting)) return;
   int* field = nullptr;
   int count = 0;
