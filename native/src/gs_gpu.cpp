@@ -1044,6 +1044,20 @@ Depth* GetDepth(u32 page, int w, int h, int rows) {
 void Replace(GpuTexture& e) {
   ++g_texturesEpoch;
   e.pending = false;
+  if (static const std::vector<std::uint64_t> skip = [] {  // HP2_TEX_SKIP=<hex hashes, comma separated> (diagnosis: no replacement for these, full or short hash)
+        std::vector<std::uint64_t> v;
+        if (const char* e = std::getenv("HP2_TEX_SKIP")) {
+          for (const char* q = e; *q;) {
+            char* end = nullptr;
+            const auto h = std::strtoull(q, &end, 16);
+            if (end == q) { ++q; continue; }
+            v.push_back(static_cast<std::uint64_t>(h));
+            q = end;
+          }
+        }
+        return v;
+      }(); !skip.empty() && (std::find(skip.begin(), skip.end(), static_cast<std::uint64_t>(e.hash)) != skip.end() || std::find(skip.begin(), skip.end(), static_cast<std::uint64_t>(e.fullHash)) != skip.end()))
+    return;
   const auto have = g_hdTextures.find(e.hash);
   if (have == g_hdTextures.end()) {
     if (g_hdFailed.count(e.hash)) return;
@@ -1866,6 +1880,22 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
         x0 = nx0; x1 = nx1; y0 = ny0; y1 = ny1;
         U[ix0] = nua; U[ix1] = nub; V[iy0] = nva; V[iy1] = nvb;
       }
+    }
+  }
+  if (static const int uvLog = [] { const char* e = std::getenv("HP2_UI_UV_LOG"); return e ? std::atoi(e) : 0; }(); uvLog > 0 && !tex.target && tex.pix) {
+    // HP2_UI_UV_LOG=N: the first N axis-aligned textured quads whose texture has a replacement: screen box (GS px), uv range (texels), sampling branch
+    static int logged = 0;
+    const auto gt = g_textures.find(tex.pix.get());
+    if (logged < uvLog && gt != g_textures.end() && gt->second.hdSrv) {
+      ++logged;
+      const GpuTexture& ge = gt->second;
+      const unsigned wx = static_cast<unsigned>(st.clamp & 3), wy = static_cast<unsigned>((st.clamp >> 2) & 3);
+      const bool sharp = (st.scissor & kHudSharpBit) != 0;
+      const char* branch = (g_hdHardware && wx <= 1 && wy <= 1) ? "HdHardware" : "HdSample";
+      DiagNote("uvdraw: %llX x %.1f-%.1f y %.1f-%.1f u %.2f-%.2f v %.2f-%.2f tw %.0f th %.0f 1x %ux%u wrap %u%u glyph %d ink %d sharpbit %d branch %s fst %d scale %d",
+               static_cast<unsigned long long>(ge.fullHash), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0), static_cast<double>(y1), static_cast<double>(std::min(U[ix0], U[ix1])),
+               static_cast<double>(std::max(U[ix0], U[ix1])), static_cast<double>(std::min(V[iy0], V[iy1])), static_cast<double>(std::max(V[iy0], V[iy1])), static_cast<double>(tw), static_cast<double>(th), tex.w, tex.h,
+               wx, wy, ge.glyph ? 1 : 0, static_cast<int>(ge.ink[7]), sharp ? 1 : 0, branch, fst ? 1 : 0, g_scale);
     }
   }
   if (g_scale <= 1 || !((st.tex1 >> 5) & 1)) return;
