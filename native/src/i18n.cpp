@@ -1334,6 +1334,26 @@ const Row kRows[] = {
     {L"Renamed to {0}.", L"Renamed to {0}.", L"Renamed to {0}.", L"Renamed to {0}.", L"Renamed to {0}.", L"Renamed to {0}."},
     {L"Could not read this picture", L"Could not read this picture", L"Could not read this picture", L"Could not read this picture", L"Could not read this picture", L"Could not read this picture"},
     {L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close", L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close", L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close", L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close", L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close", L"{0}   ·   {1} of {2}   ·   ← → browse   ·   Del delete   ·   Ctrl+C copy   ·   F2 rename   ·   Ctrl+E show   ·   Esc close"},
+    // Real-ESRGAN zip import (esrgan_import.h); English in every column until the translation pass
+#define HP2_EN6(s) {L##s, L##s, L##s, L##s, L##s, L##s}
+    HP2_EN6("Import Real-ESRGAN zip..."),
+    HP2_EN6("Press again to import (unknown build)"),
+    HP2_EN6("Unknown build: this zip is not a release the launcher knows. SHA-256 {0}. Press Import again to continue."),
+    HP2_EN6("This zip matches the official release."),
+    HP2_EN6("Real-ESRGAN zip (.zip)"),
+    HP2_EN6("Import the Real-ESRGAN zip you downloaded"),
+    HP2_EN6("Import cancelled. Nothing was changed."),
+    HP2_EN6("The zip could not be read."),
+    HP2_EN6("The zip is damaged or incomplete ({0}). Download it again."),
+    HP2_EN6("This zip uses a feature the launcher does not read ({0}). Use the official .zip."),
+    HP2_EN6("The zip contains an unsafe file name ({0}). Nothing was installed."),
+    HP2_EN6("The zip is larger than expected ({0}). Nothing was installed."),
+    HP2_EN6("This is not the Real-ESRGAN ncnn-vulkan Windows build: {0} is missing."),
+    HP2_EN6("The upscaler could not be installed ({0}). Your previous one is unchanged."),
+    HP2_EN6("Upscaler imported ({0} files). You can delete the downloaded zip."),
+    HP2_EN6("The previous upscaler went to the Recycle Bin."),
+    HP2_EN6("The previous upscaler was kept as {0}."),
+#undef HP2_EN6
 };
 
 std::atomic<int> g_lang{kEnglish};

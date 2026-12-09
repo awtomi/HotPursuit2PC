@@ -46,6 +46,7 @@
 
 #include "anim.h"
 #include "cache_clean.h"
+#include "esrgan_import.h"
 #include "recycle.h"
 #include "shots.h"
 #include "storage.h"
@@ -109,7 +110,7 @@ enum : int {
   kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -252,6 +253,8 @@ struct App {
   HdState hd;                 // what the textures folder holds (ReadHdState)
   int makeScale = 4;          // the HD scale of the running / last Generate
   bool playAfterHd = false;   // Play was pressed while HD textures were being made (asked once)
+  fs::path esrganZip;         // an unknown-build Real-ESRGAN zip waiting for the second press (kTexImport armed)
+  std::string esrganHash;     // its SHA-256
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
   texcache::Status texCache;  // the prepared textures (ADR 0024)
@@ -1147,6 +1150,60 @@ void ChooseIso() {
   if (path.empty()) return;
   if (!g.wizard) StartWizard(Step::Disc);
   UseIsoFile(path);
+}
+
+// The Real-ESRGAN zip the player downloaded, chosen with the system's file chooser (where it opens is the system's choice); empty when cancelled.
+fs::path PickEsrganZip() {
+  fs::path result;
+  IFileOpenDialog* dlg = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+  DWORD opts = 0;
+  dlg->GetOptions(&opts);
+  dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+  const std::wstring zips = T(L"Real-ESRGAN zip (.zip)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{zips.c_str(), L"*.zip"}, {all.c_str(), L"*.*"}};
+  dlg->SetFileTypes(2, types);
+  dlg->SetTitle(T(L"Import the Real-ESRGAN zip you downloaded"));
+  if (SUCCEEDED(dlg->Show(g.wnd))) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dlg->GetResult(&item))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = path;
+        CoTaskMemFree(path);
+      }
+      item->Release();
+    }
+  }
+  dlg->Release();
+  g.dirty = true;
+  return result;
+}
+
+// "Import Real-ESRGAN zip...": pick, hash; a zip whose SHA-256 is a known official release is imported at once, any other waits
+// for a second press (the hash is shown in the note under the buttons).
+void ImportEsrgan() {
+  if (g.job.running || g.game) return;
+  fs::path zip;
+  if (g.armed == kTexImport && !g.esrganZip.empty()) {
+    zip = g.esrganZip;
+  } else {
+    zip = PickEsrganZip();
+    if (zip.empty()) return;
+    std::string hex;
+    if (!hp2esrgan::Sha256Hex(zip, hex)) return Toast(T(L"The zip could not be read."));
+    if (!hp2esrgan::IsKnownOfficial(hex)) {
+      g.esrganZip = zip;
+      g.esrganHash = hex;
+      g.armed = kTexImport;
+      return;
+    }
+    Toast(T(L"This zip matches the official release."));
+  }
+  g.armed = -1;
+  g.esrganZip.clear();
+  g.texResult.clear();
+  StartEsrganImport(g.job, g.paths, zip, g.wnd, kJobDone);
 }
 
 void ChooseEsrganFolder() {
@@ -2240,8 +2297,8 @@ void PaintTextures(Graphics& gr) {
   const float availW = (kIn1 - kIn0) / vw.s;
   const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
   const float x = kIn0, w = narrow ? availW : 600, rh = 32;
-  const bool busy = JobIs(Job::HdGenerate);
-  auto row = [&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
+  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport);
+  auto row =[&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
     const RectF box = option ? ValueBox(gr, rc, value, 21, x + 270) : RectF();
     const bool f = Add(id, rc, r, 0, option, box, x + 270);
@@ -2358,7 +2415,7 @@ void PaintTextures(Graphics& gr) {
     Button(gr, kTexGenerate, RectF(x, y0, 290, 42),
            ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
   }
-  const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear;  // (an armed Clear stays in sight)
+  const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear || g.armed == kTexImport;  // (an armed Clear or Import stays in sight)
   const RectF advHead(x, flowEnd + hp2layout::kGapM, std::min(w, 600.0f), static_cast<float>(hp2layout::kRowH));
   {
     const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kAdvanced), advHead, 9 + rg, 0);
@@ -2371,6 +2428,9 @@ void PaintTextures(Graphics& gr) {
     int nr = 10 + rg;
     row(kTexFolder, nr++, ay, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
     ay += rh + gap - 3.0f;  // (the row band is rh - 3 high)
+    Button(gr, kTexImport, RectF(x, ay, std::min(availW, 520.0f), 38),
+           g.armed == kTexImport ? L"Press again to import (unknown build)" : L"Import Real-ESRGAN zip...", nr++, 0, 19, !busy && !g.game, Align::Left);
+    ay += 38.0f + gap;
     // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
     // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
     if (!busy && method != 1 && !hdOff && g.hd.generated && !ScaleChanged() && !g.esrgan.empty()) {
@@ -2398,6 +2458,9 @@ void PaintTextures(Graphics& gr) {
   if (g.armed == kTexClear) {  // (the one button that deletes: only what Generate can make again from the disc)
     note = L"Delete the HD textures made from your disc and the prepared copy? Generate makes them again. Your own files, "
            L"screenshots and saves are not touched. Press the button again to confirm.";
+    colour = pal.orangeHi;
+  } else if (g.armed == kTexImport) {  // an unknown zip: its hash, and one more press to go on
+    note = F(L"Unknown build: this zip is not a release the launcher knows. SHA-256 {0}. Press Import again to continue.", {Widen(g.esrganHash)});
     colour = pal.orangeHi;
   } else if (!g.texResult.empty()) {
     note = g.texResult;
@@ -4428,6 +4491,7 @@ void Activate(int id) {
     case kSetupUpdate: return StartUpdateCheck(true);
     case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
+    case kTexImport: return ImportEsrgan();
     case kTexGuide:
       g.guide = true;
       g.focusRail = false;
@@ -4822,6 +4886,11 @@ void JobDone(Job job) {
       if (error.empty()) g.texResult = F(L"Done: {0}", {g.job.Status()});
       else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; Generate HD Textures continues where it stopped.";
       else g.texResult = error, g.texBad = true;
+      return Toast(g.texResult);
+    case Job::EsrganImport:
+      RefreshTextures();  // (g.esrgan: the imported build is used from now on)
+      g.texBad = !error.empty();
+      g.texResult = error.empty() ? g.job.Status() : error;
       return Toast(g.texResult);
     case Job::TextureCache:
       RefreshTextures();

@@ -78,7 +78,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -113,6 +113,10 @@ bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void*
 // realesrgan-ncnn-vulkan.exe (with its models folder) in <launcher folder>\tools\realesrgan or in cfg.esrganFolder; empty: none.
 fs::path FindRealesrgan(const Paths& p, const Config& c);
 int CountTextures(const fs::path& folder);  // .png files in a folder
+// Installs the Real-ESRGAN ncnn-vulkan zip the player downloaded (esrgan_import.h) into <launcher folder>\tools\realesrgan, the folder
+// FindRealesrgan looks in. Job::EsrganImport; Cancel works until the swap. On success the Status() holds the message (what the
+// previous install became); on failure the error. `result` is the hp2esrgan::Status.
+bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done);
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
 // built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends

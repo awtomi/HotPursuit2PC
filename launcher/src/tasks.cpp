@@ -2,6 +2,7 @@
 #include "tasks.h"
 #include "shots.h"
 
+#include "esrgan_import.h"
 #include "hd_gen_usage.h"
 #include "hd_progress.h"
 #include "hwinfo.h"
@@ -593,6 +594,44 @@ fs::path FindRealesrgan(const Paths& p, const Config& c) {
     if (fs::is_regular_file(exe, ec) && fs::is_directory(dir / L"models", ec)) return exe;
   }
   return {};
+}
+
+bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done) {
+  if (!Begin(pr, Job::EsrganImport)) return false;
+  g_worker = std::thread([&pr, p, zip, window, done] {
+    hp2esrgan::Options o;
+    o.zip = zip;
+    o.installDir = p.dir / L"tools" / L"realesrgan";
+    o.root = p.dir;
+    o.cancel = &pr.cancel;
+    o.progress = [&pr](double f, const std::wstring& what) {
+      pr.fraction = f;
+      pr.SetStatus(what);
+    };
+    const hp2esrgan::Result r = hp2esrgan::Import(o);
+    using S = hp2esrgan::Status;
+    const std::wstring d = r.detail;
+    std::wstring err;
+    switch (r.status) {
+      case S::Ok: break;
+      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::OpenFailed: err = i18n::T(L"The zip could not be read."); break;
+      case S::Corrupt: err = i18n::F(L"The zip is damaged or incomplete ({0}). Download it again.", {d}); break;
+      case S::Unsupported: err = i18n::F(L"This zip uses a feature the launcher does not read ({0}). Use the official .zip.", {d}); break;
+      case S::Unsafe: err = i18n::F(L"The zip contains an unsafe file name ({0}). Nothing was installed.", {d}); break;
+      case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {d}); break;
+      case S::Incomplete: err = i18n::F(L"This is not the Real-ESRGAN ncnn-vulkan Windows build: {0} is missing.", {d}); break;
+      case S::WriteFailed: err = i18n::F(L"The upscaler could not be installed ({0}). Your previous one is unchanged.", {d}); break;
+    }
+    if (r.status == S::Ok) {
+      std::wstring msg = i18n::F(L"Upscaler imported ({0} files). You can delete the downloaded zip.", {std::to_wstring(r.files)});
+      if (r.previousRecycled) msg += L" " + std::wstring(i18n::T(L"The previous upscaler went to the Recycle Bin."));
+      else if (!r.backup.empty()) msg += L" " + i18n::F(L"The previous upscaler was kept as {0}.", {r.backup.filename().wstring()});
+      pr.SetStatus(msg);
+    }
+    Finish(pr, err, window, done, static_cast<int>(r.status));
+  });
+  return true;
 }
 
 int CountTextures(const fs::path& folder) {
