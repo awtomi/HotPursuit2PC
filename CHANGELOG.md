@@ -8,6 +8,14 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Launcher
+- **Storage page:** shows what the data folder holds (cache, HD textures, base game, saves, screenshots, disc copy, other) with sizes and file counts. "Delete all cache" and "Delete all HD textures (keep base game)" press-twice buttons send the files to the Recycle Bin, run in the background and never touch saves, screenshots, your disc copy or the base game. A drive with no Recycle Bin asks for an explicit extra confirmation before deleting permanently.
+- **Screenshots manager:** thumbnail grid with count and size, full-size viewer (arrows, Esc), multi-select, delete to the Recycle Bin, copy image, rename, show in Explorer. Thumbnails never keep a file open, so delete and rename always work.
+- **Real-ESRGAN import:** "Import downloaded upscaler..." installs the official .zip (or a .rar Windows can read) for you after checking it (no unsafe names, size limits, hash of every file); status Installed / Not installed, "Open GitHub page", optional recycle of the downloaded file.
+- **Fonts and contrast:** Segoe UI Variable for body text, Bahnschrift for titles, 16 px minimum, secondary text at least 4.5:1 in every theme.
+- **Installer:** Inno Setup classic wizard (Hot Pursuit 2 PC Setup Wizard) with art, components, data-location page and uninstall data choices (not yet compiled in this build).
+- **Translations:** all new text in Spanish, Portuguese, French, German and Italian; shorter labels so "Speed Units", "Video Memory" and "Picture Quality" are no longer cut off.
+
 ## [0.5.5] — 2026-12-02 — 16:9 HUD & Select Car polish, road mip grain, launcher UX
 
 ### 16:9 HUD & rendering
