@@ -110,7 +110,7 @@ enum : int {
   kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -1160,10 +1160,18 @@ fs::path PickEsrganZip() {
   DWORD opts = 0;
   dlg->GetOptions(&opts);
   dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
-  const std::wstring zips = T(L"Real-ESRGAN zip (.zip)"), all = T(L"All files");
-  const COMDLG_FILTERSPEC types[] = {{zips.c_str(), L"*.zip"}, {all.c_str(), L"*.*"}};
+  const std::wstring zips = T(L"Real-ESRGAN download (.zip, .rar)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{zips.c_str(), L"*.zip;*.rar"}, {all.c_str(), L"*.*"}};
   dlg->SetFileTypes(2, types);
-  dlg->SetTitle(T(L"Import the Real-ESRGAN zip you downloaded"));
+  dlg->SetTitle(T(L"Import the Real-ESRGAN file you downloaded"));
+  {  // opens in Downloads (the known folder; only the path is asked for, the folder is never listed by the launcher)
+    const fs::path dl = hp2esrgan::DownloadsFolder();
+    IShellItem* folder = nullptr;
+    if (!dl.empty() && SUCCEEDED(SHCreateItemFromParsingName(dl.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+      dlg->SetDefaultFolder(folder);
+      folder->Release();
+    }
+  }
   if (SUCCEEDED(dlg->Show(g.wnd))) {
     IShellItem* item = nullptr;
     if (SUCCEEDED(dlg->GetResult(&item))) {
@@ -1203,7 +1211,15 @@ void ImportEsrgan() {
   g.armed = -1;
   g.esrganZip.clear();
   g.texResult.clear();
-  StartEsrganImport(g.job, g.paths, zip, g.wnd, kJobDone);
+  StartEsrganImport(g.job, g.paths, zip, g.wnd, kJobDone, g.cfg.recycleImport);
+}
+
+// "Open GitHub page": the official Real-ESRGAN releases page in the default browser, only when the player presses it.
+void OpenEsrganGithub() { ShellExecuteW(g.wnd, L"open", L"https://github.com/xinntao/Real-ESRGAN/releases", nullptr, nullptr, SW_SHOWNORMAL); }
+
+void ToggleRecycleImport() {
+  g.cfg.recycleImport = !g.cfg.recycleImport;
+  SaveConfig(g.paths, g.cfg);
 }
 
 void ChooseEsrganFolder() {
@@ -2428,8 +2444,20 @@ void PaintTextures(Graphics& gr) {
     int nr = 10 + rg;
     row(kTexFolder, nr++, ay, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
     ay += rh + gap - 3.0f;  // (the row band is rh - 3 high)
+    {  // Installed / Not installed: the upscaler the launcher uses (tools\realesrgan, complete) or the one in the folder chosen above
+      const bool installed = hp2esrgan::ValidateInstall(g.paths.dir / L"tools" / L"realesrgan") || !g.esrgan.empty();
+      st::Plain(gr, installed ? std::wstring(T(L"Upscaler: Installed")) : std::wstring(T(L"Upscaler: Not installed")), RectF(x + 16, ay, std::min(availW, 520.0f), 24), 19,
+                installed ? pal.text : pal.orangeHi);
+      ay += 26.0f + gap;
+    }
     Button(gr, kTexImport, RectF(x, ay, std::min(availW, 520.0f), 38),
-           g.armed == kTexImport ? L"Press again to import (unknown build)" : L"Import Real-ESRGAN zip...", nr++, 0, 19, !busy && !g.game, Align::Left);
+           g.armed == kTexImport ? L"Press again to import (unknown build)" : L"Import downloaded upscaler...", nr++, 0, 19, !busy && !g.game, Align::Left);
+    ay += 38.0f + gap;
+    Button(gr, kTexGithub, RectF(x, ay, std::min(availW, 520.0f), 38), L"Open GitHub page", nr++, 0, 19, !g.game, Align::Left);
+    ay += 38.0f + gap;
+    Button(gr, kTexRecycle, RectF(x, ay, std::min(availW, 520.0f), 38),
+           g.cfg.recycleImport ? L"Recycle the downloaded file after import: On" : L"Recycle the downloaded file after import: Off", nr++, 0, 19,
+           !busy && !g.game, Align::Left);
     ay += 38.0f + gap;
     // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
     // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
@@ -2487,8 +2515,8 @@ void PaintTextures(Graphics& gr) {
     footY = std::max(footY, noteY + noteH + 6.0f);
   }
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
-  const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. To use it, download realesrgan-ncnn-vulkan-20220424-windows.zip "
-                                               L"(github.com/xinntao/Real-ESRGAN, Releases, v0.2.5.0), unzip it to any folder and choose that folder above. "
+  const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. Open the GitHub page, download realesrgan-ncnn-vulkan-20220424-windows.zip "
+                                               L"(Releases, v0.2.5.0), then press Import downloaded upscaler and choose the file: the launcher installs it for you. "
                                                L"Licence: see About. The game and the launcher never download or send anything."
                                              : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
                                                L"downloaded or sent anywhere.";
@@ -2525,11 +2553,12 @@ void PaintGuide(Graphics& gr) {
     Body(gr, s, RectF(x + indent, y, avail, h), c, sz);
     y += h + 5;
   };
-  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: from github.com/xinntao/Real-ESRGAN "
-         L"download release v0.2.5.0 \u2192 realesrgan-ncnn-vulkan-20220424-windows.zip. It needs a Vulkan graphics card.", 0, pal.text);
+  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: you download release v0.2.5.0 "
+         L"(realesrgan-ncnn-vulkan-20220424-windows.zip) yourself and import it here. It needs a Vulkan graphics card.", 0, pal.text);
   y += 4;
-  const wchar_t* steps[] = {L"Unzip it anywhere (or into tools\\realesrgan beside the game); keep the models folder next to the .exe.",
-                            L"Press Real-ESRGAN Folder and choose that folder.", L"Choose the HD Scale, then the Method.",
+  const wchar_t* steps[] = {L"In Advanced, press Open GitHub page and download the .zip (a .rar also works if Windows can read it).",
+                            L"Press Import downloaded upscaler and choose that file: the launcher checks it and installs it into tools\\realesrgan. Nothing to unzip.",
+                            L"Choose the HD Scale, then the Method.",
                             L"Press Generate HD Textures. You can stop and play; it continues where it stopped.", L"Play."};
   for (int i = 0; i < 5; ++i) {
     st::Outlined(gr, std::to_wstring(i + 1), RectF(x, y - 2, 26, 26), st::ItemFamily(), FontStyleBold, 20, pal.orange, Align::Left, 0.0f, 2.0f);
@@ -4492,6 +4521,8 @@ void Activate(int id) {
     case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexImport: return ImportEsrgan();
+    case kTexGithub: return OpenEsrganGithub();
+    case kTexRecycle: return ToggleRecycleImport();
     case kTexGuide:
       g.guide = true;
       g.focusRail = false;

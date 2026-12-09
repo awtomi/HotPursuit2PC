@@ -245,6 +245,7 @@ Config LoadConfig(const Paths& p) {
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
   c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
+  c.recycleImport = ReadIni(p, L"textures", L"recycle_import") == L"on";
   c.hdGenUsage = static_cast<int>(hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()));
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
@@ -271,6 +272,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
   WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
+  WriteIni(p, L"textures", L"recycle_import", c.recycleImport ? L"on" : L"off");
   WriteIni(p, L"textures", L"hd_gen_usage", hw::GenUsageKey(static_cast<hw::GenUsage>(std::clamp(c.hdGenUsage, 0, hw::kGenUsageCount - 1))));
   WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
   WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
@@ -596,11 +598,12 @@ fs::path FindRealesrgan(const Paths& p, const Config& c) {
   return {};
 }
 
-bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done) {
+bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done, bool recycleArchive) {
   if (!Begin(pr, Job::EsrganImport)) return false;
-  g_worker = std::thread([&pr, p, zip, window, done] {
+  g_worker = std::thread([&pr, p, zip, window, done, recycleArchive] {
     hp2esrgan::Options o;
     o.zip = zip;
+    o.recycleArchive = recycleArchive;
     o.installDir = p.dir / L"tools" / L"realesrgan";
     o.root = p.dir;
     o.cancel = &pr.cancel;
@@ -617,14 +620,21 @@ bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* 
       case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
       case S::OpenFailed: err = i18n::T(L"The zip could not be read."); break;
       case S::Corrupt: err = i18n::F(L"The zip is damaged or incomplete ({0}). Download it again.", {d}); break;
-      case S::Unsupported: err = i18n::F(L"This zip uses a feature the launcher does not read ({0}). Use the official .zip.", {d}); break;
+      case S::Unsupported:
+        err = r.viaTar ? i18n::F(L"This .rar could not be read by Windows ({0}). Download the .zip build instead.", {d})
+                       : i18n::F(L"This zip uses a feature the launcher does not read ({0}). Use the official .zip.", {d});
+        break;
       case S::Unsafe: err = i18n::F(L"The zip contains an unsafe file name ({0}). Nothing was installed.", {d}); break;
       case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {d}); break;
       case S::Incomplete: err = i18n::F(L"This is not the Real-ESRGAN ncnn-vulkan Windows build: {0} is missing.", {d}); break;
       case S::WriteFailed: err = i18n::F(L"The upscaler could not be installed ({0}). Your previous one is unchanged.", {d}); break;
     }
     if (r.status == S::Ok) {
-      std::wstring msg = i18n::F(L"Upscaler imported ({0} files). You can delete the downloaded zip.", {std::to_wstring(r.files)});
+      std::wstring msg = i18n::F(recycleArchive && r.archiveRecycled ? L"Upscaler imported ({0} files). The downloaded file went to the Recycle Bin."
+                                                                     : L"Upscaler imported ({0} files). You can delete the downloaded zip.",
+                                 {std::to_wstring(r.files)});
+      if (recycleArchive && !r.archiveRecycled) msg += L" " + std::wstring(i18n::T(L"The downloaded file could not be sent to the Recycle Bin: it was left where it is."));
+      if (r.quickRunWarning) msg += L" " + std::wstring(i18n::T(L"Warning: the upscaler did not start for a quick check. It may need a Vulkan graphics driver."));
       if (r.previousRecycled) msg += L" " + std::wstring(i18n::T(L"The previous upscaler went to the Recycle Bin."));
       else if (!r.backup.empty()) msg += L" " + i18n::F(L"The previous upscaler was kept as {0}.", {r.backup.filename().wstring()});
       pr.SetStatus(msg);

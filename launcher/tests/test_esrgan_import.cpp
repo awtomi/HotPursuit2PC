@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "esrgan_import.h"
@@ -160,6 +161,7 @@ struct Env {
     o.zip = zip;
     o.installDir = install;
     o.root = root;
+    o.quickRun = [](const fs::path&) { return true; };  // tests never execute the extracted tool
     return o;
   }
   bool NoStaging() const {
@@ -354,6 +356,135 @@ TEST(esrgan_install_outside_root_refused) {
   o.installDir = e.dir / "elsewhere" / "realesrgan";  // not under o.root
   CHECK(Import(o).status == Status::WriteFailed);
   CHECK(!fs::exists(e.dir / "elsewhere"));
+}
+
+namespace {
+// A stand-in for tar.exe: writes the given files (relative name -> text) into the destination.
+RarExtractFn FakeTar(std::vector<std::pair<std::string, std::string>> files, bool ok = true) {
+  return [files, ok](const fs::path&, const fs::path& dest, std::atomic<bool>*, std::wstring& err) {
+    if (!ok) {
+      err = L"tar.exe cannot read this archive";
+      return false;
+    }
+    for (const auto& f : files) Write(dest / fs::path(f.first), Text(f.second));
+    return true;
+  };
+}
+const std::vector<std::pair<std::string, std::string>> kGoodFiles = {
+    {"pack/realesrgan-ncnn-vulkan.exe", "MZ-fake-exe"}, {"pack/models/realesrgan-x4plus.param", "param"}, {"pack/models/realesrgan-x4plus.bin", "bin"}};
+}  // namespace
+
+TEST(esrgan_rar_path_detection) {
+  CHECK(IsRarPath("C:\\d\\a.rar") && IsRarPath("a.RAR") && !IsRarPath("a.zip") && !IsRarPath("rar") && !IsRarPath("a.rar.zip"));
+}
+
+TEST(esrgan_rar_via_injected_tar_installs) {
+  Env e("rar");
+  e.zip = e.dir / "in.rar";
+  Write(e.zip, Text("Rar!-not-read-by-us"));
+  Options o = e.Opt();
+  o.extractRar = FakeTar(kGoodFiles);
+  const Result r = Import(o);
+  CHECK(r.status == Status::Ok && r.viaTar && r.files == 3);
+  CHECK(ValidateInstall(e.install));
+  CHECK(e.NoStaging());
+}
+
+TEST(esrgan_rar_failure_and_incomplete_leave_nothing) {
+  Env e("rarbad");
+  e.zip = e.dir / "in.rar";
+  Write(e.zip, Text("Rar!"));
+  Options o = e.Opt();
+  o.extractRar = FakeTar({}, false);
+  const Result r = Import(o);
+  CHECK(r.status == Status::Unsupported && !r.detail.empty());  // the caller asks for the .zip
+  CHECK(!fs::exists(e.install) && e.NoStaging());
+  o.extractRar = FakeTar({{"pack/realesrgan-ncnn-vulkan.exe", "MZ"}});  // no models
+  const Result r2 = Import(o);
+  CHECK(r2.status == Status::Incomplete && !fs::exists(e.install) && e.NoStaging());
+}
+
+TEST(esrgan_staged_tree_caps_and_links) {
+  Env e("walk");
+  const fs::path t = e.dir / "tree";
+  Write(t / "a" / "one.bin", Text("12345"));
+  Write(t / "two.bin", Text("123"));
+  unsigned files = 0;
+  std::wstring why;
+  CHECK(ValidateStagedTree(t, Limits{}, &files, &why) == Status::Ok && files == 2);
+  Limits few;
+  few.maxEntries = 2;  // a, a/one.bin, two.bin
+  CHECK(ValidateStagedTree(t, few, nullptr, &why) == Status::TooBig);
+  Limits small;
+  small.maxEntry = 4;
+  CHECK(ValidateStagedTree(t, small, nullptr, &why) == Status::TooBig && why.find(L"one.bin") != std::wstring::npos);
+  Limits tot;
+  tot.maxTotal = 7;
+  CHECK(ValidateStagedTree(t, tot, nullptr, &why) == Status::TooBig);
+  std::error_code ec;
+  fs::create_directory_symlink(e.dir, t / "link", ec);  // needs the symlink privilege: skipped without it
+  if (!ec) CHECK(ValidateStagedTree(t, Limits{}, nullptr, &why) == Status::Unsafe && why == L"link");
+}
+
+TEST(esrgan_quick_run_failure_is_only_a_warning) {
+  Env e("quick");
+  Write(e.zip, MakeZip(Good("pkg/")));
+  Options o = e.Opt();
+  fs::path seen;
+  o.quickRun = [&seen](const fs::path& d) {
+    seen = d;
+    return false;
+  };
+  const Result r = Import(o);
+  CHECK(r.status == Status::Ok && r.quickRunWarning && ValidateInstall(e.install));
+  CHECK(seen.filename() == "pkg" && fs::exists(seen.parent_path()) == false);  // it ran on the staged payload, before the swap
+  Env e2("quick2");
+  Write(e2.zip, MakeZip(Good()));
+  Options o2 = e2.Opt();
+  bool called = false;
+  o2.quickRun = [&called](const fs::path&) {
+    called = true;
+    return true;
+  };
+  o2.runQuickCheck = false;
+  CHECK(Import(o2).status == Status::Ok && !called);
+}
+
+TEST(esrgan_recycle_archive_is_exact_and_guarded) {
+  Env e("recyc");
+  Write(e.zip, MakeZip(Good()));
+  Write(e.dir / "other.zip", Text("keep"));
+  Options o = e.Opt();
+  o.recycleArchive = true;
+  const Result r = Import(o);
+  CHECK(r.status == Status::Ok && r.archiveRecycled && !fs::exists(e.zip));
+  CHECK(fs::exists(e.dir / "other.zip"));  // only the selected file
+  // a failed import never touches the archive
+  Write(e.zip, Text("not a zip"));
+  CHECK(Import(o).status != Status::Ok && fs::exists(e.zip));
+  // refusals: wrong extension, a folder named like an archive, relative path
+  Write(e.dir / "notes.txt", Text("x"));
+  CHECK(!RecycleArchive(e.dir / "notes.txt") && fs::exists(e.dir / "notes.txt"));
+  fs::create_directories(e.dir / "folder.zip");
+  CHECK(!RecycleArchive(e.dir / "folder.zip") && fs::exists(e.dir / "folder.zip"));
+  CHECK(!RecycleArchive("other.zip") && !RecycleArchive(fs::path()));
+}
+
+TEST(esrgan_downloads_folder_is_only_a_path) {
+  const fs::path d = DownloadsFolder();  // asked of the shell, never listed or read
+  CHECK(d.empty() || (d.is_absolute() && d.filename() == "Downloads"));
+}
+
+// Runs the real %SystemRoot%\System32\tar.exe: only with HP2_TEST_TAR=1 (it starts an outside program).
+TEST(esrgan_system_tar_extracts_when_enabled) {
+  char on[8] = {};
+  if (GetEnvironmentVariableA("HP2_TEST_TAR", on, sizeof on) == 0 || std::string(on) != "1") return;
+  Env e("tar");
+  Write(e.zip, MakeZip(Good()));
+  fs::create_directories(e.dir / "out");
+  std::wstring err;
+  CHECK(SystemTarExtract(e.zip, e.dir / "out", nullptr, err));
+  CHECK(ValidateInstall(e.dir / "out"));
 }
 
 MINITEST_MAIN()

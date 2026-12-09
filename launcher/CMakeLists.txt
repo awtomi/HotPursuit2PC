@@ -55,7 +55,7 @@ if(BUILD_TESTING)
   hp2_add_test(test_shots SOURCES tests/test_shots.cpp src/shots.cpp src/recycle.cpp LIBS shell32)
   target_include_directories(test_shots PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The Real-ESRGAN zip import: own zip reader, zip-slip / bomb guards, validation, recoverable swap (cabinet: a deflate stream for the test).
-  hp2_add_test(test_esrgan_import SOURCES tests/test_esrgan_import.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 bcrypt cabinet)
+  hp2_add_test(test_esrgan_import SOURCES tests/test_esrgan_import.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
   target_include_directories(test_esrgan_import PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

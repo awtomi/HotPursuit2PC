@@ -47,7 +47,8 @@ struct Config {
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
   int hdGenUsage = 2;           // Hardware Usage of the HD generation ([textures] hd_gen_usage): hw::GenUsage index, 2 = balanced (default)
-  int esrganGpu = 0;            // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
+  bool recycleImport = false;   // [textures] recycle_import: after importing the upscaler, send the downloaded archive to the Recycle Bin (default off)
+  int esrganGpu = 0;           // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
   int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
   std::wstring skippedUpdate;   // [updates] skipped_tag: the release tag the player chose "Skip and don't remind me again" for
@@ -116,7 +117,8 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // Installs the Real-ESRGAN ncnn-vulkan zip the player downloaded (esrgan_import.h) into <launcher folder>\tools\realesrgan, the folder
 // FindRealesrgan looks in. Job::EsrganImport; Cancel works until the swap. On success the Status() holds the message (what the
 // previous install became); on failure the error. `result` is the hp2esrgan::Status.
-bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done);
+// `zip` is a .zip (own reader) or a .rar (Windows tar.exe). `recycleArchive`: send that one file to the Recycle Bin after a successful import.
+bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done, bool recycleArchive = false);
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
 // built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends

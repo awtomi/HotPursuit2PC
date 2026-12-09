@@ -42,7 +42,15 @@ struct Result {
   unsigned files = 0;
   fs::path backup;           // the previous install when it was left as a backup (no Recycle Bin / bin failed)
   bool previousRecycled = false;
+  bool archiveRecycled = false;  // Options::recycleArchive was on and the selected archive went to the Recycle Bin
+  bool quickRunWarning = false;  // the post-extract "-h" run failed: a warning, the import still happened
+  bool viaTar = false;           // the archive was a .rar read by the system's tar.exe
 };
+
+// Runs the system's tar.exe to extract `archive` into the (empty) `dest`; false + `err` on failure. Injectable (tests never run it).
+using RarExtractFn = std::function<bool(const fs::path& archive, const fs::path& dest, std::atomic<bool>* cancel, std::wstring& err)>;
+// Post-extract check that the tool starts (`-h`, no GPU work); `dir` holds realesrgan-ncnn-vulkan.exe. Injectable (tests never run it).
+using QuickRunFn = std::function<bool(const fs::path& dir)>;
 
 struct Options {
   fs::path zip;
@@ -53,7 +61,32 @@ struct Options {
   std::function<void(double fraction, const std::wstring& what)> progress;  // worker thread; may be empty
   bool keepPrevious = false;     // never send the previous install to the bin: leave it as a backup
   bool testFailSwap = false;     // tests only: fail the final rename after the previous install was moved aside
+  bool recycleArchive = false;   // after a successful import send the selected archive (that one file) to the Recycle Bin
+  bool runQuickCheck = true;     // run quickRun (or the default one) before the swap; a failure is only a warning
+  RarExtractFn extractRar;       // empty: SystemTarExtract
+  QuickRunFn quickRun;           // empty: RunHelp
 };
+
+// True for a ".rar" extension (case-insensitive): the archive is read by tar.exe instead of our zip reader.
+bool IsRarPath(const fs::path& p);
+
+// `%SystemRoot%\System32\tar.exe -xf <archive> -C <dest>`: absolute System32 path (no PATH lookup), hidden window, 5 minute cap,
+// cancellable. False when tar.exe is missing or cannot read the archive (the caller then asks for the .zip).
+bool SystemTarExtract(const fs::path& archive, const fs::path& dest, std::atomic<bool>* cancel, std::wstring& err);
+
+// Runs `<dir>\realesrgan-ncnn-vulkan.exe -h` (prints usage, no GPU work) with the window hidden and a 15 second cap. True when it
+// started and ended on its own without a crash status (the tool returns a non-zero code for -h, so the code itself is not judged).
+bool RunHelp(const fs::path& dir);
+
+// Walks an extracted tree: no links / reparse points, every relative name passes IsSafeEntryName, the Limits caps hold.
+// Status::Ok or Unsafe / TooBig (detail: the offending relative path).
+Status ValidateStagedTree(const fs::path& dir, const Limits& limits, unsigned* files, std::wstring* detail);
+
+// The known folder "Downloads" (SHGetKnownFolderPath FOLDERID_Downloads); empty when unavailable. Only the path: nothing is read.
+fs::path DownloadsFolder();
+
+// Sends exactly `archive` (a regular .zip / .rar file, not a link) to the Recycle Bin; false when refused or it failed.
+bool RecycleArchive(const fs::path& archive);
 
 // SHA-256 of a file, lower-case hex; false when it cannot be read.
 bool Sha256Hex(const fs::path& file, std::string& hex);

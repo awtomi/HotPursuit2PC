@@ -2,12 +2,14 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <fstream>
 #include <vector>
 
@@ -403,6 +405,130 @@ bool ValidateInstall(const fs::path& dir, std::wstring* missing) {
   return true;
 }
 
+bool IsRarPath(const fs::path& p) {
+  std::wstring e = p.extension().wstring();
+  for (wchar_t& c : e) c = static_cast<wchar_t>(std::towlower(c));
+  return e == L".rar";
+}
+
+namespace {
+// Runs `exe` with `args` (already quoted), hidden, in `cwd`; waits up to timeoutMs, polling `cancel`. Exit code in `code`.
+// A child that outlives the cap or the cancel is terminated: it is our own process.
+enum class Wait { Exited, TimedOut, Cancelled, StartFailed };
+Wait RunHidden(const fs::path& exe, const std::wstring& args, const fs::path& cwd, DWORD timeoutMs, std::atomic<bool>* cancel, DWORD& code) {
+  std::wstring cmd = L"\"" + exe.wstring() + L"\" " + args;
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi))
+    return Wait::StartFailed;
+  Wait w = Wait::TimedOut;
+  const ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    const DWORD r = WaitForSingleObject(pi.hProcess, 100);
+    if (r == WAIT_OBJECT_0) {
+      w = Wait::Exited;
+      break;
+    }
+    if (cancel && cancel->load()) {
+      w = Wait::Cancelled;
+      break;
+    }
+    if (GetTickCount64() - t0 >= timeoutMs) break;
+  }
+  code = 0;
+  if (w == Wait::Exited) GetExitCodeProcess(pi.hProcess, &code);
+  else TerminateProcess(pi.hProcess, 1);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return w;
+}
+
+std::string Utf8(const std::wstring& w) {
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<std::size_t>(std::max(n, 0)), '\0');
+  if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+  return s;
+}
+}  // namespace
+
+bool SystemTarExtract(const fs::path& archive, const fs::path& dest, std::atomic<bool>* cancel, std::wstring& err) {
+  wchar_t sys[MAX_PATH] = {};
+  const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) {
+    err = L"tar.exe";
+    return false;
+  }
+  const fs::path tar = fs::path(sys) / L"tar.exe";  // absolute System32 path: no PATH lookup
+  std::error_code ec;
+  if (!fs::is_regular_file(tar, ec)) {
+    err = L"tar.exe not found";
+    return false;
+  }
+  DWORD code = 0;
+  const Wait w = RunHidden(tar, L"-xf \"" + archive.wstring() + L"\" -C \"" + dest.wstring() + L"\"", dest, 5 * 60 * 1000, cancel, code);
+  if (w == Wait::Exited && code == 0) return true;
+  err = w == Wait::TimedOut ? L"tar.exe timed out" : w == Wait::StartFailed ? L"tar.exe could not start" : w == Wait::Cancelled ? L"" : L"tar.exe cannot read this archive";
+  return false;
+}
+
+bool RunHelp(const fs::path& dir) {
+  DWORD code = 0;
+  if (RunHidden(dir / L"realesrgan-ncnn-vulkan.exe", L"-h", dir, 15000, nullptr, code) != Wait::Exited) return false;
+  return code < 0xC0000000u;  // (the tool exits non-zero after printing usage; only a crash / missing DLL status counts as failure)
+}
+
+Status ValidateStagedTree(const fs::path& dir, const Limits& limits, unsigned* files, std::wstring* detail) {
+  auto bad = [&](Status s, const fs::path& rel) {
+    if (detail) *detail = rel.wstring();
+    return s;
+  };
+  std::error_code ec;
+  unsigned count = 0, entries = 0;
+  std::uint64_t total = 0;
+  for (fs::recursive_directory_iterator it(dir, fs::directory_options::none, ec), end; !ec && it != end; it.increment(ec)) {
+    const fs::path rel = it->path().lexically_relative(dir);
+    const DWORD attr = GetFileAttributesW(it->path().c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) || it->is_symlink(ec)) return bad(Status::Unsafe, rel);
+    if (!IsSafeEntryName(Utf8(rel.generic_wstring()))) return bad(Status::Unsafe, rel);
+    if (++entries > limits.maxEntries) return bad(Status::TooBig, L"entries");
+    if (it->is_directory(ec)) continue;
+    if (!it->is_regular_file(ec)) return bad(Status::Unsafe, rel);
+    const std::uint64_t sz = it->file_size(ec);
+    if (ec || sz > limits.maxEntry) return bad(Status::TooBig, rel);
+    total += sz;
+    if (total > limits.maxTotal) return bad(Status::TooBig, L"total size");
+    ++count;
+  }
+  if (ec) return bad(Status::Unsafe, L"(unreadable folder)");
+  if (files) *files = count;
+  return Status::Ok;
+}
+
+fs::path DownloadsFolder() {
+  PWSTR p = nullptr;
+  fs::path out;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &p)) && p) out = p;
+  CoTaskMemFree(p);
+  return out;
+}
+
+bool RecycleArchive(const fs::path& archive) {
+  std::error_code ec;
+  if (archive.empty() || !archive.is_absolute() || !archive.has_filename()) return false;
+  const fs::path ext = archive.extension();
+  if (_wcsicmp(ext.c_str(), L".zip") != 0 && _wcsicmp(ext.c_str(), L".rar") != 0) return false;
+  if (!fs::is_regular_file(archive, ec) || fs::is_symlink(archive, ec)) return false;
+  const DWORD attr = GetFileAttributesW(archive.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) return false;
+  // The Recycle guard wants a root: its own folder, so exactly this one file can be named (nothing else is passed).
+  const hp2recycle::Result rr = hp2recycle::Recycle(archive.parent_path(), {archive}, false);
+  return rr.status == hp2recycle::Status::Ok;
+}
+
 Result Import(const Options& o) {
   Result r;
   auto fail = [&](Status s, std::wstring d = {}) {
@@ -424,12 +550,17 @@ Result Import(const Options& o) {
   r.official = IsKnownOfficial(r.sha256);
   if (cancelled()) return fail(Status::Cancelled);
 
-  std::ifstream in(o.zip, std::ios::binary);
-  if (!in) return fail(Status::OpenFailed);
+  const bool rar = IsRarPath(o.zip);  // .rar: tar.exe extracts into the staging folder; the zip reader and its pass 1 are skipped
+  r.viaTar = rar;
+  std::ifstream in;
   std::vector<Entry> entries;
   Status st = Status::Ok;
   std::wstring detail;
-  if (!ReadDirectory(in, zipSize, entries, st, detail)) return fail(st, detail);
+  if (!rar) {
+    in.open(o.zip, std::ios::binary);
+    if (!in) return fail(Status::OpenFailed);
+    if (!ReadDirectory(in, zipSize, entries, st, detail)) return fail(st, detail);
+  }
 
   // Pass 1: every entry judged before anything is written.
   if (entries.size() > o.limits.maxEntries) return fail(Status::TooBig, L"entries");
@@ -464,6 +595,17 @@ Result Import(const Options& o) {
     Remove(o.root, staging);
     return fail(s, std::move(d));
   };
+
+  if (rar) {
+    std::wstring err;
+    const RarExtractFn extract = o.extractRar ? o.extractRar : RarExtractFn(SystemTarExtract);
+    report(0.05, L"Extracting");
+    if (!extract(o.zip, staging, o.cancel, err)) return bail(cancelled() ? Status::Cancelled : Status::Unsupported, err.empty() ? L"tar.exe" : err);
+    if (cancelled()) return bail(Status::Cancelled);
+    std::wstring bad;
+    const Status vs = ValidateStagedTree(staging, o.limits, &r.files, &bad);
+    if (vs != Status::Ok) return bail(vs, bad);
+  }
 
   std::uint64_t done = 0;
   std::vector<std::uint8_t> comp, data;
@@ -525,6 +667,11 @@ Result Import(const Options& o) {
     }
   }
   if (payload == staging && !ValidateInstall(payload, nullptr)) return bail(Status::Incomplete, missing);
+  if (o.runQuickCheck) {  // the tool must at least start (-h); failing is a warning only
+    const QuickRunFn run = o.quickRun ? o.quickRun : QuickRunFn(RunHelp);
+    report(0.96, L"Checking");
+    r.quickRunWarning = !run(payload);
+  }
   report(0.97, L"Installing");
 
   // Swap: previous install renamed aside, staged build renamed in; any failure puts the previous one back.
@@ -550,6 +697,7 @@ Result Import(const Options& o) {
     }
     if (!r.previousRecycled) r.backup = old;  // no Recycle Bin, a failure or keepPrevious: the previous install stays recoverable
   }
+  if (o.recycleArchive) r.archiveRecycled = RecycleArchive(o.zip);
   report(1.0, L"Done");
   r.status = Status::Ok;
   return r;
