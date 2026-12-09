@@ -440,7 +440,7 @@ Wait RunHidden(const fs::path& exe, const std::wstring& args, const fs::path& cw
   }
   code = 0;
   if (w == Wait::Exited) GetExitCodeProcess(pi.hProcess, &code);
-  else TerminateProcess(pi.hProcess, 1);
+  else if (TerminateProcess(pi.hProcess, 1)) WaitForSingleObject(pi.hProcess, 3000);  // (let it really end: it may hold files of the staging folder)
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   return w;
@@ -469,7 +469,9 @@ bool SystemTarExtract(const fs::path& archive, const fs::path& dest, std::atomic
     return false;
   }
   DWORD code = 0;
-  const Wait w = RunHidden(tar, L"-xf \"" + archive.wstring() + L"\" -C \"" + dest.wstring() + L"\"", dest, 5 * 60 * 1000, cancel, code);
+  // (absolute paths: the child runs with `dest` as its working folder, so a relative archive path would resolve there)
+  const fs::path absArchive = fs::absolute(archive, ec), absDest = fs::absolute(dest, ec);
+  const Wait w = RunHidden(tar, L"-xf \"" + absArchive.wstring() + L"\" -C \"" + absDest.wstring() + L"\"", absDest, 5 * 60 * 1000, cancel, code);
   if (w == Wait::Exited && code == 0) return true;
   err = w == Wait::TimedOut ? L"tar.exe timed out" : w == Wait::StartFailed ? L"tar.exe could not start" : w == Wait::Cancelled ? L"" : L"tar.exe cannot read this archive";
   return false;

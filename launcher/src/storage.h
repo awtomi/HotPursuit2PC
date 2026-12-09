@@ -45,7 +45,7 @@ struct RelDir {
 inline constexpr RelDir kCacheDirs[] = {{L"cache", L"shaders", nullptr}, {L"updates", L"downloads", nullptr}};
 // Folders whose generated files ClearHdTextures removes (relative to the TEXTURES root = <data root>\textures).
 inline constexpr const wchar_t* kHdGeneratedDirs[][2] = {{L"disc", nullptr}, {L"replace", L"disc"}, {L"replace", L"auto"}};
-// Folders of <data root>	extures the Storage page's "Delete all HD textures" removes (generated, dumped, archived, replacements).
+// Folders of <data root>\textures the Storage page's "Delete all HD textures" removes (generated, dumped, archived, replacements).
 inline constexpr const wchar_t* kHdTextureDirs[] = {L"replace", L"disc", L"dump", L"archive"};
 inline constexpr const wchar_t* kHdPrepared = L"hd-pack.hp2tc";  // <data root>\cache\ (+ ".part" while being written)
 inline fs::path DirPath(const fs::path& root, const RelDir& d) {

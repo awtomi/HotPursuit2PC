@@ -1,4 +1,4 @@
-; Inno Setup 6 script for HotPursuit2PC.
+﻿; Inno Setup 6 script for HotPursuit2PC.
 ; Build:  ISCC.exe /DAppVersion=0.5.4 installer\hp2.iss   (tools\package-release.ps1 -Installer -IsccPath <ISCC.exe> does it; art: tools\make-installer-art.ps1 -> installer\art\)
 ; Input:  the release folder that tools\package-release.ps1 makes, .cache\dist\HotPursuit2PC-v<version>-win64\
 ;         (launcher, game, hp2recomp, hp2-texup, license, notices, read-me). Pass /DSourceDir=<folder> to use another one.
