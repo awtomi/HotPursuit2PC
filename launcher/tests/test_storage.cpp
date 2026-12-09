@@ -208,7 +208,7 @@ TEST(recycle_test_mode_only_deletes_inside_scratch) {
 TEST(recycle_real_bin_optional) {
   const char* env = std::getenv("HP2_TEST_REAL_RECYCLE");
   if (!env || std::string(env) != "1") return;
-  hp2recycle::SetTestMode(false);
+  hp2recycle::SetTestMode(false);  // (only reached with HP2_TEST_REAL_RECYCLE=1)
   const fs::path base = Scratch();
   Put(base / L"root" / L"cache" / L"shaders" / L"real-bin-test.bin", 10);
   const hp2recycle::Result res = hp2recycle::Recycle(base / L"root", {base / L"root" / L"cache" / L"shaders" / L"real-bin-test.bin"});

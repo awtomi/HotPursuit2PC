@@ -85,7 +85,7 @@ constexpr const wchar_t* kVersion = L"0.5.5";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
-constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5, kStorageMeasured = WM_APP + 6;
+constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5, kStorageMeasured = WM_APP + 6, kStorageDeleted = WM_APP + 7;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
@@ -138,8 +138,15 @@ struct Storage {  // the Storage page: what the data root holds, measured on a t
   hp2storage::Report report;
   hp2storage::Usage cacheTargets, hdTargets;  // exactly what "Delete all cache" / "Delete all HD textures" would send to the Recycle Bin
   bool have = false;
-  std::atomic<bool> measuring{false}, again{false};
+  std::mutex gate;  // makes "is a pass running? / ask for one more" and "no more asked: stop" one atomic step (no lost request)
+  bool measuring = false, again = false;  // (guarded by gate)
   std::thread worker;
+  // "Delete all ..." runs on a thread of its own too (thousands of files to the Recycle Bin): the result is read on kStorageDeleted.
+  std::atomic<bool> deleting{false};
+  std::thread delWorker;
+  hp2recycle::Result delResult;     // (guarded by m)
+  hp2storage::Usage delUsage;       // what was targeted (guarded by m)
+  hp2storage::Category delCat = hp2storage::Category::Cache;
 };
 
 struct Thumbs {  // screenshots decoded on a thread of their own (a 4K PNG takes a moment)
@@ -836,6 +843,20 @@ void ReadScreen() {
 }
 
 void StartThumbs();
+// Before a screenshot is deleted or renamed: its cached thumbnail (and the hero cover, if it came from it) goes, and the viewer's copy.
+void DropShotCaches(const std::vector<fs::path>& files) {
+  std::lock_guard l(g.thumbs.m);
+  for (const fs::path& p : files) {
+    const std::wstring k = p.wstring();
+    g.thumbs.ready.erase(k);
+    g.thumbs.failed.erase(k);
+    if (g.thumbs.heroPath == k) {
+      g.thumbs.hero.reset();
+      g.thumbs.heroPath.clear();
+      ++g.thumbs.heroVersion;
+    }
+  }
+}
 void RefreshLists() {
   g.saves = ListSaves(g.paths);
   g.backups = ListBackups(g.paths);
@@ -860,17 +881,20 @@ void RefreshLists() {
 void RefreshDisc() { g.disc = QuickCheck(g.cfg.disc); }
 void RefreshCaches() { g.cacheBytes = cacheclean::Total(cacheclean::Scan(g.paths.data)); }
 void StartMeasure() {
-  if (g.stor.measuring) {
-    g.stor.again = true;  // (the running pass measures once more when it ends)
-    return;
+  {
+    std::lock_guard gl(g.stor.gate);
+    if (g.stor.measuring) {
+      g.stor.again = true;  // (the running pass measures once more when it ends)
+      return;
+    }
+    g.stor.measuring = true;
+    g.stor.again = false;
   }
-  if (g.stor.worker.joinable()) g.stor.worker.join();
-  g.stor.measuring = true;
+  if (g.stor.worker.joinable()) g.stor.worker.join();  // (a finished pass: measuring is cleared as its last act)
   const fs::path root = g.paths.data;
   HWND wnd = g.wnd;
   g.stor.worker = std::thread([root, wnd] {
-    do {
-      g.stor.again = false;
+    for (;;) {
       hp2storage::Report rep = hp2storage::Measure(root);
       const hp2storage::Usage c = hp2storage::MeasureTargets(root, hp2storage::Category::Cache);
       const hp2storage::Usage h = hp2storage::MeasureTargets(root, hp2storage::Category::HdTextures);
@@ -882,8 +906,13 @@ void StartMeasure() {
         g.stor.have = true;
       }
       if (wnd) PostMessageW(wnd, kStorageMeasured, 0, 0);
-    } while (g.stor.again);
-    g.stor.measuring = false;
+      std::lock_guard gl(g.stor.gate);  // check-and-clear in one step: a request made now is either seen here or starts a new pass
+      if (!g.stor.again) {
+        g.stor.measuring = false;
+        return;
+      }
+      g.stor.again = false;
+    }
   });
 }
 std::string Narrow(const std::wstring& w) {
@@ -1293,8 +1322,32 @@ void StartThumbs() {
   g.thumbs.busy = true;
   g.thumbs.worker = std::thread([todo, heroPath, wnd] {
     for (const fs::path& p : todo) {
-      Bitmap src(p.c_str());
-      if (src.GetLastStatus() != Ok || !src.GetWidth() || !src.GetHeight()) {  // corrupt, not an image, or gone: drawn as unreadable
+      // Decoded from a memory copy: the file is closed again right away, so a delete or rename never meets a handle of ours.
+      IStream* mem = nullptr;
+      {
+        std::vector<char> bytes;
+        if (FILE* f = _wfopen(p.c_str(), L"rb")) {
+          char buf[65536];
+          std::size_t got;
+          while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+          fclose(f);
+        }
+        if (!bytes.empty() && CreateStreamOnHGlobal(nullptr, TRUE, &mem) == S_OK) {
+          ULONG put = 0;
+          mem->Write(bytes.data(), static_cast<ULONG>(bytes.size()), &put);
+          LARGE_INTEGER zero{};
+          mem->Seek(zero, STREAM_SEEK_SET, nullptr);
+        } else if (mem) {
+          mem->Release();
+          mem = nullptr;
+        }
+      }
+      struct Rel {
+        IStream* s;
+        ~Rel() { if (s) s->Release(); }
+      } rel{mem};  // (declared before src, so it is released after the bitmap)
+      Bitmap src(mem);
+      if (!mem || src.GetLastStatus() != Ok || !src.GetWidth() || !src.GetHeight()) {  // corrupt, not an image, or gone: drawn as unreadable
         {
           std::lock_guard l(g.thumbs.m);
           g.thumbs.failed.insert(p.wstring());
@@ -2652,7 +2705,12 @@ void PaintStorage(Graphics& gr) {
     hdT = g.stor.hdTargets;
     have = g.stor.have;
   }
-  const bool measuring = g.stor.measuring;
+  bool measuring;
+  {
+    std::lock_guard gl(g.stor.gate);
+    measuring = g.stor.measuring;
+  }
+  const bool deleting = g.stor.deleting;
   float y = 154;
   const float w = kIn1 - kIn0;
   st::Cell(gr, RectF(kIn0, y, w, 36), false);
@@ -2672,8 +2730,8 @@ void PaintStorage(Graphics& gr) {
   }
   const auto top = hp2layout::HStack({kIn0, 482, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
   Button(gr, kStorFolder, ToRectF(top[0]), L"Open Data Folder", 0, 0, 21);
-  Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", 0, 1, 21, !measuring);
-  const bool busy = g.job.running && g.job.job != Job::CheckPackage;
+  Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", 0, 1, 21, !measuring && !deleting);
+  const bool busy = (g.job.running && g.job.job != Job::CheckPackage) || deleting;
   const auto low = hp2layout::HStack({kIn0, 530, w, 42}, 2, static_cast<float>(hp2layout::kGapM));
   Button(gr, kStorCache, ToRectF(low[0]),
          g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), 1, 0, 21,
@@ -2704,9 +2762,40 @@ void StorageDelete(int id) {
     g.permWarn = false;
     return;
   }
-  const std::vector<fs::path> targets = hp2storage::CollectTargets(g.paths.data, c);
-  const hp2storage::Usage u = hp2storage::MeasureTargets(g.paths.data, c);
-  const hp2recycle::Result r = hp2recycle::Recycle(g.paths.data, targets, g.permWarn);
+  if (g.stor.deleting) return;
+  if (g.stor.delWorker.joinable()) g.stor.delWorker.join();
+  g.stor.deleting = true;  // (the buttons are disabled while it runs; kStorageDeleted ends it)
+  const fs::path root = g.paths.data;
+  const bool permanent = g.permWarn;
+  HWND wnd = g.wnd;
+  g.stor.delWorker = std::thread([root, c, permanent, wnd] {
+    const std::vector<fs::path> targets = hp2storage::CollectTargets(root, c);
+    const hp2storage::Usage u = hp2storage::MeasureTargets(root, c);
+    const hp2recycle::Result r = hp2recycle::Recycle(root, targets, permanent);
+    {
+      std::lock_guard l(g.stor.m);
+      g.stor.delResult = r;
+      g.stor.delUsage = u;
+      g.stor.delCat = c;
+    }
+    g.stor.deleting = false;
+    if (wnd) PostMessageW(wnd, kStorageDeleted, 0, 0);
+  });
+}
+
+// UI-thread end of StorageDelete (kStorageDeleted): the follow-ups and the toast.
+void StorageDeleteDone() {
+  if (g.stor.delWorker.joinable()) g.stor.delWorker.join();
+  hp2recycle::Result r;
+  hp2storage::Usage u;
+  hp2storage::Category c;
+  {
+    std::lock_guard l(g.stor.m);
+    r = g.stor.delResult;
+    u = g.stor.delUsage;
+    c = g.stor.delCat;
+  }
+  g.dirty = true;
   if (r.status == hp2recycle::Status::NoRecycleBin) {
     g.permWarn = true;
     return Toast(T(L"This drive has no Recycle Bin: the files would be deleted permanently. Press again to confirm."));
@@ -4305,6 +4394,7 @@ void ShotsDelete() {
   const std::wstring what = ShotCount(static_cast<int>(files.size()));
   g.viewerBmp.reset();  // (the viewer holds its file open)
   g.viewerPath.clear();
+  DropShotCaches(files);
   const hp2recycle::Result r = hp2recycle::Recycle(ShotsFolder(), files, g.permWarn);
   if (r.status == hp2recycle::Status::NoRecycleBin) {
     g.permWarn = true;  // nothing was deleted: the note now says PERMANENTLY, and one more press is needed
@@ -4329,6 +4419,7 @@ void ShotsRenameStart() {
   if (!hp2shots::IsShotOf(ShotsFolder(), p)) return Toast(T(L"Could not rename it."));
   g.viewerBmp.reset();  // (the viewer holds its file open)
   g.viewerPath.clear();
+  DropShotCaches({p});
   g.ren.active = true;
   g.ren.target = p;
   g.ren.text = p.stem().wstring();
@@ -4339,6 +4430,7 @@ void ShotsRenameStart() {
 
 void ShotsRenameCommit() {
   fs::path np;
+  DropShotCaches({g.ren.target});  // (a thumbnail decoded meanwhile is dropped again; the file is never held open anyway)
   const hp2shots::RenameResult r = hp2shots::Rename(g.ren.target, g.ren.text, &np);
   using R = hp2shots::RenameResult;
   switch (r) {
@@ -5204,6 +5296,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (!g.thumbs.busy && g.thumbs.again.exchange(false)) StartThumbs();  // the grid moved while a pass ran
       return 0;
     case kStorageMeasured: g.dirty = true; return 0;
+    case kStorageDeleted: StorageDeleteDone(); return 0;
     case kUpdateChecked: OnUpdateChecked(w != 0); return 0;
     case kUpdateInstalled: OnUpdateInstalled(static_cast<int>(w)); return 0;
     case WM_CLOSE:
@@ -5598,6 +5691,7 @@ int DrawScreens(const fs::path* outDir) {
 void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the process ends
   if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
   if (g.stor.worker.joinable()) g.stor.worker.join();
+  if (g.stor.delWorker.joinable()) g.stor.delWorker.join();
   StopSlides();
   g.bg.reset();
   g.viewerBmp.reset();
