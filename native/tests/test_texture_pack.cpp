@@ -495,4 +495,44 @@ TEST(hd_replacement_active_only_for_2x_4x_8x) {
   CHECK(hdopt::Enabled(hdopt::FromIni(true, 4)));
 }
 
+TEST(unusable_replacements_are_skipped_and_quarantined_once) {
+  texpack::QuarantineClear();
+  // scratch inside the build tree (per process: parallel ctest runs must not share it)
+  const std::filesystem::path dir = std::filesystem::current_path() / (L"texquar-" + std::to_wstring(GetCurrentProcessId()));
+  std::filesystem::create_directories(dir);
+  // 1: bytes that are not a PNG
+  const std::filesystem::path bad = dir / L"0123456789ABCDEF-16x8.png";
+  {
+    FILE* f = nullptr;
+    REQUIRE(_wfopen_s(&f, bad.c_str(), L"wb") == 0 && f);
+    const char junk[] = "this is not a png at all, just bytes";
+    fwrite(junk, 1, sizeof junk, f);
+    fclose(f);
+  }
+  CHECK(texpack::LoadReplacement(0x0123456789ABCDEFull, bad.wstring(), 16, 8, nullptr) == nullptr);
+  CHECK_EQ(texpack::QuarantineList().size(), std::size_t{1});
+  CHECK(texpack::LoadReplacement(0x0123456789ABCDEFull, bad.wstring(), 16, 8, nullptr) == nullptr);  // again: reported once
+  CHECK_EQ(texpack::QuarantineList().size(), std::size_t{1});
+  // 2: a valid PNG whose size is not a whole multiple (1, 2, 4, 8, 16) of the texture
+  const std::filesystem::path wrong = dir / L"FEDCBA9876543210-16x8.png";
+  REQUIRE(texpack::WritePng(wrong.wstring(), 24, 8, Pattern(24, 8)));
+  CHECK(texpack::LoadReplacement(0xFEDCBA9876543210ull, wrong.wstring(), 16, 8, nullptr) == nullptr);
+  CHECK_EQ(texpack::QuarantineList().size(), std::size_t{2});
+  // 3: a valid 2x replacement loads and is not quarantined
+  const std::filesystem::path good = dir / L"00000000000000AA-16x8.png";
+  REQUIRE(texpack::WritePng(good.wstring(), 32, 16, Pattern(32, 16)));
+  const auto img = texpack::LoadReplacement(0xAA, good.wstring(), 16, 8, nullptr);
+  CHECK(img != nullptr);
+  CHECK_EQ(texpack::QuarantineList().size(), std::size_t{2});
+  // the files are left where they were (the runtime never moves or deletes them)
+  CHECK(std::filesystem::exists(bad));
+  CHECK(std::filesystem::exists(wrong));
+  texpack::QuarantineClear();
+  CHECK(!texpack::QuarantineAdd(L"x", L"y") == false);  // first time: true
+  CHECK(!texpack::QuarantineAdd(L"x", L"y"));          // second: false
+  texpack::QuarantineClear();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);  // (this test's own scratch folder)
+}
+
 MINITEST_MAIN()

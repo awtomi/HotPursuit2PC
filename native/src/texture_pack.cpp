@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -104,6 +105,9 @@ void Note(const std::wstring& text) {
   std::lock_guard<std::mutex> lock(g_countMutex);
   if (g_notes.size() < 4000) g_notes += "texture pack: " + utf8 + "\n";
 }
+
+std::mutex g_quarantineMutex;
+std::set<std::wstring> g_quarantine;  // replacement files the runtime could not use (each reported once; never moved or deleted)
 
 std::wstring DataFolder() { return (userdata::Root() / L"").wstring(); }  // the player's data root, with a trailing separator
 
@@ -290,7 +294,10 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
     std::unique_ptr<Image> img;
     std::wstring why;
     const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
-    if (!why.empty()) Note(path + L": " + why);
+    if (!why.empty()) {
+      Note(path + L": " + why);
+      if (why.find(L"damaged") != std::wstring::npos) QuarantineAdd(path, why);  // (its PNG is used instead; the entry should be regenerated)
+    }
     std::lock_guard<std::mutex> lock(g_countMutex);
     if (use == texcache::Use::Image) {
       ++g_count.fromCache;
@@ -303,12 +310,14 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
   std::vector<u32> bgra;
   if (!ReadPng(path, iw, ih, bgra)) {
     Note(path + L" could not be read as an image");
+    QuarantineAdd(path, L"could not be read as an image");
     return nullptr;
   }
   const u32 scale = ReplacementScale(iw, ih, w, h);
   if (!scale) {
     Note(path + L" is " + std::to_wstring(iw) + L"x" + std::to_wstring(ih) + L", not the texture's " + std::to_wstring(w) + L"x" +
          std::to_wstring(h) + L" times 1, 2, 4, 8 or 16");
+    QuarantineAdd(path, L"size does not match the texture");
     return nullptr;
   }
   auto img = std::make_unique<Image>();
@@ -460,6 +469,27 @@ struct WicSession {  // COM for the calling thread (WIC is free-threaded) and th
 };
 
 }  // namespace
+
+std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original) {
+  return LoadUnpadded(hash, 0, path, w, h, original);
+}
+
+bool QuarantineAdd(const std::wstring& path, const std::wstring& why) {
+  {
+    std::lock_guard<std::mutex> lock(g_quarantineMutex);
+    if (!g_quarantine.insert(path).second) return false;
+  }
+  Note(L"[quarantine] " + path + L": " + why + L" (skipped; regenerate it from the launcher's HD Textures page)");
+  return true;
+}
+std::vector<std::wstring> QuarantineList() {
+  std::lock_guard<std::mutex> lock(g_quarantineMutex);
+  return std::vector<std::wstring>(g_quarantine.begin(), g_quarantine.end());
+}
+void QuarantineClear() {
+  std::lock_guard<std::mutex> lock(g_quarantineMutex);
+  g_quarantine.clear();
+}
 
 // ---- hashing -----------------------------------------------------------------------------------------------------------
 // Four independent 64-bit lanes over the texels taken two at a time (multiply, rotate), the size in the seed, then a

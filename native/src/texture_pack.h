@@ -141,6 +141,14 @@ bool WrapBroken(const Image& img, const std::uint32_t* original);
 void DropTopLevels(Image& img, std::uint32_t n);
 // PNG files through the Windows Imaging Component, as BGRA with straight alpha (file alpha 0..255). Thread-safe (each
 // call initialises COM for its thread).
+// Quarantine: replacement files the runtime skipped because they cannot be used (unreadable PNG, dimensions not matching the hash
+// name's texture, damaged prepared entry). Nothing is moved or deleted (the runtime never writes into the texture folders): each
+// path is only remembered and reported once ("[quarantine]" in the log). QuarantineAdd is true the first time a path is added.
+bool QuarantineAdd(const std::wstring& path, const std::wstring& why);
+std::vector<std::wstring> QuarantineList();  // sorted
+void QuarantineClear();                      // tests
+// Decodes one replacement file for a texture of w x h (no prepared cache, no padding): null when unusable (then quarantined).
+std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original);
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);
 bool WritePng(const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& bgra);
 
