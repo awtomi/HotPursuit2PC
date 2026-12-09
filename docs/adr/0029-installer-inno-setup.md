@@ -26,6 +26,7 @@ administrator rights and without losing saves on update.
   and regenerated on demand.
 - The uninstaller removes only installed program files (+ `installed.flag`, `hp2code.dll`). The data root (saves, screenshots, settings,
   textures, caches) is never deleted by it; it tells the player where the data stays.
+- Languages: English, Spanish, Brazilian Portuguese, French, German, Italian (every wizard text, custom message and the information page `legal-note-<xx>.txt` are translated per language; the MIT license text stays in English).
 - `package-release.ps1 -Installer -IsccPath <ISCC.exe>` builds the setup; the path is never searched for and a missing path fails early.
   This supersedes the PATH/Program Files lookup above.
 

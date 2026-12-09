@@ -1,0 +1,14 @@
+﻿Hot Pursuit 2 PC - vor der Installation
+
+Dieses Setup installiert den Hot-Pursuit-2-PC-Launcher, die native Spiel-Runtime und die Werkzeuge, die das Spielprogramm auf Ihrem
+eigenen PC übersetzen. Es enthält NICHT das Spiel: kein Disc-Abbild, keine ROM, kein BIOS, keine Spieldatei und keine Spieldaten.
+
+Zum Spielen benötigen Sie eine Kopie von Need for Speed: Hot Pursuit 2 der nordamerikanischen PlayStation-2-Version (SLUS-20362),
+als Disc oder als von Ihnen selbst erstelltes Abbild. Der Launcher fragt nach der Installation danach und liest sie lokal;
+es wird nichts hochgeladen.
+
+Need for Speed und Hot Pursuit sind Marken von Electronic Arts Inc. Dieses Projekt ist weder mit Electronic Arts oder Sony
+Interactive Entertainment verbunden noch von diesen unterstützt.
+
+Die Deinstallation entfernt nur die Programmdateien. Ihre Spielstände, Screenshots, Einstellungen, Texturen und Caches liegen in
+%LOCALAPPDATA%\HotPursuit2PC und werden vom Deinstallationsprogramm nie gelöscht.

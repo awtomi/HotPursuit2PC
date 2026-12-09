@@ -35,7 +35,6 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 LicenseFile={#SourceDir}\LICENSE.txt
-InfoBeforeFile=legal-note.txt
 OutputDir={#SourceDir}\..
 OutputBaseFilename=HotPursuit2PC-v{#AppVersion}-setup
 Compression=lzma2/max
@@ -52,33 +51,89 @@ VersionInfoVersion={#AppVersion}
 VersionInfoDescription=Hot Pursuit 2 PC setup
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "legal-note.txt"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"; InfoBeforeFile: "legal-note-es.txt"
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"; InfoBeforeFile: "legal-note-pt.txt"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"; InfoBeforeFile: "legal-note-fr.txt"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"; InfoBeforeFile: "legal-note-de.txt"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"; InfoBeforeFile: "legal-note-it.txt"
 
 [Messages]
 english.SetupWindowTitle=Hot Pursuit 2 PC Setup Wizard
 spanish.SetupWindowTitle=Asistente de instalación de Hot Pursuit 2 PC
+brazilianportuguese.SetupWindowTitle=Assistente de instalação do Hot Pursuit 2 PC
+french.SetupWindowTitle=Assistant d'installation de Hot Pursuit 2 PC
+german.SetupWindowTitle=Hot Pursuit 2 PC Setup-Assistent
+italian.SetupWindowTitle=Installazione guidata di Hot Pursuit 2 PC
 english.UninstallAppFullTitle=Hot Pursuit 2 PC Uninstall
 spanish.UninstallAppFullTitle=Desinstalar Hot Pursuit 2 PC
+brazilianportuguese.UninstallAppFullTitle=Desinstalar Hot Pursuit 2 PC
+french.UninstallAppFullTitle=Désinstallation de Hot Pursuit 2 PC
+german.UninstallAppFullTitle=Hot Pursuit 2 PC deinstallieren
+italian.UninstallAppFullTitle=Disinstalla Hot Pursuit 2 PC
 
 [Types]
-Name: "full"; Description: "Complete"
-Name: "compact"; Description: "Compact (launcher, game and recompiler only)"
-Name: "custom"; Description: "Custom"; Flags: iscustom
+Name: "full"; Description: "{cm:TypeFull}"
+Name: "compact"; Description: "{cm:TypeCompact}"
+Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 
 [Components]
 ; hp2recomp.exe is needed: the launcher uses it to prepare the game from the player's disc
-Name: "main"; Description: "Hot Pursuit 2 PC launcher, game runtime and recompiler"; Types: full compact custom; Flags: fixed
-Name: "texup"; Description: "HD texture pack maker (hp2-texup, optional)"; Types: full
+Name: "main"; Description: "{cm:CompMain}"; Types: full compact custom; Flags: fixed
+Name: "texup"; Description: "{cm:CompTexup}"; Types: full
 
 [CustomMessages]
 english.AboutDisc=You need your own disc of the North American PlayStation 2 release (SLUS-20362). No game files are installed.
 spanish.AboutDisc=Necesitas tu propio disco de la edición norteamericana de PlayStation 2 (SLUS-20362). No se instala ningún archivo del juego.
+brazilianportuguese.AboutDisc=Você precisa do seu próprio disco da edição norte-americana de PlayStation 2 (SLUS-20362). Nenhum arquivo do jogo é instalado.
+french.AboutDisc=Vous avez besoin de votre propre disque de l'édition nord-américaine de PlayStation 2 (SLUS-20362). Aucun fichier du jeu n'est installé.
+german.AboutDisc=Sie benötigen Ihre eigene Disc der nordamerikanischen PlayStation-2-Version (SLUS-20362). Es werden keine Spieldateien installiert.
+italian.AboutDisc=Ti serve il tuo disco dell'edizione nordamericana di PlayStation 2 (SLUS-20362). Non viene installato alcun file del gioco.
 english.KeptData=Your saves, settings and textures were kept in %LOCALAPPDATA%\HotPursuit2PC.
 spanish.KeptData=Tus partidas, ajustes y texturas se conservaron en %LOCALAPPDATA%\HotPursuit2PC.
+brazilianportuguese.KeptData=Seus jogos salvos, configurações e texturas foram mantidos em %LOCALAPPDATA%\HotPursuit2PC.
+french.KeptData=Vos sauvegardes, paramètres et textures ont été conservés dans %LOCALAPPDATA%\HotPursuit2PC.
+german.KeptData=Ihre Spielstände, Einstellungen und Texturen wurden in %LOCALAPPDATA%\HotPursuit2PC behalten.
+italian.KeptData=I tuoi salvataggi, le impostazioni e le texture sono stati conservati in %LOCALAPPDATA%\HotPursuit2PC.
+english.TypeFull=Complete
+spanish.TypeFull=Completa
+brazilianportuguese.TypeFull=Completa
+french.TypeFull=Complète
+german.TypeFull=Vollständig
+italian.TypeFull=Completa
+english.TypeCompact=Compact (launcher, game and recompiler only)
+spanish.TypeCompact=Compacta (solo lanzador, juego y recompilador)
+brazilianportuguese.TypeCompact=Compacta (apenas o launcher, o jogo e o recompilador)
+french.TypeCompact=Compacte (lanceur, jeu et recompilateur uniquement)
+german.TypeCompact=Kompakt (nur Launcher, Spiel und Recompiler)
+italian.TypeCompact=Compatta (solo launcher, gioco e ricompilatore)
+english.TypeCustom=Custom
+spanish.TypeCustom=Personalizada
+brazilianportuguese.TypeCustom=Personalizada
+french.TypeCustom=Personnalisée
+german.TypeCustom=Benutzerdefiniert
+italian.TypeCustom=Personalizzata
+english.CompMain=Hot Pursuit 2 PC launcher, game runtime and recompiler
+spanish.CompMain=Lanzador, motor del juego y recompilador de Hot Pursuit 2 PC
+brazilianportuguese.CompMain=Launcher, motor do jogo e recompilador do Hot Pursuit 2 PC
+french.CompMain=Lanceur, moteur de jeu et recompilateur de Hot Pursuit 2 PC
+german.CompMain=Hot Pursuit 2 PC Launcher, Spiel-Runtime und Recompiler
+italian.CompMain=Launcher, motore di gioco e ricompilatore di Hot Pursuit 2 PC
+english.CompTexup=HD texture pack maker (hp2-texup, optional)
+spanish.CompTexup=Creador de paquetes de texturas HD (hp2-texup, opcional)
+brazilianportuguese.CompTexup=Criador de pacotes de texturas HD (hp2-texup, opcional)
+french.CompTexup=Créateur de packs de textures HD (hp2-texup, facultatif)
+german.CompTexup=Erstellung von HD-Texturpaketen (hp2-texup, optional)
+italian.CompTexup=Creatore di pacchetti texture HD (hp2-texup, facoltativo)
+english.TaskStartMenu=Create a Start menu shortcut
+spanish.TaskStartMenu=Crear un acceso directo en el menú Inicio
+brazilianportuguese.TaskStartMenu=Criar um atalho no menu Iniciar
+french.TaskStartMenu=Créer un raccourci dans le menu Démarrer
+german.TaskStartMenu=Verknüpfung im Startmenü erstellen
+italian.TaskStartMenu=Crea un collegamento nel menu Start
 
 [Tasks]
-Name: "startmenuicon"; Description: "Create a Start menu shortcut"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "startmenuicon"; Description: "{cm:TaskStartMenu}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Dirs]
@@ -95,7 +150,7 @@ Name: "{group}\{cm:UninstallProgram,Hot Pursuit 2 PC}"; Filename: "{uninstallexe
 Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC launcher}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; only what the installer or the launcher made next to the program; the player's data folder (saves, screenshots,
