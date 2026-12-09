@@ -52,6 +52,7 @@
 #include "storage.h"
 #include "controls.h"
 #include "dropdown.h"
+#include "diagnostics.h"
 #include "dropclass.h"
 #include "feedback.h"
 #include "gs_scale.h"
@@ -119,7 +120,7 @@ enum : int {
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd,  // the Storage page
-  kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback,  // the feedback modal and the buttons that open it
+  kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
@@ -2895,6 +2896,7 @@ void PaintAbout(Graphics& gr) {
         44);
   // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
   st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
+  Button(gr, kAboutDiag, RectF(kIn0 + 458, 540, 240, 32), L"Copy Diagnostics", -1, 2, 18);
   Button(gr, kAboutFeedback, RectF(kIn0 + 706, 540, 214, 32), L"Send Feedback", -1, 3, 18);
   const float rowY = 540 + 32 + static_cast<float>(hp2layout::kGapS);
   Button(gr, kAboutProject, RectF(kIn0, rowY, 214, 40), L"Project Page", 0, 0, 20);
@@ -3961,6 +3963,49 @@ void CopyToClipboard(const std::wstring& text) {
   }
   CloseClipboard();
 }
+// "Copy Diagnostics" (diagnostics.h): collected on the click, composed by the pure code, nothing leaves the PC.
+void CopyDiagnostics() {
+  const feedback::Sys sys = CollectSystem();
+  diagnostics::Diag d;
+  d.launcher = sys.launcher;
+  d.game = std::wstring(kVersion) + L" (" + sys.serial + L"), " + (fs::exists(g.paths.game) ? L"HotPursuit2Native.exe present" : L"HotPursuit2Native.exe missing");
+  d.buildDate = std::wstring(L"" __DATE__);
+  d.windows = sys.windows;
+  d.cpu = sys.cpu;
+  d.threads = sys.threads;
+  d.ramBytes = sys.ramBytes;
+  d.vramBytes = sys.vramBytes;
+  d.gpu = sys.gpu;
+  d.driver = sys.driver;
+  d.settings = sys.settings;
+  const wchar_t* methods[] = {L"disc", L"real time", L"hybrid"};
+  d.settings.emplace_back(L"Texture mode", methods[std::clamp(g.hd.method, 0, 2)]);
+  d.settings.emplace_back(L"HD scale", g.hd.generated ? std::to_wstring(g.hd.scale) + L"x" : std::wstring(L"not generated"));
+  const wchar_t* looks[] = {L"game", L"simple", L"system"};
+  const wchar_t* modes[] = {L"auto", L"light", L"dark"};
+  d.settings.emplace_back(L"Launcher theme", std::wstring(looks[std::clamp(g.cfg.theme, 0, 2)]) + L" / " + modes[std::clamp(g.cfg.systemMode, 0, 2)]);
+  d.settings.emplace_back(L"Language", i18n::LangName(i18n::Get()));
+  d.dataRoot = g.paths.data.wstring();
+  {
+    std::lock_guard l(g.stor.m);
+    d.cacheMeasured = g.stor.have;
+    d.shaderCacheFiles = g.stor.cacheTargets.files;
+    d.shaderCacheBytes = g.stor.cacheTargets.bytes;
+    d.hdFiles = g.stor.hdTargets.files;
+    d.hdBytes = g.stor.hdTargets.bytes;
+  }
+  std::error_code ec;
+  d.hdPackPresent = g.hd.generated || fs::exists(g.paths.data / L"cache" / hp2storage::kHdPrepared, ec);
+  d.disc = g.cfg.disc.empty() && g.cfg.iso.empty() ? L"not set" : g.cfg.verified ? L"verified" : L"set, not verified";
+  d.user = EnvVar(L"USERNAME");
+  d.pc = EnvVar(L"COMPUTERNAME");
+  g.fbUser = d.user;
+  g.fbPc = d.pc;
+  ReadFeedbackLog();  // (already sanitised more strictly: paths become <path>)
+  d.logLines = g.fbLines;
+  CopyToClipboard(diagnostics::Compose(d));
+  Toast(T(L"Diagnostics copied to the clipboard."));
+}
 void FeedbackActivate(int id) {
   switch (id) {
     case kFbSystem: g.fbSystem = !g.fbSystem; g.fbScroll = 0; break;
@@ -4606,6 +4651,7 @@ void Activate(int id) {
     case kHomePs2: return SetProfile(profiles::Kind::Ps2);
     case kHomeReport: case kAboutReport: return OpenUrl(kIssuesUrl);
     case kHomeFeedback: case kAboutFeedback: return OpenFeedback();
+    case kAboutDiag: return CopyDiagnostics();
     case kFbSystem: case kFbLog: case kFbOpen: case kFbCopy: case kFbClose: return FeedbackActivate(id);
     case kSetReset: {
       g.set = ui::Settings{};

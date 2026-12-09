@@ -131,6 +131,8 @@ const Row kRows[] = {
     {L"New version: prepare again", L"Nueva versión: preparar de nuevo", L"Nova versão: preparar de novo", L"Nouvelle version : préparer à nouveau",
      L"Neue Version: neu vorbereiten", L"Nuova versione: prepara di nuovo"},
     {L"Something went wrong", L"Algo salió mal", L"Algo deu errado", L"Un problème est survenu", L"Etwas ist schiefgelaufen", L"Qualcosa è andato storto"},
+    {L"Copy Diagnostics", L"Copiar diagnóstico", L"Copiar diagnóstico", L"Copier le diagnostic", L"Diagnose kopieren", L"Copia diagnostica"},
+    {L"Diagnostics copied to the clipboard.", L"Diagnóstico copiado al portapapeles.", L"Diagnóstico copiado para a área de transferência.", L"Diagnostic copié dans le presse-papiers.", L"Diagnose in die Zwischenablage kopiert.", L"Diagnostica copiata negli appunti."},
     {L"Open Log", L"Abrir registro", L"Abrir log", L"Ouvrir le journal", L"Log öffnen", L"Apri log"},
     {L"Report a Problem", L"Informar de un problema", L"Relatar um problema", L"Signaler un problème", L"Problem melden", L"Segnala un problema"},
     {L"In the game", L"En el juego", L"No jogo", L"En jeu", L"Im Spiel", L"In gioco"},
