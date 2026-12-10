@@ -490,6 +490,15 @@ void StutterTick() {
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
+    {  // HP2_FRAMETIMES=<file>: one line per finished frame, "<vblank> <ms since the previous frame>" (pacing measurements)
+      static FILE* ft = std::getenv("HP2_FRAMETIMES") ? fopen(std::getenv("HP2_FRAMETIMES"), "w") : nullptr;
+      static std::uint64_t lastQpc = 0;
+      if (ft) {
+        if (lastQpc) fprintf(ft, "%llu %.3f\n", static_cast<unsigned long long>(g_vblanks), static_cast<double>(now.qpc - lastQpc) * 1000.0 / static_cast<double>(qpf.QuadPart));
+        lastQpc = now.qpc;
+        if ((g_vblanks & 63) == 0) fflush(ft);
+      }
+    }
     const std::uint64_t gap = g_vblanks - lastFlipVblank;
     if (gap >= 2) ++drops;
     maxGap = std::max(maxGap, gap);
