@@ -327,6 +327,16 @@ std::wstring Stamp() {
   return std::to_wstring(t);
 }
 
+// Renaming a folder fails with "access denied" while anything holds a handle on a file inside it, and a virus scanner or the
+// search indexer does for a moment after the files were written. A short retry makes that transient state invisible.
+void RenameRetry(const fs::path& from, const fs::path& to, std::error_code& ec) {
+  for (int attempt = 0; attempt < 40; ++attempt) {
+    fs::rename(from, to, ec);
+    if (!ec || (ec.value() != ERROR_ACCESS_DENIED && ec.value() != ERROR_SHARING_VIOLATION)) return;
+    Sleep(50);
+  }
+}
+
 void Remove(const fs::path& root, const fs::path& dir) {  // our own staging folder only
   std::error_code ec;
   if (hp2storage::IsInsideRoot(root, dir)) fs::remove_all(dir, ec);
@@ -681,14 +691,14 @@ Result Import(const Options& o) {
   for (int k = 2; fs::exists(old, ec); ++k) old = parent / (o.installDir.filename().wstring() + L".old-" + Stamp() + L"-" + std::to_wstring(k));
   const bool hadPrevious = fs::exists(o.installDir, ec);
   if (hadPrevious) {
-    fs::rename(o.installDir, old, ec);
+    RenameRetry(o.installDir, old, ec);
     if (ec) return bail(Status::WriteFailed, L"previous install in use");
   }
   std::error_code ren;
   if (o.testFailSwap) ren = std::make_error_code(std::errc::permission_denied);
-  else fs::rename(payload, o.installDir, ren);
+  else RenameRetry(payload, o.installDir, ren);
   if (ren) {
-    if (hadPrevious) fs::rename(old, o.installDir, ec);
+    if (hadPrevious) RenameRetry(old, o.installDir, ec);
     return bail(Status::WriteFailed, L"swap");
   }
   Remove(o.root, staging);  // what is left of the staging folder (the wrapper folder, if any)
