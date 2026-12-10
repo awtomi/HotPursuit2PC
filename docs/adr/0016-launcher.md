@@ -119,3 +119,12 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
 - **Real-ESRGAN import.** `esrgan_import.{h,cpp}`: "Import downloaded upscaler..." takes the official `realesrgan-ncnn-vulkan-20220424-windows.zip` (or a .rar via Windows `tar.exe`), rejects zip-slip, oversize and incomplete builds, verifies size and hash of every extracted file, runs a quick start check and installs under `tools\realesrgan`; the previous upscaler goes to the Recycle Bin (or is kept under a new name). The downloaded file is recycled only if the player leaves that option on. The launcher still downloads nothing. The manual folder option stays in Advanced.
 - **Fonts and contrast policy.** Body, rows and help text use Segoe UI Variable; Bahnschrift is for titles, group headers and Play only. Minimum text size is 16 px (the label fitter shrinks to that floor, then ellipsizes: translations of setting labels must fit). Secondary text keeps at least 4.5:1 against its panel in all three themes and Performance Mode (checked in test_theme).
 - **Strings.** Every new English string has a translation in all five other languages in `native/src/i18n.cpp`; labels that did not fit at the 16 px floor were shortened rather than the columns widened.
+
+## Addendum: audio, dead zone, drag and drop, diagnostics, disc artwork (2026-12-09)
+- **Audio group** (Settings): Master, Music, Effects, Radio in 5 % steps, `hp2native.ini [audio]` (`audio_gain.h`, `audio_ini.h`). The game applies them live
+  (`audio::SetVolumes`: atomics read by the mixer, a per-class gain ramped across each ~5 ms buffer, no zipper noise) and writes the ini only when the F1 menu closes.
+- **Stick Deadzone** (General): `[controls] deadzone`, 0-40 % (`deadzone.h`); the sticks are rescaled past the dead zone, so there is no jump at its edge.
+- **Drag and drop:** an ISO/BIN/IMG or a folder dropped on the window sets the disc (`dropclass.h`; the message filter lets an elevated launcher receive drops).
+- **About > Copy diagnostics** (`diagnostics.{h,cpp}`): system, settings and the last log lines; the user and PC names and any drive:/Users/<name> prefix are replaced by placeholders (also inside the log tail).
+- **Disc Artwork** row, Restore Default Icon, Storage "Delete disc artwork": ADR 0035. Labels that did not fit the 16 px floor were shortened in es/pt/fr/de/it.
+- **HD Textures:** when the game wrote quarantine.txt in the data root (ADR 0018 addendum) the page shows how many replacements were skipped and a "Regenerate Skipped Textures" button (the full Generate).

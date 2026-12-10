@@ -201,3 +201,13 @@ The launcher has an **HD Textures** page (not part of setup; nothing happens unl
 - Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn and the models are **not bundled and not downloaded** by the project; the
   player installs them. `THIRD_PARTY_NOTICES.md` (also in the package) holds their notices, and About mentions them.
   `hp2-texup.exe` is part of the package.
+
+## Addendum: quarantine and the UI stripe root cause (2026-12-09)
+- **Quarantine.** A replacement the runtime cannot use (not a readable PNG, size not a 1/2/4/8/16x multiple of the texture, damaged prepared entry) is skipped and
+  remembered once (`texpack::QuarantineAdd`, `[quarantine]` in the log); nothing is moved or deleted. The game rewrites quarantine.txt in the data root (`quarantine_file.h`:
+  hash, tab, reason per line, at most 200, emptied at each start) and the launcher's HD Textures page offers "Regenerate Skipped Textures" (the existing full Generate).
+  Tests: `test_texture_pack` (unusable_replacements_...), `test_quarantine_file`.
+- **Striped 2D UI textures: root cause.** The asphalt LOD bias (TEX1.K on 3D draws) used to multiply `hd.x`, the integer replacement scale, so `int(hd.x) >> level` picked a wrong
+  texel index and 2D art showed stripes. Rule: the bias must never modify the integer HD scale. It now travels in `ink0.x` (`gpuscale::AsphaltLodBias`) and `HdSample` scales only
+  the footprint by 2^bias (same LOD as before). `ink0` is a per-draw zeroed constant and glyph inks are written only when `hd.x == 0`, so the two uses never collide.
+  Tests: `test_gs_hdbias`. Diagnostics: `HP2_TEX_SKIP`, `HP2_UI_WRAP_LOG`, `HP2_UI_UV_LOG`, `HP2_GLYPH_SHADER=1` (opt-in glyph path).

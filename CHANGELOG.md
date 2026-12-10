@@ -16,6 +16,19 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - **Installer:** Inno Setup classic wizard (Hot Pursuit 2 PC Setup Wizard) with art, components, data-location page and uninstall data choices (not yet compiled in this build).
 - **Translations:** all new text in Spanish, Portuguese, French, German and Italian; shorter labels so "Speed Units", "Video Memory" and "Picture Quality" are no longer cut off.
 
+### Added since the last wave
+- **Audio sliders:** Master, Music, Effects and Radio volume (launcher Settings and the in-game F1 menu), changed live without clicks.
+- **Stick Deadzone:** adjustable 0-40 % with smooth rescaling past it.
+- **Drag and drop:** drop your disc image or folder on the launcher.
+- **Copy diagnostics (About):** a ready-to-paste report with your user name, PC name and home folder removed.
+- **Disc Artwork (optional, off by default):** the launcher can read the title logo and a background from your own disc, keep them on your PC only, and use them on Home, the window icon and shortcuts. "Restore Default Icon" and "Delete disc artwork" undo it. Nothing from the disc is ever shipped.
+- **HD Textures:** unreadable or wrong-size replacements are skipped, listed, and the page offers to regenerate them.
+- **Faster test runs and frame-time logging** for diagnosing stutter.
+
+### Fixed
+- **Striped 2D menu/UI textures** with HD replacements (the road-grain bias no longer alters the HD texel scale).
+- Shorter Spanish, Portuguese, French, German and Italian labels so nothing is cut off at the 16 px minimum.
+
 ## [0.5.5] — 2026-12-02 — 16:9 HUD & Select Car polish, road mip grain, launcher UX
 
 ### 16:9 HUD & rendering
