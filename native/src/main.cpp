@@ -2199,6 +2199,10 @@ void PadOpen(int port, std::uint32_t address) {
 }
 void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsize) {  // args: the call's first eight send words
   std::uint32_t ret[8] = {};
+  if (std::getenv("HP2_PAD_CMD_LOG")) {
+    static int n = 0;
+    if (n++ < 400) Log("padcmd: %08X %08X %08X %08X %08X %08X %08X %08X", args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
+  }
   switch (args[0]) {
     case 0x00000001: case 0x80000100: PadOpen(static_cast<int>(args[1]), args[4]); ret[3] = 1; break;
     case 0x80000105: ret[3] = 1; break;                      // set main mode
