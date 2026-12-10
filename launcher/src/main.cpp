@@ -1530,11 +1530,155 @@ void PaintToast(Graphics& gr) {
 }
 
 // ----------------------------------------------------------------------------------------------------- pages ----
+// ---------------------------------------------------------------------------------------- disc artwork on Home ----
+// The title logo and the dimmed hero picture read from the player's own disc (branding.h). Decoded and baked once on a worker (the same
+// memory-copy pattern as the thumbnails: the file is never held open), kept as two ready-to-draw bitmaps. A missing, corrupt or
+// switched-off set simply draws nothing: the page keeps its drawn backdrop.
+struct DiscArt {
+  std::mutex m;
+  std::unique_ptr<Bitmap> hero;  // the panel at 1.5x, already dimmed, tinted and vignetted
+  std::unique_ptr<Bitmap> logo;  // the title logo at half its extracted size
+  std::atomic<bool> busy{false}, again{false};
+  std::thread worker;
+  fs::path dir;  // the branding folder; empty: <data root>\branding (tests point it at a synthetic folder)
+};
+DiscArt discArt;
+
+// A PNG into a PARGB bitmap of its own (decoded from a memory copy; nullptr when unreadable or absurdly large).
+std::unique_ptr<Bitmap> LoadPngCopy(const fs::path& p) {
+  std::vector<char> bytes;
+  if (FILE* f = _wfopen(p.c_str(), L"rb")) {
+    char buf[65536];
+    std::size_t got;
+    while ((got = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+    fclose(f);
+  }
+  IStream* mem = nullptr;
+  if (bytes.empty() || CreateStreamOnHGlobal(nullptr, TRUE, &mem) != S_OK) return nullptr;
+  ULONG put = 0;
+  mem->Write(bytes.data(), static_cast<ULONG>(bytes.size()), &put);
+  LARGE_INTEGER zero{};
+  mem->Seek(zero, STREAM_SEEK_SET, nullptr);
+  std::unique_ptr<Bitmap> out;
+  {
+    Bitmap src(mem);
+    const int w = static_cast<int>(src.GetWidth()), h = static_cast<int>(src.GetHeight());
+    if (src.GetLastStatus() == Ok && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+      out = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+      Graphics tg(out.get());
+      tg.SetCompositingMode(CompositingModeSourceCopy);
+      tg.DrawImage(&src, Rect(0, 0, w, h), 0, 0, w, h, UnitPixel);
+    }
+  }
+  mem->Release();
+  return out;
+}
+
+// The washed-out photograph becomes a backdrop: cover-fitted to the panel, ~70 % dark, a steel-blue tint along the diagonal, a vignette.
+std::unique_ptr<Bitmap> BakeHero(Bitmap& src) {
+  const int w = static_cast<int>((kPanelR - kPanelX) * 1.5f), h = static_cast<int>((kPanelB - kPanelY) * 1.5f);
+  auto out = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+  Graphics gr(out.get());
+  gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+  const RectF all(0, 0, static_cast<float>(w), static_cast<float>(h));
+  DrawCover(gr, &src, all);
+  SolidBrush dark(Color(125, 6, 10, 15));
+  gr.FillRectangle(&dark, all);
+  LinearGradientBrush tint(PointF(0, 0), PointF(static_cast<float>(w), static_cast<float>(h)), Color(75, 52, 84, 118), Color(60, 4, 8, 12));
+  gr.FillRectangle(&tint, all);
+  GraphicsPath ring;
+  ring.AddEllipse(-0.25f * all.Width, -0.25f * all.Height, 1.5f * all.Width, 1.5f * all.Height);
+  PathGradientBrush vig(&ring);
+  vig.SetCenterColor(Color(0, 0, 0, 0));
+  const Color edge(170, 0, 0, 0);
+  int n = 1;
+  vig.SetSurroundColors(&edge, &n);
+  gr.FillRectangle(&vig, all);
+  return out;
+}
+
+std::unique_ptr<Bitmap> BakeLogo(Bitmap& src) {
+  const int w = std::max(1, static_cast<int>(src.GetWidth()) / 2), h = std::max(1, static_cast<int>(src.GetHeight()) / 2);
+  auto out = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+  Graphics gr(out.get());
+  gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+  gr.SetCompositingMode(CompositingModeSourceCopy);
+  gr.DrawImage(&src, Rect(0, 0, w, h), 0, 0, static_cast<int>(src.GetWidth()), static_cast<int>(src.GetHeight()), UnitPixel);
+  return out;
+}
+
+// (Re)loads the artwork on a worker; a request while one runs is repeated afterwards. Off or absent: whatever was held is dropped.
+void StartDiscArt() {
+  const fs::path dir = discArt.dir.empty() ? branding::Folder(g.paths.data) : discArt.dir;
+  if (!g.cfg.useDiscArt || !branding::Available(dir)) {
+    if (!discArt.busy) {
+      std::lock_guard l(discArt.m);
+      discArt.hero.reset();
+      discArt.logo.reset();
+    }
+    return;
+  }
+  if (discArt.busy) {
+    discArt.again = true;
+    return;
+  }
+  if (discArt.worker.joinable()) discArt.worker.join();
+  discArt.busy = true;
+  HWND wnd = g.wnd;
+  discArt.worker = std::thread([dir, wnd] {
+    std::unique_ptr<Bitmap> hero, logo;
+    if (auto src = LoadPngCopy(dir / branding::HeroFile())) hero = BakeHero(*src);
+    if (auto src = LoadPngCopy(dir / branding::LogoFile())) logo = BakeLogo(*src);
+    {
+      std::lock_guard l(discArt.m);
+      discArt.hero = std::move(hero);
+      discArt.logo = std::move(logo);
+    }
+    discArt.busy = false;
+    PostMessageW(wnd, kThumbsReady, 0, 0);
+  });
+}
+
+// The baked hero as the panel's backdrop (the player has no screenshots), with the same left shade the screenshot hero has.
+void DiscHero(Graphics& gr, const RectF& r) {
+  std::lock_guard l(discArt.m);
+  if (!g.cfg.useDiscArt || !discArt.hero) return;
+  const GraphicsState s = gr.Save();
+  gr.SetClip(r);
+  gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  gr.DrawImage(discArt.hero.get(), r, 0, 0, static_cast<float>(discArt.hero->GetWidth()), static_cast<float>(discArt.hero->GetHeight()), UnitPixel);
+  LinearGradientBrush shade(PointF(r.X, 0), PointF(r.GetRight(), 0), Ca(pal.hero, 175), Ca(pal.hero, 20));  // (lighter than the screenshot hero's: the picture is already dimmed)
+  gr.FillRectangle(&shade, r);
+  gr.Restore(s);
+}
+
+// The title logo, fitted into `box` and right aligned, with a thin amber line under it (the game's accent). Nothing without artwork.
+void DiscLogo(Graphics& gr, const RectF& box) {
+  std::lock_guard l(discArt.m);
+  if (!g.cfg.useDiscArt || !discArt.logo) return;
+  const float aw = static_cast<float>(discArt.logo->GetWidth()), ah = static_cast<float>(discArt.logo->GetHeight());
+  const float sc = std::min(box.Width / aw, (box.Height - 6.0f) / ah);
+  const float w = aw * sc, h = ah * sc;
+  const RectF dst(box.GetRight() - w, box.Y + (box.Height - 6.0f - h) / 2, w, h);
+  const GraphicsState s = gr.Save();
+  gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+  gr.DrawImage(discArt.logo.get(), dst, 0, 0, aw, ah, UnitPixel);
+  gr.Restore(s);
+  LinearGradientBrush line(PointF(dst.X, 0), PointF(dst.GetRight(), 0), Ca(pal.orange, 0), Color(pal.orange));
+  gr.FillRectangle(&line, dst.X, box.GetBottom() - 3.0f, dst.Width, 2.0f);
+}
+
 void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the panel, like the game's video panel
   if (g.overSlides || g.perf) return;  // (the slideshow behind the window already shows the screenshots; Performance Mode draws none)
   std::lock_guard l(g.thumbs.m);
-  if (!g.thumbs.hero) return;
   const RectF r(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY);
+  if (!g.thumbs.hero) {
+    if (g.shots.empty()) DiscHero(gr, r);  // no screenshots of the player's: the disc's own picture, dimmed
+    return;
+  }
   const GraphicsState s = gr.Save();
   gr.SetClip(r);
   DrawCover(gr, g.thumbs.hero.get(), r);
@@ -1604,6 +1748,7 @@ void PaintHome(Graphics& gr) {
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
                                             : L"Not played yet - have a good race!";
   Body(gr, stats, RectF(kIn0 + 4, 282.0f + hp2layout::kBtnH + hp2layout::kGapL, 600, 26), pal.dim, 16, false);  // (kGapL under the buttons)
+  DiscLogo(gr, RectF(kIn1 - 300, 330, 300, 60));  // (the disc's title logo, when the player has it and wants it)
 
   // status, in cells like the game's music list
   Section(gr, L"Status", kIn0, 396, 300);
@@ -5174,6 +5319,7 @@ void DiscArtToggled() {
     SetShortcutIcons(false);  // off: the shortcuts get the exe's own icon back
   }
   ApplyWindowIcon();
+  StartDiscArt();
 }
 
 void JobDone(Job job) {
@@ -5251,6 +5397,7 @@ void JobDone(Job job) {
           (manual || g.job.result == static_cast<int>(branding::Result::Done)))
         SetShortcutIcons(true);  // (a fresh extraction or Refresh Artwork; a quiet up-to-date pass leaves a restored icon alone)
       ApplyWindowIcon();
+      StartDiscArt();  // (the Home page picks the files up)
       if (g.genAfterBrand) {  // the HD textures were due when this started
         g.genAfterBrand = false;
         if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.paths.texup.empty() && !g.job.running) {
@@ -5548,6 +5695,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case kThumbsReady:
       g.dirty = true;
       if (!g.thumbs.busy && g.thumbs.again.exchange(false)) StartThumbs();  // the grid moved while a pass ran
+      if (!discArt.busy && discArt.again.exchange(false)) StartDiscArt();
       return 0;
     case kStorageMeasured: g.dirty = true; return 0;
     case kStorageDeleted: StorageDeleteDone(); return 0;
@@ -5796,6 +5944,120 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   return failures;
 }
 
+// The Home page with the disc artwork, on SYNTHETIC pictures (two generated PNGs in a folder of the test's own: no disc data anywhere):
+// without screenshots (dimmed hero + logo) and with them (logo only), in the Game and the System theme; a corrupt hero must only draw nothing.
+int DrawArtShots(const fs::path* outDir, const CLSID& png) {
+  CLSID enc{};
+  if (!EncoderClsid(L"image/png", &enc)) return 1;
+  int failures = 0;
+  const fs::path dir = g.paths.data / L"art-test" / L"branding";
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  {
+    Bitmap hero(512, 448, PixelFormat32bppARGB);  // a washed-out sky, a hill and a road
+    Graphics hg(&hero);
+    hg.SetSmoothingMode(SmoothingModeAntiAlias);
+    LinearGradientBrush sky(PointF(0, 0), PointF(0, 448), Color(255, 214, 226, 230), Color(255, 150, 170, 150));
+    hg.FillRectangle(&sky, 0, 0, 512, 448);
+    SolidBrush hill(Color(255, 112, 132, 108));
+    hg.FillEllipse(&hill, -80, 250, 700, 400);
+    SolidBrush road(Color(255, 190, 190, 184));
+    const PointF rp[4] = {{220, 448}, {290, 448}, {270, 300}, {250, 300}};
+    hg.FillPolygon(&road, rp, 4);
+    Bitmap logo(296, 80, PixelFormat32bppARGB);  // transparent, chrome-looking letters
+    Graphics lg(&logo);
+    lg.SetSmoothingMode(SmoothingModeAntiAlias);
+    lg.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    LinearGradientBrush chrome(PointF(0, 8), PointF(0, 72), Color(255, 250, 252, 255), Color(255, 120, 132, 148));
+    FontFamily ff(L"Arial");
+    Font font(&ff, 40, FontStyleBoldItalic, UnitPixel);
+    lg.DrawString(L"HOT PURSUIT 2", -1, &font, PointF(4, 12), &chrome);
+    hero.Save((dir / branding::HeroFile()).c_str(), &enc);
+    logo.Save((dir / branding::LogoFile()).c_str(), &enc);
+    if (FILE* f = _wfopen((dir / branding::ManifestFile()).c_str(), L"wb")) {
+      fputs("# synthetic test artwork\n", f);
+      fclose(f);
+    }
+  }
+  const auto load = [&] {
+    StartDiscArt();
+    if (discArt.worker.joinable()) discArt.worker.join();
+  };
+  discArt.dir = dir;
+  g.cfg.useDiscArt = 1;
+  load();
+  if (!discArt.hero || !discArt.logo) {
+    fwprintf(stderr, L"disc artwork: the synthetic pictures were not loaded\n");
+    ++failures;
+  }
+  struct Variant { const wchar_t* name; int theme, mode; };
+  const Variant variants[] = {{L"game", 0, 0}, {L"system-dark", 2, 2}};
+  const int theme0 = g.cfg.theme, mode0 = g.cfg.systemMode, perf0 = g.cfg.performance;
+  const std::vector<fs::path> shots0 = g.shots;
+  g.wizard = false;
+  g.page = Page::Home;
+  g.job.running = false;
+  g.cfg.performance = 0;
+  for (const Variant& v : variants)
+    for (int withShots = 0; withShots < 2; ++withShots) {
+      g.cfg.theme = v.theme;
+      g.cfg.systemMode = v.mode;
+      ApplyTheme();
+      g.shots = withShots ? std::vector<fs::path>{fs::path(L"synthetic.png")} : std::vector<fs::path>{};
+      g.focusRail = false;
+      g.focus = kPlay;
+      for (int pass = 0; pass < 2; ++pass) {
+        Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
+        Graphics gr(&b);
+        PaintAll(gr);
+        if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"art-home-") + v.name + (withShots ? L"-with-screenshots.png" : L"-no-screenshots.png"))).c_str(), &png);
+      }
+      if (g.widgets.empty()) {
+        fwprintf(stderr, L"disc artwork home %ls: no controls\n", v.name);
+        ++failures;
+      }
+    }
+  {  // a corrupt hero and a missing logo: nothing is drawn for them, nothing breaks
+    if (FILE* f = _wfopen((dir / branding::HeroFile()).c_str(), L"wb")) {
+      fputs("not a png", f);
+      fclose(f);
+    }
+    fs::remove(dir / branding::LogoFile(), ec);
+    load();  // (Available() is now false: the held pictures are dropped)
+    g.shots.clear();
+    Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
+    Graphics gr(&b);
+    PaintAll(gr);
+    if (discArt.hero || discArt.logo) {
+      fwprintf(stderr, L"disc artwork: a missing logo should drop the set\n");
+      ++failures;
+    }
+    if (FILE* f = _wfopen((dir / branding::LogoFile()).c_str(), L"wb")) {  // present but not a picture
+      fputs("garbage", f);
+      fclose(f);
+    }
+    load();
+    PaintAll(gr);
+    if (discArt.hero || discArt.logo) {
+      fwprintf(stderr, L"disc artwork: corrupt files were taken as pictures\n");
+      ++failures;
+    }
+  }
+  discArt.dir.clear();
+  {
+    std::lock_guard l(discArt.m);
+    discArt.hero.reset();
+    discArt.logo.reset();
+  }
+  fs::remove_all(g.paths.data / L"art-test", ec);
+  g.shots = shots0;
+  g.cfg.theme = theme0;
+  g.cfg.systemMode = mode0;
+  g.cfg.performance = perf0;
+  ApplyTheme();
+  return failures;
+}
+
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
   if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
@@ -5938,6 +6200,7 @@ int DrawScreens(const fs::path* outDir) {
     }
   }
   failures += DrawThemeShots(outDir, png);
+  failures += DrawArtShots(outDir, png);
   for (int r = 0; r < kRowCount; ++r)  // every row's setting index still names its ini key (the settings list grows over time)
     if (kRows[r].setting >= 0 && std::wstring(ui::Setting(kRows[r].setting).key) != kRows[r].key) {
       fwprintf(stderr, L"settings row %d expects key %ls, found %ls\n", r, kRows[r].key, ui::Setting(kRows[r].setting).key);
@@ -5972,6 +6235,12 @@ void ReleaseGdiplusObjects() {  // the launcher's own pictures, before the proce
   if (g.stor.worker.joinable()) g.stor.worker.join();
   if (g.stor.delWorker.joinable()) g.stor.delWorker.join();
   StopSlides();
+  if (discArt.worker.joinable()) discArt.worker.join();
+  {
+    std::lock_guard l(discArt.m);
+    discArt.hero.reset();
+    discArt.logo.reset();
+  }
   g.bg.reset();
   g.viewerBmp.reset();
   {
@@ -6122,6 +6391,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                           nullptr, nullptr, inst, nullptr);
   if (!g.wnd) return 1;
   ApplyWindowIcon();
+  if (!selftest && !screenshot) StartDiscArt();
   if (!selftest && !screenshot) {  // drops from Explorer; allowed through UIPI when elevated (best effort)
     ChangeWindowMessageFilterEx(g.wnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(g.wnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
