@@ -141,7 +141,7 @@ Everything in the repository that was derived from the disc is facts only, no co
 
 **Translation happens on your machine.** Everything the tools derive from the game — the recompiled code, unpacked assets — is produced on your own computer from your own dump and stays there. Do not redistribute it.
 
-**No affiliation.** This is an independent, non-commercial preservation and interoperability project. It is not affiliated with, sponsored by or endorsed by Electronic Arts, Sony, or the authors of the open-source software it builds on. *Need for Speed* and *Hot Pursuit 2* are trademarks of Electronic Arts Inc.; *PlayStation* is a trademark of Sony Interactive Entertainment Inc. They are used here only to say what the tools are compatible with.
+**No affiliation.** This is an independent, non-commercial preservation and interoperability project. It is not affiliated with, sponsored by or endorsed by Electronic Arts, Sony, or the authors of the open-source software it builds on. *Need for Speed* and *Hot Pursuit 2* are trademarks of Electronic Arts Inc.; *PlayStation* is a trademark of Sony Interactive Entertainment Inc. They are used here only to say what the tools are compatible with. The artwork shown in the launcher is read from your own disc on your PC and is never distributed.
 
 If you are a rights holder and believe something here should not be, please [open an issue](https://github.com/awtomi/HotPursuit2PC/issues).
 

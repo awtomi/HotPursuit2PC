@@ -193,7 +193,7 @@ risorse estratte — viene prodotto sul tuo computer dalla tua copia e resta lì
 **Nessuna affiliazione.** Questo è un progetto indipendente, non commerciale, di conservazione e interoperabilità. Non è
 affiliato, sponsorizzato o approvato da Electronic Arts, Sony o dagli autori del software open source su cui si basa.
 *Need for Speed* e *Hot Pursuit 2* sono marchi di Electronic Arts Inc.; *PlayStation* è un marchio di Sony Interactive
-Entertainment Inc. Sono usati qui solo per indicare con cosa sono compatibili gli strumenti.
+Entertainment Inc. Sono usati qui solo per indicare con cosa sono compatibili gli strumenti. La grafica mostrata nel launcher viene letta dal tuo disco sul tuo PC e non viene mai distribuita.
 
 Se sei titolare di diritti e pensi che qualcosa qui non dovrebbe esserci, apri una issue.
 

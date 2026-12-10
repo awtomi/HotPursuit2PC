@@ -191,7 +191,7 @@ recursos extraídos — se produce en tu propio ordenador a partir de tu propia 
 **Sin afiliación.** Este es un proyecto independiente, sin fines comerciales, de preservación e interoperabilidad. No
 está afiliado, patrocinado ni respaldado por Electronic Arts, Sony ni los autores del software libre en el que se basa.
 *Need for Speed* y *Hot Pursuit 2* son marcas de Electronic Arts Inc.; *PlayStation* es una marca de Sony Interactive
-Entertainment Inc. Se usan aquí solo para indicar con qué son compatibles las herramientas.
+Entertainment Inc. Se usan aquí solo para indicar con qué son compatibles las herramientas. Las ilustraciones que muestra el lanzador se leen de tu propio disco en tu PC y nunca se distribuyen.
 
 Si eres titular de derechos y crees que algo de aquí no debería estar, abre un issue.
 

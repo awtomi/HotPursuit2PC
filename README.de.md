@@ -196,7 +196,7 @@ weiter.
 nicht mit Electronic Arts, Sony oder den Autoren der Open-Source-Software, auf der es aufbaut, verbunden und wird von
 ihnen weder gesponsert noch unterstützt. *Need for Speed* und *Hot Pursuit 2* sind Marken von Electronic Arts Inc.;
 *PlayStation* ist eine Marke von Sony Interactive Entertainment Inc. Sie werden hier nur verwendet, um zu sagen, womit die
-Werkzeuge kompatibel sind.
+Werkzeuge kompatibel sind. Die im Launcher gezeigten Grafiken werden auf deinem PC von deiner eigenen Disc gelesen und nie weitergegeben.
 
 Wenn du Rechteinhaber bist und meinst, dass etwas hier nicht hingehört, eröffne bitte ein Issue.
 

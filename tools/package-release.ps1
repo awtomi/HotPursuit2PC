@@ -8,7 +8,9 @@
   2. copies HotPursuit2Launcher.exe, HotPursuit2Native.exe, hp2recomp.exe and hp2-texup.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
   3. adds README.txt, LICENSE.txt, CHANGELOG.md, THIRD-PARTY-NOTICES.txt (LLVM and LLD, which hp2recomp.exe contains, and
      the notices of the optional tools that are not included) and THIRD_PARTY_NOTICES.md;
-  4. refuses to continue if anything that looks like game data is in the folder;
+  4. refuses to continue if anything that looks like game data is in the folder, or anything made from the player's disc
+     (a "branding" folder, title-logo.png, hero.png, an .ico other than installer/art/hp2.ico: tools/check-release-branding.ps1,
+     self-test: pwsh tools/check-release-branding.ps1 -SelfTest);
   5. zips it next to the folder and prints the zip's SHA-256.
   The player unzips it anywhere and starts HotPursuit2Launcher.exe, which asks for their own disc and makes
   hp2code.dll from it on their PC.
@@ -132,6 +134,11 @@ $bad = Get-ChildItem -LiteralPath $out -Recurse -File | Where-Object {
   $_.Name -match '(?i)\.(iso|bin|img|mdf|nrg|cso|pdb|ini|ps2|dll)$|^SLUS_|^SLES_|^SCUS_|hp2code|mc0'
 }
 if ($bad) { $bad | ForEach-Object { Write-Host "Not allowed in the package: $($_.FullName)" -ForegroundColor Red }; throw 'Game data or local files in the package.' }
+# nothing made from the player's disc may ship either: the launcher's local artwork (a "branding" folder, title-logo.png, hero.png) and
+# any icon other than installer/art/hp2.ico (tools/check-release-branding.ps1; throws, so no zip is made)
+. (Join-Path $PSScriptRoot 'check-release-branding.ps1')
+Test-BrandingTree -Folder $out
+if ($Installer) { Test-BrandingTree -Folder (Join-Path $repo 'installer') -Root $repo }
 
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
