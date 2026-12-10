@@ -6,14 +6,16 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
+#include "ico_writer.h"
 #include "tasks.h"
 
 namespace branding {
 namespace fs = std::filesystem;
 
 inline constexpr int kScale = 4;
-inline constexpr int kToolVersion = 1;  // bump when the sources, the filter or the output change: the files are made again
+inline constexpr int kToolVersion = 2;  // bump when the sources, the filter or the output change: the files are made again
 
 enum class Result { Done, UpToDate, NoDisc, MissingArt, Cancelled, WriteFailed };
 struct Outcome {
@@ -24,6 +26,7 @@ struct Outcome {
 // File names inside the branding folder.
 inline const wchar_t* LogoFile() { return L"title-logo.png"; }
 inline const wchar_t* HeroFile() { return L"hero.png"; }
+inline const wchar_t* IconFile() { return L"hp2.ico"; }
 inline const wchar_t* ManifestFile() { return L"manifest.txt"; }
 inline fs::path Folder(const fs::path& dataRoot) { return dataRoot / L"branding"; }
 
@@ -33,7 +36,18 @@ inline fs::path Folder(const fs::path& dataRoot) { return dataRoot / L"branding"
 // nothing is read or written (UpToDate) unless `force`. Reports progress through `pr` (fraction, status; honours pr.cancel).
 Outcome Extract(const fs::path& discRoot, const fs::path& outDir, launcher::Progress& pr, bool force = false);
 
+// The icon sizes, small to large (16..24 px: the drawn emblem; larger: the title logo on a tile).
+inline constexpr int kIconSizes[] = {16, 20, 24, 32, 40, 48, 64, 256};
+
+// The program icon from the title logo (RGBA straight alpha, w x h): per size an ORIGINAL steel-blue rounded tile (the palette of the
+// drawn launcher icon), the logo scaled to the tile's width with a margin and an amber chevron accent line; up to 24 px the logo is
+// illegible, so the drawn chevron emblem is used instead, tinted with the logo's dominant accent colour (orange when it has none).
+// Pure (no files, no shell). Empty when the logo is empty.
+std::vector<ico::RgbaImage> ComposeIcon(const std::vector<std::uint8_t>& logoRgba, int w, int h);
+
 // True when `outDir` holds both PNGs and a manifest (no disc needed): what the UI checks before it uses the artwork.
 bool Available(const fs::path& outDir);
+// True when hp2.ico is there too.
+bool IconAvailable(const fs::path& outDir);
 
 }  // namespace branding

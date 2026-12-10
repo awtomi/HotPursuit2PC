@@ -66,7 +66,7 @@ TEST(branding_extracts_upscales_and_writes_a_manifest) {
   CHECK_EQ(PngWidth(hero), 64u * branding::kScale);
   CHECK_EQ(PngHeight(hero), 64u * branding::kScale);
   const std::string m = Slurp(out / branding::ManifestFile());
-  CHECK(m.find("tool=hp2-branding 1") != std::string::npos);
+  CHECK(m.find("tool=hp2-branding 2") != std::string::npos);
   CHECK(m.find("logo.source=GLOBAL\\GLOBALB.BUN:NFS_LOGO_ALPHA") != std::string::npos);
   CHECK(m.find("hero.source=FRONTEND\\FRONTB.BUN:SPEED_TREE_BG") != std::string::npos);
   CHECK(m.find("logo.size=256x128") != std::string::npos);
@@ -126,6 +126,67 @@ TEST(branding_honours_cancel) {
   CHECK(!branding::Available(out));
   std::error_code ec;
   fs::remove_all(base, ec);
+}
+
+TEST(branding_writes_a_multi_size_icon_next_to_the_artwork) {
+  const fs::path base = Scratch("icon"), disc = base / "disc", out = base / "branding";
+  MakeDisc(disc);
+  launcher::Progress pr;
+  CHECK(!branding::IconAvailable(out));
+  REQUIRE(branding::Extract(disc, out, pr).result == branding::Result::Done);
+  CHECK(branding::IconAvailable(out));
+  const std::string ico = Slurp(out / branding::IconFile());
+  REQUIRE(ico.size() > 22);
+  CHECK_EQ(static_cast<unsigned char>(ico[2]), 1u);   // type: icon
+  CHECK_EQ(static_cast<unsigned char>(ico[4]), 8u);   // eight sizes
+  const std::size_t last = 6 + 16 * 7;                // the 256 px entry
+  CHECK_EQ(static_cast<unsigned char>(ico[last]), 0u);
+  std::uint32_t off = 0;
+  for (int i = 3; i >= 0; --i) off = (off << 8) | static_cast<unsigned char>(ico[last + 12 + static_cast<std::size_t>(i)]);
+  REQUIRE(off + 8 < ico.size());
+  CHECK(ico.compare(off + 1, 3, "PNG") == 0);          // the 256 px image is a real PNG (WIC)
+  CHECK(Slurp(out / branding::ManifestFile()).find("icon=hp2.ico") != std::string::npos);
+  CHECK(!fs::exists(out / L"hp2.ico.part"));
+  std::error_code ec;
+  fs::remove_all(base, ec);
+}
+
+TEST(branding_compose_icon_sizes_tile_and_chevron_fallback) {
+  // A grey 64x16 "logo" with an opaque body; no coloured pixels: the accent is the launcher's orange.
+  std::vector<std::uint8_t> logo(64 * 16 * 4, 0);
+  for (int y = 4; y < 12; ++y)
+    for (int x = 4; x < 60; ++x) {
+      auto* p = &logo[(static_cast<std::size_t>(y) * 64 + x) * 4];
+      p[0] = p[1] = p[2] = 200;
+      p[3] = 255;
+    }
+  const auto icons = branding::ComposeIcon(logo, 64, 16);
+  REQUIRE(icons.size() == 8u);
+  const int want[] = {16, 20, 24, 32, 40, 48, 64, 256};
+  for (std::size_t i = 0; i < 8; ++i) {
+    CHECK_EQ(icons[i].size, want[i]);
+    CHECK_EQ(icons[i].rgba.size(), static_cast<std::size_t>(want[i]) * want[i] * 4);
+    CHECK(icons[i].rgba[3] < 80);                                          // the tile's corner is rounded away
+    const std::size_t mid = (static_cast<std::size_t>(want[i]) / 2 * want[i] + want[i] / 2) * 4;
+    CHECK(icons[i].rgba[mid + 3] > 200);                                    // the middle is solid
+  }
+  // 16 px: the chevron emblem is orange on the steel tile (red clearly above blue at the emblem's first stroke).
+  const auto& s16 = icons[0];
+  bool orange = false;
+  for (std::size_t i = 0; i < 16u * 16u; ++i)
+    if (s16.rgba[i * 4] > 200 && s16.rgba[i * 4 + 2] < 60 && s16.rgba[i * 4 + 3] > 200) orange = true;
+  CHECK(orange);
+  // 64 px: the grey logo shows (light pixels) and the amber line sits below it.
+  const auto& s64 = icons[6];
+  bool light = false, amber = false;
+  for (std::size_t i = 0; i < 64u * 64u; ++i) {
+    const auto* p = &s64.rgba[i * 4];
+    if (p[0] > 170 && p[1] > 170 && p[2] > 170) light = true;
+    if (p[0] > 200 && p[2] < 60 && p[3] > 200) amber = true;
+  }
+  CHECK(light);
+  CHECK(amber);
+  CHECK(branding::ComposeIcon({}, 0, 0).empty());
 }
 
 MINITEST_MAIN()
