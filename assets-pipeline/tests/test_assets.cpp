@@ -10,6 +10,7 @@
 #include "hp2/gs_layout.h"
 #include "hp2/lzc.h"
 #include "hp2/tpk.h"
+#include "hp2/discart.h"
 
 using namespace hp2;
 using testkit::pattern;
@@ -644,6 +645,26 @@ TEST(tpk_crop_flag_and_rejections) {
   CHECK(decode_tpk_texture(f2, t2[0], px));
   t2[0].palOff = f2.size() - 8;  // the palette runs past the end of the file
   CHECK(!decode_tpk_texture(f2, t2[0], px));
+}
+
+TEST(discart_finds_records_by_name_and_textures_by_name) {
+  const std::vector<ZdirRecord> recs{{name_hash("FRONTEND\\A.BIN"), 5, 100}, {name_hash("FRONTEND\\FRONTB.BUN"), 9, 2048},
+                                     {name_hash("EMPTY.BIN"), 0, 0}};
+  const auto r = discart::find_record(recs, "frontend\\frontb.bun");
+  REQUIRE(r.has_value());
+  CHECK_EQ(r->sector, 9u);
+  CHECK(!discart::find_record(recs, "EMPTY.BIN").has_value());  // empty placeholder
+  CHECK(!discart::find_record(recs, "NOPE.BIN").has_value());
+  const SynthTex a{"LOGO_A", 64, 32, 6, 5, 0x00, pattern(64 * 32 * 4, 1), {}};
+  const SynthTex b{"BADGE_B", 64, 64, 6, 6, 0x14, pattern(64 * 64 / 2, 2), pattern(64, 3)};
+  const Bytes f = make_tpk({a, b}, 40);
+  const auto img = discart::decode_texture(f, "logo_a");
+  REQUIRE(img.has_value());
+  CHECK_EQ(img->w, 64u);
+  CHECK_EQ(img->h, 32u);
+  CHECK_EQ(img->rgba.size(), static_cast<std::size_t>(64 * 32));
+  CHECK(discart::decode_texture(f, "BADGE_B").has_value());
+  CHECK(!discart::decode_texture(f, "MISSING").has_value());
 }
 
 MINITEST_MAIN()

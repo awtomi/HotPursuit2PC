@@ -5,6 +5,8 @@
 //   hp2assets unpack    <rom_dir> <out_dir> [--verify] [--repair]
 //   hp2assets lzc       <in.lzc> <out.bin>
 //   hp2assets hash      <name> [<name> ...]
+//   hp2assets tpklist   <rom_dir> [<entry-name-substring>]
+//   hp2assets tpkpng    <rom_dir> <entry-name> <texture-name> <out.png>   (dev preview, write under .cache only)
 //
 // The ROM folder is only ever opened for reading.
 #include <windows.h>
@@ -17,6 +19,7 @@
 
 #include "hp2/fileset.h"
 #include "hp2/lzc.h"
+#include "hp2/tpk.h"
 
 using namespace hp2;
 
@@ -119,6 +122,105 @@ int cmd_lzc(const fs::path& in, const fs::path& out_path) {
   return 0;
 }
 
+// Whole content of an entry, LZC-decompressed when it is a COMP stream.
+Bytes read_plain(const ZFileset& set, const Entry& e) {
+  Bytes raw = set.read(e);
+  if (is_lzc(raw)) return lzc_decompress(raw);
+  return raw;
+}
+
+int cmd_tpklist(const fs::path& rom, const std::string& filter) {
+  const ZFileset set = ZFileset::open(rom);
+  for (const Entry& e : set.entries()) {
+    if (e.record.size == 0 || e.duplicate_of) continue;
+    if (!filter.empty() && e.name.find(filter) == std::string::npos) continue;
+    if (e.kind.id != "texture-pack" && e.kind.id != "bundle" && e.kind.id != "bundle-lzc") continue;
+    Bytes data;
+    try { data = read_plain(set, e); } catch (const std::exception&) { continue; }
+    for (std::size_t off : find_tpks(data)) {
+      const auto texs = parse_tpk(data, off);
+      std::printf("# %s (index %u, sector %u, size %u) tpk@0x%zX textures %zu\n", e.name.c_str(), e.index,
+                  e.record.sector, e.record.size, off, texs.size());
+      for (const TpkTexture& t : texs)
+        std::printf("%s\t%08X\t%ux%u\ttex %ux%u\tpsm %02X\tdata %llu\tpal %llu\n", t.name.c_str(), t.nameHash, t.w, t.h,
+                    t.tw, t.th, t.psm, static_cast<unsigned long long>(t.dataOff),
+                    static_cast<unsigned long long>(t.palOff));
+    }
+  }
+  return 0;
+}
+
+std::uint32_t crc32_of(const std::uint8_t* p, std::size_t n, std::uint32_t crc = 0) {
+  crc = ~crc;
+  for (std::size_t i = 0; i < n; ++i) {
+    crc ^= p[i];
+    for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+// Minimal PNG writer (stored deflate blocks, RGBA8): enough for a preview.
+void write_png(const fs::path& path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& rgba) {
+  Bytes raw;
+  for (std::uint32_t y = 0; y < h; ++y) {
+    raw.push_back(0);
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const std::uint32_t v = rgba[static_cast<std::size_t>(y) * w + x];
+      const std::uint32_t a = std::min<std::uint32_t>(255, ((v >> 24) & 0xFF) * 2);
+      raw.push_back(static_cast<std::uint8_t>(v));
+      raw.push_back(static_cast<std::uint8_t>(v >> 8));
+      raw.push_back(static_cast<std::uint8_t>(v >> 16));
+      raw.push_back(static_cast<std::uint8_t>(a));
+    }
+  }
+  Bytes z{0x78, 0x01};
+  std::uint32_t s1 = 1, s2 = 0;
+  for (std::uint8_t b : raw) { s1 = (s1 + b) % 65521; s2 = (s2 + s1) % 65521; }
+  for (std::size_t pos = 0; pos < raw.size(); pos += 65535) {
+    const std::size_t n = std::min<std::size_t>(65535, raw.size() - pos);
+    z.push_back(pos + n >= raw.size() ? 1 : 0);
+    z.push_back(static_cast<std::uint8_t>(n)); z.push_back(static_cast<std::uint8_t>(n >> 8));
+    z.push_back(static_cast<std::uint8_t>(~n)); z.push_back(static_cast<std::uint8_t>(~n >> 8));
+    z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos), raw.begin() + static_cast<std::ptrdiff_t>(pos + n));
+  }
+  const std::uint32_t ad = (s2 << 16) | s1;
+  for (int i = 3; i >= 0; --i) z.push_back(static_cast<std::uint8_t>(ad >> (8 * i)));
+  Bytes png{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+  auto be32 = [&](Bytes& b, std::uint32_t v) { for (int i = 3; i >= 0; --i) b.push_back(static_cast<std::uint8_t>(v >> (8 * i))); };
+  auto chunk = [&](const char* type, const Bytes& body) {
+    be32(png, static_cast<std::uint32_t>(body.size()));
+    Bytes tb(reinterpret_cast<const std::uint8_t*>(type), reinterpret_cast<const std::uint8_t*>(type) + 4);
+    tb.insert(tb.end(), body.begin(), body.end());
+    png.insert(png.end(), tb.begin(), tb.end());
+    be32(png, crc32_of(tb.data(), tb.size()));
+  };
+  Bytes ihdr;
+  be32(ihdr, w); be32(ihdr, h);
+  for (int b : {8, 6, 0, 0, 0}) ihdr.push_back(static_cast<std::uint8_t>(b));
+  chunk("IHDR", ihdr); chunk("IDAT", z); chunk("IEND", {});
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+}
+
+int cmd_tpkpng(const fs::path& rom, const std::string& entry, const std::string& tex, const fs::path& out) {
+  const ZFileset set = ZFileset::open(rom);
+  for (const Entry& e : set.entries()) {
+    if (e.name != entry || e.record.size == 0) continue;
+    const Bytes data = read_plain(set, e);
+    for (std::size_t off : find_tpks(data))
+      for (const TpkTexture& t : parse_tpk(data, off))
+        if (t.name == tex) {
+          std::vector<std::uint32_t> px;
+          if (!decode_tpk_texture(data, t, px)) fail("texture '{}' uses a format the decoder does not cover", tex);
+          write_png(out, t.w, t.h, px);
+          std::printf("%s: %ux%u psm %02X\n", to_utf8(out).c_str(), t.w, t.h, t.psm);
+          return 0;
+        }
+  }
+  std::fprintf(stderr, "not found\n");
+  return 1;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -149,6 +251,8 @@ int wmain(int argc, wchar_t** argv) {
       return cmd_unpack(argv[2], argv[3], verify, repair);
     }
     if (cmd == L"lzc" && argc == 4) return cmd_lzc(argv[2], argv[3]);
+    if (cmd == L"tpklist" && argc >= 3) return cmd_tpklist(argv[2], argc >= 4 ? narrow(argv[3]) : std::string());
+    if (cmd == L"tpkpng" && argc == 6) return cmd_tpkpng(argv[2], narrow(argv[3]), narrow(argv[4]), argv[5]);
     if (cmd == L"hash" && argc >= 3) {
       for (int i = 2; i < argc; ++i) {
         const std::string name = narrow(argv[i]);
