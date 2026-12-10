@@ -20,7 +20,7 @@ foreach(line IN LISTS hp2_manifest_lines)
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
-add_executable(hp2-frontend WIN32 src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
+add_executable(hp2-frontend WIN32 src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
                src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
@@ -74,6 +74,9 @@ if(BUILD_TESTING)
   # Desktop shortcut name and duplicate rules (pure).
   hp2_add_test(test_shortcut_plan SOURCES tests/test_shortcut_plan.cpp)
   target_include_directories(test_shortcut_plan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Shortcut icons: the pure plan and the IShellLink code on .lnk files in a scratch folder.
+  hp2_add_test(test_shortcuts SOURCES tests/test_shortcuts.cpp src/shortcuts.cpp LIBS ole32 shell32 user32)
+  target_include_directories(test_shortcuts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Drag and drop: folder / disc image / unsupported / multiple.
   hp2_add_test(test_dropclass SOURCES tests/test_dropclass.cpp)
   target_include_directories(test_dropclass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

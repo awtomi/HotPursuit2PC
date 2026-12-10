@@ -1300,6 +1300,9 @@ const Row kRows[] = {
     {L"Cinematic Background", L"Fondo cinemático", L"Fundo cinemático", L"Arrière-plan cinématique", L"Kinematischer Hintergrund", L"Sfondo cinematico"},
     // ---- disc artwork (branding): read from the player's own disc, kept only on this PC ----
     {L"Refresh Artwork", L"Actualizar ilustraciones", L"Atualizar arte", L"Actualiser les visuels", L"Grafiken aktualisieren", L"Aggiorna grafica"},
+    {L"Restore Default Icon", L"Restaurar icono", L"Restaurar ícone", L"Icône par défaut", L"Symbol zurücksetzen", L"Ripristina icona"},
+    {L"The default icon was put back on your shortcuts", L"Se restauró el icono original en tus accesos directos", L"O ícone padrão foi restaurado nos seus atalhos", L"L'icône par défaut a été rétablie sur vos raccourcis", L"Das Standardsymbol wurde auf deinen Verknüpfungen wiederhergestellt", L"L'icona predefinita è stata ripristinata sui tuoi collegamenti"},
+    {L"No shortcut needed changes", L"Ningún acceso directo necesitaba cambios", L"Nenhum atalho precisava de alterações", L"Aucun raccourci ne nécessitait de changement", L"Keine Verknüpfung musste geändert werden", L"Nessun collegamento richiedeva modifiche"},
     {L"Delete disc artwork", L"Borrar ilustraciones del disco", L"Apagar arte do disco", L"Supprimer les visuels du disque", L"Disc-Grafiken löschen", L"Elimina grafica del disco"},
     {L"Branding", L"Identidad visual", L"Identidade visual", L"Identité visuelle", L"Branding", L"Identità visiva"},
     {L"Disc Artwork", L"Ilustraciones del disco", L"Arte do disco", L"Visuels du disque", L"Disc-Grafiken", L"Grafica del disco"},

@@ -72,6 +72,7 @@
 #include "theme.h"
 #include "settings_groups.h"
 #include "shortcut_plan.h"
+#include "shortcuts.h"
 #include "ui_scale.h"
 #include "units.h"
 #include "updater.h"
@@ -119,7 +120,7 @@ enum : int {
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
-  kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt,
+  kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
@@ -1800,6 +1801,8 @@ void SetVolume(int which, int percent) {
 
 // Disc Artwork switched (Settings): on starts the extraction when it was not done this session; off only stops the UI using it.
 void DiscArtToggled();
+int SetShortcutIcons(bool disc);
+void ApplyWindowIcon();  // (defined after MakeIcon)
 
 int RowValue(int row, int** field, int* count) {
   if (IsDeadzoneRow(kRows[row].setting)) {
@@ -2784,6 +2787,7 @@ void PaintSetup(Graphics& gr) {
     Button(gr, kSetupDisc, at(2), L"Change Disc...", 0, 2, 21);
     Button(gr, kSetupArt, at(3), L"Refresh Artwork", 0, 3, 21, dc.state == DiscState::Ok && g.cfg.useDiscArt != 0);
     Button(gr, kSetupFolder, at(4), L"Open Game Folder", 1, 0, 21);
+    Button(gr, kSetupIcon, at(7), L"Restore Default Icon", 1, 3, 21);
     Button(gr, kSetupShortcut, at(5), L"Desktop Shortcut", 1, 1, 21);
     Button(gr, kSetupCaches, at(6),
            g.armed == kSetupCaches ? std::wstring(T(L"Press again to clean")) : g.cacheBytes ? F(L"Clean Caches ({0})", {FormatBytes(g.cacheBytes)}) : std::wstring(T(L"Clean Caches")),
@@ -4781,6 +4785,11 @@ void Activate(int id) {
       g.brandManual = true;
       StartBranding(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone, true);
       return;
+    case kSetupIcon: {
+      const int n = SetShortcutIcons(false);
+      ApplyWindowIcon();
+      return Toast(n ? L"The default icon was put back on your shortcuts" : L"No shortcut needed changes");
+    }
     case kSetupShortcut:
       switch (MakeShortcut()) {
         case 1: return Toast(L"Shortcut \"Hot Pursuit 2 PC\" placed on the desktop");
@@ -5145,10 +5154,26 @@ bool StartBrandingQuiet() {
   return StartBranding(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
 }
 
+// Our own shortcuts (Desktop, Start Menu) get the disc-art icon (hp2.ico) or the exe's own icon back; returns how many were rewritten.
+int SetShortcutIcons(bool disc) {
+  wchar_t self[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, self, MAX_PATH);
+  const std::vector<fs::path> dirs = shortcuts::DefaultFolders();
+  const bool notify = !(_wgetenv(L"HP2_SHORTCUT_DIRS") && *_wgetenv(L"HP2_SHORTCUT_DIRS"));
+  return disc ? shortcuts::Apply(dirs, self, (branding::Folder(g.paths.data) / branding::IconFile()).wstring(), notify)
+              : shortcuts::Restore(dirs, self, notify);
+}
+
 void DiscArtToggled() {
   g.dirty = true;
   g.brandingTried = false;
-  if (g.cfg.useDiscArt) StartBrandingQuiet();
+  if (g.cfg.useDiscArt) {
+    if (branding::IconAvailable(branding::Folder(g.paths.data))) SetShortcutIcons(true);  // (an extraction in the past: the icon is there already)
+    StartBrandingQuiet();
+  } else {
+    SetShortcutIcons(false);  // off: the shortcuts get the exe's own icon back
+  }
+  ApplyWindowIcon();
 }
 
 void JobDone(Job job) {
@@ -5222,6 +5247,10 @@ void JobDone(Job job) {
     case Job::Branding: {
       const bool manual = g.brandManual;
       g.brandManual = false;
+      if (error.empty() && g.cfg.useDiscArt && branding::IconAvailable(branding::Folder(g.paths.data)) &&
+          (manual || g.job.result == static_cast<int>(branding::Result::Done)))
+        SetShortcutIcons(true);  // (a fresh extraction or Refresh Artwork; a quiet up-to-date pass leaves a restored icon alone)
+      ApplyWindowIcon();
       if (g.genAfterBrand) {  // the HD textures were due when this started
         g.genAfterBrand = false;
         if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.paths.texup.empty() && !g.job.running) {
@@ -5552,6 +5581,31 @@ HICON MakeIcon(int size) {  // orange chevrons on a steel tile, drawn (no image 
   HICON icon = nullptr;
   b.GetHICON(&icon);
   return icon;
+}
+
+// The window / taskbar icon: the disc-art icon (hp2.ico) when it exists and is wanted, else the drawn one.
+void ApplyWindowIcon() {
+  static HICON curBig = nullptr, curSmall = nullptr;
+  HICON nb = nullptr, ns = nullptr;
+  const fs::path ico = branding::Folder(g.paths.data) / branding::IconFile();
+  if (g.cfg.useDiscArt && branding::IconAvailable(branding::Folder(g.paths.data))) {
+    nb = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE));
+    ns = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+  }
+  if (!nb || !ns) {  // missing / unreadable: the drawn icon
+    if (nb) DestroyIcon(nb);
+    if (ns) DestroyIcon(ns);
+    nb = MakeIcon(32);
+    ns = MakeIcon(16);
+  }
+  if (g.wnd) {
+    SendMessageW(g.wnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(nb));
+    SendMessageW(g.wnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(ns));
+  }
+  if (curBig) DestroyIcon(curBig);
+  if (curSmall) DestroyIcon(curSmall);
+  curBig = nb;
+  curSmall = ns;
 }
 
 bool EncoderClsid(const wchar_t* mime, CLSID* out) {
@@ -6000,6 +6054,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
+  if ((selftest || screenshot) && !(_wgetenv(L"HP2_SHORTCUT_DIRS") && *_wgetenv(L"HP2_SHORTCUT_DIRS")))
+    _wputenv_s(L"HP2_SHORTCUT_DIRS", (userdata::Root() / L"no-shortcuts").c_str());  // (a test run never touches the real Desktop / Start Menu)
   if (argc >= 4 && std::wstring(argv[1]) == L"--hdgen-test") return TexpackTest(argc, argv, false);
   if (argc >= 3 && std::wstring(argv[1]) == L"--hdclear-test") {
     std::wstring message;
@@ -6065,6 +6121,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                           work.left + ((work.right - work.left) - ww) / 2, work.top + ((work.bottom - work.top) - wh) / 2, ww, wh,
                           nullptr, nullptr, inst, nullptr);
   if (!g.wnd) return 1;
+  ApplyWindowIcon();
   if (!selftest && !screenshot) {  // drops from Explorer; allowed through UIPI when elevated (best effort)
     ChangeWindowMessageFilterEx(g.wnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(g.wnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
