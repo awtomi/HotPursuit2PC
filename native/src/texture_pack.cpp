@@ -7,6 +7,7 @@
 #include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
+#include "quarantine_file.h"
 #include "tex_cache.h"
 #include "upscale.h"
 #include "userdata.h"
@@ -27,6 +28,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <map>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -107,7 +109,22 @@ void Note(const std::wstring& text) {
 }
 
 std::mutex g_quarantineMutex;
-std::set<std::wstring> g_quarantine;  // replacement files the runtime could not use (each reported once; never moved or deleted)
+std::map<std::wstring, std::wstring> g_quarantine;  // replacement files the runtime could not use -> reason (each reported once; never moved or deleted)
+bool g_quarantineFile = false;                        // Init() turns it on: <data root>\quarantine.txt follows the set (the launcher reads it)
+
+// Caller holds g_quarantineMutex. Rewrites quarantine.txt (only when its bytes change; rare: a handful of entries per run).
+void WriteQuarantineFile() {
+  if (!g_quarantineFile) return;
+  std::vector<quarantinefile::Entry> v;
+  for (const auto& kv : g_quarantine) {
+    if (v.size() >= quarantinefile::kMaxEntries) break;
+    std::string why;
+    for (const wchar_t c : kv.second) why += c < 128 ? static_cast<char>(c) : '?';
+    v.emplace_back(quarantinefile::HashFromPath(kv.first), why);
+  }
+  const std::string t = quarantinefile::Serialize(v);
+  userdata::AtomicWrite(userdata::Root() / quarantinefile::kFileName, t.data(), t.size());
+}
 
 std::wstring DataFolder() { return (userdata::Root() / L"").wstring(); }  // the player's data root, with a trailing separator
 
@@ -178,6 +195,11 @@ void OpenCache(const std::filesystem::path& root) {
 }
 
 void Init() {
+  {
+    std::lock_guard<std::mutex> lock(g_quarantineMutex);
+    g_quarantineFile = true;  // (this run starts with an empty list: an old quarantine.txt is emptied)
+    WriteQuarantineFile();
+  }
   const char* dir = std::getenv("HP2_TEX_DIR");
   std::filesystem::path root = dir ? std::filesystem::path(dir) : userdata::Textures();
   const char* dump = std::getenv("HP2_TEX_DUMP");
@@ -477,14 +499,17 @@ std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& p
 bool QuarantineAdd(const std::wstring& path, const std::wstring& why) {
   {
     std::lock_guard<std::mutex> lock(g_quarantineMutex);
-    if (!g_quarantine.insert(path).second) return false;
+    if (!g_quarantine.emplace(path, why).second) return false;
+    WriteQuarantineFile();
   }
   Note(L"[quarantine] " + path + L": " + why + L" (skipped; regenerate it from the launcher's HD Textures page)");
   return true;
 }
 std::vector<std::wstring> QuarantineList() {
   std::lock_guard<std::mutex> lock(g_quarantineMutex);
-  return std::vector<std::wstring>(g_quarantine.begin(), g_quarantine.end());
+  std::vector<std::wstring> out;
+  for (const auto& kv : g_quarantine) out.push_back(kv.first);
+  return out;
 }
 void QuarantineClear() {
   std::lock_guard<std::mutex> lock(g_quarantineMutex);

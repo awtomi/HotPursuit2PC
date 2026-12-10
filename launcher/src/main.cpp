@@ -66,6 +66,7 @@
 #include "layout.h"
 #include "hwinfo.h"
 #include "i18n.h"
+#include "quarantine_file.h"
 #include "overlay.h"
 #include "tasks.h"
 #include "tex_cache.h"
@@ -115,7 +116,7 @@ enum : int {
   kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -318,6 +319,7 @@ struct HdEst {
 struct HdRetry {
   bool valid = false, hasRecord = false;
   std::uint32_t retryable = 0;
+  std::uint32_t quarantined = 0;  // entries in <data root>\quarantine.txt (replacements the game could not use)
 } hdRetry;
 
 // ---------------------------------------------------------------------------------------------- drawing helpers ----
@@ -2614,6 +2616,11 @@ void RefreshRetry() {
   const fs::path replace = g.paths.textures / L"replace" / L"disc";
   std::error_code ec;
   hdRetry.hasRecord = fs::exists(replace / L".quality", ec);
+  {
+    std::vector<std::uint8_t> q;
+    if (userdata::ReadWholeFile(userdata::Root() / quarantinefile::kFileName, q))
+      hdRetry.quarantined = static_cast<std::uint32_t>(quarantinefile::Count(std::string(q.begin(), q.end())));
+  }
   if (hdRetry.hasRecord)
     hdRetry.retryable = hdquality::CountLowQuality(g.paths.textures / L"disc", replace, static_cast<std::uint32_t>(g.hd.scale)).retryable;
 }
@@ -2785,6 +2792,16 @@ void PaintTextures(Graphics& gr) {
           st::Plain(gr, fit.text, RectF(x, ay, availW, 22), fit.size, pal.dim);
           ay += 22.0f + gap;
         }
+      }
+    }
+    if (!busy && method != 1 && !hdOff) {  // replacements the game skipped (quarantine.txt): the full Generate makes them again
+      RefreshRetry();
+      if (hdRetry.quarantined > 0) {
+        const st::FitResult fit = st::FitPlain(gr, F(L"{0} unreadable replacement(s) were skipped. Regenerate to fix.", {std::to_wstring(hdRetry.quarantined)}), availW - 8, 15);
+        st::Plain(gr, fit.text, RectF(x, ay, availW, 22), fit.size, pal.orangeHi);
+        ay += 22.0f + gap;
+        Button(gr, kTexQuarantine, RectF(x, ay, std::min(availW, 520.0f), 38), L"Regenerate Skipped Textures", nr++, 0, 19, canGenerate, Align::Left);
+        ay += 38.0f + gap;
       }
     }
     const auto bc = hp2layout::HStack({x, ay, std::min(availW, 2 * 290.0f + gap), 42}, 2, gap);
@@ -4976,6 +4993,14 @@ void Activate(int id) {
     case kTexGenerate:
       if (g.hd.method == 1 || g.cfg.disc.empty() || HdOriginal()) return;
       return StartGenerate();
+    case kTexQuarantine:  // the full Generate (no per-file filter); the notice is cleared once the job started
+      if (g.hd.method == 1 || g.cfg.disc.empty() || HdOriginal() || g.job.running) return;
+      StartGenerate();
+      if (g.job.running) {
+        userdata::AtomicWrite(userdata::Root() / quarantinefile::kFileName, "", 0);
+        hdRetry.valid = false;
+      }
+      return;
     case kTexRetry:  // only the textures the quality record marks as weak (no --force)
       if (g.hd.method == 1 || g.cfg.disc.empty() || g.esrgan.empty() || hdRetry.retryable == 0 || g.job.running || HdOriginal()) return;
       return StartGenerate(true);

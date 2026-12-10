@@ -1153,7 +1153,7 @@ const Row kRows[] = {
     {L"Protected", L"Protegido", L"Protegido", L"Protégé", L"Geschützt", L"Protetto"},
     {L"Can be deleted", L"Se puede borrar", L"Pode ser excluído", L"Peut être supprimé", L"Kann gelöscht werden", L"Si può eliminare"},
     {L"Delete all cache", L"Borrar toda la caché", L"Excluir todo o cache", L"Supprimer tout le cache", L"Gesamten Cache löschen", L"Elimina tutta la cache"},
-    {L"Delete all HD textures (keep base game)", L"Borrar texturas HD (sin el juego base)", L"Excluir texturas HD (manter jogo base)", L"Supprimer les textures HD (garder le jeu)", L"HD-Texturen löschen (Basisspiel bleibt)", L"Elimina le texture HD (tieni il gioco)"},
+    {L"Delete all HD textures (keep base game)", L"Borrar texturas HD", L"Excluir texturas HD", L"Supprimer textures HD", L"HD-Texturen löschen", L"Elimina texture HD"},
     {L"Press again to delete ({0})", L"Pulsa otra vez para borrar ({0})", L"Pressione novamente para excluir ({0})", L"Appuyez à nouveau pour supprimer ({0})", L"Zum Löschen erneut drücken ({0})", L"Premi ancora per eliminare ({0})"},
     {L"Deleted items go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched.",
      L"Lo borrado va a la Papelera de reciclaje. Las partidas, las capturas, tu copia del disco y el juego base nunca se tocan.",
@@ -1331,6 +1331,8 @@ const Row kRows[] = {
     {L"Copy Summary", L"Copiar resumen", L"Copiar resumo", L"Copier le résumé", L"Zusammenfassung kopieren", L"Copia riepilogo"},
     // ---- Phase D: ETA, selective low-quality retry, window mode & auto DPI scale ----
     {L"Estimated time left: {0}", L"Tiempo restante estimado: {0}", L"Tempo restante estimado: {0}", L"Temps restant estimé : {0}", L"Geschätzte Restdauer: {0}", L"Tempo rimanente stimato: {0}"},
+    {L"{0} unreadable replacement(s) were skipped. Regenerate to fix.", L"Se omitieron {0} reemplazo(s) ilegibles. Regenera para arreglarlo.", L"{0} substituição(ões) ilegível(is) ignorada(s). Gere de novo.", L"{0} remplacement(s) illisible(s) ignoré(s). Régénérez.", L"{0} unlesbare Ersetzung(en) übersprungen. Neu erstellen.", L"{0} sostituzione/i illeggibile/i saltata/e. Rigenera."},
+    {L"Regenerate Skipped Textures", L"Regenerar texturas omitidas", L"Gerar texturas ignoradas de novo", L"Régénérer les textures ignorées", L"Übersprungene Texturen neu erstellen", L"Rigenera texture saltate"},
     {L"Retry Low-Quality Textures ({0})", L"Reintentar texturas de baja calidad ({0})", L"Refazer texturas de baixa qualidade ({0})", L"Réessayer les textures basse qualité ({0})", L"Texturen mit geringer Qualität erneut erstellen ({0})", L"Riprova texture a bassa qualità ({0})"},
     {L"All generated textures already meet the target quality.", L"Todas las texturas generadas ya cumplen la calidad objetivo.", L"Todas as texturas geradas já atingem a qualidade desejada.", L"Toutes les textures générées atteignent déjà la qualité cible.", L"Alle erstellten Texturen erfüllen bereits die Zielqualität.", L"Tutte le texture generate soddisfano già la qualità desiderata."},
     {L"Retrying low-quality textures: {0} of {1}", L"Reintentando texturas de baja calidad: {0} de {1}", L"Refazendo texturas de baixa qualidade: {0} de {1}", L"Nouvel essai des textures basse qualité : {0} sur {1}", L"Texturen mit geringer Qualität werden neu erstellt: {0} von {1}", L"Nuovo tentativo texture a bassa qualità: {0} di {1}"},

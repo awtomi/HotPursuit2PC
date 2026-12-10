@@ -58,7 +58,8 @@ TEST(new_keys_are_translated_in_every_language) {
                                   L"Retrying low-quality textures: {0} of {1}", L"Auto (fit screen)", L"Window Mode", L"Windowed", L"Maximized", L"Fullscreen",
                                   L"Advanced",  // ("Versions" is the same word in French) L"Applies to 16:9 only",
                                   L"Press Enter (or A) to hide this group's options. Your choice is remembered.",
-                                  L"Press Enter (or A) to show this group's options. Your choice is remembered."};
+                                  L"Press Enter (or A) to show this group's options. Your choice is remembered.",
+                                  L"{0} unreadable replacement(s) were skipped. Regenerate to fix.", L"Regenerate Skipped Textures"};
   const int saved = i18n::Get();
   for (int lang = 1; lang < i18n::kLangCount; ++lang) {
     i18n::Set(lang);
