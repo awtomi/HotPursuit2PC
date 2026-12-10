@@ -581,6 +581,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantAutoRes = s.autoResolution != 0;
   mousenav::SetEnabled(s.mouseMenus != 0);  // "Mouse in game menus"
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
+  ctl::SetDeadzone(s.deadzone);          // the sticks' dead zone (launcher Settings / [controls] deadzone)
 }
 
 // hp2native.ini is written once, when the menu closes (or the window ends), not at each press or Apply: g_settingsDirty.

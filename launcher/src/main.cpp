@@ -1762,6 +1762,9 @@ const SettingRow kRows[] = {
     {-9, L"", 3,
      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off "
      L"keeps the picture still. Not used while Launcher Performance Mode is on."},
+    {-14, L"", 3,
+     L"How far a controller stick must move from the centre before the game notices it (0% to 40%). Raise it if the car drifts or the menu "
+     L"moves by itself; lower it for a very precise stick. Past the dead zone the stick still reaches its full range."},
     {-10, L"", 4, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
     {-11, L"", 4, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
     {-12, L"", 4, L"The loudness of engines, tyres, crashes and the other sound effects."},
@@ -1775,6 +1778,12 @@ constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 // The Audio group's rows (-10 .. -13): Master, Music, Effects, Radio; the value is shown in steps of 5 % (hp2native.ini [audio]).
 const wchar_t* const kAudioLabels[4] = {L"Master Volume", L"Music Volume", L"Effects Volume", L"Radio Volume"};
 bool IsAudioRow(int setting) { return setting <= -10 && setting >= -13; }
+bool IsDeadzoneRow(int setting) { return setting == -14; }  // General: the pad sticks' dead zone, 0..40 % in 5 % steps ([controls] deadzone)
+void SetDeadzone(int percent) {
+  g.set.deadzone = deadzone::Clamp(percent);
+  ui::Save(g.set);
+  IniDirty();
+}
 void SetVolume(int which, int percent) {
   *g.set.vol.Field(which) = audiogain::Clamp(percent);
   ui::Save(g.set);
@@ -1782,6 +1791,11 @@ void SetVolume(int which, int percent) {
 }
 
 int RowValue(int row, int** field, int* count) {
+  if (IsDeadzoneRow(kRows[row].setting)) {
+    if (field) *field = nullptr;
+    if (count) *count = deadzone::kMax / deadzone::kStep + 1;
+    return (deadzone::Clamp(g.set.deadzone) + deadzone::kStep / 2) / deadzone::kStep;  // (the 21 % default shows as the nearest step, 20 %)
+  }
   if (IsAudioRow(kRows[row].setting)) {
     if (field) *field = nullptr;
     if (count) *count = audiogain::kMax / audiogain::kStep + 1;
@@ -1829,6 +1843,7 @@ std::wstring RowLabel(int r) {
          : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Launcher Performance Mode"
          : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background"
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
+         : IsDeadzoneRow(kRows[r].setting) ? L"Stick Deadzone"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
@@ -1971,6 +1986,7 @@ void PaintSettings(Graphics& gr) {
                          : setting == -9 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
                          : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
+                         : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                          : ui::Setting(setting).names[v];
     const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
@@ -3833,6 +3849,10 @@ void ChangeOption(int id, int delta) {
     SetUiScale(uiscale::kSteps[std::clamp(uiscale::IndexOf(g.cfg.uiScale) + delta, 0, uiscale::kStepCount - 1)]);
     return;
   }
+  if (IsDeadzoneRow(kRows[row].setting)) {  // stepping, no wrap: 0% .. 40%
+    SetDeadzone(RowValue(row, nullptr, nullptr) * deadzone::kStep + delta * deadzone::kStep);
+    return;
+  }
   if (IsAudioRow(kRows[row].setting)) {  // stepping, no wrap: 0% .. 100%
     SetVolume(-10 - kRows[row].setting, *g.set.vol.Field(-10 - kRows[row].setting) + delta * audiogain::kStep);
     return;
@@ -4269,6 +4289,8 @@ bool DropFill(int id, Drop& d) {
     } else if (setting == -6 || setting == -9) {
       add(L"Off");
       add(L"On");
+    } else if (IsDeadzoneRow(setting)) {
+      for (int k = 0; k < count; ++k) add(std::to_wstring(k * deadzone::kStep) + L"%", true, L"", k * deadzone::kStep == 20);  // (20 %: the default)
     } else if (IsAudioRow(setting)) {
       for (int k = 0; k < count; ++k) add(std::to_wstring(k * audiogain::kStep) + L"%", true, L"", k == count - 1);
     } else if (setting == -8) {
@@ -4333,6 +4355,7 @@ void DropApply(int id, int idx) {
   }
   if (setting == -6) return SetPerformance(idx == 1);
   if (setting == -8) return SetUiScale(uiscale::kSteps[std::clamp(idx, 0, uiscale::kStepCount - 1)]);
+  if (IsDeadzoneRow(setting)) return SetDeadzone(idx * deadzone::kStep);
   if (IsAudioRow(setting)) return SetVolume(-10 - setting, idx * audiogain::kStep);
   if (RowLocked(setting)) return;
   int* field = nullptr;

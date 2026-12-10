@@ -1,6 +1,8 @@
 // Controls of the native game (ADR 0017). See controls.h.
 #include "controls.h"
 
+#include "deadzone.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -100,6 +102,9 @@ int ReadInt(const std::wstring& ini, const wchar_t* section, const wchar_t* key,
 std::atomic<int> g_activePad{-1};
 void SetActivePadLayout(int layout) { g_activePad = std::clamp(layout, 0, 2); }
 int ActivePadLayout() { return g_activePad; }
+std::atomic<int> g_deadzone{deadzone::kDefault};
+void SetDeadzone(int percent) { g_deadzone = deadzone::Clamp(percent); }
+int Deadzone() { return g_deadzone; }
 std::atomic<int> g_activeConfirm{-1};
 void SetActiveModernMenuConfirm(int mode) { g_activeConfirm = std::clamp(mode, 0, 1); }
 int ActiveModernMenuConfirm() { return g_activeConfirm; }
@@ -214,7 +219,8 @@ bool Pressed(const PadState& p, int s) {
 }
 
 int Amount(const PadState& p, int s) {
-  auto stick = [](int v) { return std::clamp((v - 7000) * 255 / (32767 - 7000), 0, 255); };  // past the dead zone
+  const int dz = Deadzone();
+  auto stick = [dz](int v) { return deadzone::Amount255(v, dz); };  // past the dead zone, rescaled
   switch (s) {
     case kLT: return p.lt;
     case kRT: return p.rt;
@@ -246,15 +252,17 @@ void PressBit(PadFrame& f, std::uint16_t bit, int amount) {
 
 // The sticks pass through as the DualShock's sticks (the left one steers) in every layout and context.
 void PassAxes(PadFrame& f, const PadState& ps) {
-  auto axis = [](int v, bool invert) {
-    int a = (v + 32768) >> 8;
+  const int dz = Deadzone();
+  const int edge = deadzone::Threshold(dz);
+  auto axis = [dz](int v, bool invert) {
+    int a = (deadzone::Rescale(v, dz) + 32768) >> 8;  // 0 at the dead zone's edge, no jump past it
     if (invert) a = 255 - a;
     return static_cast<std::uint8_t>(a < 0 ? 0 : a > 255 ? 255 : a);
   };
-  if (std::abs(ps.lx) > 7000) f.axes[2] = axis(ps.lx, false);
-  if (std::abs(ps.ly) > 7000) f.axes[3] = axis(ps.ly, true);
-  if (std::abs(ps.rx) > 7000) f.axes[0] = axis(ps.rx, false);
-  if (std::abs(ps.ry) > 7000) f.axes[1] = axis(ps.ry, true);
+  if (std::abs(ps.lx) > edge) f.axes[2] = axis(ps.lx, false);
+  if (std::abs(ps.ly) > edge) f.axes[3] = axis(ps.ly, true);
+  if (std::abs(ps.rx) > edge) f.axes[0] = axis(ps.rx, false);
+  if (std::abs(ps.ry) > edge) f.axes[1] = axis(ps.ry, true);
 }
 
 constexpr int kPressFrom = 40;  // a trigger counts from a light pull; its travel is the button's pressure

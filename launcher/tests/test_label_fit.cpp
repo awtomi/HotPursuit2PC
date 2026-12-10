@@ -16,7 +16,7 @@ const wchar_t* const kLong[] = {
     L"Estimated time left: {0}", L"Retry Low-Quality Textures ({0})", L"All generated textures already meet the target quality.",
     L"Retrying low-quality textures: {0} of {1}", L"Auto (fit screen)", L"Window Mode", L"Windowed", L"Maximized", L"Fullscreen",
     L"Send Feedback", L"Modern menu buttons", L"Xbox (A/B)", L"PS2 (A/Y)", L"Estimated time: {0}", L"Interface Scale",
-    L"Master Volume", L"Music Volume", L"Effects Volume", L"Radio Volume", L"Audio", L"Master volume", L"Sound effects", L"Radio and speech",
+    L"Master Volume", L"Music Volume", L"Effects Volume", L"Radio Volume", L"Audio", L"Master volume", L"Sound effects", L"Radio and speech", L"Stick Deadzone",
 };
 }  // namespace
 

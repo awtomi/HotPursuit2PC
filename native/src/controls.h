@@ -60,6 +60,10 @@ bool DropWhileRacing(int padLayout, int action, int source, bool racing);
 void SetActivePadLayout(int layout);
 int ActivePadLayout();
 
+// The pad sticks' dead zone in use (percent, deadzone.h): PadPoll rescales the axes past it.
+void SetDeadzone(int percent);
+int Deadzone();
+
 // Modern's menu buttons in use in the game (an in-game menu may change them; -1 = the ini's value).
 void SetActiveModernMenuConfirm(int mode);
 int ActiveModernMenuConfirm();

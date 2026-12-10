@@ -70,6 +70,8 @@ if(BUILD_TESTING)
   target_include_directories(test_menu_repeat PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_audio_gain SOURCES tests/test_audio_gain.cpp)  # volume sliders: gain curve, per-buffer ramp, env parser (header only)
   target_include_directories(test_audio_gain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_deadzone SOURCES tests/test_deadzone.cpp)  # stick dead zone rescale (header only)
+  target_include_directories(test_deadzone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

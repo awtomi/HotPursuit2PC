@@ -2,6 +2,7 @@
 #include "minitest.h"
 
 #include "../src/controls.h"
+#include "../src/deadzone.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -79,11 +80,12 @@ ctl::PadFrame Legacy(const ctl::Config& c, const ctl::PadState& ps, bool racing)
           if (bit == (1u << b)) f.pressure[b] = static_cast<std::uint8_t>(std::max<int>(f.pressure[b], amount));
       }
     }
-  auto axis = [](int v, bool invert) { int a = (v + 32768) >> 8; if (invert) a = 255 - a; return static_cast<std::uint8_t>(a < 0 ? 0 : a > 255 ? 255 : a); };
-  if (std::abs(ps.lx) > 7000) f.axes[2] = axis(ps.lx, false);
-  if (std::abs(ps.ly) > 7000) f.axes[3] = axis(ps.ly, true);
-  if (std::abs(ps.rx) > 7000) f.axes[0] = axis(ps.rx, false);
-  if (std::abs(ps.ry) > 7000) f.axes[1] = axis(ps.ry, true);
+  const int dz = ctl::Deadzone(), edge = deadzone::Threshold(dz);  // (the dead zone: the stick is rescaled past it, deadzone.h)
+  auto axis = [dz](int v, bool invert) { int a = (deadzone::Rescale(v, dz) + 32768) >> 8; if (invert) a = 255 - a; return static_cast<std::uint8_t>(a < 0 ? 0 : a > 255 ? 255 : a); };
+  if (std::abs(ps.lx) > edge) f.axes[2] = axis(ps.lx, false);
+  if (std::abs(ps.ly) > edge) f.axes[3] = axis(ps.ly, true);
+  if (std::abs(ps.rx) > edge) f.axes[0] = axis(ps.rx, false);
+  if (std::abs(ps.ry) > edge) f.axes[1] = axis(ps.ry, true);
   return f;
 }
 bool Same(const ctl::PadFrame& a, const ctl::PadFrame& b) {
@@ -161,9 +163,9 @@ TEST(left_stick_moves_the_menus_only) {
   CHECK_EQ(P(Run(Modern(), weak, ctl::kFrontendMenu)), 0);
   CHECK_EQ(P(Run(Modern(), left, ctl::kRace)), 0);
   CHECK_EQ(P(Run(Modern(), left, ctl::kPreRace)), 0);
-  CHECK_EQ(static_cast<int>(Run(Modern(), left, ctl::kFrontendMenu).axes[2]), 49);  // the axes pass through everywhere
-  CHECK_EQ(static_cast<int>(Run(Modern(), left, ctl::kRace).axes[2]), 49);
-  CHECK_EQ(static_cast<int>(Run(Modern(), up, ctl::kRace).axes[3]), 49);
+  CHECK_EQ(static_cast<int>(Run(Modern(), left, ctl::kFrontendMenu).axes[2]), 63);  // the axes pass through everywhere
+  CHECK_EQ(static_cast<int>(Run(Modern(), left, ctl::kRace).axes[2]), 63);
+  CHECK_EQ(static_cast<int>(Run(Modern(), up, ctl::kRace).axes[3]), 63);
   CHECK_EQ(P(Run(ctl::Config(), left, ctl::kFrontendMenu)), 0);  // Classic: the stick never moves the menus
 }
 

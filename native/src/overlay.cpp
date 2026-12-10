@@ -4,6 +4,7 @@
 #include "overlay.h"
 
 #include "audio_ini.h"
+#include "deadzone_ini.h"
 #include "hd_option.h"
 #include "hp2_style.h"
 #include "i18n.h"
@@ -106,6 +107,7 @@ Settings Load() {
     s.hdTextures = hdopt::FromIni(replace, scale);
   }
   s.vol = audioini::Load(ini);  // [audio] (HP2_VOL_* win)
+  s.deadzone = deadzone::Load(ini);  // [controls] deadzone (HP2_DEADZONE wins)
   s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
@@ -137,6 +139,7 @@ void Save(const Settings& s) {
   const std::wstring ini = IniPath();
   for (int i = 0; i < kItemCount; ++i) WriteIfChanged(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field), ini);
   audioini::Save(ini, s.vol);
+  deadzone::Save(ini, s.deadzone);
 }
 
 void SaveHd(int option) {
