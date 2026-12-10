@@ -6391,7 +6391,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                           nullptr, nullptr, inst, nullptr);
   if (!g.wnd) return 1;
   ApplyWindowIcon();
-  if (!selftest && !screenshot) StartDiscArt();
+  if (!selftest) StartDiscArt();  // (--screenshot draws with the data root's artwork when it has some; the self-test never does)
   if (!selftest && !screenshot) {  // drops from Explorer; allowed through UIPI when elevated (best effort)
     ChangeWindowMessageFilterEx(g.wnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(g.wnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
@@ -6417,6 +6417,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g.scale = screenshot ? shotScale : 1.0f;
     RefreshLists();
     if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
+    if (discArt.worker.joinable()) discArt.worker.join();
     StartMeasure();  // (the Storage page drawn with its numbers)
     if (g.stor.worker.joinable()) g.stor.worker.join();
     g.drives = FindDiscDrives();

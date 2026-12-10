@@ -267,7 +267,9 @@ void Chevrons(Canvas& cv, Rgb accent) {
 }
 
 // Area-average downscale of the premultiplied logo to tw x th, composited over the canvas at (dx, dy).
-void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int w, int h, int tw, int th, int dx, int dy) {
+struct Crop { int x0, y0, w, h; };
+void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int stride, const Crop& c, int tw, int th, int dx, int dy) {
+  const int w = c.w, h = c.h;
   for (int y = 0; y < th; ++y) {
     const float sy0 = static_cast<float>(y) * h / th, sy1 = static_cast<float>(y + 1) * h / th;
     for (int x = 0; x < tw; ++x) {
@@ -277,7 +279,7 @@ void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int w, int h, i
         const double wy = std::min<double>(yy + 1, sy1) - std::max<double>(yy, sy0);
         for (int xx = static_cast<int>(sx0); xx < std::min(w, static_cast<int>(std::ceil(sx1))); ++xx) {
           const double wgt = wy * (std::min<double>(xx + 1, sx1) - std::max<double>(xx, sx0));
-          const std::uint8_t* p = &rgba[(static_cast<std::size_t>(yy) * w + xx) * 4];
+          const std::uint8_t* p = &rgba[(static_cast<std::size_t>(yy + c.y0) * stride + (xx + c.x0)) * 4];
           const double pa = p[3] / 255.0;
           r += wgt * p[0] * pa;
           g += wgt * p[1] * pa;
@@ -290,6 +292,18 @@ void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int w, int h, i
       cv.Over(dx + x, dy + y, Rgb{static_cast<float>(r / a), static_cast<float>(g / a), static_cast<float>(b / a)}, static_cast<float>(a / wsum));
     }
   }
+}
+
+// The visible part of the logo (core pixels, alpha > 110), padded a little: the extracted picture has a wide transparent margin and a soft glow.
+Crop VisibleBox(const std::vector<std::uint8_t>& rgba, int w, int h) {
+  int x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      if (rgba[(static_cast<std::size_t>(y) * w + x) * 4 + 3] > 110) x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+  if (x1 < x0) return {0, 0, w, h};
+  const int px = std::max(1, w / 100), py = std::max(1, h / 100);
+  x0 = std::max(0, x0 - px), y0 = std::max(0, y0 - py), x1 = std::min(w - 1, x1 + px), y1 = std::min(h - 1, y1 + py);
+  return {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
 }
 
 // The logo's accent: the colour of its clearly coloured pixels (saturation weighted); orange when it has none. Brightened to read on the tile.
@@ -318,6 +332,7 @@ std::vector<ico::RgbaImage> ComposeIcon(const std::vector<std::uint8_t>& logo, i
   std::vector<ico::RgbaImage> out;
   if (w < 1 || h < 1 || logo.size() < static_cast<std::size_t>(w) * h * 4) return out;
   const Rgb accent = Accent(logo, w, h);
+  const Crop box = VisibleBox(logo, w, h);
   for (const int n : kIconSizes) {
     Canvas cv(n);
     Tile(cv);
@@ -325,13 +340,13 @@ std::vector<ico::RgbaImage> ComposeIcon(const std::vector<std::uint8_t>& logo, i
       Chevrons(cv, accent);
     } else {
       const float nf = static_cast<float>(n);
-      const int tw = std::max(1, static_cast<int>(std::lround(nf * 0.80f)));  // 10 % margin each side
-      const int th = std::max(1, static_cast<int>(std::lround(static_cast<double>(tw) * h / w)));
+      const int tw = std::max(1, static_cast<int>(std::lround(nf * 0.84f)));  // 8 % margin each side
+      const int th = std::max(1, static_cast<int>(std::lround(static_cast<double>(tw) * box.h / box.w)));
       const int accentH = std::max(2, static_cast<int>(std::lround(nf * 0.07f)));
       const int gap = std::max(1, static_cast<int>(std::lround(nf * 0.06f)));
       const int total = th + gap + accentH;
       const int top = std::max(0, (n - total) / 2);
-      LogoOver(cv, logo, w, h, tw, th, (n - tw) / 2, top);
+      LogoOver(cv, logo, w, box, tw, th, (n - tw) / 2, top);
       // The amber line: a parallelogram leaning like the chevrons, brighter on top.
       const float y0 = static_cast<float>(top + th + gap), y1 = y0 + static_cast<float>(accentH), lean = static_cast<float>(accentH) * 0.8f;
       const float x0 = (nf - static_cast<float>(tw)) / 2, x1 = x0 + static_cast<float>(tw);
