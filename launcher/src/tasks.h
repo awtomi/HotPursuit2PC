@@ -42,7 +42,8 @@ struct Config {
   int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
   int uiScale = 100;            // [launcher] ui_scale: Interface Scale in percent (75, 90, 100, 110, 125, 150; ui_scale.h)
   int cinematic = 1;            // [launcher] cinematic: 1 slow looping camera movement over the background pictures, 0 still
-  unsigned groupsOpen = 1;      // [launcher] group.<id> = open|closed: the Settings groups' state as a bit mask (bit 0 Picture, always set; settings_groups.h)
+  int useDiscArt = 1;           // [launcher] use_disc_art: 1 use the artwork read from the player's own disc (branding.h), 0 only the drawn art
+  unsigned groupsOpen = 1;    // [launcher] group.<id> = open|closed: the Settings groups' state as a bit mask (bit 0 Picture, always set; settings_groups.h)
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
@@ -79,7 +80,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -110,6 +111,9 @@ bool StartCopyIso(Progress& pr, const fs::path& iso, const fs::path& to, void* w
 bool StartVerify(Progress& pr, const fs::path& folder, void* window, unsigned done);
 bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
 bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done);
+// The local branding artwork (branding.h): the title logo and a background read from the disc, upscaled, into <data root>\branding.
+// Job::Branding; idempotent (an up-to-date manifest skips the work) unless `force`. `result`: branding::Result as an int.
+bool StartBranding(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done, bool force = false);
 // The HD texture pack (ADR 0018): hp2-texup over textures\dump -> textures\replace, made on this PC.
 // realesrgan-ncnn-vulkan.exe (with its models folder) in <launcher folder>\tools\realesrgan or in cfg.esrganFolder; empty: none.
 fs::path FindRealesrgan(const Paths& p, const Config& c);

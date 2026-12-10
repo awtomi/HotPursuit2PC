@@ -45,6 +45,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "branding.h"
 #include "cache_clean.h"
 #include "esrgan_import.h"
 #include "recycle.h"
@@ -118,8 +119,8 @@ enum : int {
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
-  kSetupCaches = 960, kSetupUpdate, kSetupOlder,
-  kStorFolder = 980, kStorRefresh, kStorCache, kStorHd,  // the Storage page
+  kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt,
+  kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
@@ -139,7 +140,7 @@ const Widget* Find(int id);
 struct Storage {  // the Storage page: what the data root holds, measured on a thread of its own (a texture pack is thousands of files)
   std::mutex m;
   hp2storage::Report report;
-  hp2storage::Usage cacheTargets, hdTargets;  // exactly what "Delete all cache" / "Delete all HD textures" would send to the Recycle Bin
+  hp2storage::Usage cacheTargets, hdTargets, brandTargets;  // exactly what "Delete all cache" / "Delete all HD textures" / "Delete artwork" would send to the Recycle Bin
   bool have = false;
   std::mutex gate;  // makes "is a pass running? / ask for one more" and "no more asked: stop" one atomic step (no lost request)
   bool measuring = false, again = false;  // (guarded by gate)
@@ -191,6 +192,9 @@ struct App {
   std::wstring toast;
   double toastAt = -10;
   int armed = -1;  // a control waiting for its confirmation press
+  bool brandingTried = false;   // the disc artwork job ran (or was skipped) in this session: it runs once, quietly
+  bool genAfterBrand = false;   // the HD textures start when the artwork job ends (they were due while it ran)
+  bool brandManual = false;     // the running artwork job came from Refresh Artwork: it says what it did
   bool permWarn = false;  // the armed delete was told "no Recycle Bin: permanent" and now waits for its second confirmation
   std::vector<SaveEntry> saves, backups;
   std::vector<fs::path> shots;
@@ -901,11 +905,13 @@ void StartMeasure() {
       hp2storage::Report rep = hp2storage::Measure(root);
       const hp2storage::Usage c = hp2storage::MeasureTargets(root, hp2storage::Category::Cache);
       const hp2storage::Usage h = hp2storage::MeasureTargets(root, hp2storage::Category::HdTextures);
+      const hp2storage::Usage b = hp2storage::MeasureTargets(root, hp2storage::Category::Branding);
       {
         std::lock_guard l(g.stor.m);
         g.stor.report = std::move(rep);
         g.stor.cacheTargets = c;
         g.stor.hdTargets = h;
+        g.stor.brandTargets = b;
         g.stor.have = true;
       }
       if (wnd) PostMessageW(wnd, kStorageMeasured, 0, 0);
@@ -1772,6 +1778,8 @@ const SettingRow kRows[] = {
     {-6, L"", 5,
      L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for "
      L"snappier menus on slow PCs."},
+    {-15, L"", 5,
+     L"Artwork is read from your own disc and kept only on this PC. Off: the launcher uses only its own drawn art."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
@@ -1789,6 +1797,9 @@ void SetVolume(int which, int percent) {
   ui::Save(g.set);
   IniDirty();
 }
+
+// Disc Artwork switched (Settings): on starts the extraction when it was not done this session; off only stops the UI using it.
+void DiscArtToggled();
 
 int RowValue(int row, int** field, int* count) {
   if (IsDeadzoneRow(kRows[row].setting)) {
@@ -1816,6 +1827,11 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = uiscale::kStepCount;
     return uiscale::IndexOf(g.cfg.uiScale);
   }
+  if (kRows[row].setting == -15) {  // Disc Artwork: Off / On
+    if (field) *field = &g.cfg.useDiscArt;
+    if (count) *count = 2;
+    return g.cfg.useDiscArt ? 1 : 0;
+  }
   if (kRows[row].setting == -9) {  // Cinematic Background: Off / On
     if (field) *field = &g.cfg.cinematic;
     if (count) *count = 2;
@@ -1841,7 +1857,7 @@ int RowValue(int row, int** field, int* count) {
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
          : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Launcher Performance Mode"
-         : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background"
+         : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background" : kRows[r].setting == -15 ? L"Disc Artwork"
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
          : IsDeadzoneRow(kRows[r].setting) ? L"Stick Deadzone"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
@@ -1984,6 +2000,7 @@ void PaintSettings(Graphics& gr) {
                          : setting == -6 ? (v ? L"On" : L"Off")
                          : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
                          : setting == -9 ? (v ? L"On" : L"Off")
+                         : setting == -15 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
                          : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
                          : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
@@ -2758,16 +2775,17 @@ void PaintSetup(Graphics& gr) {
     PaintJob(gr, kIn0, 412, 640);
     Button(gr, kJobCancel, RectF(kIn0 + 680, 404, 180, 40), L"Cancel", 0, 0, 21);
   } else {
-    // 3 x 2 grid (kGapM between columns, kGapS between rows); under it the collapsible Versions group (closed by default)
+    // 4 x 2 grid (kGapM between columns, kGapS between rows); under it the collapsible Versions group (closed by default)
     const float gridY = 400, gridH = 2 * 42 + hp2layout::kGapS;
-    const auto cells = hp2layout::Grid({kIn0, gridY, 910, gridH}, 3, 2, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
+    const auto cells = hp2layout::Grid({kIn0, gridY, 910, gridH}, 4, 2, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
     auto at = [&](int i) { return ToRectF(cells[static_cast<std::size_t>(i)]); };
     Button(gr, kSetupCheck, at(0), L"Check All Files", 0, 0, 21, dc.state == DiscState::Ok, Align::Center, Weight::Primary);
     Button(gr, kSetupPrepare, at(1), L"Prepare Again", 0, 1, 21, dc.state == DiscState::Ok);
     Button(gr, kSetupDisc, at(2), L"Change Disc...", 0, 2, 21);
-    Button(gr, kSetupFolder, at(3), L"Open Game Folder", 1, 0, 21);
-    Button(gr, kSetupShortcut, at(4), L"Desktop Shortcut", 1, 1, 21);
-    Button(gr, kSetupCaches, at(5),
+    Button(gr, kSetupArt, at(3), L"Refresh Artwork", 0, 3, 21, dc.state == DiscState::Ok && g.cfg.useDiscArt != 0);
+    Button(gr, kSetupFolder, at(4), L"Open Game Folder", 1, 0, 21);
+    Button(gr, kSetupShortcut, at(5), L"Desktop Shortcut", 1, 1, 21);
+    Button(gr, kSetupCaches, at(6),
            g.armed == kSetupCaches ? std::wstring(T(L"Press again to clean")) : g.cacheBytes ? F(L"Clean Caches ({0})", {FormatBytes(g.cacheBytes)}) : std::wstring(T(L"Clean Caches")),
            1, 2, 21, g.cacheBytes != 0, Align::Center, Weight::Danger);  // (confirms with "press again")
     const RectF head(kIn0, gridY + gridH + hp2layout::kGapS, 910, static_cast<float>(hp2layout::kRowH));
@@ -2788,13 +2806,14 @@ void PaintSetup(Graphics& gr) {
 void PaintStorage(Graphics& gr) {
   using hp2storage::Category;
   hp2storage::Report rep;
-  hp2storage::Usage cacheT, hdT;
+  hp2storage::Usage cacheT, hdT, brandT;
   bool have = false;
   {
     std::lock_guard l(g.stor.m);
     rep = g.stor.report;
     cacheT = g.stor.cacheTargets;
     hdT = g.stor.hdTargets;
+    brandT = g.stor.brandTargets;
     have = g.stor.have;
   }
   bool measuring;
@@ -2810,44 +2829,47 @@ void PaintStorage(Graphics& gr) {
   st::Plain(gr, g.paths.data.wstring(), RectF(kIn0 + 214, y, w - 230, 36), 16, pal.text);
   y += 43;
   for (Category c : hp2storage::kAllCategories) {
-    st::Cell(gr, RectF(kIn0, y, w, 36), false);
-    st::Item(gr, hp2storage::CategoryName(c), RectF(kIn0 + 14, y, 220, 36), 19, false);
+    st::Cell(gr, RectF(kIn0, y, w, 33), false);
+    st::Item(gr, hp2storage::CategoryName(c), RectF(kIn0 + 14, y, 220, 33), 19, false);
     const hp2storage::Usage u = rep.count(c) ? rep[c] : hp2storage::Usage{};
-    st::Plain(gr, have ? FormatBytes(u.bytes) : std::wstring(T(L"Measuring...")), RectF(kIn0 + 240, y, 150, 36), 16, pal.text);
+    st::Plain(gr, have ? FormatBytes(u.bytes) : std::wstring(T(L"Measuring...")), RectF(kIn0 + 240, y, 150, 33), 16, pal.text);
     st::Plain(gr, have ? i18n::Plural(static_cast<unsigned>(std::min<std::uint64_t>(u.files, 1000000u)), L"{0} file", L"{0} files", {std::to_wstring(u.files)}) : std::wstring(),
-              RectF(kIn0 + 400, y, 170, 36), 16, pal.silver);
+              RectF(kIn0 + 400, y, 170, 33), 16, pal.silver);
     const bool del = hp2storage::IsDeletable(c);
-    st::Plain(gr, T(del ? L"Can be deleted" : L"Protected"), RectF(kIn0 + 590, y, w - 606, 36), 16, del ? pal.orange : pal.silver);
-    y += 39;
+    st::Plain(gr, T(del ? L"Can be deleted" : L"Protected"), RectF(kIn0 + 590, y, w - 606, 33), 16, del ? pal.orange : pal.silver);
+    y += 36;
   }
-  const auto top = hp2layout::HStack({kIn0, 482, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
+  const auto top = hp2layout::HStack({kIn0, 490, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
   Button(gr, kStorFolder, ToRectF(top[0]), L"Open Data Folder", 0, 0, 21);
   Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", 0, 1, 21, !measuring && !deleting);
   const bool busy = (g.job.running && g.job.job != Job::CheckPackage) || deleting;
-  const auto low = hp2layout::HStack({kIn0, 530, w, 42}, 2, static_cast<float>(hp2layout::kGapM));
+  const auto low = hp2layout::HStack({kIn0, 538, w, 42}, 3, static_cast<float>(hp2layout::kGapM));
   Button(gr, kStorCache, ToRectF(low[0]),
          g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), 1, 0, 21,
          have && !busy && cacheT.files != 0, Align::Center, Weight::Danger);
   Button(gr, kStorHd, ToRectF(low[1]),
          g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures (keep base game)")), 1, 1, 21,
          have && !busy && hdT.files != 0, Align::Center, Weight::Danger);
+  Button(gr, kStorBrand, ToRectF(low[2]),
+         g.armed == kStorBrand ? F(L"Press again to delete ({0})", {FormatBytes(brandT.bytes)}) : std::wstring(T(L"Delete disc artwork")), 1, 2, 21,
+         have && !busy && brandT.files != 0, Align::Center, Weight::Danger);
   std::wstring note = T(L"Deleted items go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched.");
   ARGB nc = pal.faint;
-  if (g.armed == kStorCache || g.armed == kStorHd) {
-    const hp2storage::Usage& u = g.armed == kStorCache ? cacheT : hdT;
+  if (g.armed == kStorCache || g.armed == kStorHd || g.armed == kStorBrand) {
+    const hp2storage::Usage& u = g.armed == kStorCache ? cacheT : g.armed == kStorBrand ? brandT : hdT;
     nc = pal.orange;
     note = g.permWarn ? F(L"This drive has no Recycle Bin: {0} in {1} files would be deleted PERMANENTLY. Press again to confirm.", {FormatBytes(u.bytes), std::to_wstring(u.files)})
                       : F(L"{0} in {1} files will go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched. Press again to confirm.",
                           {FormatBytes(u.bytes), std::to_wstring(u.files)});
   }
-  Body(gr, note, RectF(kIn0, 580, w, 44), nc, 14);
+  Body(gr, note, RectF(kIn0, 588, w, 44), nc, 14);
 }
 
 // Delete all cache / Delete all HD textures: the first press arms (the page names size and Recycle Bin), the second sends the
 // category's targets (storage.h CollectTargets: deletable categories only, all inside the data root) to the Recycle Bin. On a
 // drive without one nothing happens until a further explicit press (permWarn), never a silent permanent delete.
 void StorageDelete(int id) {
-  const hp2storage::Category c = id == kStorCache ? hp2storage::Category::Cache : hp2storage::Category::HdTextures;
+  const hp2storage::Category c = id == kStorCache ? hp2storage::Category::Cache : id == kStorBrand ? hp2storage::Category::Branding : hp2storage::Category::HdTextures;
   if (!hp2storage::IsDeletable(c)) return;  // (always true here; the guard stays if a third button is ever added)
   if (g.armed != id) {
     g.armed = id;
@@ -2930,6 +2952,8 @@ void PaintAbout(Graphics& gr) {
         L"Not affiliated with, sponsored by or endorsed by Electronic Arts or Sony. Need for Speed and Hot Pursuit 2 are "
         L"trademarks of Electronic Arts Inc.; PlayStation is a trademark of Sony Interactive Entertainment.",
         44);
+  // (the artwork notice belongs to the Legal section: it follows the legal text, 72 px under the section's top; y is 78 below it now)
+  Body(gr, L"Artwork shown in the launcher is read from your own disc on your PC and is never distributed.", RectF(kIn0, y - 6, w, 24), pal.text, 15);
   // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
   st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
   Button(gr, kAboutDiag, RectF(kIn0 + 458, 540, 240, 32), L"Copy Diagnostics", -1, 2, 18);
@@ -3869,6 +3893,7 @@ void ChangeOption(int id, int delta) {
     SaveConfig(g.paths, g.cfg);
     if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
     if (kRows[row].setting == -9) g.dirty = true;
+    if (kRows[row].setting == -15) DiscArtToggled();
   } else {
     ui::Save(g.set); IniDirty();
   }
@@ -4286,7 +4311,7 @@ bool DropFill(int id, Drop& d) {
       add(L"Auto (follows Windows)");
       add(ThemeLight());
       add(L"Dark");
-    } else if (setting == -6 || setting == -9) {
+    } else if (setting == -6 || setting == -9 || setting == -15) {
       add(L"Off");
       add(L"On");
     } else if (IsDeadzoneRow(setting)) {
@@ -4369,6 +4394,7 @@ void DropApply(int id, int idx) {
     SaveConfig(g.paths, g.cfg);
     if (setting == -4 || setting == -5) ApplyTheme();
     if (setting == -9) g.dirty = true;
+    if (setting == -15) DiscArtToggled();
   } else {
     ui::Save(g.set); IniDirty();
   }
@@ -4751,6 +4777,10 @@ void Activate(int id) {
       StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
       return;
     case kSetupDisc: return ChooseFolder();
+    case kSetupArt:
+      g.brandManual = true;
+      StartBranding(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone, true);
+      return;
     case kSetupShortcut:
       switch (MakeShortcut()) {
         case 1: return Toast(L"Shortcut \"Hot Pursuit 2 PC\" placed on the desktop");
@@ -4767,6 +4797,7 @@ void Activate(int id) {
     case kStorFolder: return OpenFolder(g.paths.data);
     case kStorRefresh: return StartMeasure();
     case kStorCache:
+    case kStorBrand:
     case kStorHd: return StorageDelete(id);
     case kSetupUpdate: return StartUpdateCheck(true);
     case kSetupOlder: return OfferOlderVersions(true);
@@ -5105,6 +5136,21 @@ void PollController() {
 }
 
 // ------------------------------------------------------------------------------------------------------- jobs ----
+// Disc artwork (branding.h): once per session, in the background, after the disc is known to be good (the job itself skips the work when
+// nothing changed). False: not wanted now (off, no verified disc, another job running, already done this session).
+bool StartBrandingQuiet() {
+  if (g.brandingTried || !g.cfg.useDiscArt || g.cfg.disc.empty() || g.cfg.verified == 0 || g.job.running) return false;
+  g.brandingTried = true;
+  g.brandManual = false;
+  return StartBranding(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
+}
+
+void DiscArtToggled() {
+  g.dirty = true;
+  g.brandingTried = false;
+  if (g.cfg.useDiscArt) StartBrandingQuiet();
+}
+
 void JobDone(Job job) {
   IniDirty();
   const std::wstring error = g.job.Error();
@@ -5116,6 +5162,8 @@ void JobDone(Job job) {
       if (g.playAfter) {
         g.playAfter = false;
         Play();
+      } else {
+        StartBrandingQuiet();
       }
       return;
     case Job::Copy:
@@ -5149,12 +5197,14 @@ void JobDone(Job job) {
       }
       g.cfg.verified = static_cast<std::int64_t>(std::time(nullptr));
       SaveConfig(g.paths, g.cfg);
+      g.brandingTried = false;  // (a disc just verified: the artwork is looked at again)
       if (g.wizard) {
         g.step = Step::Prepare;
         StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
       } else {
         Toast(L"All files match the original disc");
       }
+      if (!g.wizard) StartBrandingQuiet();
       return;
     case Job::HdGenerate:
       RefreshTextures();
@@ -5169,6 +5219,20 @@ void JobDone(Job job) {
       else if (g.job.cancel) g.texResult = L"Cancelled. The textures already made are kept; Generate HD Textures continues where it stopped.";
       else g.texResult = error, g.texBad = true;
       return Toast(g.texResult);
+    case Job::Branding: {
+      const bool manual = g.brandManual;
+      g.brandManual = false;
+      if (g.genAfterBrand) {  // the HD textures were due when this started
+        g.genAfterBrand = false;
+        if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.paths.texup.empty() && !g.job.running) {
+          RefreshTextures();
+          StartGenerate();
+        }
+      }
+      StartMeasure();
+      if (manual) Toast(!error.empty() ? error : g.job.result == static_cast<int>(branding::Result::UpToDate) ? std::wstring(L"The artwork is already up to date") : std::wstring(L"The artwork of your disc is ready"));
+      return;
+    }
     case Job::EsrganImport:
       RefreshTextures();  // (g.esrgan: the imported build is used from now on)
       g.texBad = !error.empty();
@@ -5199,7 +5263,10 @@ void JobDone(Job job) {
       // job can be stopped, and Play asks once before stopping it.
       if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.cfg.disc.empty() && !g.paths.texup.empty() && !g.job.running) {
         RefreshTextures();
-        StartGenerate();
+        if (StartBrandingQuiet()) g.genAfterBrand = true;  // (a few seconds: the textures follow it)
+        else StartGenerate();
+      } else if (!g.playAfter) {
+        StartBrandingQuiet();
       }
       if (g.wizard) {
         if (g.firstSettings) {  // a new installation: the picture quality this screen can show
@@ -5912,6 +5979,18 @@ int IsoTest(wchar_t** argv) {
   return err.empty() ? 0 : 1;
 }
 
+// --branding-test <disc folder> [--force]: the disc artwork job without a window, into <data root>randing (HP2_LAUNCHER_DIR redirects the root).
+int BrandingTest(int argc, wchar_t** argv) {
+  Progress pr;
+  const bool force = argc >= 4 && std::wstring(argv[3]) == L"--force";
+  if (!StartBranding(pr, FindPaths(), argv[2], nullptr, 0, force)) return 2;
+  while (pr.running) Sleep(20);
+  JoinWorker();
+  const std::wstring err = pr.Error();
+  std::wprintf(L"state: %ls | result %d | error: %ls\n", err.empty() ? L"done" : L"failed", pr.result, err.c_str());
+  return err.empty() ? 0 : 1;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -5930,6 +6009,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   }
   if (argc >= 3 && std::wstring(argv[1]) == L"--texcache-test") return TexpackTest(argc, argv, true);
   if (argc >= 4 && std::wstring(argv[1]) == L"--iso-test") return IsoTest(argv);
+  if (argc >= 3 && std::wstring(argv[1]) == L"--branding-test") return BrandingTest(argc, argv);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front
     single = CreateMutexW(nullptr, TRUE, L"HotPursuit2PC.Launcher");

@@ -2,6 +2,7 @@
 #include "tasks.h"
 #include "shots.h"
 
+#include "branding.h"
 #include "esrgan_import.h"
 #include "hd_gen_usage.h"
 #include "hd_progress.h"
@@ -230,6 +231,7 @@ Config LoadConfig(const Paths& p) {
   c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
   c.uiScale = ReadIni(p, L"launcher", L"ui_scale").empty() ? uiscale::kDefault : uiscale::Clamp(ReadIniInt(p, L"launcher", L"ui_scale"));
   c.cinematic = ReadIni(p, L"launcher", L"cinematic") == L"0" ? 0 : 1;
+  c.useDiscArt = ReadIni(p, L"launcher", L"use_disc_art") == L"0" ? 0 : 1;
   c.groupsOpen = hp2groups::DefaultMask();
   for (int g = 1; g < hp2groups::kCount; ++g)
     if (hp2groups::ParseOpen(ReadIni(p, L"launcher", (std::wstring(L"group.") + hp2groups::Id(g)).c_str()), hp2groups::DefaultOpen(g))) c.groupsOpen |= 1u << g;
@@ -261,6 +263,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
   WriteIni(p, L"launcher", L"ui_scale", std::to_wstring(uiscale::Clamp(c.uiScale)));
   WriteIni(p, L"launcher", L"cinematic", c.cinematic ? L"1" : L"0");
+  WriteIni(p, L"launcher", L"use_disc_art", c.useDiscArt ? L"1" : L"0");
   for (int g = 1; g < hp2groups::kCount; ++g)
     WriteIni(p, L"launcher", (std::wstring(L"group.") + hp2groups::Id(g)).c_str(), hp2groups::OpenText(hp2groups::IsOpen(c.groupsOpen, g)));
   WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
@@ -584,6 +587,16 @@ bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void*
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     Finish(pr, L"", window, done, code == 0 ? 0 : code == 5 ? 5 : 6);
+  });
+  return true;
+}
+
+bool StartBranding(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done, bool force) {
+  if (!Begin(pr, Job::Branding)) return false;
+  g_worker = std::thread([&pr, p, disc, window, done, force] {
+    const branding::Outcome o = branding::Extract(disc, branding::Folder(p.data), pr, force);
+    const bool bad = o.result != branding::Result::Done && o.result != branding::Result::UpToDate;
+    Finish(pr, bad ? (o.result == branding::Result::Cancelled ? std::wstring(L"Cancelled.") : o.detail) : std::wstring(), window, done, static_cast<int>(o.result));
   });
   return true;
 }

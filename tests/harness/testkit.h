@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,7 @@
 #include <process.h>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace testkit {
@@ -102,6 +104,77 @@ inline void write_synthetic_fileset(const fs::path& root, const std::vector<Synt
   }
   write_bytes(root / "NFSHP2" / "ZDIR.BIN", zdir);
   write_bytes(root / "NFSHP2" / "ZZDATA.BIN", zz);
+}
+
+// ---- synthetic EA TPK chunk (texture pack), shared by the asset and launcher tests ----
+struct SynthTex {
+  std::string name;
+  std::uint32_t w, h, lw, lh, psm;
+  std::vector<std::uint8_t> data;  // level 0, as stored
+  std::vector<std::uint8_t> pal;   // 4 bytes per entry
+  std::uint32_t shared = 0;
+};
+
+// A TPK chunk after `lead` bytes of other content: info, records, data (0x11 padding up to the 128-byte boundary, as on the
+// disc; offsets relative to that boundary).
+inline std::vector<std::uint8_t> make_tpk(const std::vector<SynthTex>& texs, std::size_t lead) {
+  using Bytes = std::vector<std::uint8_t>;
+  const auto put_u32 = [](Bytes& b, std::size_t at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) b[at + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v >> (8 * i));
+  };
+  const auto put_u16 = [](Bytes& b, std::size_t at, std::uint16_t v) {
+    b[at] = static_cast<std::uint8_t>(v);
+    b[at + 1] = static_cast<std::uint8_t>(v >> 8);
+  };
+  Bytes info(0x54, 0), recs(texs.size() * 0xA4, 0);
+  std::memcpy(&info[8], "HUD", 3);
+  const std::size_t dataPayload = lead + 8 + (8 + info.size()) + (8 + recs.size()) + 8;
+  const std::size_t base = (dataPayload + 0x7F) & ~static_cast<std::size_t>(0x7F);
+  Bytes data(base - dataPayload, 0x11);
+  std::vector<std::pair<std::size_t, std::size_t>> at;
+  for (const SynthTex& t : texs) {
+    const std::size_t d = data.size() - (base - dataPayload);
+    data.insert(data.end(), t.data.begin(), t.data.end());
+    while (data.size() % 16) data.push_back(0);
+    const std::size_t pl = data.size() - (base - dataPayload);
+    data.insert(data.end(), t.pal.begin(), t.pal.end());
+    while (data.size() % 16) data.push_back(0);
+    at.push_back({d, pl});
+  }
+  for (std::size_t i = 0; i < texs.size(); ++i) {
+    const SynthTex& t = texs[i];
+    Bytes r(0xA4, 0);
+    std::memcpy(&r[8], t.name.data(), t.name.size());
+    put_u16(r, 0x24, static_cast<std::uint16_t>(t.w));
+    put_u16(r, 0x26, static_cast<std::uint16_t>(t.h));
+    put_u32(r, 0x30, static_cast<std::uint32_t>(at[i].first));
+    put_u32(r, 0x34, static_cast<std::uint32_t>(at[i].second));
+    put_u32(r, 0x38, static_cast<std::uint32_t>(t.data.size()));
+    put_u32(r, 0x3C, static_cast<std::uint32_t>(t.pal.size()));
+    put_u32(r, 0x40, t.shared);
+    r[0x48] = static_cast<std::uint8_t>(t.lw);
+    r[0x49] = static_cast<std::uint8_t>(t.lh);
+    r[0x4A] = static_cast<std::uint8_t>(t.psm);
+    std::memcpy(&recs[i * 0xA4], r.data(), 0xA4);
+  }
+  Bytes body;
+  const auto sub = [&](Bytes& to, std::uint32_t id, const Bytes& payload) {
+    Bytes h(8);
+    put_u32(h, 0, id);
+    put_u32(h, 4, static_cast<std::uint32_t>(payload.size()));
+    to.insert(to.end(), h.begin(), h.end());
+    to.insert(to.end(), payload.begin(), payload.end());
+  };
+  sub(body, 0x30300002, info);
+  sub(body, 0x30300003, recs);
+  sub(body, 0x30300004, data);
+  Bytes out(lead, 0xCC);
+  if (lead >= 8) {  // (a leading chunk of another kind, as the bundles have)
+    put_u32(out, 0, 0x12345678);
+    put_u32(out, 4, static_cast<std::uint32_t>(lead - 8));
+  }
+  sub(out, 0xB0300001, body);
+  return out;
 }
 
 }  // namespace testkit

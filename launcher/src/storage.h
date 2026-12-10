@@ -19,14 +19,15 @@ namespace fs = std::filesystem;
 enum class Category {
   Cache,        // shader cache, update downloads, logs
   HdTextures,   // generated HD (textures\replace, textures\disc, dump, archive, prepared cache hd-pack.hp2tc), ESRGAN tool output
-  BaseGame,     // HotPursuit2Native.exe, hp2code.dll (never deletable)
+  Branding,     // branding\ : artwork read from the player's own disc (branding.h), made again from the disc; local only
+  BaseGame,    // HotPursuit2Native.exe, hp2code.dll (never deletable)
   Saves,        // saves\ (mc0, backups)  (never deletable)
   Screenshots,  // screenshots\           (never deletable)
   Disc,         // disc\ copy, ISO, ROM   (never deletable)
   Other,        // settings, anything unknown (never deletable)
 };
 
-inline constexpr Category kAllCategories[] = {Category::Cache, Category::HdTextures, Category::BaseGame, Category::Saves,
+inline constexpr Category kAllCategories[] = {Category::Cache, Category::HdTextures, Category::Branding, Category::BaseGame, Category::Saves,
                                               Category::Screenshots, Category::Disc, Category::Other};
 
 struct Usage {
@@ -60,12 +61,14 @@ inline fs::path HdGeneratedPath(const fs::path& texRoot, const wchar_t* const (&
 }
 
 // Only regenerable data may be offered for deletion.
-inline bool IsDeletable(Category c) { return c == Category::Cache || c == Category::HdTextures; }
+inline bool IsDeletable(Category c) { return c == Category::Cache || c == Category::HdTextures || c == Category::Branding; }
+inline constexpr const wchar_t* kBrandingDir = L"branding";  // <data root>\branding
 
 inline const wchar_t* CategoryName(Category c) {
   switch (c) {
     case Category::Cache: return L"Cache";
     case Category::HdTextures: return L"HD textures";
+    case Category::Branding: return L"Branding";
     case Category::BaseGame: return L"Base game";
     case Category::Saves: return L"Saves";
     case Category::Screenshots: return L"Screenshots";
@@ -104,6 +107,7 @@ inline Category ClassifyRelative(const fs::path& rel) {
   const std::wstring& a = p[0];
   const std::wstring& last = p.back();
   const bool two = p.size() >= 2;
+  if (a == kBrandingDir) return Category::Branding;
   if (a == L"saves") return Category::Saves;
   if (a == L"screenshots") return Category::Screenshots;
   if (a == L"disc") return Category::Disc;
@@ -206,6 +210,8 @@ inline std::vector<fs::path> CollectTargets(const fs::path& root, Category c) {
       std::error_code e2;
       if (it->is_regular_file(e2) && detail::EndsWith(detail::Lower(it->path().filename().wstring()), L".log")) add(it->path());
     }
+  } else if (c == Category::Branding) {
+    add(root / kBrandingDir);
   } else {
     for (const wchar_t* d : kHdTextureDirs) add(root / L"textures" / d);
     add(root / L"cache" / kHdPrepared);

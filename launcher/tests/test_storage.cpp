@@ -41,6 +41,8 @@ TEST(storage_classify_every_category) {
   CHECK(ClassifyRelative(L"textures/dump/d.png") == Category::HdTextures);
   CHECK(ClassifyRelative(L"textures/archive/o.png") == Category::HdTextures);
   CHECK(ClassifyRelative(L"tools/realesrgan/realesrgan-ncnn-vulkan.exe") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"branding/title-logo.png") == Category::Branding);
+  CHECK(ClassifyRelative(L"branding/manifest.txt") == Category::Branding);
   CHECK(ClassifyRelative(L"HotPursuit2Native.exe") == Category::BaseGame);
   CHECK(ClassifyRelative(L"hp2code.dll") == Category::BaseGame);
   CHECK(ClassifyRelative(L"saves/mc0/slot.bin") == Category::Saves);
@@ -60,6 +62,7 @@ TEST(storage_classify_every_category) {
 TEST(storage_deletable_predicate) {
   CHECK(IsDeletable(Category::Cache));
   CHECK(IsDeletable(Category::HdTextures));
+  CHECK(IsDeletable(Category::Branding));
   CHECK(!IsDeletable(Category::BaseGame));
   CHECK(!IsDeletable(Category::Saves));
   CHECK(!IsDeletable(Category::Screenshots));
@@ -230,6 +233,8 @@ TEST(storage_collect_targets_are_deletable_only) {
   Put(r / L"screenshots" / L"p.png", 7);
   Put(r / L"disc" / L"SLUS_203.62", 7);
   Put(r / L"HotPursuit2Native.exe", 7);
+  Put(r / L"branding" / L"hero.png", 60);
+  Put(r / L"branding" / L"manifest.txt", 4);
   Put(r / L"hp2native.ini", 7);
   for (Category c : kAllCategories) {
     const std::vector<fs::path> t = CollectTargets(r, c);
@@ -247,6 +252,7 @@ TEST(storage_collect_targets_are_deletable_only) {
   }
   CHECK_EQ(MeasureTargets(r, Category::Cache).bytes, static_cast<std::uint64_t>(35));
   CHECK_EQ(MeasureTargets(r, Category::HdTextures).bytes, static_cast<std::uint64_t>(170));
+  CHECK_EQ(MeasureTargets(r, Category::Branding).bytes, static_cast<std::uint64_t>(64));
   CHECK_EQ(MeasureTargets(r, Category::Saves).bytes, static_cast<std::uint64_t>(0));
   Drop(r);
 }

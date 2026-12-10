@@ -20,7 +20,7 @@ foreach(line IN LISTS hp2_manifest_lines)
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
-add_executable(hp2-frontend WIN32 src/main.cpp src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
+add_executable(hp2-frontend WIN32 src/main.cpp src/branding.cpp src/branding.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
                src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
@@ -29,7 +29,7 @@ add_executable(hp2-frontend WIN32 src/main.cpp src/diagnostics.cpp src/diagnosti
                "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(hp2-frontend PRIVATE hp2_build_flags user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
+target_link_libraries(hp2-frontend PRIVATE hp2_build_flags hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
 
 if(BUILD_TESTING)
   # The direct ISO 9660 reader, on a synthetic image built by the test.
@@ -52,6 +52,11 @@ if(BUILD_TESTING)
   target_include_directories(test_cache_clean PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_storage SOURCES tests/test_storage.cpp src/recycle.cpp LIBS shell32)
   target_include_directories(test_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The local branding artwork: the alpha-aware Lanczos3 x4 resampler (pure) and the extraction job on a synthetic container (no disc data).
+  hp2_add_test(test_lanczos SOURCES tests/test_lanczos.cpp)
+  target_include_directories(test_lanczos PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  hp2_add_test(test_branding SOURCES tests/test_branding.cpp src/branding.cpp LIBS hp2assets ole32 windowscodecs)
+  target_include_directories(test_branding PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   hp2_add_test(test_shots SOURCES tests/test_shots.cpp src/shots.cpp src/recycle.cpp LIBS shell32)
   target_include_directories(test_shots PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The Real-ESRGAN zip import: own zip reader, zip-slip / bomb guards, validation, recoverable swap (cabinet: a deflate stream for the test).
@@ -86,12 +91,12 @@ if(BUILD_TESTING)
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # launcher.ini -> hp2-texup's arguments (Hardware Usage chain); links the launcher's task code without its GUI.
-  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp
+  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/branding.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/texture_pack.cpp" "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp"
-               LIBS user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
+               LIBS hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
   target_include_directories(test_usage_chain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_usage_chain PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/usage-chain")
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
