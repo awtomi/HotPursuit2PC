@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Branding
+- **Legible icon:** the shortcut/launcher icon is no longer the wide logo squeezed into a square: per-size art on a steel-blue badge with a thick amber border, a big bold "2" glyph at 16-32 px (taskbar sizes) and logo + chevrons + "2" from 40 px, sharpened; the fallback icon is bolder too. Disc-art icons are rebuilt on the next start.
+
 ### HD generation
 - **GPU device-lost protection:** the upscaler can lose the GPU (`vkQueueSubmit failed -4`) and still exit 0 with garbage files; hp2-texup now reads its output, discards the affected results and retries with safer settings (`-j 1:1:1`, half batches, one file at a time), and the launcher reports textures that could not be upscaled.
 

@@ -66,7 +66,7 @@ TEST(branding_extracts_upscales_and_writes_a_manifest) {
   CHECK_EQ(PngWidth(hero), 64u * branding::kScale);
   CHECK_EQ(PngHeight(hero), 64u * branding::kScale);
   const std::string m = Slurp(out / branding::ManifestFile());
-  CHECK(m.find("tool=hp2-branding 2") != std::string::npos);
+  CHECK(m.find("tool=hp2-branding 3") != std::string::npos);
   CHECK(m.find("logo.source=GLOBAL\\GLOBALB.BUN:NFS_LOGO_ALPHA") != std::string::npos);
   CHECK(m.find("hero.source=FRONTEND\\FRONTB.BUN:SPEED_TREE_BG") != std::string::npos);
   CHECK(m.find("logo.size=256x128") != std::string::npos);
@@ -187,6 +187,57 @@ TEST(branding_compose_icon_sizes_tile_and_chevron_fallback) {
   CHECK(light);
   CHECK(amber);
   CHECK(branding::ComposeIcon({}, 0, 0).empty());
+}
+
+TEST(branding_compose_icon_legible_at_small_sizes) {
+  // Same grey strip; every frame must show something big: solid badge, amber border all around, light glyph pixels, no empty frame.
+  std::vector<std::uint8_t> logo(64 * 16 * 4, 0);
+  for (int y = 4; y < 12; ++y)
+    for (int x = 4; x < 60; ++x) {
+      auto* p = &logo[(static_cast<std::size_t>(y) * 64 + x) * 4];
+      p[0] = p[1] = p[2] = 200;
+      p[3] = 255;
+    }
+  const auto icons = branding::ComposeIcon(logo, 64, 16);
+  REQUIRE(icons.size() == 8u);
+  for (const auto& im : icons) {
+    const int n = im.size;
+    const auto at = [&](int x, int y) { return &im.rgba[(static_cast<std::size_t>(y) * n + x) * 4]; };
+    std::size_t solid = 0, light = 0;
+    for (int y = 0; y < n; ++y)
+      for (int x = 0; x < n; ++x) {
+        const auto* p = at(x, y);
+        if (p[3] > 200) ++solid;
+        if (p[3] > 200 && p[0] > 170 && p[1] > 170 && p[2] > 170) ++light;
+      }
+    CHECK(solid * 100 >= static_cast<std::size_t>(n) * n * 90);   // the badge fills the frame (rounded corners only)
+    if (n <= 32) CHECK(light * 100 >= static_cast<std::size_t>(n) * n * 12);  // a big light glyph, not a thin strip
+    // Amber border: the pixel just inside each edge midpoint is orange (red high, blue low).
+    const int m = n / 2;
+    for (const auto* p : {at(m, 0), at(m, n - 1), at(0, m), at(n - 1, m)}) {
+      CHECK(p[3] > 200);
+      CHECK(p[0] > 150 && p[2] < 80);
+    }
+  }
+  // Env-gated development aid (HP2_ICON_DUMP=<dir>, optional HP2_ICON_LOGO=<raw rgba> + HP2_ICON_LOGO_SIZE="WxH"): raw RGBA frames for the contact sheet.
+  if (const char* dir = std::getenv("HP2_ICON_DUMP")) {
+    std::vector<std::uint8_t> src = logo;
+    int lw = 64, lh = 16;
+    if (const char* lp = std::getenv("HP2_ICON_LOGO")) {
+      std::ifstream in(lp, std::ios::binary);
+      std::ostringstream o;
+      o << in.rdbuf();
+      const std::string s = o.str();
+      int a = 0, b = 0;
+      if (const char* sz = std::getenv("HP2_ICON_LOGO_SIZE")) std::sscanf(sz, "%dx%d", &a, &b);
+      if (a > 0 && b > 0 && s.size() >= static_cast<std::size_t>(a) * b * 4) src.assign(s.begin(), s.end()), lw = a, lh = b;
+    }
+    fs::create_directories(dir);
+    for (const auto& im : branding::ComposeIcon(src, lw, lh)) {
+      std::ofstream f(fs::path(dir) / ("icon-" + std::to_string(im.size) + ".rgba"), std::ios::binary);
+      f.write(reinterpret_cast<const char*>(im.rgba.data()), static_cast<std::streamsize>(im.rgba.size()));
+    }
+  }
 }
 
 MINITEST_MAIN()

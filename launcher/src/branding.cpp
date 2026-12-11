@@ -215,22 +215,36 @@ struct Canvas {
 
 constexpr int kSs = 4;  // 4 x 4 samples per pixel
 
-// Rounded square (corner radius 5/32 of the size, the launcher icon's tile), diagonal steel -> ink gradient.
+// Coverage (0..1) of the rounded square of side n, corner radius r, inset by d pixels, at pixel (x, y).
+float RoundCover(int x, int y, float n, float r, float d) {
+  const float rr = std::max(r - d, 0.5f), half = n / 2 - d;
+  int in = 0;
+  for (int sy = 0; sy < kSs; ++sy)
+    for (int sx = 0; sx < kSs; ++sx) {
+      const float fx = x + (sx + 0.5f) / kSs, fy = y + (sy + 0.5f) / kSs;
+      const float dx = std::max(std::abs(fx - n / 2) - (half - rr), 0.0f), dy = std::max(std::abs(fy - n / 2) - (half - rr), 0.0f);
+      if (dx * dx + dy * dy <= rr * rr && std::abs(fx - n / 2) <= half && std::abs(fy - n / 2) <= half) ++in;
+    }
+  return static_cast<float>(in) / (kSs * kSs);
+}
+
+// Border width in pixels: whole pixels so the amber ring stays crisp at taskbar sizes.
+int BorderWidth(int n) { return n <= 16 ? 1 : std::max(2, static_cast<int>(std::lround(n * 0.05))); }
+
+// The badge: rounded square, dark steel-blue diagonal gradient, thick amber ring (brighter on top) so the silhouette reads on any taskbar colour.
 void Tile(Canvas& cv) {
-  const float n = static_cast<float>(cv.n), r = n * 5.0f / 32.0f;
+  const float n = static_cast<float>(cv.n), r = n * (cv.n <= 16 ? 6.0f : 5.0f) / 32.0f, bw = static_cast<float>(BorderWidth(cv.n));
+  constexpr Rgb kBlueHi{0x34, 0x52, 0x7C}, kBlueLo{0x08, 0x10, 0x1E};
   for (int y = 0; y < cv.n; ++y)
     for (int x = 0; x < cv.n; ++x) {
-      int in = 0;
-      for (int sy = 0; sy < kSs; ++sy)
-        for (int sx = 0; sx < kSs; ++sx) {
-          const float fx = x + (sx + 0.5f) / kSs, fy = y + (sy + 0.5f) / kSs;
-          const float dx = std::max(std::abs(fx - n / 2) - (n / 2 - r), 0.0f), dy = std::max(std::abs(fy - n / 2) - (n / 2 - r), 0.0f);
-          if (dx * dx + dy * dy <= r * r) ++in;
-        }
-      if (!in) continue;
+      const float co = RoundCover(x, y, n, r, 0.0f);
+      if (co <= 0) continue;
       const float t = (static_cast<float>(x) + y + 1.0f) / (2.0f * n);
-      const Rgb c{kSteelHi.r + (kInk.r - kSteelHi.r) * t, kSteelHi.g + (kInk.g - kSteelHi.g) * t, kSteelHi.b + (kInk.b - kSteelHi.b) * t};
-      cv.Over(x, y, c, static_cast<float>(in) / (kSs * kSs));
+      cv.Over(x, y, Rgb{kBlueHi.r + (kBlueLo.r - kBlueHi.r) * t, kBlueHi.g + (kBlueLo.g - kBlueHi.g) * t, kBlueHi.b + (kBlueLo.b - kBlueHi.b) * t}, co);
+      const float ring = co * (1.0f - RoundCover(x, y, n, r, bw));
+      if (ring <= 0) continue;
+      const float v = (y + 0.5f) / n;
+      cv.Over(x, y, Rgb{kOrangeHi.r + (kOrangeLo.r - kOrangeHi.r) * v, kOrangeHi.g + (kOrangeLo.g - kOrangeHi.g) * v, kOrangeHi.b + (kOrangeLo.b - kOrangeHi.b) * v}, ring);
     }
 }
 
@@ -256,19 +270,34 @@ void Poly(Canvas& cv, const std::vector<Pt>& poly, Rgb hi, Rgb lo, float y0, flo
     }
 }
 
-// The launcher's drawn emblem: two chevrons (the main window's Chevrons(): 6.5, 7, h 18 on the 32 unit tile), the second one fainter.
-void Chevrons(Canvas& cv, Rgb accent) {
-  const float s = static_cast<float>(cv.n) / 32.0f, h = 18.0f * s;
-  const float w = h * 0.42f, t = h * 0.22f, x = 6.5f * s, y = 7.0f * s;
-  for (int i = 0; i < 2; ++i) {
-    const float ox = x + static_cast<float>(i) * (w + t * 0.35f);
-    Poly(cv, {{ox, y}, {ox + w, y + h / 2}, {ox, y + h}, {ox + t, y + h}, {ox + w + t, y + h / 2}, {ox + t, y}}, accent, accent, y, y + h, i == 0 ? 1.0f : 0.65f);
+// Chevrons (the launcher's emblem) with the top-left at (x, y), height h, arm width w, stroke t; `pairs` = 1 or 2 (the second fainter).
+// infl > 0 draws only the dark outline version (each edge grown by infl, opacity inflOpacity); infl == 0 draws the amber fill.
+float ChevronWidth(float w, float t, int pairs) { return (w + t) + static_cast<float>(pairs - 1) * (w + t * 0.35f); }
+void Chevrons(Canvas& cv, float x, float y, float h, float w, float t, int pairs, float infl, float inflOpacity) {
+  for (int i = 0; i < pairs; ++i) {
+    const float ox = x + static_cast<float>(i) * (w + t * 0.35f), e = infl;
+    if (infl > 0)
+      Poly(cv, {{ox - e, y - e}, {ox + w, y + h / 2 - e}, {ox - e, y + h + e}, {ox + t + e, y + h + e}, {ox + w + t + e, y + h / 2}, {ox + t + e, y - e}}, kInk, kInk, y, y + h, inflOpacity);
+    else
+      Poly(cv, {{ox, y}, {ox + w, y + h / 2}, {ox, y + h}, {ox + t, y + h}, {ox + w + t, y + h / 2}, {ox + t, y}}, kOrangeHi, kOrangeLo, y, y + h, i == 0 ? 1.0f : 0.7f);
+  }
+}
+
+// A bold seven-segment style "2" (top, upper right, middle, lower left, bottom bars) in a W x H box at (x, y), stroke t, sheared right by `slant` (x per y).
+// infl grows each bar (outline/shadow pass).
+void GlyphTwo(Canvas& cv, float x, float y, float W, float H, float t, float slant, float infl, Rgb hi, Rgb lo, float opacity) {
+  const float mid = H / 2, e = infl;
+  const float bars[5][4] = {{0, 0, W, t}, {W - t, 0, W, mid + t / 2}, {0, mid - t / 2, W, mid + t / 2}, {0, mid - t / 2, t, H}, {0, H - t, W, H}};
+  for (const auto& b : bars) {
+    const auto sx = [&](float py) { return x + slant * (H - py); };
+    const float x0 = b[0] - e, y0 = b[1] - e, x1 = b[2] + e, y1 = b[3] + e;
+    Poly(cv, {{sx(y0) + x0, y + y0}, {sx(y0) + x1, y + y0}, {sx(y1) + x1, y + y1}, {sx(y1) + x0, y + y1}}, hi, lo, y, y + H, opacity);
   }
 }
 
 // Area-average downscale of the premultiplied logo to tw x th, composited over the canvas at (dx, dy).
 struct Crop { int x0, y0, w, h; };
-void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int stride, const Crop& c, int tw, int th, int dx, int dy) {
+void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int stride, const Crop& c, int tw, int th, int dx, int dy, const Rgb* tint = nullptr, float opacity = 1.0f) {
   const int w = c.w, h = c.h;
   for (int y = 0; y < th; ++y) {
     const float sy0 = static_cast<float>(y) * h / th, sy1 = static_cast<float>(y + 1) * h / th;
@@ -289,7 +318,7 @@ void LogoOver(Canvas& cv, const std::vector<std::uint8_t>& rgba, int stride, con
         }
       }
       if (wsum <= 0 || a <= 0) continue;
-      cv.Over(dx + x, dy + y, Rgb{static_cast<float>(r / a), static_cast<float>(g / a), static_cast<float>(b / a)}, static_cast<float>(a / wsum));
+      cv.Over(dx + x, dy + y, tint ? *tint : Rgb{static_cast<float>(r / a), static_cast<float>(g / a), static_cast<float>(b / a)}, opacity * static_cast<float>(a / wsum));
     }
   }
 }
@@ -306,51 +335,80 @@ Crop VisibleBox(const std::vector<std::uint8_t>& rgba, int w, int h) {
   return {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
 }
 
-// The logo's accent: the colour of its clearly coloured pixels (saturation weighted); orange when it has none. Brightened to read on the tile.
-Rgb Accent(const std::vector<std::uint8_t>& rgba, int w, int h) {
-  double r = 0, g = 0, b = 0, wt = 0, opaque = 0;
-  const std::size_t step = std::max<std::size_t>(1, static_cast<std::size_t>(w) * h / 40000);
-  for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; i += step) {
-    const std::uint8_t* p = &rgba[i * 4];
-    if (p[3] < 200) continue;
-    opaque += 1;
-    const int mx = std::max({p[0], p[1], p[2]}), mn = std::min({p[0], p[1], p[2]});
-    const double sat = mx ? static_cast<double>(mx - mn) / mx : 0.0;
-    if (sat < 0.45 || mx < 90) continue;
-    const double k = sat * sat;
-    r += p[0] * k, g += p[1] * k, b += p[2] * k, wt += k;
-  }
-  if (opaque < 1 || wt < opaque * 0.02) return kOrange;
-  Rgb c{static_cast<float>(r / wt), static_cast<float>(g / wt), static_cast<float>(b / wt)};
-  const float mx = std::max({c.r, c.g, c.b});
-  const float up = mx > 1 ? 230.0f / mx : 1.0f;
-  return Rgb{std::min(255.0f, c.r * up), std::min(255.0f, c.g * up), std::min(255.0f, c.b * up)};
+// Unsharp mask on the premultiplied colour (3x3 box blur), keeps colour <= alpha; sharpens the downscaled logo at the taskbar sizes.
+void Sharpen(Canvas& cv, float amount) {
+  const std::vector<float> src = cv.px;
+  const int n = cv.n;
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {
+      float* p = &cv.px[(static_cast<std::size_t>(y) * n + x) * 4];
+      if (p[3] <= 0) continue;
+      for (int c = 0; c < 3; ++c) {
+        float sum = 0;
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int xx = std::clamp(x + dx, 0, n - 1), yy = std::clamp(y + dy, 0, n - 1);
+            sum += src[(static_cast<std::size_t>(yy) * n + xx) * 4 + c];
+          }
+        p[c] = std::clamp(p[c] + amount * (p[c] - sum / 9.0f), 0.0f, p[3]);
+      }
+    }
 }
 }  // namespace
 
 std::vector<ico::RgbaImage> ComposeIcon(const std::vector<std::uint8_t>& logo, int w, int h) {
   std::vector<ico::RgbaImage> out;
   if (w < 1 || h < 1 || logo.size() < static_cast<std::size_t>(w) * h * 4) return out;
-  const Rgb accent = Accent(logo, w, h);
   const Crop box = VisibleBox(logo, w, h);
+  constexpr Rgb kWhite{0xFF, 0xFF, 0xFF}, kSteelLight{0xB4, 0xC4, 0xD6};
   for (const int n : kIconSizes) {
     Canvas cv(n);
     Tile(cv);
-    if (n <= 24) {
-      Chevrons(cv, accent);
+    const float nf = static_cast<float>(n);
+    const int bw = BorderWidth(n);
+    const float inner = nf - 2.0f * static_cast<float>(bw);
+    if (n <= 32) {
+      // Simplified glyph, no thin strokes: a big bold "2" (with one chevron from 24 px); whole-pixel geometry below 32 px.
+      const bool chev = n >= 24;
+      const float H = std::round(nf * (n <= 20 ? 0.68f : n == 24 ? 0.60f : 0.56f)), Wd = std::round(H * (n <= 20 ? 0.70f : 0.66f));
+      const float t = std::max(2.0f, std::round(H * 0.20f));
+      const float tc = std::max(2.0f, std::round(H * 0.22f)), wc = std::round(H * 0.38f), gap = std::max(1.0f, std::round(nf * 0.05f));
+      const float cwid = chev ? ChevronWidth(wc, tc, 1) : 0.0f;
+      const float slant = n >= 32 ? 0.06f : 0.0f;
+      const float total = cwid + (chev ? gap : 0.0f) + Wd + std::round(slant * H);
+      const float x0 = std::floor((nf - total) / 2.0f), y0 = std::floor((nf - H) / 2.0f), gx = x0 + cwid + (chev ? gap : 0.0f);
+      if (n >= 32) {
+        GlyphTwo(cv, gx, y0, Wd, H, t, slant, 1.0f, kInk, kInk, 0.85f);
+        if (chev) Chevrons(cv, x0, y0, H, wc, tc, 1, 1.0f, 0.85f);
+      }
+      GlyphTwo(cv, gx, y0, Wd, H, t, slant, 0.0f, kWhite, kSteelLight, 1.0f);
+      if (chev) Chevrons(cv, x0, y0, H, wc, tc, 1, 0.0f, 0.0f);
     } else {
-      const float nf = static_cast<float>(n);
-      const int tw = std::max(1, static_cast<int>(std::lround(nf * 0.84f)));  // 8 % margin each side
+      // Logo across the top (about 90 % of the width) with a soft shadow, bold emblem row below: chevron pair + big "2".
+      const int tw = std::max(1, static_cast<int>(std::lround(inner - 2.0f)));
       const int th = std::max(1, static_cast<int>(std::lround(static_cast<double>(tw) * box.h / box.w)));
-      const int accentH = std::max(2, static_cast<int>(std::lround(nf * 0.07f)));
-      const int gap = std::max(1, static_cast<int>(std::lround(nf * 0.06f)));
-      const int total = th + gap + accentH;
-      const int top = std::max(0, (n - total) / 2);
-      LogoOver(cv, logo, w, box, tw, th, (n - tw) / 2, top);
-      // The amber line: a parallelogram leaning like the chevrons, brighter on top.
-      const float y0 = static_cast<float>(top + th + gap), y1 = y0 + static_cast<float>(accentH), lean = static_cast<float>(accentH) * 0.8f;
-      const float x0 = (nf - static_cast<float>(tw)) / 2, x1 = x0 + static_cast<float>(tw);
-      Poly(cv, {{x0 + lean, y0}, {x1, y0}, {x1 - lean, y1}, {x0, y1}}, kOrangeHi, kOrangeLo, y0, y1, 1.0f);
+      const int dx = (n - tw) / 2, top = bw + std::max(1, static_cast<int>(std::lround(nf * 0.045f)));
+      const int sh = std::max(1, static_cast<int>(std::lround(nf / 48.0f)));
+      LogoOver(cv, logo, w, box, tw, th, dx + sh, top + sh, &kInk, 0.65f);
+      LogoOver(cv, logo, w, box, tw, th, dx, top);
+      const float rowTop = static_cast<float>(top + th) + nf * 0.05f, rowBot = nf - static_cast<float>(bw) - nf * 0.06f;
+      float H = rowBot - rowTop;
+      const float o = std::max(1.0f, nf / 40.0f), avail = inner - 2.0f * o - 2.0f;
+      float wc = 0, tc = 0, Wd = 0, gap = 0;
+      const auto widths = [&](float hh) {
+        wc = hh * 0.30f, tc = hh * 0.17f, Wd = hh * 0.62f, gap = hh * 0.14f;
+        return ChevronWidth(wc, tc, 2) + gap + Wd + 0.10f * hh;  // + the "2"'s lean
+      };
+      float total = widths(H);
+      if (total > avail) H *= avail / total, total = widths(H);
+      const float x0 = (nf - total) / 2.0f, y0 = rowTop + (rowBot - rowTop - H) / 2.0f;
+      const float gx = x0 + ChevronWidth(wc, tc, 2) + gap, st = tc * 1.15f;
+      GlyphTwo(cv, gx, y0, Wd, H, st, 0.10f, o, kInk, kInk, 0.85f);
+      Chevrons(cv, x0, y0, H, wc, tc, 2, o, 0.85f);
+      GlyphTwo(cv, gx, y0, Wd, H, st, 0.10f, 0.0f, kWhite, kSteelLight, 1.0f);
+      Chevrons(cv, x0, y0, H, wc, tc, 2, 0.0f, 0.0f);
+      if (n <= 48) Sharpen(cv, 0.6f);
+      else if (n <= 64) Sharpen(cv, 0.35f);
     }
     ico::RgbaImage im;
     im.size = n;

@@ -15,7 +15,7 @@ namespace branding {
 namespace fs = std::filesystem;
 
 inline constexpr int kScale = 4;
-inline constexpr int kToolVersion = 2;  // bump when the sources, the filter or the output change: the files are made again
+inline constexpr int kToolVersion = 3;  // bump when the sources, the filter or the output change: the files are made again
 
 enum class Result { Done, UpToDate, NoDisc, MissingArt, Cancelled, WriteFailed };
 struct Outcome {

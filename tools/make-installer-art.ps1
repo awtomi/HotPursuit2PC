@@ -107,22 +107,19 @@ function Draw-Icon([int]$n) {
   $shield.CloseFigure()
   $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 4, 3), (New-Object System.Drawing.PointF 28, 30), (C 255 '6A7884'), (C 255 '131B23')
   $g.FillPath($bg, $shield)
-  if ($n -ge 32) {  # checkered strip, clipped to the shield
-    $g.SetClip($shield)
-    $dark = New-Object System.Drawing.SolidBrush (C 255 '05080B'); $light = New-Object System.Drawing.SolidBrush (C 255 'E6EAEE')
-    for ($r = 0; $r -lt 2; $r++) { for ($c = 0; $c -lt 6; $c++) {
-      $br = if ((($r + $c) % 2) -eq 0) { $light } else { $dark }
-      $g.FillRectangle($br, (4 + 4 * $c), (21 + 2 * $r), 4, 2) } }
-    $g.ResetClip()
-  }
   # amber chevrons (same geometry as Chevrons(): w = .42h, t = .22h, two of them, fading)
-  $h = 12.0; $w = $h * 0.42; $t = $h * 0.22
-  for ($i = 0; $i -lt 2; $i++) {
-    $ox = 8.5 + $i * ($w + $t * 0.35); $y = 5.5
-    $br = New-Object System.Drawing.SolidBrush (C ([int](255 - 90 * $i)) 'E47C08')
-    Poly $g $br @($ox, $y, ($ox + $w), ($y + $h / 2), $ox, ($y + $h), ($ox + $t), ($y + $h), ($ox + $w + $t), ($y + $h / 2), ($ox + $t), $y)
+  # bigger and bolder than the first version (legible at 16-32 px): h 17, stroke .26h, thick amber rim; dark outline under the chevrons
+  $h = 17.0; $w = $h * 0.42; $t = $h * 0.26
+  $span = ($w + $t) + ($w + $t * 0.35); $x0 = 16.0 - $span / 2
+  foreach ($pass in 0, 1) {
+    for ($i = 0; $i -lt 2; $i++) {
+      $ox = $x0 + $i * ($w + $t * 0.35); $y = 6.0; $e = if ($pass -eq 0) { 0.9 } else { 0.0 }
+      $col = if ($pass -eq 0) { C 200 '05080B' } else { C ([int](255 - 70 * $i)) 'FF9A2A' }
+      $br = New-Object System.Drawing.SolidBrush $col
+      Poly $g $br @(($ox - $e), ($y - $e), ($ox + $w), ($y + $h / 2 - $e), ($ox - $e), ($y + $h + $e), ($ox + $t + $e), ($y + $h + $e), ($ox + $w + $t + $e), ($y + $h / 2), ($ox + $t + $e), ($y - $e))
+    }
   }
-  $pen = New-Object System.Drawing.Pen (C 255 'FF9A2A'), ([single]1.2); $pen.LineJoin = 'Round'
+  $pen = New-Object System.Drawing.Pen (C 255 'FF9A2A'), ([single]2.6); $pen.LineJoin = 'Round'
   $g.DrawPath($pen, $shield)
   $g.Dispose()
   return $bmp

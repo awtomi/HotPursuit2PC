@@ -31,3 +31,7 @@ Any pixel decoded from the disc (logo, hero, previews, `.ico` made from them), `
 
 ## Consequences
 Extraction needs the disc; a different disc/tool version re-extracts. A damaged PNG or missing file silently falls back to the drawn art.
+
+## Addendum 2026-12-11: legible per-size icon
+`ComposeIcon` now draws per-size art (tool version 3, so existing `hp2.ico` files are rebuilt): a steel-blue badge with a thick amber ring; 16-32 px show a simplified bold "2" (plus one chevron from 24 px), 40+ px show the logo at about 90 % width over a large chevron pair and "2".
+The repo-safe fallback (`installer/art/hp2.ico`, `MakeIcon`) got bigger, bolder chevrons and a thicker amber rim; a taskbar-colour-independent silhouette is the goal, real taskbar look still needs a human check.

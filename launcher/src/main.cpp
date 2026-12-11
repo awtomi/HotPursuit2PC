@@ -5772,7 +5772,9 @@ HICON MakeIcon(int size) {  // orange chevrons on a steel tile, drawn (no image 
   p.AddArc(22.0f, 22.0f, 10.0f, 10.0f, 0, 90);
   p.AddArc(0.0f, 22.0f, 10.0f, 10.0f, 90, 90);
   gr.FillPath(&bg, &p);
-  Chevrons(gr, 6.5f, 7, 18, st::col::orange, 2, 0.35f);
+  Chevrons(gr, 4.6f, 6.0f, 20, st::col::orange, 2, 0.30f);  // big bold emblem filling the tile
+  Pen ring(Color(255, 0xFF, 0x9A, 0x2A), 2.4f);              // thick amber border: the silhouette reads on any taskbar colour
+  gr.DrawPath(&ring, &p);
   HICON icon = nullptr;
   b.GetHICON(&icon);
   return icon;
