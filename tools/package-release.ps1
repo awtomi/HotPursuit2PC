@@ -154,7 +154,11 @@ if ($Installer) {
   $setupArt = Join-Path $PSScriptRoot "make-installer-art.ps1"
   & pwsh -NoProfile -File $setupArt | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Could not generate the installer art (tools\make-installer-art.ps1)." }
-  & $IsccPath "/DAppVersion=$Version" "/DSourceDir=$out" /Q (Join-Path $repo "installer\hp2.iss")
+  # build stamp (time + short commit): a rebuild with the same version is told apart in Add/Remove Programs
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+  $commit = (& git -C $repo rev-parse --short HEAD 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $commit) { $stamp += "-$commit" }
+  & $IsccPath "/DAppVersion=$Version" "/DBuildStamp=$stamp" "/DSourceDir=$out" /Q (Join-Path $repo "installer\hp2.iss")
   if ($LASTEXITCODE -ne 0) { throw "ISCC failed to compile installer\hp2.iss." }
   $setup = Join-Path $dist "HotPursuit2PC-v$Version-setup.exe"
   $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()

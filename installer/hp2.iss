@@ -11,6 +11,12 @@
 #ifndef AppVersion
   #error Pass the version: ISCC.exe /DAppVersion=0.5.4 installer\hp2.iss
 #endif
+; /DBuildStamp=<yyyyMMdd-HHmm[-commit]> (package-release.ps1 passes it) makes same-version rebuilds distinguishable in Add/Remove Programs and the wizard
+#ifdef BuildStamp
+  #define DisplayVer AppVersion + " (build " + BuildStamp + ")"
+#else
+  #define DisplayVer AppVersion
+#endif
 #ifndef SourceDir
   #define SourceDir "..\.cache\dist\HotPursuit2PC-v" + AppVersion + "-win64"
 #endif
@@ -19,8 +25,8 @@
 ; never change the AppId: updates and the uninstaller recognise the program by it
 AppId={{6F1D3B7E-2C84-4A59-9E0B-5A7C14D83F62}
 AppName=Hot Pursuit 2 PC
-AppVersion={#AppVersion}
-AppVerName=Hot Pursuit 2 PC {#AppVersion}
+AppVersion={#DisplayVer}
+AppVerName=Hot Pursuit 2 PC {#DisplayVer}
 AppPublisher=HotPursuit2PC project
 AppPublisherURL=https://github.com/awtomi/HotPursuit2PC
 AppSupportURL=https://github.com/awtomi/HotPursuit2PC/issues
@@ -31,6 +37,14 @@ DisableProgramGroupPage=yes
 ; the folder name stays HotPursuit2PC so installs made by earlier setups are updated in place
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+; upgrade = same install: the previous folder, mode (per-user / all users), tasks, components and shortcut choices are reused
+; (an existing install is found through the AppId uninstall key in HKCU or HKLM, so a second parallel install is never made)
+UsePreviousPrivileges=yes
+UsePreviousAppDir=yes
+DisableDirPage=auto
+UsePreviousTasks=yes
+UsePreviousSetupType=yes
+UsePreviousGroup=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -47,8 +61,12 @@ SetupIconFile=art\hp2.ico
 UninstallDisplayIcon={app}\HotPursuit2Launcher.exe
 UninstallDisplayName=Hot Pursuit 2 PC
 CloseApplications=yes
+CloseApplicationsFilter=HotPursuit2Launcher.exe,HotPursuit2Native.exe,hp2code.dll,hp2recomp.exe,hp2-texup.exe
 RestartApplications=no
+; the launcher holds this mutex while it runs: setup asks to close it before replacing files
+AppMutex=HotPursuit2PC.Launcher
 VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#DisplayVer}
 VersionInfoDescription=Hot Pursuit 2 PC setup
 
 [Languages]
@@ -96,6 +114,12 @@ brazilianportuguese.KeptData=Seus jogos salvos, configurações e texturas foram
 french.KeptData=Vos sauvegardes, paramètres et textures ont été conservés dans %LOCALAPPDATA%\HotPursuit2PC.
 german.KeptData=Ihre Spielstände, Einstellungen und Texturen wurden in %LOCALAPPDATA%\HotPursuit2PC behalten.
 italian.KeptData=I tuoi salvataggi, le impostazioni e le texture sono stati conservati in %LOCALAPPDATA%\HotPursuit2PC.
+english.Downgrade=Version %1 is already installed and this setup is the older version %2. Install the older version anyway? Your saves and settings are not affected.
+spanish.Downgrade=Ya está instalada la versión %1 y este instalador es de la versión anterior %2. ¿Instalar la versión anterior de todos modos? Tus partidas y ajustes no se ven afectados.
+brazilianportuguese.Downgrade=A versão %1 já está instalada e este instalador é da versão mais antiga %2. Instalar a versão mais antiga mesmo assim? Seus jogos salvos e configurações não são afetados.
+french.Downgrade=La version %1 est déjà installée et ce programme d'installation est de la version plus ancienne %2. Installer quand même l'ancienne version ? Vos sauvegardes et paramètres ne sont pas affectés.
+german.Downgrade=Version %1 ist bereits installiert, dieses Setup enthält die ältere Version %2. Die ältere Version trotzdem installieren? Ihre Spielstände und Einstellungen bleiben unberührt.
+italian.Downgrade=La versione %1 è già installata e questo programma di installazione è della versione più vecchia %2. Installare comunque la versione più vecchia? I tuoi salvataggi e le impostazioni non vengono toccati.
 english.TypeFull=Complete
 spanish.TypeFull=Completa
 brazilianportuguese.TypeFull=Completa
@@ -165,6 +189,55 @@ begin
   if CurStep = ssPostInstall then
     // installed build: the player's data goes to %LOCALAPPDATA%\HotPursuit2PC, never next to the program (userdata.h)
     SaveStringToFile(ExpandConstant('{app}\installed.flag'), 'installed' + #13#10, False);
+end;
+
+// "0.5.5 (build ...)" -> 0.5.5 ; dotted numeric compare: -1, 0, 1
+function VersionPart(var V: String): Integer;
+var P: Integer;
+begin
+  P := Pos('.', V);
+  if P = 0 then P := Length(V) + 1;
+  Result := StrToIntDef(Copy(V, 1, P - 1), 0);
+  Delete(V, 1, P);
+end;
+
+function CompareDotted(A, B: String): Integer;
+var I, X, Y: Integer;
+begin
+  Result := 0;
+  I := Pos(' ', A);
+  if I > 0 then A := Copy(A, 1, I - 1);
+  I := Pos(' ', B);
+  if I > 0 then B := Copy(B, 1, I - 1);
+  while (Result = 0) and ((A <> '') or (B <> '')) do
+  begin
+    X := VersionPart(A);
+    Y := VersionPart(B);
+    if X < Y then Result := -1
+    else if X > Y then Result := 1;
+  end;
+end;
+
+function InstalledVersion: String;
+var Key: String;
+begin
+  Result := '';
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1D3B7E-2C84-4A59-9E0B-5A7C14D83F62}_is1';
+  if not RegQueryStringValue(HKCU, Key, 'DisplayVersion', Result) then
+    if not RegQueryStringValue(HKLM, Key, 'DisplayVersion', Result) then
+      Result := '';
+end;
+
+function InitializeSetup: Boolean;
+var Old: String;
+begin
+  Result := True;
+  Old := InstalledVersion;
+  if Old = '' then Exit;
+  Log('Existing install version: ' + Old + '; this setup: {#AppVersion}');
+  // same version = a rebuild: files are always replaced (ignoreversion). An older setup over a newer install asks first.
+  if (CompareDotted(Old, '{#AppVersion}') > 0) and not WizardSilent then
+    Result := MsgBox(FmtMessage(CustomMessage('Downgrade'), [Old, '{#AppVersion}']), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 procedure InitializeWizard;
