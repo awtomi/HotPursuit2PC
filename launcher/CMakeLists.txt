@@ -21,7 +21,7 @@ endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
 add_executable(hp2-frontend WIN32 src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
-               src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
+               src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/upscale_models.cpp src/upscale_models.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
@@ -64,6 +64,9 @@ if(BUILD_TESTING)
   # The Real-ESRGAN zip import: own zip reader, zip-slip / bomb guards, validation, recoverable swap (cabinet: a deflate stream for the test).
   hp2_add_test(test_esrgan_import SOURCES tests/test_esrgan_import.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
   target_include_directories(test_esrgan_import PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Upscale model allowlist + import (folder / zip source, hash and size verification, atomic install, licence guard).
+  hp2_add_test(test_upscale_models SOURCES tests/test_upscale_models.cpp src/upscale_models.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
+  target_include_directories(test_upscale_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/recycle.cpp src/updater.cpp LIBS winhttp bcrypt shell32)
@@ -96,7 +99,7 @@ if(BUILD_TESTING)
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # launcher.ini -> hp2-texup's arguments (Hardware Usage chain); links the launcher's task code without its GUI.
-  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp
+  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"

@@ -80,7 +80,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding, ModelImport };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -123,6 +123,12 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // previous install became); on failure the error. `result` is the hp2esrgan::Status.
 // `zip` is a .zip (own reader) or a .rar (Windows tar.exe). `recycleArchive`: send that one file to the Recycle Bin after a successful import.
 bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done, bool recycleArchive = false);
+// Extra upscale models (upscale_models.h): the .param of the installed allowlisted model `id` under <data>\upscale-models\; empty: not installed.
+fs::path FindUpscaleModel(const Paths& p, std::string_view id);
+// "Add upscale model...": installs the allowlisted ncnn pair found in `source` (a folder or a .zip) into <data>\upscale-models\ after verifying
+// its size and SHA-256 (nothing unknown is ever installed). Job::ModelImport; Cancel works until the files are renamed into place. On
+// success Status() holds the message; on failure the error. `result` is the hp2models::Status.
+bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void* window, unsigned done);
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
 // built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends

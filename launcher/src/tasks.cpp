@@ -9,6 +9,7 @@
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
+#include "upscale_models.h"
 #include "ui_scale.h"
 #include "settings_groups.h"
 #include "storage.h"
@@ -652,6 +653,42 @@ bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* 
       else if (!r.backup.empty()) msg += L" " + i18n::F(L"The previous upscaler was kept as {0}.", {r.backup.filename().wstring()});
       pr.SetStatus(msg);
     }
+    Finish(pr, err, window, done, static_cast<int>(r.status));
+  });
+  return true;
+}
+
+fs::path FindUpscaleModel(const Paths& p, std::string_view id) { return hp2models::FindUpscaleModel(p.data, id); }
+
+bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void* window, unsigned done) {
+  if (!Begin(pr, Job::ModelImport)) return false;
+  g_worker = std::thread([&pr, p, source, window, done] {
+    hp2models::Options o;
+    o.source = source;
+    o.dataRoot = p.data;
+    o.cancel = &pr.cancel;
+    o.progress = [&pr](double f, const std::wstring& what) {
+      pr.fraction = f;
+      pr.SetStatus(what);
+    };
+    const hp2models::Result r = hp2models::InstallModel(o);
+    using S = hp2models::Status;
+    const std::wstring d = r.detail;
+    std::wstring err;
+    switch (r.status) {
+      case S::Ok: break;
+      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::OpenFailed: err = i18n::T(L"That folder or zip could not be read."); break;
+      case S::Corrupt: err = i18n::F(L"The zip is damaged or incomplete ({0}). Download it again.", {d}); break;
+      case S::Unsupported: err = i18n::F(L"This zip uses a feature the launcher does not read ({0}). Use the official .zip.", {d}); break;
+      case S::Unsafe: err = i18n::F(L"The zip contains an unsafe file name ({0}). Nothing was installed.", {d}); break;
+      case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {d}); break;
+      case S::Unknown: err = i18n::T(L"No supported upscale model was found there. Only the models listed by the launcher can be added."); break;
+      case S::NotPinned: err = i18n::F(L"{0} cannot be verified yet, so it was not installed.", {d}); break;
+      case S::Mismatch: err = i18n::F(L"{0} is not the expected file (damaged, incomplete or another version). Nothing was installed.", {d}); break;
+      case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
+    }
+    if (r.status == S::Ok) pr.SetStatus(i18n::T(L"Upscale model installed."));
     Finish(pr, err, window, done, static_cast<int>(r.status));
   });
   return true;

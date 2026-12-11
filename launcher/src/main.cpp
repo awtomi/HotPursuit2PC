@@ -5461,6 +5461,8 @@ void JobDone(Job job) {
       g.texBad = !error.empty();
       g.texResult = error.empty() ? g.job.Status() : error;
       return Toast(g.texResult);
+    case Job::ModelImport:  // (the "Add upscale model..." button arrives with the launcher UI step)
+      return Toast(error.empty() ? g.job.Status() : error);
     case Job::TextureCache:
       RefreshTextures();
       g.prepBad = false;

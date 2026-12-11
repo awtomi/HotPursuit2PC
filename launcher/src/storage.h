@@ -63,6 +63,7 @@ inline fs::path HdGeneratedPath(const fs::path& texRoot, const wchar_t* const (&
 // Only regenerable data may be offered for deletion.
 inline bool IsDeletable(Category c) { return c == Category::Cache || c == Category::HdTextures || c == Category::Branding; }
 inline constexpr const wchar_t* kBrandingDir = L"branding";  // <data root>\branding
+inline constexpr const wchar_t* kUpscaleModelsDir = L"upscale-models";  // <data root>\upscale-models\<model>.param/.bin (upscale_models.h)
 
 inline const wchar_t* CategoryName(Category c) {
   switch (c) {
@@ -126,6 +127,8 @@ inline Category ClassifyRelative(const fs::path& rel) {
       if (two && p[1] == d) return Category::HdTextures;
     return Category::Other;  // glyphs.txt etc.: the player's own
   }
+  if (a == kUpscaleModelsDir)  // only the model files the launcher installs (<name>.param / .bin / .part), directly inside
+    return (p.size() == 2 && (EndsWith(last, L".param") || EndsWith(last, L".bin") || EndsWith(last, L".part"))) ? Category::HdTextures : Category::Other;
   if (a == L"tools") return (two && p[1] == L"realesrgan") ? Category::HdTextures : Category::Other;
   if (p.size() == 1 && EndsWith(last, L".log")) return Category::Cache;
   return Category::Other;
@@ -216,6 +219,15 @@ inline std::vector<fs::path> CollectTargets(const fs::path& root, Category c) {
     for (const wchar_t* d : kHdTextureDirs) add(root / L"textures" / d);
     add(root / L"cache" / kHdPrepared);
     add(root / L"cache" / (std::wstring(kHdPrepared) + L".part"));
+    // upscale models: individual installed files only (the folder itself and anything else in it stay)
+    std::error_code me;
+    const fs::path md = root / kUpscaleModelsDir;
+    if (fs::is_directory(md, me) && !fs::is_symlink(md, me))
+      for (fs::directory_iterator it(md, me), end; !me && it != end; it.increment(me)) {
+        std::error_code e2;
+        const std::wstring n = detail::Lower(it->path().filename().wstring());
+        if (it->is_regular_file(e2) && (detail::EndsWith(n, L".param") || detail::EndsWith(n, L".bin") || detail::EndsWith(n, L".part"))) add(it->path());
+      }
   }
   return out;
 }

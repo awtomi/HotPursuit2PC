@@ -41,6 +41,10 @@ TEST(storage_classify_every_category) {
   CHECK(ClassifyRelative(L"textures/dump/d.png") == Category::HdTextures);
   CHECK(ClassifyRelative(L"textures/archive/o.png") == Category::HdTextures);
   CHECK(ClassifyRelative(L"tools/realesrgan/realesrgan-ncnn-vulkan.exe") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"upscale-models/4xNomos8kSC-x4.bin") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"upscale-models/4xNomos8kSC-x4.param.part") == Category::HdTextures);
+  CHECK(ClassifyRelative(L"upscale-models/notes.txt") == Category::Other);
+  CHECK(ClassifyRelative(L"upscale-models/sub/x.bin") == Category::Other);
   CHECK(ClassifyRelative(L"branding/title-logo.png") == Category::Branding);
   CHECK(ClassifyRelative(L"branding/manifest.txt") == Category::Branding);
   CHECK(ClassifyRelative(L"HotPursuit2Native.exe") == Category::BaseGame);
@@ -236,6 +240,9 @@ TEST(storage_collect_targets_are_deletable_only) {
   Put(r / L"branding" / L"hero.png", 60);
   Put(r / L"branding" / L"manifest.txt", 4);
   Put(r / L"hp2native.ini", 7);
+  Put(r / L"upscale-models" / L"4xNomos8kSC-x4.bin", 1000);
+  Put(r / L"upscale-models" / L"4xNomos8kSC-x4.param", 50);
+  Put(r / L"upscale-models" / L"notes.txt", 3);  // not a model file: never offered
   for (Category c : kAllCategories) {
     const std::vector<fs::path> t = CollectTargets(r, c);
     if (!IsDeletable(c)) CHECK(t.empty());
@@ -251,7 +258,7 @@ TEST(storage_collect_targets_are_deletable_only) {
     }
   }
   CHECK_EQ(MeasureTargets(r, Category::Cache).bytes, static_cast<std::uint64_t>(35));
-  CHECK_EQ(MeasureTargets(r, Category::HdTextures).bytes, static_cast<std::uint64_t>(170));
+  CHECK_EQ(MeasureTargets(r, Category::HdTextures).bytes, static_cast<std::uint64_t>(1220));
   CHECK_EQ(MeasureTargets(r, Category::Branding).bytes, static_cast<std::uint64_t>(64));
   CHECK_EQ(MeasureTargets(r, Category::Saves).bytes, static_cast<std::uint64_t>(0));
   Drop(r);

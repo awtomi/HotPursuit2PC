@@ -541,41 +541,30 @@ bool RecycleArchive(const fs::path& archive) {
   return rr.status == hp2recycle::Status::Ok;
 }
 
-Result Import(const Options& o) {
-  Result r;
-  auto fail = [&](Status s, std::wstring d = {}) {
-    r.status = s;
-    r.detail = std::move(d);
-    return r;
+// Reads `zip` (stored + deflate), judges every entry first (names, links, encryption, size caps), then extracts into `staging` (created
+// here after the judging, removed again on any failure). Shared by Import and the model import (upscale_models.cpp).
+Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& root, const Limits& limits, std::atomic<bool>* cancel,
+                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detailOut) {
+  const auto cancelled = [&] { return cancel && cancel->load(); };
+  const auto report = [&](double f, const std::wstring& w) {
+    if (progress) progress(f, w);
   };
-  auto cancelled = [&] { return o.cancel && o.cancel->load(); };
-  auto report = [&](double f, const std::wstring& w) {
-    if (o.progress) o.progress(f, w);
+  const auto fail = [&](Status s, std::wstring d = {}) {
+    if (detailOut) *detailOut = std::move(d);
+    return s;
   };
-
-  if (!hp2storage::IsInsideRoot(o.root, o.installDir) || o.installDir.filename().empty()) return fail(Status::WriteFailed, L"install folder");
   std::error_code ec;
-  const std::uint64_t zipSize = fs::file_size(o.zip, ec);
+  const std::uint64_t zipSize = fs::file_size(zip, ec);
   if (ec) return fail(Status::OpenFailed);
-  report(0.0, L"Hashing");
-  if (!Sha256Hex(o.zip, r.sha256)) return fail(Status::OpenFailed);
-  r.official = IsKnownOfficial(r.sha256);
-  if (cancelled()) return fail(Status::Cancelled);
-
-  const bool rar = IsRarPath(o.zip);  // .rar: tar.exe extracts into the staging folder; the zip reader and its pass 1 are skipped
-  r.viaTar = rar;
-  std::ifstream in;
+  std::ifstream in(zip, std::ios::binary);
+  if (!in) return fail(Status::OpenFailed);
   std::vector<Entry> entries;
   Status st = Status::Ok;
   std::wstring detail;
-  if (!rar) {
-    in.open(o.zip, std::ios::binary);
-    if (!in) return fail(Status::OpenFailed);
-    if (!ReadDirectory(in, zipSize, entries, st, detail)) return fail(st, detail);
-  }
+  if (!ReadDirectory(in, zipSize, entries, st, detail)) return fail(st, detail);
 
   // Pass 1: every entry judged before anything is written.
-  if (entries.size() > o.limits.maxEntries) return fail(Status::TooBig, L"entries");
+  if (entries.size() > limits.maxEntries) return fail(Status::TooBig, L"entries");
   std::uint64_t total = 0;
   for (Entry& e : entries) {
     const std::wstring shown = Widen(e.name, (e.flags & 0x800) != 0);
@@ -587,37 +576,24 @@ Result Import(const Options& o) {
     if (e.flags & 1) return fail(Status::Unsupported, shown);
     if (e.method != 0 && e.method != 8) return fail(Status::Unsupported, shown);
     if (e.dir) continue;
-    if (e.usize > o.limits.maxEntry || e.csize > o.limits.maxEntry) return fail(Status::TooBig, shown);
-    if (e.usize > o.limits.ratioFloor && e.usize / std::max<std::uint64_t>(e.csize, 1) > o.limits.maxRatio) return fail(Status::TooBig, shown);
+    if (e.usize > limits.maxEntry || e.csize > limits.maxEntry) return fail(Status::TooBig, shown);
+    if (e.usize > limits.ratioFloor && e.usize / std::max<std::uint64_t>(e.csize, 1) > limits.maxRatio) return fail(Status::TooBig, shown);
     if (e.method == 0 && e.csize != e.usize) return fail(Status::Corrupt, shown);
     total += e.usize;
-    if (total > o.limits.maxTotal) return fail(Status::TooBig, L"total size");
+    if (total > limits.maxTotal) return fail(Status::TooBig, L"total size");
   }
 
-  // Pass 2: extract into a staging folder beside the install folder.
-  const fs::path parent = o.installDir.parent_path();
-  const fs::path staging = parent / (L".realesrgan-import-" + std::to_wstring(GetCurrentProcessId()) + L"-" + Stamp());
-  fs::create_directories(parent, ec);
-  if (ec) return fail(Status::WriteFailed, parent.wstring());
-  Remove(o.root, staging);
+  // Pass 2: extract into the staging folder.
+  fs::create_directories(staging.parent_path(), ec);
+  if (ec) return fail(Status::WriteFailed, staging.parent_path().wstring());
+  Remove(root, staging);
   fs::create_directories(staging, ec);
   if (ec) return fail(Status::WriteFailed, staging.wstring());
-  auto bail = [&](Status s, std::wstring d = {}) {
+  const auto bail = [&](Status s, std::wstring d = {}) {
     in.close();
-    Remove(o.root, staging);
+    Remove(root, staging);
     return fail(s, std::move(d));
   };
-
-  if (rar) {
-    std::wstring err;
-    const RarExtractFn extract = o.extractRar ? o.extractRar : RarExtractFn(SystemTarExtract);
-    report(0.05, L"Extracting");
-    if (!extract(o.zip, staging, o.cancel, err)) return bail(cancelled() ? Status::Cancelled : Status::Unsupported, err.empty() ? L"tar.exe" : err);
-    if (cancelled()) return bail(Status::Cancelled);
-    std::wstring bad;
-    const Status vs = ValidateStagedTree(staging, o.limits, &r.files, &bad);
-    if (vs != Status::Ok) return bail(vs, bad);
-  }
 
   std::uint64_t done = 0;
   std::vector<std::uint8_t> comp, data;
@@ -659,9 +635,59 @@ Result Import(const Options& o) {
     }
     if (fs::file_size(out, ec) != e.usize || ec) return bail(Status::WriteFailed, shown);  // size on disk vs the archive
     done += e.usize;
-    ++r.files;
+    if (files) ++*files;
   }
   in.close();
+  return fail(Status::Ok);
+}
+
+Result Import(const Options& o) {
+  Result r;
+  auto fail = [&](Status s, std::wstring d = {}) {
+    r.status = s;
+    r.detail = std::move(d);
+    return r;
+  };
+  auto cancelled = [&] { return o.cancel && o.cancel->load(); };
+  auto report = [&](double f, const std::wstring& w) {
+    if (o.progress) o.progress(f, w);
+  };
+
+  if (!hp2storage::IsInsideRoot(o.root, o.installDir) || o.installDir.filename().empty()) return fail(Status::WriteFailed, L"install folder");
+  std::error_code ec;
+  if (!fs::is_regular_file(o.zip, ec)) return fail(Status::OpenFailed);
+  report(0.0, L"Hashing");
+  if (!Sha256Hex(o.zip, r.sha256)) return fail(Status::OpenFailed);
+  r.official = IsKnownOfficial(r.sha256);
+  if (cancelled()) return fail(Status::Cancelled);
+
+  const bool rar = IsRarPath(o.zip);  // .rar: tar.exe extracts into the staging folder; the zip reader is skipped
+  r.viaTar = rar;
+  const fs::path parent = o.installDir.parent_path();
+  const fs::path staging = parent / (L".realesrgan-import-" + std::to_wstring(GetCurrentProcessId()) + L"-" + Stamp());
+  auto bail = [&](Status s, std::wstring d = {}) {
+    Remove(o.root, staging);
+    return fail(s, std::move(d));
+  };
+  if (!rar) {
+    std::wstring zipDetail;
+    const Status zs = ExtractZip(o.zip, staging, o.root, o.limits, o.cancel, o.progress, &r.files, &zipDetail);
+    if (zs != Status::Ok) return fail(zs, zipDetail);
+  } else {
+    fs::create_directories(parent, ec);
+    if (ec) return fail(Status::WriteFailed, parent.wstring());
+    Remove(o.root, staging);
+    fs::create_directories(staging, ec);
+    if (ec) return fail(Status::WriteFailed, staging.wstring());
+    std::wstring err;
+    const RarExtractFn extract = o.extractRar ? o.extractRar : RarExtractFn(SystemTarExtract);
+    report(0.05, L"Extracting");
+    if (!extract(o.zip, staging, o.cancel, err)) return bail(cancelled() ? Status::Cancelled : Status::Unsupported, err.empty() ? L"tar.exe" : err);
+    if (cancelled()) return bail(Status::Cancelled);
+    std::wstring bad;
+    const Status vs = ValidateStagedTree(staging, o.limits, &r.files, &bad);
+    if (vs != Status::Ok) return bail(vs, bad);
+  }
 
   // Validate: the build is at the top of the zip or inside one folder.
   fs::path payload = staging;

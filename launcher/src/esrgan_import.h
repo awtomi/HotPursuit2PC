@@ -101,6 +101,12 @@ bool IsSafeEntryName(std::string_view name, std::string* relative = nullptr);
 // True when `dir` holds realesrgan-ncnn-vulkan.exe and models\realesrgan-x4plus.param + .bin (what hp2-texup runs). `missing` names the first absent item.
 bool ValidateInstall(const fs::path& dir, std::wstring* missing = nullptr);
 
+// Reads a zip (own reader: stored + deflate, zip-slip / bomb guards) and extracts it into `staging` (created after every entry was judged,
+// removed on failure; `staging` must be inside `root`). Status Ok or one of the zip failures (detail: the entry). Used by Import and by
+// the upscale model import.
+Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& root, const Limits& limits, std::atomic<bool>* cancel,
+                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detail);
+
 // Extracts + validates + swaps. Never touches installDir before the staged copy is complete and valid.
 Result Import(const Options& o);
 
