@@ -141,3 +141,10 @@ checked against the upstream licence files on 2026-11-28:
 https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE,
 https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/blob/master/LICENSE and
 https://github.com/Tencent/ncnn/blob/master/LICENSE.txt.
+
+### 4xNomos8kSC (optional upscale model, imported by the user: NOT included)
+
+- 4xNomos8kSC by Helaman (Philip Hofmann), https://openmodeldb.info/models/4x-Nomos8kSC
+- Licence: CC BY 4.0 (attribution required; commercial use allowed), as recorded in the model library note kept with the downloaded file.
+- Not part of this repository, the zip or the installer. The user imports a converted ncnn pair with "Add upscale model..."; the launcher
+  accepts it only if its SHA-256 matches the allowlist (`launcher/src/upscale_models.h`). Credit line: "4xNomos8kSC by Helaman, CC BY 4.0".
