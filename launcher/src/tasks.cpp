@@ -6,6 +6,7 @@
 #include "esrgan_import.h"
 #include "hd_gen_usage.h"
 #include "hd_progress.h"
+#include "hd_upscaler.h"
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
@@ -250,6 +251,7 @@ Config LoadConfig(const Paths& p) {
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
   c.recycleImport = ReadIni(p, L"textures", L"recycle_import") == L"on";
   c.hdGenUsage = static_cast<int>(hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()));
+  c.hdUpscaler = HdUpscalerSetting(p);
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
@@ -278,6 +280,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
   WriteIni(p, L"textures", L"recycle_import", c.recycleImport ? L"on" : L"off");
   WriteIni(p, L"textures", L"hd_gen_usage", hw::GenUsageKey(static_cast<hw::GenUsage>(std::clamp(c.hdGenUsage, 0, hw::kGenUsageCount - 1))));
+  WriteIni(p, L"textures", L"hd_upscaler", Widen(hdup::Key(hdup::FromIndex(c.hdUpscaler))));
   WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
   WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
   WriteIni(p, L"updates", L"last_version", c.lastVersion);
@@ -854,10 +857,30 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
   const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
   if (const std::string sc = IniValue(gen, "scale"); !sc.empty()) s.scale = std::atoi(sc.c_str());
   if (const std::string ct = IniValue(gen, "count"); !ct.empty()) s.count = std::atoi(ct.c_str());
+  s.upscaler = IniValue(gen, "upscaler");
+  s.models = IniValue(gen, "models");
   s.generated = s.scale > 0 && s.count > 0;
   std::error_code ec;
   s.extracted = fs::is_regular_file(root / L"disc" / L"manifest.ini", ec);
   return s;
+}
+
+int HdUpscalerSetting(const Paths& p) {
+  const std::wstring w = ReadIni(p, L"textures", L"hd_upscaler");
+  std::string s;
+  for (const wchar_t c : w) s.push_back(c < 128 ? static_cast<char>(std::towlower(c)) : '?');
+  return static_cast<int>(hdup::Parse(s));
+}
+
+bool NomosInstalled(const Paths& p) { return !hp2models::FindUpscaleModel(p.data, hdup::kNomosId).empty(); }
+
+bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder) {
+  const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
+  const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
+  std::error_code ec;
+  if (!fs::is_regular_file(gen, ec)) return false;
+  const hdup::Method eff = hdup::Effective(hdup::FromIndex(HdUpscalerSetting(p)), NomosInstalled(p), haveTool);
+  return hdup::Changed(eff, IniValue(gen, "upscaler"), IniValue(gen, "models"));
 }
 
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
@@ -947,8 +970,15 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     pr.SetStatus(L"Making HD textures");
     pr.EtaReset(hdeta::MakePriors(static_cast<int>(UsageKind(p)), sc));
     std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + UsageCommandLine(p) + L" ";
-    args += esrgan.empty() ? L"--filter lanczos" : L"--filter auto --tool \"" + esrgan.wstring() + L"\" --tool-gpu " + (fastGpu ? L"fast" : L"auto");
-    if (upgrade && !force) args += L" --upgrade";
+    // The upscaling method ([textures] hd_upscaler, hd_upscaler.h): Standard adds nothing to the arguments of before.
+    const hdup::Method method = hdup::Effective(hdup::FromIndex(HdUpscalerSetting(p)), NomosInstalled(p), !esrgan.empty());
+    args += hdup::Filter(method, !esrgan.empty(), L"\"" + esrgan.wstring() + L"\"", fastGpu);
+    args += hdup::MethodArgs(method, L"\"" + hp2models::ModelsDir(p.data).wstring() + L"\"");
+    // Only the method changed (same scale): redo just the textures whose model differs (--upgrade --retry-model-change).
+    const bool modelChange = !force && HdMethodChanged(p, !esrgan.empty(), texturesFolder) &&
+                             IniValue(replace / L"generated.ini", "scale") == std::to_string(sc);
+    if ((upgrade || modelChange) && !force) args += L" --upgrade";
+    if (modelChange) args += hdup::kRetryModelChange;
     if (retryLow && !esrgan.empty()) args += L" --retry-low-quality";
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();
@@ -972,7 +1002,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
       std::FILE* f = _wfopen((replace / L"generated.ini").c_str(), L"wb");
       if (f) {
         const std::string ext = IniValue(originals / L"manifest.ini", "disc");
-        std::fprintf(f, "[generated]\nscale=%u\ncount=%d\ndisc=%s\nextractor=1\n", sc, CountTextures(replace), ext.c_str());
+        std::fprintf(f, "[generated]\nscale=%u\ncount=%d\ndisc=%s\nextractor=1\n%s", sc, CountTextures(replace), ext.c_str(), hdup::IniLines(method).c_str());
         std::fclose(f);
       }
     }

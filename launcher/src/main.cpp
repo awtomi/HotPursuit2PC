@@ -61,6 +61,7 @@
 #include "hd_gen_usage.h"
 #include "hd_option.h"
 #include "hd_estimate.h"
+#include "hd_upscaler.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
 #include "layout.h"
@@ -116,7 +117,7 @@ enum : int {
   kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -267,6 +268,7 @@ struct App {
   std::wstring ini;  // hp2native.ini (the game's settings, next to the launcher)
   fs::path esrgan;   // realesrgan-ncnn-vulkan.exe when found (the HD texture step; empty: built-in filter)
   HdState hd;                 // what the textures folder holds (ReadHdState)
+  bool nomos = false;         // the Nomos upscale model is installed (<data>\upscale-models; refreshed with the textures state)
   int makeScale = 4;          // the HD scale of the running / last Generate
   bool playAfterHd = false;   // Play was pressed while HD textures were being made (asked once)
   fs::path esrganZip;         // an unknown-build Real-ESRGAN zip waiting for the second press (kTexImport armed)
@@ -731,6 +733,28 @@ int PackScale() {
 }
 // The scale setting differs from what was generated: Generate Again at Nx (the files are made again, ADR 0026).
 bool ScaleChanged() { return g.hd.generated && HdScaleSetting() != g.hd.scale; }
+// The upscaling method ([textures] hd_upscaler): the one that is chosen, the one a run really uses (Balanced / Nomos need the Nomos
+// model and Real-ESRGAN), and whether the folder was made with another one (then Generate Again redoes only what differs).
+hdup::Method UpscalerChosen() { return hdup::FromIndex(g.cfg.hdUpscaler); }
+hdup::Method UpscalerEffective() { return hdup::Effective(UpscalerChosen(), g.nomos, !g.esrgan.empty()); }
+bool MethodChanged() { return g.hd.generated && hdup::Changed(UpscalerEffective(), g.hd.upscaler, g.hd.models); }
+// Dropdown / row text of a method (the first strings are the i18n keys; labels stay within about 26 characters).
+const wchar_t* UpscalerLabel(hdup::Method m) {
+  switch (m) {
+    case hdup::Method::Balanced: return L"Balanced (by texture)";
+    case hdup::Method::Nomos: return L"Nature (Nomos8kSC)";
+    case hdup::Method::Lanczos: return L"Fast (built-in filter)";
+    default: return L"Standard (x4plus)";
+  }
+}
+const wchar_t* UpscalerNote(hdup::Method m) {
+  switch (m) {
+    case hdup::Method::Balanced: return L"Real-ESRGAN x4plus plus Nomos8kSC chosen per texture type. A little faster than Standard; switching regenerates only part of the textures.";
+    case hdup::Method::Nomos: return L"Nomos8kSC on every texture: best for vegetation, asphalt and paint, weaker on brick patterns. Same speed as Standard.";
+    case hdup::Method::Lanczos: return L"Built-in filter only, no graphics card needed: much faster, but softer textures.";
+    default: return L"Real-ESRGAN x4plus on photographic textures: best for signs, UI and fonts. The default.";
+  }
+}
 std::wstring VramText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(VramAuto())}); }
 std::wstring RamText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(RamAuto())}); }
 // The preset the options in force match, or kPresetCustom.
@@ -944,6 +968,7 @@ std::wstring Widen(const std::string& s) {
 
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
+  g.nomos = NomosInstalled(g.paths);
   g.hd = ReadHdState(g.paths);
   hdEst.valid = false;
   hdRetry.valid = false;
@@ -1283,6 +1308,48 @@ void ImportEsrgan() {
   g.esrganZip.clear();
   g.texResult.clear();
   StartEsrganImport(g.job, g.paths, zip, g.wnd, kJobDone, g.cfg.recycleImport);
+}
+
+// "Add upscale model...": the system's file chooser for the model download (.zip) or one of its files (.param / .bin: the folder they are
+// in is the source). Only the allowlisted models are installed (upscale_models.h); an unknown file is refused with a message.
+fs::path PickModelSource() {
+  fs::path result;
+  IFileOpenDialog* dlg = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+  DWORD opts = 0;
+  dlg->GetOptions(&opts);
+  dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+  const std::wstring models = T(L"Upscale model (.zip, .param, .bin)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{models.c_str(), L"*.zip;*.param;*.bin"}, {all.c_str(), L"*.*"}};
+  dlg->SetFileTypes(2, types);
+  dlg->SetTitle(T(L"Choose the upscale model file or folder"));
+  if (SUCCEEDED(dlg->Show(g.wnd))) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dlg->GetResult(&item))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = path;
+        CoTaskMemFree(path);
+      }
+      item->Release();
+    }
+  }
+  dlg->Release();
+  g.dirty = true;
+  if (!result.empty()) {
+    std::wstring ext = result.extension().wstring();
+    for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towlower(c));
+    if (ext == L".param" || ext == L".bin") result = result.parent_path();
+  }
+  return result;
+}
+
+void AddUpscaleModel() {
+  if (g.job.running || g.game) return;
+  const fs::path src = PickModelSource();
+  if (src.empty()) return;
+  g.texResult.clear();
+  StartModelImport(g.job, g.paths, src, g.wnd, kJobDone);
 }
 
 // "Open GitHub page": the official Real-ESRGAN releases page in the default browser, only when the player presses it.
@@ -2595,7 +2662,7 @@ std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + 
 
 // The live estimate of Generate (hd_estimate.h): what is still to make, and which Real-ESRGAN device the run will use.
 void RefreshEstimate() {
-  const bool all = ScaleChanged();
+  const bool all = ScaleChanged() || MethodChanged();
   const std::uint64_t key = (static_cast<std::uint64_t>(g.hd.count) << 20) ^ (static_cast<std::uint64_t>(all) << 3) ^ (g.hd.extracted ? 1u : 0u) ^
                             (g.hd.generated ? 2u : 0u) ^ (static_cast<std::uint64_t>(g.hd.scale) << 40) ^
                             (static_cast<std::uint64_t>(HdScaleSetting()) << 50);
@@ -2621,7 +2688,10 @@ std::wstring EstimateText() {
   const bool nativeDiscrete = !g.profile.integrated && !g.profile.softwareAdapter && g.profile.vramDedicated > 0;
   const bool native = hdest::UsesNative(g.cfg.esrganGpu == 1, nativeDiscrete, hdEst.verdict);
   if (g.esrgan.empty()) return std::wstring();  // (the built-in filter takes seconds: nothing to estimate)
-  return hdest::Estimate(hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native));
+  const double outMpx = static_cast<double>(hdEst.pixels) * HdScaleSetting() * HdScaleSetting() / 1.0e6;
+  double s = hdup::Seconds(UpscalerEffective(), hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native), outMpx, UsageNow(UsageIndex()).threads);
+  if (MethodChanged() && !ScaleChanged()) s *= 0.4;  // (only the textures whose model differs are made again: about 25-45 %, spec section 4)
+  return hdest::Estimate(s);
 }
 
 void RefreshRetry() {
@@ -2647,7 +2717,7 @@ void PaintTextures(Graphics& gr) {
   const float availW = (kIn1 - kIn0) / vw.s;
   const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
   const float x = kIn0, w = narrow ? availW : 600, rh = 32;
-  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport);
+  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport);
   auto row =[&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
     const RectF box = option ? ValueBox(gr, rc, value, 21, x + 270) : RectF();
@@ -2742,6 +2812,7 @@ void PaintTextures(Graphics& gr) {
   } else if (g.hd.generated) {
     status = F(L"{0} textures from your disc  ·  {1}x", {std::to_wstring(g.hd.count), std::to_wstring(g.hd.scale)});
     if (ScaleChanged()) status += L"  ·  " + F(L"not generated for {0}x yet", {std::to_wstring(HdScaleSetting())});
+    else if (MethodChanged()) status += L"  ·  " + std::wstring(T(L"made with another upscaling method"));
     else if (tc.valid && tc.upToDate) status += L"  ·  " + F(L"prepared ({0})", {FormatBytes(tc.bytes)});
     else status += L"  ·  " + std::wstring(T(L"not prepared"));
   } else {
@@ -2763,7 +2834,8 @@ void PaintTextures(Graphics& gr) {
     flowEnd = y0 + (wrapCancel ? 82.0f + 32.0f : 78.0f);
   } else {
     Button(gr, kTexGenerate, RectF(x, y0, 290, 42),
-           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())}) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
+           ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())})
+                          : MethodChanged() ? std::wstring(T(L"Generate Again")) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
   }
   const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear || g.armed == kTexImport;  // (an armed Clear or Import stays in sight)
   const RectF advHead(x, flowEnd + hp2layout::kGapM, std::min(w, 600.0f), static_cast<float>(hp2layout::kRowH));
@@ -2776,6 +2848,22 @@ void PaintTextures(Graphics& gr) {
     const float gap = static_cast<float>(hp2layout::kGapS);
     float ay = advHead.GetBottom() + gap;
     int nr = 10 + rg;
+    {  // Upscaling method ([textures] hd_upscaler): what the next Generate uses; Balanced / Nature need the Nomos model
+      const hdup::Method um = UpscalerChosen();
+      row(kTexUpscaler, nr++, ay, L"Upscaling method", UpscalerLabel(um), true);
+      ay += rh + gap - 3.0f;
+      const std::wstring note = T(UpscalerNote(um));
+      const st::FitResult nf = st::FitPlain(gr, note, std::min(availW, 600.0f) - 8, 15);
+      st::Plain(gr, nf.text, RectF(x + 16, ay, std::min(availW, 600.0f), 22), nf.size, pal.dim);
+      ay += 22.0f + gap;
+      if (hdup::NeedsNomos(um) && UpscalerEffective() != um) {
+        const st::FitResult hf = st::FitPlain(gr, T(g.nomos ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method."), std::min(availW, 600.0f) - 8, 15);
+        st::Plain(gr, hf.text, RectF(x + 16, ay, std::min(availW, 600.0f), 22), hf.size, pal.orangeHi);
+        ay += 22.0f + gap;
+      }
+      Button(gr, kTexAddModel, RectF(x, ay, std::min(availW, 520.0f), 38), L"Add upscale model...", nr++, 0, 19, !busy && !g.game, Align::Left);
+      ay += 38.0f + gap;
+    }
     row(kTexFolder, nr++, ay, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
     ay += rh + gap - 3.0f;  // (the row band is rh - 3 high)
     {  // Installed / Not installed: the upscaler the launcher uses (tools\realesrgan, complete) or the one in the folder chosen above
@@ -4020,6 +4108,17 @@ void ChangeOption(int id, int delta) {
     SaveConfig(g.paths, g.cfg);
     return;
   }
+  if (id == kTexUpscaler) {  // the four methods in turn, skipping the ones that need a Nomos model that is not installed
+    int i = g.cfg.hdUpscaler;
+    for (int n = 0; n < hdup::kCount; ++n) {
+      i = (i + delta + hdup::kCount) % hdup::kCount;
+      if (!hdup::NeedsNomos(hdup::FromIndex(i)) || g.nomos) break;
+    }
+    g.cfg.hdUpscaler = i;
+    SaveConfig(g.paths, g.cfg);
+    hdEst.valid = false;
+    return;
+  }
   if (id == kTexGpu) {  // Safe (Direct3D 12) <-> Fast (native Vulkan): [textures] esrgan_gpu in launcher.ini
     g.cfg.esrganGpu = g.cfg.esrganGpu == 1 ? 0 : 1;
     SaveConfig(g.paths, g.cfg);
@@ -4451,6 +4550,13 @@ bool DropFill(int id, Drop& d) {
   } else if (id == kTexUsage) {
     for (int k = 0; k < hw::kGenUsageCount; ++k) add(kUsageNames[k], true, L"", k == static_cast<int>(hw::kDefaultGenUsage));
     cur = UsageIndex();
+  } else if (id == kTexUpscaler) {  // (Balanced / Nature greyed out, with a note, until the Nomos model is installed)
+    for (int k = 0; k < hdup::kCount; ++k) {
+      const hdup::Method m = hdup::FromIndex(k);
+      const bool ok = !hdup::NeedsNomos(m) || g.nomos;
+      add(UpscalerLabel(m), ok, ok ? std::wstring(UpscalerNote(m)) : std::wstring(L"Not installed: add the Nomos8kSC model first"), m == hdup::Method::Standard);
+    }
+    cur = g.cfg.hdUpscaler;
   } else if (id == kTexGpu) {
     add(L"Safe (Direct3D 12)");
     add(L"Fast (native Vulkan)");
@@ -4539,6 +4645,14 @@ void DropApply(int id, int idx) {
   if (id == kTexUsage) {
     g.cfg.hdGenUsage = std::clamp(idx, 0, hw::kGenUsageCount - 1);
     SaveConfig(g.paths, g.cfg);
+    return;
+  }
+  if (id == kTexUpscaler) {
+    const hdup::Method m = hdup::FromIndex(idx);
+    if (hdup::NeedsNomos(m) && !g.nomos) return;
+    g.cfg.hdUpscaler = static_cast<int>(m);
+    SaveConfig(g.paths, g.cfg);
+    hdEst.valid = false;
     return;
   }
   if (id == kTexGpu) {
@@ -4982,7 +5096,8 @@ void Activate(int id) {
         default: return Toast(L"The shortcut could not be made");
       }
     case kJobCancel: g.job.cancel = true; return;
-    case kTexMethod: case kTexGpu: case kTexUsage: return OpenDrop(id);
+    case kTexMethod: case kTexGpu: case kTexUsage: case kTexUpscaler: return OpenDrop(id);
+    case kTexAddModel: return AddUpscaleModel();
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
     case kOldMove: case kOldKeep: return OlderAnswer(id);
@@ -5461,7 +5576,8 @@ void JobDone(Job job) {
       g.texBad = !error.empty();
       g.texResult = error.empty() ? g.job.Status() : error;
       return Toast(g.texResult);
-    case Job::ModelImport:  // (the "Add upscale model..." button arrives with the launcher UI step)
+    case Job::ModelImport:
+      RefreshTextures();  // (g.nomos: Balanced and Nature become selectable)
       return Toast(error.empty() ? g.job.Status() : error);
     case Job::TextureCache:
       RefreshTextures();

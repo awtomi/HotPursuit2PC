@@ -213,4 +213,38 @@ TEST(every_new_launcher_string_has_all_six_languages_and_plurals_differ) {
   i18n::Set(i18n::kEnglish);
 }
 
+TEST(hd_upscaler_setting_round_trips_defaults_to_standard_and_tracks_generated_ini) {
+  launcher::Paths p = TestPaths();
+  launcher::SaveConfig(p, launcher::Config{});
+  CHECK_EQ(launcher::LoadConfig(p).hdUpscaler, 0);  // default: standard
+  for (int m = 0; m < 4; ++m) {
+    launcher::Config c;
+    c.hdUpscaler = m;
+    launcher::SaveConfig(p, c);
+    CHECK_EQ(launcher::LoadConfig(p).hdUpscaler, m);
+  }
+  WritePrivateProfileStringW(L"textures", L"hd_upscaler", nullptr, (p.data / L"launcher.ini").c_str());  // a fresh install
+  CHECK_EQ(launcher::HdUpscalerSetting(p), 0);
+  WritePrivateProfileStringW(L"textures", L"hd_upscaler", L"bogus", (p.data / L"launcher.ini").c_str());
+  CHECK_EQ(launcher::HdUpscalerSetting(p), 0);
+  CHECK(!launcher::NomosInstalled(p));  // nothing installed: Balanced / Nature fall back to Standard
+  // generated.ini: no keys = made by Standard; Fast then means "regenerate", Standard does not
+  p.textures = p.data / L"textures";
+  std::filesystem::create_directories(p.textures / L"replace" / L"disc");
+  if (std::FILE* f = _wfopen((p.textures / L"replace" / L"disc" / L"generated.ini").c_str(), L"wb")) {
+    std::fputs("[generated]\nscale=4\ncount=3\n", f);
+    std::fclose(f);
+  }
+  launcher::Config c;
+  c.hdUpscaler = 0;
+  launcher::SaveConfig(p, c);
+  CHECK(!launcher::HdMethodChanged(p, true));
+  c.hdUpscaler = 3;
+  launcher::SaveConfig(p, c);
+  CHECK(launcher::HdMethodChanged(p, true));
+  c.hdUpscaler = 2;  // Nature without the model installed is Standard: nothing to redo
+  launcher::SaveConfig(p, c);
+  CHECK(!launcher::HdMethodChanged(p, true));
+}
+
 MINITEST_MAIN()

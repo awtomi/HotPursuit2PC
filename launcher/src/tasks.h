@@ -48,7 +48,8 @@ struct Config {
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
   int hdGenUsage = 2;           // Hardware Usage of the HD generation ([textures] hd_gen_usage): hw::GenUsage index, 2 = balanced (default)
-  bool recycleImport = false;   // [textures] recycle_import: after importing the upscaler, send the downloaded archive to the Recycle Bin (default off)
+  int hdUpscaler = 0;           // [textures] hd_upscaler: hdup::Method index, 0 standard (default, same output as before), 1 balanced, 2 nomos, 3 lanczos
+  bool recycleImport = false;  // [textures] recycle_import: after importing the upscaler, send the downloaded archive to the Recycle Bin (default off)
   int esrganGpu = 0;           // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
   int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
@@ -129,6 +130,12 @@ fs::path FindUpscaleModel(const Paths& p, std::string_view id);
 // its size and SHA-256 (nothing unknown is ever installed). Job::ModelImport; Cancel works until the files are renamed into place. On
 // success Status() holds the message; on failure the error. `result` is the hp2models::Status.
 bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void* window, unsigned done);
+// The HD upscaling method (hd_upscaler.h). `HdUpscalerSetting`: the choice in launcher.ini; `NomosInstalled`: the Nomos model is installed;
+// `HdMethodChanged`: textures\replace\disc\generated.ini was made with another effective method than the one the next Generate would use
+// (an old file without the keys is Standard). `texturesFolder` empty: the default folder.
+int HdUpscalerSetting(const Paths& p);
+bool NomosInstalled(const Paths& p);
+bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder = {});
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
 // built-in Lanczos filter) and `--prebuild` the prepared cache. Runs in a Job object, so Cancel (and closing the launcher) ends
@@ -146,6 +153,7 @@ struct HdState {
   int count = 0;
   bool generated = false;
   bool extracted = false;  // textures\disc\manifest.ini: the disc was read
+  std::string upscaler, models;  // generated.ini "upscaler=" / "models=" (empty: made by Standard)
 };
 HdState ReadHdState(const Paths& p, const fs::path& texturesFolder = {});
 // Clear HD Textures: removes the files the launcher can make again from the disc (textures\disc, textures\replace\disc,
