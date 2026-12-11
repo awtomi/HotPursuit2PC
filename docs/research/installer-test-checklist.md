@@ -4,7 +4,7 @@ Build: `pwsh tools/package-release.ps1 -Version <ver> -Installer -IsccPath "<pat
 Data root = `%LOCALAPPDATA%\HotPursuit2PC`. Before each test put a marker file in `saves\mc0` and `textures` and note the folder state.
 
 ## Compile
-- [ ] ISCC compiles with no error (watch: `CreateCustomForm`, `GetFileAttributesW` import, `%n` in custom messages, `FmtMessage`).
+- [ ] ISCC compiles with no error (watch: `GetFileAttributesW` import, `%n` in custom messages, `FmtMessage`; `CreateCustomForm` and `UsePreviousPrivileges` were removed).
 
 ## Upgrade
 - [ ] Fresh install (per-user). Start the launcher once, run the disc preparation so `hp2code.dll` exists.
@@ -19,13 +19,13 @@ Data root = `%LOCALAPPDATA%\HotPursuit2PC`. Before each test put a marker file i
 - [ ] Unzip the portable zip, put saves in `saves\mc0`, pick that folder as destination: after the first launch the saves are copied to the data root (originals kept).
 
 ## Uninstall
-- [ ] Uninstall, box left unchecked: all program files gone, "kept" message shown, data folder and markers intact.
-- [ ] Uninstall, tick the box: warning dialog (error icon, default No) appears at once. Answer No: the box is unchecked again.
-- [ ] Tick again, answer Yes, press Uninstall: last confirmation (default No). Answer No: back on the form (or cancel), nothing deleted.
-- [ ] Tick, Yes, Uninstall, Yes: data folder deleted, result message shown, `Software\...\Uninstall` entry gone.
-- [ ] Cancel on the form: nothing is uninstalled.
-- [ ] Data folder missing: box disabled with the "does not exist" note.
-- [ ] Data folder replaced by a junction (`mklink /J`) to a scratch folder: box disabled, "cannot be deleted automatically", target untouched.
+(No custom form: a Yes/No/Cancel message box asks about the data, default No.)
+- [ ] Uninstall, answer No: all program files gone, "kept" message shown, data folder and markers intact.
+- [ ] Answer Yes: last confirmation (error icon, default No). Answer No: back to the question, nothing deleted.
+- [ ] Yes, then Yes: data folder deleted, result message shown, `Software\...\Uninstall` entry gone.
+- [ ] Cancel on the question: nothing is uninstalled.
+- [ ] Data folder missing: no question, plain uninstall.
+- [ ] Data folder replaced by a junction (`mklink /J`) to a scratch folder: "cannot be deleted automatically" message, plain uninstall, target untouched.
 - [ ] `unins000.exe /SILENT` and `/VERYSILENT`: program removed, data folder still present.
 - [ ] `unins000.exe /VERYSILENT /DELETEUSERDATA=1`: data folder deleted; the uninstall log (`/LOG`) shows the deletion lines.
 - [ ] Each of the six languages: form text fits without clipping (buttons visible), strings read naturally.

@@ -63,5 +63,7 @@ be recovered) with default button No; declining unchecks the box. Pressing Unins
 - A reparse point / junction as that folder is refused (nothing deleted, a message says so).
 - `DelTree(path, True, True, True)` only after the guards pass; the result is logged (`Log`) and shown.
 - Silent uninstalls (`/SILENT`, `/VERYSILENT`) keep the data unless `/DELETEUSERDATA=1` is on the command line.
+- Addendum: `CreateCustomForm` (no-argument form rejected by ISCC, signature varies across 6.x) was replaced by message boxes: a Yes/No/Cancel
+  question (default No) then the last confirmation; the checkbox form is gone. `UsePreviousPrivileges` was dropped (not certain to exist; install mode is remembered by default).
 - The data root can also be redirected (`HP2_DATA_DIR`, `HP2_LAUNCHER_DIR`, portable install next to the exe). The uninstaller cannot know
   a per-session environment variable, so only the standard root is offered; the form says that another location is untouched.

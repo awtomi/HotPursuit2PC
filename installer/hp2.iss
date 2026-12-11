@@ -39,7 +39,6 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ; upgrade = same install: the previous folder, mode (per-user / all users), tasks, components and shortcut choices are reused
 ; (an existing install is found through the AppId uninstall key in HKCU or HKLM, so a second parallel install is never made)
-UsePreviousPrivileges=yes
 UsePreviousAppDir=yes
 DisableDirPage=auto
 UsePreviousTasks=yes
@@ -186,6 +185,12 @@ brazilianportuguese.UdFail=Alguns dados de usuário não puderam ser apagados (u
 french.UdFail=Certaines données utilisateur n'ont pas pu être supprimées (un fichier est peut-être utilisé). Fermez le jeu ou le lanceur et supprimez ce dossier à la main : %1
 german.UdFail=Einige Benutzerdaten konnten nicht gelöscht werden (eine Datei ist evtl. in Benutzung). Schließen Sie Spiel oder Launcher und löschen Sie diesen Ordner manuell: %1
 italian.UdFail=Alcuni dati utente non sono stati eliminati (un file potrebbe essere in uso). Chiudi il gioco o il launcher ed elimina questa cartella a mano: %1
+english.UdQuestion=Do you also want to delete your user data (saves, screenshots, textures, caches, settings)?%n%nYes = delete it as well. No = keep it (recommended). Cancel = do not uninstall.
+spanish.UdQuestion=¿Quieres borrar también tus datos de usuario (partidas, capturas, texturas, cachés, ajustes)?%n%nSí = borrarlos también. No = conservarlos (recomendado). Cancelar = no desinstalar.
+brazilianportuguese.UdQuestion=Deseja apagar também seus dados de usuário (jogos salvos, capturas, texturas, caches, configurações)?%n%nSim = apagar também. Não = manter (recomendado). Cancelar = não desinstalar.
+french.UdQuestion=Voulez-vous aussi supprimer vos données utilisateur (sauvegardes, captures, textures, caches, paramètres) ?%n%nOui = les supprimer aussi. Non = les conserver (recommandé). Annuler = ne pas désinstaller.
+german.UdQuestion=Möchten Sie auch Ihre Benutzerdaten löschen (Spielstände, Screenshots, Texturen, Caches, Einstellungen)?%n%nJa = auch löschen. Nein = behalten (empfohlen). Abbrechen = nicht deinstallieren.
+italian.UdQuestion=Vuoi eliminare anche i tuoi dati utente (salvataggi, schermate, texture, cache, impostazioni)?%n%nSì = elimina anche. No = conserva (consigliato). Annulla = non disinstallare.
 english.UdBtnUninstall=Uninstall
 spanish.UdBtnUninstall=Desinstalar
 brazilianportuguese.UdBtnUninstall=Desinstalar
@@ -329,7 +334,6 @@ function GetFileAttributesW(lpFileName: String): Cardinal;
 
 var
   DeleteUserData: Boolean;
-  DataBox: TNewCheckBox;
 
 // 0 = the standard data root may be deleted, 1 = it does not exist, 2 = unsafe path (refused), 3 = reparse point / junction (refused)
 function UserDataState(var Root: String): Integer;
@@ -370,120 +374,42 @@ begin
     if CompareText(ParamStr(I), '/DELETEUSERDATA=1') = 0 then Result := True;
 end;
 
-procedure DataBoxClick(Sender: TObject);
-begin
-  if DataBox.Checked then
-    if MsgBox(CustomMessage('UdWarn'), mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
-      DataBox.Checked := False;
-end;
-
+// Message-box flow (no custom form: CreateCustomForm differs between Inno 6.x versions).
 // Returns True when the player chose to go on (DeleteUserData tells whether to delete the data), False to cancel the uninstall.
 function AskUserData(const Root: String; State: Integer): Boolean;
 var
-  F: TSetupForm;
-  Intro, PathLbl, Other, Note: TNewStaticText;
-  BtnOk, BtnCancel: TNewButton;
-  W, Y: Integer;
+  Prompt: String;
+  R: Integer;
 begin
-  F := CreateCustomForm;
-  try
-    F.Caption := CustomMessage('UdTitle');
-    F.ClientWidth := ScaleX(560);
-    F.ClientHeight := ScaleY(250);
-    F.Position := poScreenCenter;
-    W := F.ClientWidth - ScaleX(32);
-
-    Intro := TNewStaticText.Create(F);
-    Intro.Parent := F;
-    Intro.WordWrap := True;
-    Intro.AutoSize := True;
-    Intro.Left := ScaleX(16);
-    Intro.Top := ScaleY(16);
-    Intro.Width := W;
-    Intro.Caption := CustomMessage('UdIntro');
-
-    PathLbl := TNewStaticText.Create(F);
-    PathLbl.Parent := F;
-    PathLbl.WordWrap := True;
-    PathLbl.AutoSize := True;
-    PathLbl.Left := ScaleX(16);
-    PathLbl.Top := Intro.Top + Intro.Height + ScaleY(12);
-    PathLbl.Width := W;
-    PathLbl.Caption := FmtMessage(CustomMessage('UdPath'), [Root]);
-
-    DataBox := TNewCheckBox.Create(F);
-    DataBox.Parent := F;
-    DataBox.Left := ScaleX(16);
-    DataBox.Top := PathLbl.Top + PathLbl.Height + ScaleY(14);
-    DataBox.Width := W;
-    DataBox.Height := ScaleY(18);
-    DataBox.Caption := CustomMessage('UdCheck');
-    DataBox.Checked := False;
-    DataBox.Enabled := (State = 0);
-    DataBox.OnClick := @DataBoxClick;
-    Y := DataBox.Top + DataBox.Height + ScaleY(8);
-
-    if State <> 0 then
+  Result := True;
+  if State = 2 then
+  begin
+    MsgBox(CustomMessage('UdRefused'), mbInformation, MB_OK);  // unsafe path: nothing can be deleted, the uninstall goes on
+    Exit;
+  end;
+  if State = 3 then
+  begin
+    MsgBox(CustomMessage('UdRefused'), mbInformation, MB_OK);
+    Exit;
+  end;
+  if State = 1 then Exit;  // no data folder: nothing to ask
+  Prompt := CustomMessage('UdIntro') + #13#10#13#10 + FmtMessage(CustomMessage('UdPath'), [Root]) + #13#10#13#10 + CustomMessage('UdQuestion') + #13#10#13#10 + CustomMessage('UdOther');
+  while True do
+  begin
+    // Yes = also delete the data, No = keep it (default), Cancel = do not uninstall
+    R := MsgBox(Prompt, mbConfirmation, MB_YESNOCANCEL or MB_DEFBUTTON2);
+    if R = IDCANCEL then
     begin
-      Note := TNewStaticText.Create(F);
-      Note.Parent := F;
-      Note.WordWrap := True;
-      Note.AutoSize := True;
-      Note.Left := ScaleX(16);
-      Note.Top := Y;
-      Note.Width := W;
-      if State = 1 then Note.Caption := CustomMessage('UdNone')
-      else Note.Caption := CustomMessage('UdRefused');
-      Y := Note.Top + Note.Height + ScaleY(8);
+      Result := False;
+      Exit;
     end;
-
-    Other := TNewStaticText.Create(F);
-    Other.Parent := F;
-    Other.WordWrap := True;
-    Other.AutoSize := True;
-    Other.Left := ScaleX(16);
-    Other.Top := Y;
-    Other.Width := W;
-    Other.Caption := CustomMessage('UdOther');
-    Y := Other.Top + Other.Height + ScaleY(16);
-
-    BtnOk := TNewButton.Create(F);
-    BtnOk.Parent := F;
-    BtnOk.Caption := CustomMessage('UdBtnUninstall');
-    BtnOk.ModalResult := mrOk;
-    BtnOk.Default := True;
-    BtnOk.Width := ScaleX(110);
-    BtnOk.Height := ScaleY(26);
-    BtnOk.Top := Y;
-    BtnOk.Left := F.ClientWidth - ScaleX(16) - ScaleX(110) - ScaleX(8) - ScaleX(110);
-
-    BtnCancel := TNewButton.Create(F);
-    BtnCancel.Parent := F;
-    BtnCancel.Caption := CustomMessage('UdBtnCancel');
-    BtnCancel.ModalResult := mrCancel;
-    BtnCancel.Cancel := True;
-    BtnCancel.Width := ScaleX(110);
-    BtnCancel.Height := ScaleY(26);
-    BtnCancel.Top := Y;
-    BtnCancel.Left := F.ClientWidth - ScaleX(16) - ScaleX(110);
-
-    F.ClientHeight := Y + BtnOk.Height + ScaleY(16);
-
-    Result := False;
-    while True do
+    if R <> IDYES then Exit;
+    // last confirmation (default No); No goes back to the question
+    if MsgBox(FmtMessage(CustomMessage('UdFinal'), [Root]), mbError, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin
-      if F.ShowModal <> mrOk then Break;  // Cancel / Esc / close: the uninstall does not run
-      if DataBox.Checked then
-      begin
-        // last confirmation (default No); No goes back to this form
-        if MsgBox(FmtMessage(CustomMessage('UdFinal'), [Root]), mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Continue;
-        DeleteUserData := True;
-      end;
-      Result := True;
-      Break;
+      DeleteUserData := True;
+      Exit;
     end;
-  finally
-    F.Free;
   end;
 end;
 
