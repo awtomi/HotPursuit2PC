@@ -26,7 +26,7 @@ endif()
 
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
 # The prepared texture cache (ADR 0024): `hp2-texup --prebuild` (and the game's --prebuild-textures) makes it from the pack.
-set(HP2_TEXPACK_SOURCES src/userdata.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp)
+set(HP2_TEXPACK_SOURCES src/userdata.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp src/upscale_class.cpp)
 add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES})
 target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs)
 if(BUILD_TESTING)
@@ -36,6 +36,8 @@ if(BUILD_TESTING)
   target_include_directories(test_tex_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_flat_upscale SOURCES tests/test_flat_upscale.cpp src/upscale.cpp)  # few-colour flat art gate and narrow-edge upscaler
   target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_upscale_class SOURCES tests/test_upscale_class.cpp src/upscale_class.cpp src/upscale.cpp)  # model classifier cascade, stats, override table parser
+  target_include_directories(test_upscale_class PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_esrgan_policy SOURCES tests/test_esrgan_policy.cpp)
   target_include_directories(test_esrgan_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_quality SOURCES tests/test_hd_quality.cpp)  # .quality record, retry decision, _to_delete moves, plan/work progress lines (headers only)

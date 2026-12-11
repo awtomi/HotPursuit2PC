@@ -11,6 +11,7 @@
 #include "tex_cache.h"
 #include "upscale.h"
 #include "userdata.h"
+#include "wrap_stats.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -937,23 +938,7 @@ bool RestoreHiddenColour(Image& img, const std::uint32_t* original) {
 
 namespace {
 // Mean RGB-sum step across the wrap (first vs last texel of each line) and inside (first two / last two), along one axis.
-void WrapStats(const u32* p, u32 w, u32 h, bool xAxis, double& wrap, double& inner) {
-  const u32 n = xAxis ? w : h, lines = xAxis ? h : w;
-  wrap = inner = 0;
-  if (n < 4 || !lines) return;
-  const auto at = [&](u32 line, u32 i) { return p[xAxis ? static_cast<std::size_t>(line) * w + i : static_cast<std::size_t>(i) * w + line]; };
-  const auto diff = [](u32 a, u32 b) {
-    double d = 0;
-    for (int c = 0; c < 3; ++c) d += std::fabs(static_cast<double>((a >> (c * 8)) & 0xFF) - static_cast<double>((b >> (c * 8)) & 0xFF));
-    return d;
-  };
-  for (u32 j = 0; j < lines; ++j) {
-    wrap += diff(at(j, 0), at(j, n - 1));
-    inner += (diff(at(j, 0), at(j, 1)) + diff(at(j, n - 2), at(j, n - 1))) * 0.5;
-  }
-  wrap /= lines;
-  inner /= lines;
-}
+using texup::WrapStats;  // (wrap_stats.h, shared with the upscale classifier)
 
 // Mean RGB-sum step between texels half the size apart along the axis (every texel): how unlike two unrelated lines are.
 double HalfStep(const u32* p, u32 w, u32 h, bool xAxis) {

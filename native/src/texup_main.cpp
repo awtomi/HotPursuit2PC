@@ -45,6 +45,7 @@
 #include "texup_health.h"
 #include "texture_pack.h"
 #include "upscale.h"
+#include "upscale_overrides.h"
 
 #include "hp2/fileset.h"
 #include "hp2/lzc.h"
@@ -58,6 +59,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <thread>
@@ -551,6 +553,35 @@ int wmain(int argc, wchar_t** argv) {
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     const wchar_t* dir = _wgetenv(L"HP2_TEX_DIR");
     return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : fs::path(self).parent_path() / L"textures");
+  }
+  // --classify-models <folder of PNGs> [overrides file]: CPU only; per texture the statistics and the model the classifier (and the
+  // optional hp2-upscale-classes.txt) picks. Used to tune upscale_class.h's thresholds on the sample set.
+  if (argc >= 3 && std::wstring(argv[1]) == L"--classify-models") {
+    texup::Overrides ov;
+    if (argc >= 4) {
+      std::string raw;
+      if (hdquality::ReadWholeFile(argv[3], raw)) ov = texup::Overrides::Parse(raw);
+    }
+    std::vector<fs::path> files;
+    std::error_code lec;
+    for (const auto& f : fs::directory_iterator(fs::absolute(argv[2]), lec))
+      if (f.is_regular_file(lec) && f.path().extension() == L".png") files.push_back(f.path());
+    std::sort(files.begin(), files.end());
+    for (const fs::path& f : files) {
+      std::uint32_t w = 0, h = 0;
+      std::vector<std::uint32_t> px;
+      if (!texpack::ReadPng(f.wstring(), w, h, px)) continue;
+      texup::ClassStats st;
+      texup::Choice c = texup::PickModel(px, w, h, &st);
+      const std::string key = hdquality::KeyOf(f.filename().wstring());
+      const std::optional<texup::Model> forced = ov.Lookup(key);
+      const char* rule = forced ? "override" : c.rule;
+      if (forced) c.model = *forced;
+      std::printf("%s\t%s\t%s\teq %.2f\ttr %.2f\tpart %.2f\tcol %d\tsat %.2f\tlum %.0f\tlumsd %.0f\tgreen %.2f\tedge %.2f\tgradx %.1f\twrap %.2f/%.2f\n", key.c_str(),
+                  c.cpuArt && !forced ? "cpu-art" : texup::ModelName(c.model), rule, st.equalNeighbours, st.transparent, st.partial, st.colours, st.satMean,
+                  st.lumMean, st.lumStd, st.greenShare, st.edgeDensity, st.gradX, st.wrapX, st.wrapY);
+    }
+    return 0;
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "

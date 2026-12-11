@@ -1,0 +1,61 @@
+// Which upscaler a texture should get (docs/research/upscale-models-integration.md section 3): pure, CPU only, deterministic.
+// Std = Real-ESRGAN x4plus (the default, bit-identical to before), Nomos = 4xNomos8kSC (vegetation, asphalt, paint),
+// Lanczos = the built-in filter (sky, smoke, soft-alpha sprites).
+#pragma once
+#include <cstdint>
+#include <vector>
+
+namespace texup {
+
+enum class Model { Std, Nomos, Lanczos };
+
+inline const char* ModelName(Model m) { return m == Model::Std ? "std" : m == Model::Nomos ? "nomos" : "lanczos"; }
+
+// Everything the cascade looks at. Computed in one pass by ComputeClassStats; PickModelFromStats is a pure function of it, so
+// unit tests feed numbers (no ROM-derived images).
+struct ClassStats {
+  std::uint32_t w = 0, h = 0;
+  bool glyph = false;          // IsGlyph
+  bool fewColour = false;      // IsFewColourFlat
+  double equalNeighbours = 0;  // share of visible neighbour pairs exactly equal (Classify)
+  double transparent = 0;      // share of fully transparent texels
+  double partial = 0;          // share of see-through texels (alpha 1..191)
+  int colours = 0;             // distinct 4-bit-per-channel colours among texels with alpha >= 16
+  double satMean = 0;          // mean HSV saturation 0..1 of those texels
+  double lumMean = 0;          // mean luminance 0..255
+  double lumStd = 0;           // luminance standard deviation
+  double greenShare = 0;       // share of texels with G > max(R, B) + 8
+  double edgeDensity = 0;      // share of neighbour pairs with an RGB-sum step >= 60
+  double gradX = 0;            // mean absolute horizontal luminance step
+  double wrapX = 0, wrapY = 0; // wrap step / max(inner step, 1) along each axis (<= 1.5: tiles smoothly)
+};
+
+struct Choice {
+  Model model = Model::Std;
+  const char* rule = "default";  // which cascade rule matched (for --classify-models and tests)
+  bool cpuArt = false;           // glyph / few-colour art: the CPU vector filters, no model involved (model stays Std)
+};
+
+// Thresholds (starting points from the spec, NOT yet tuned on the 24 samples: see the spec, brief 5).
+inline constexpr double kSoftAlphaPartial = 0.25;
+inline constexpr std::uint32_t kSkyMinWidth = 256;
+inline constexpr double kSkySatMax = 0.45, kSkyGradMax = 6.0, kSkyWrapMax = 1.5, kSkyLumMin = 90.0;
+inline constexpr double kUiEqualMin = 0.35;
+inline constexpr int kUiColoursMax = 64;
+inline constexpr std::uint32_t kUiSmallW = 128, kUiSmallH = 64;
+inline constexpr double kTilerWrapMax = 1.5, kTilerEdgeMin = 0.15, kTilerSatMax = 0.35;
+inline constexpr double kVegGreenMin = 0.35, kVegPartialMin = 0.05, kVegTransLo = 0.15, kVegTransHi = 0.6, kVegGreenAlt = 0.25;
+inline constexpr double kAsphaltSatMax = 0.20, kAsphaltLumStdMax = 40.0, kAsphaltEqualMax = 0.15;
+inline constexpr std::uint32_t kCarMinTexels = 128 * 128;
+inline constexpr double kCarEqualMax = 0.25;
+
+ClassStats ComputeClassStats(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
+// The cascade (rules 2..8; the override table, rule 1, is applied by the caller: upscale_overrides.h).
+Choice PickModelFromStats(const ClassStats& s);
+inline Choice PickModel(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, ClassStats* stats = nullptr) {
+  const ClassStats s = ComputeClassStats(bgra, w, h);
+  if (stats) *stats = s;
+  return PickModelFromStats(s);
+}
+
+}  // namespace texup
