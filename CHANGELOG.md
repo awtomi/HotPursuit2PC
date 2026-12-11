@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### HD generation
+- **GPU device-lost protection:** the upscaler can lose the GPU (`vkQueueSubmit failed -4`) and still exit 0 with garbage files; hp2-texup now reads its output, discards the affected results and retries with safer settings (`-j 1:1:1`, half batches, one file at a time), and the launcher reports textures that could not be upscaled.
+
 ### Installer
 - **Safer updates and optional data deletion:** the setup reuses the existing install (folder, per-user/all-users mode, tasks), always replaces the program files even for a rebuild of the same version (the build stamp is shown in Add/Remove Programs), closes a running launcher or game first and asks before installing an older version over a newer one. The uninstaller keeps your data by default; a new unchecked option "Also delete my user data" (warning plus final confirmation, only `%LOCALAPPDATA%\HotPursuit2PC`; silent uninstalls need `/DELETEUSERDATA=1`) removes saves, screenshots, textures, caches and settings permanently.
 

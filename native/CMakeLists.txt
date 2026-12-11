@@ -50,6 +50,8 @@ if(BUILD_TESTING)
   target_include_directories(test_hd_gen_usage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_gen_pipeline SOURCES tests/test_hd_gen_pipeline.cpp)  # double-buffered batch pipeline with a fake GPU stage = sequential results
   target_include_directories(test_hd_gen_pipeline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_texup_health SOURCES tests/test_texup_health.cpp)  # device-lost detection, bounded output monitor, retry ladder, output file check
+  target_include_directories(test_texup_health PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_gen_parallel SOURCES tests/test_hd_gen_parallel.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)  # parallel stages = sequential bytes
   target_include_directories(test_hd_gen_parallel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp src/userdata.cpp LIBS d3d11)

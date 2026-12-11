@@ -42,6 +42,7 @@
 #include "hd_quality.h"
 #include "hwinfo.h"
 #include "tex_cache.h"
+#include "texup_health.h"
 #include "texture_pack.h"
 #include "upscale.h"
 
@@ -58,6 +59,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <cstring>
@@ -207,29 +209,72 @@ void SetChildBackgroundIo(HANDLE process) {
 
 std::atomic<int> g_toolSpawns{0};  // tool processes started (summary)
 
+// What the running tool's output says about its health (see texup_health.h). `failures` counts failing lines of the CURRENT run;
+// `hold` keeps the consumer from taking results while a failed run's outputs are being discarded.
+struct ToolHealth {
+  std::atomic<int> failures{0};
+  std::atomic<bool> hold{false};
+  std::atomic<int> totalFailures{0};  // over the whole hp2-texup run (log)
+};
+
 // Runs the upscaler on every PNG of `in`, results into `out` (gpu >= 0: its -g). Its window is hidden; waits for it (calling
 // `tick` about twice a second meanwhile). Watchdog: if no new result file appears for 120 s the tool (our child only) is
 // terminated. `stalled` is set then; false is returned for a stall or a non-zero exit.
+// The tool's stderr+stdout go through a pipe read by a thread into a bounded monitor (texup_health.h): the first failing line
+// (vkQueueSubmit failed -4 ...) sets health.failures and the tool is stopped at once, because it keeps EXITING 0 and writing
+// garbage after a lost device. false is returned then too.
 bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const hw::GenPreset& usage, const fs::path& in, const fs::path& out,
-             const std::function<void()>& tick, bool& stalled) {
+             const std::function<void()>& tick, bool& stalled, ToolHealth& health) {
   stalled = false;
+  health.failures = 0;
   std::wstring cmd = L"\"" + tool.wstring() + L"\" -i \"" + in.wstring() + L"\" -o \"" + out.wstring() + L"\" -n " + model + L" -s 4 -f png -m \"" +
                      (tool.parent_path() / L"models").wstring() + L"\"";
   if (gpu >= 0) cmd += L" -g " + std::to_wstring(gpu);
+  // -j: Maximum is 4:4:6. docs/research/texture-batching-benchmark.md: device lost showed up in 2 of 4 runs of 4:4:6, but 1:2:2 and
+  // 2:4:2 were worse on the one machine measured; retuning the profile needs a GPU test (not done here).
   cmd += L" -j " + std::to_wstring(usage.jLoad) + L":" + std::to_wstring(usage.jProc) + L":" + std::to_wstring(usage.jSave) + L" -t " + std::to_wstring(usage.tile);
+  SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
+  HANDLE rd = nullptr, wr = nullptr;
+  const bool piped = CreatePipe(&rd, &wr, &sa, 0) && SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
   STARTUPINFOW si = {sizeof si};
+  if (piped) {
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = nullptr;
+  }
   PROCESS_INFORMATION pi = {};
   const std::wstring cwd = in.parent_path().wstring();  // (our own work folder, not the tool's)
   // the tool gets the preset's priority class explicitly (not only by inheritance: NORMAL parents give NORMAL children)
-  if (!CreateProcessW(tool.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | usage.priorityClass, nullptr, cwd.c_str(), &si, &pi)) {
+  if (!CreateProcessW(tool.wstring().c_str(), cmd.data(), nullptr, nullptr, piped ? TRUE : FALSE, CREATE_NO_WINDOW | usage.priorityClass, nullptr, cwd.c_str(), &si, &pi)) {
     std::fwprintf(stderr, L"cannot start %ls (error %lu)\n", tool.c_str(), GetLastError());
+    if (piped) CloseHandle(rd), CloseHandle(wr);
     return false;
   }
+  if (piped) CloseHandle(wr);  // (the child holds its own copy: the reader ends when the tool does)
   ++g_toolSpawns;
   if (usage.backgroundIo) SetChildBackgroundIo(pi.hProcess);
+  texhealth::OutputMonitor monitor;
+  std::thread reader;
+  if (piped)
+    reader = std::thread([&] {
+      char buf[4096];
+      DWORD got = 0;
+      while (ReadFile(rd, buf, sizeof buf, &got, nullptr) && got > 0) {
+        const int found = monitor.Feed(std::string_view(buf, got));
+        if (found > 0) health.failures += found, health.totalFailures += found, health.hold = true;
+      }
+    });
   std::size_t seen = CountPng(out);
   ULONGLONG last = GetTickCount64();
-  while (WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT) {
+  int polls = 0;
+  while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT) {
+    if (health.failures.load() > 0) {
+      TerminateProcess(pi.hProcess, 1);  // (our child only; its device is lost: whatever it writes now is garbage)
+      WaitForSingleObject(pi.hProcess, 5000);
+      break;
+    }
+    if (++polls % 5 != 0) continue;  // (progress and the stall watchdog about twice a second, as before)
     tick();
     const std::size_t now = CountPng(out);
     if (now != seen) seen = now, last = GetTickCount64();
@@ -245,6 +290,13 @@ bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const hw:
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  if (reader.joinable()) reader.join();
+  if (piped) CloseHandle(rd);
+  if (monitor.Failures() > 0 && health.failures.load() == 0) health.failures = monitor.Failures(), health.totalFailures += monitor.Failures(), health.hold = true;  // (a late line)
+  if (health.failures.load() > 0) {
+    std::fwprintf(stderr, L"%ls reported %d GPU failure line(s) (exit code %lu): its results are discarded\n", tool.filename().c_str(), health.failures.load(), code);
+    return false;
+  }
   if (!stalled && code != 0) std::fwprintf(stderr, L"%ls ended with code %lu\n", tool.filename().c_str(), code);
   return !stalled && code == 0;
 }
@@ -670,6 +722,7 @@ int wmain(int argc, wchar_t** argv) {
     return false;
   };
   int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0, glyphs = 0;
+  int gpuFailLines = 0, gpuFailedRuns = 0, gpuRetryProcs = 0, gpuRecovered = 0, gpuUnrecovered = 0;  // (device-lost handling, texup_health.h)
   std::vector<Job> forTool;
   // An existing result: is it made again (--upgrade: a lower scale; --retry-low-quality: its record says it is weak, or has none)?
   // `oldScale` gets its scale (for the _to_delete folder).
@@ -958,6 +1011,11 @@ int wmain(int argc, wchar_t** argv) {
       bool viaRetry = false;  // judged in the retry pass (the Safe device)
     };
     std::vector<State> st(forTool.size());
+    // Health of the tool's runs (texup_health.h). taken[k]: 0 free, 1 handed to the judgment, 2 held back by the GPU-failure
+    // recovery (its output is discarded or being redone; the consumer never takes it until it is released again).
+    ToolHealth health;
+    std::unique_ptr<std::atomic<char>[]> taken(new std::atomic<char>[forTool.size()]());
+    std::atomic<int> failedRuns{0}, retryProcesses{0}, recovered{0}, unrecovered{0};
     const auto plainOf = [&](std::size_t k) -> const std::vector<std::uint32_t>& {
       if (st[k].plain.empty()) st[k].plain = texup::Upscale(forTool[k].bgra, forTool[k].w, forTool[k].h, 4, texup::Filter::Lanczos);
       return st[k].plain;
@@ -989,18 +1047,19 @@ int wmain(int argc, wchar_t** argv) {
       const fs::path dir = retry ? work / (L"retry-out-" + std::to_wstring(n)) : work / L"out";
       std::error_code bec;
       fs::create_directories(dir, bec);
-      for (const std::size_t k : ids) st[k].result = dir / forTool[k].name;
+      for (const std::size_t k : ids) st[k].result = dir / forTool[k].name, taken[k] = 0;
     };
     // The files of the pending items that are complete now: named in the folder and (the tool writes in place) not held open by the
     // writer and ending with the PNG's IEND chunk; never a partially written one.
     hooks.listReady = [&](const std::vector<std::size_t>& pending, bool, std::vector<char>& ready) {
-      if (pending.empty()) return;
+      if (pending.empty() || health.hold.load()) return;  // (a GPU failure was seen: nothing of this run is taken any more)
       std::error_code lec;
       std::unordered_set<std::wstring> present;
       for (const auto& f : fs::directory_iterator(st[pending.front()].result.parent_path(), lec)) present.insert(f.path().filename().wstring());
       for (std::size_t i = 0; i < pending.size(); ++i) {
         const std::size_t k = pending[i];
-        ready[i] = present.count(forTool[k].name) && hw::PngFileComplete(st[k].result.c_str()) ? 1 : 0;
+        char free = 0;
+        ready[i] = present.count(forTool[k].name) && hw::PngFileComplete(st[k].result.c_str()) && taken[k].compare_exchange_strong(free, 1) ? 1 : 0;
       }
     };
     const auto inDirOf = [&](const std::vector<std::size_t>& ids, bool retry) { return work / ((retry ? L"retry-in-" : L"in-") + std::to_wstring(ids.front())); };
@@ -1016,7 +1075,73 @@ int wmain(int argc, wchar_t** argv) {
       const fs::path in = inDirOf(ids, retry);
       const fs::path outDir = st[ids.front()].result.parent_path();  // (set by begin)
       bool stalled = false;
-      const bool ok = RunTool(tool, model, retry ? safeGpu : gpu, usage, in, outDir, polled, stalled);
+      const int device = retry ? safeGpu : gpu;
+      health.hold = false;
+      bool ok = RunTool(tool, model, device, usage, in, outDir, polled, stalled, health);
+      // The tool can lose the GPU device and still exit 0 with garbage files (texup_health.h): a run whose output reported a failure,
+      // or whose untaken results are missing/empty/the wrong size, is discarded for those textures and redone with safer settings.
+      // A clean run changes nothing here (the check only reads the PNG headers of results the consumer has not taken yet).
+      const auto claimBad = [&](const std::vector<std::size_t>& of, bool all) {
+        std::vector<std::size_t> bad;
+        for (const std::size_t k : of) {
+          if (taken[k].load() != 0) continue;
+          if (!all && texhealth::CheckOutputFile(st[k].result, forTool[k].w, forTool[k].h, 4) == texhealth::OutputCheck::Ok) continue;
+          char free = 0;
+          if (!taken[k].compare_exchange_strong(free, 2)) continue;  // (the consumer was first: its judgment decides)
+          std::error_code rmec;
+          fs::remove(st[k].result, rmec);
+          bad.push_back(k);
+        }
+        return bad;
+      };
+      std::vector<std::size_t> remaining;
+      if (!stalled && (health.failures.load() > 0 || ok)) {
+        remaining = claimBad(ids, health.failures.load() > 0);
+        health.hold = false;
+      }
+      if (!remaining.empty()) {
+        const std::size_t firstBad = remaining.size();
+        ++failedRuns;
+        std::wprintf(L"hp2-texup: GPU run failed (%d failure line(s) in the tool output): %zu of %zu texture(s) discarded, retrying with safer settings\n",
+                     health.failures.load(), remaining.size(), ids.size());
+        std::fflush(stdout);
+        for (int rung = 1; rung <= texhealth::kMaxRungs && !remaining.empty() && !stalled; ++rung) {
+          const texhealth::RetryRung plan = texhealth::PlanRetry(rung, remaining.size());
+          hw::GenPreset safer = usage;
+          safer.jLoad = plan.jLoad, safer.jProc = plan.jProc, safer.jSave = plan.jSave;
+          std::wprintf(L"hp2-texup: retry %d of %d: %zu texture(s), -j %d:%d:%d, %zu per tool process%ls\n", rung, texhealth::kMaxRungs, remaining.size(), plan.jLoad,
+                       plan.jProc, plan.jSave, plan.chunk, plan.sleepMs ? L", pause between GPU restarts" : L"");
+          std::fflush(stdout);
+          std::vector<std::size_t> still;
+          for (std::size_t at = 0; at < remaining.size() && !stalled; at += plan.chunk) {
+            const std::vector<std::size_t> part(remaining.begin() + static_cast<std::ptrdiff_t>(at),
+                                                remaining.begin() + static_cast<std::ptrdiff_t>(std::min(remaining.size(), at + plan.chunk)));
+            if (plan.sleepMs) Sleep(plan.sleepMs);
+            const fs::path sub = work / (L"in-fix-" + std::to_wstring(rung) + L"-" + std::to_wstring(part.front()));
+            std::error_code sec;
+            fs::create_directories(sub, sec);
+            for (const std::size_t k : part) writeInput(sub, k);
+            health.hold = false;
+            for (const std::size_t k : part) taken[k] = 0;  // (released: the consumer may take what this process writes)
+            ++retryProcesses;
+            const bool fixed = RunTool(tool, model, device, safer, sub, outDir, polled, stalled, health);
+            const std::vector<std::size_t> bad = claimBad(part, health.failures.load() > 0 || !fixed);
+            health.hold = false;
+            still.insert(still.end(), bad.begin(), bad.end());
+            if (stalled) still.insert(still.end(), remaining.begin() + static_cast<std::ptrdiff_t>(std::min(remaining.size(), at + plan.chunk)), remaining.end());
+            fs::remove_all(sub, sec);
+          }
+          remaining = std::move(still);
+        }
+        recovered += static_cast<int>(firstBad - remaining.size());
+        unrecovered += static_cast<int>(remaining.size());
+        for (const std::size_t k : remaining) note(L"the GPU tool failed for " + forTool[k].name + L" even after retries");
+        if (!remaining.empty()) {
+          std::wprintf(L"hp2-texup: %zu texture(s) could not be upscaled by the GPU tool after %d retries; they use the built-in filter\n", remaining.size(), texhealth::kMaxRungs);
+          std::fflush(stdout);
+        }
+        ok = remaining.empty() && !stalled;
+      }
       if (!ok && !retry) std::wprintf(L"hp2-texup: the upscaler %ls; the textures without a result use Lanczos\n", stalled ? L"stopped answering" : L"failed");
       if (!ok) note(std::wstring(L"the upscaler ") + (stalled ? L"stopped answering" : L"failed") + (retry ? L" (retry pass)" : L""));
       std::error_code rec;
@@ -1088,6 +1213,7 @@ int wmain(int argc, wchar_t** argv) {
     upscaled = ps.upscaled;
     fellBack += ps.fellBack;
     retried = ps.retried;
+    gpuFailLines = health.totalFailures.load(), gpuFailedRuns = failedRuns.load(), gpuRetryProcs = retryProcesses.load(), gpuRecovered = recovered.load(), gpuUnrecovered = unrecovered.load();
     rejected = ps.rejected;
     if (!autoMode) {
       probeResult = L"not applicable (explicit device choice: no probe, no fallback)";
@@ -1174,6 +1300,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (!forTool.empty() || tiny > 0)
     std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);
+  if (gpuFailedRuns > 0) std::wprintf(L"hp2-texup: gpu-failures: %d run(s) lost the GPU, %d texture(s) recovered by retries, %d could not be upscaled\n", gpuFailedRuns, gpuRecovered, gpuUnrecovered);
   else if (fewColour > 0)
     std::wprintf(L"hp2-texup: %d few-colour flat texture(s) upscaled with the vector-style filter\n", fewColour);
   saveQuality();
@@ -1202,6 +1329,7 @@ int wmain(int argc, wchar_t** argv) {
       add(L"summary: runs planned: %zu, %.1f textures on average (caps: %zu textures, %llu input pixels per run)", batchCount,
           batchCount ? static_cast<double>(batchItems) / static_cast<double>(batchCount) : 0.0, batchItemCap, static_cast<unsigned long long>(batchPixelCap));
       add(L"summary: tool runs %d (main and retry), tool processes started %d", runCount, g_toolSpawns.load());
+      add(L"summary: GPU failure lines %d, failed runs %d, retry processes %d, textures recovered %d, not recovered %d", gpuFailLines, gpuFailedRuns, gpuRetryProcs, gpuRecovered, gpuUnrecovered);
     }
     add(L"summary: phases: prepare %.1f s, tool running (GPU busy) %.1f s of %.1f s streaming pipeline wall time, total %.1f s", secPrepare, secGpu, secFinish, totalSec);
     add(L"summary: %d made, %d kept, %d failed, %d upscaled with Real-ESRGAN, %d rejected, %d retried, %d fell back to Lanczos", made, kept, failed, upscaled, rejected, retried, fellBack);

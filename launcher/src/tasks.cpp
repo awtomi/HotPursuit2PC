@@ -836,7 +836,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     // One progress bar over three steps of hp2-texup: reading the disc (5 %), making the textures (80 %), preparing them (15 %).
     double from = 0, span = 0.05;
     std::string last;
-    int made = 0, kept = 0, failed = 0, upscaled = 0, retried = 0, fellBack = 0;
+    int made = 0, kept = 0, failed = 0, upscaled = 0, retried = 0, fellBack = 0, gpuRuns = 0, gpuRecovered = 0, gpuUnrecovered = 0;
     bool esrganSummary = false;
     bool madeSummary = false, prepSummary = false;
     unsigned prepared = 0;
@@ -868,6 +868,8 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
         // (the consolidated summary of hp2-texup: for the log only)
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos", &upscaled, &retried, &fellBack) == 3) {
         esrganSummary = true;
+      } else if (std::sscanf(l.c_str(), "hp2-texup: gpu-failures: %d run(s) lost the GPU, %d texture(s) recovered by retries, %d could not be upscaled", &gpuRuns, &gpuRecovered, &gpuUnrecovered) == 3) {
+        // (device lost, texup_health.h: shown with the final status)
       } else if (std::sscanf(l.c_str(), "hp2-texup: %d made, %d kept (already there), %d failed", &made, &kept, &failed) == 3) {
         madeSummary = true;
       } else if (l.rfind("prebuild: ", 0) == 0 && l.find(" prepared (") != std::string::npos) {
@@ -942,6 +944,10 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     if (esrganSummary)
       done_ += L"  ·  " + i18n::F(L"{0} upscaled with Real-ESRGAN, {1} retried, {2} fell back to Lanczos",
                                   {std::to_wstring(upscaled), std::to_wstring(retried), std::to_wstring(fellBack)});
+    if (gpuUnrecovered > 0)  // (the graphics card lost its device and some textures stayed with the built-in filter: say so)
+      done_ += L"  ·  " + i18n::F(L"{0} textures could not be upscaled by the GPU; they use the built-in filter instead (details in texup.log)", {std::to_wstring(gpuUnrecovered)});
+    else if (gpuRuns > 0)
+      done_ += L"  ·  " + i18n::F(L"{0} textures were redone after a graphics driver error", {std::to_wstring(gpuRecovered)});
     pr.SetStatus(done_);
     pr.fraction = 1;
     Finish(pr, L"", window, done);
