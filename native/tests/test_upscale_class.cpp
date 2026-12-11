@@ -4,6 +4,7 @@
 #include "upscale_overrides.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -50,19 +51,22 @@ TEST(cascade_rules_in_order) {
   s.fewColour = true;
   CHECK(texup::PickModelFromStats(s).cpuArt);
 
-  s = Base();
+  s = Base();  // soft-alpha sprite: smooth (low deviation, few edges)
   s.partial = 0.3;
+  s.lumStd = 30;
+  s.edgeDensity = 0.02;
+  CHECK(std::string(texup::PickModelFromStats(s).rule) == "soft-alpha");
   CHECK(texup::PickModelFromStats(s).model == Model::Lanczos);
+  s.lumStd = 60;  // a contrasty panel with some see-through texels is UI art, not smoke
+  CHECK(texup::PickModelFromStats(s).model != Model::Lanczos);
 
-  s = Base();  // sky
+  s = Base();  // sky / fog: many colours, smooth
   s.w = 512;
-  s.satMean = 0.3;
   s.gradX = 2;
-  s.wrapX = 1.0;
-  s.lumMean = 150;
+  s.edgeDensity = 0.02;
   CHECK(std::string(texup::PickModelFromStats(s).rule) == "sky");
   CHECK(texup::PickModelFromStats(s).model == Model::Lanczos);
-  s.wrapX = 3;  // does not wrap: no longer a sky
+  s.gradX = 20;  // sharp: no longer a sky
   CHECK(texup::PickModelFromStats(s).model != Model::Lanczos);
 
   s = Base();  // UI: flat regions, few colours, small
@@ -74,9 +78,9 @@ TEST(cascade_rules_in_order) {
   s = Base();
   s.w = 128;
   s.h = 32;
-  s.greenShare = 0.8;  // UI beats vegetation
+  s.greenShare = 0.8;  // vegetation beats UI-ness (s03 is a small leaf texture)
   s.partial = 0.1;
-  CHECK(texup::PickModelFromStats(s).model == Model::Std);
+  CHECK(std::string(texup::PickModelFromStats(s).rule) == "vegetation");
 
   s = Base();  // tiler beats asphalt/paint
   s.wrapX = s.wrapY = 1.0;
@@ -94,19 +98,78 @@ TEST(cascade_rules_in_order) {
   s.greenShare = 0.3;
   CHECK(std::string(texup::PickModelFromStats(s).rule) == "vegetation");
 
-  s = Base();  // asphalt
+  s = Base();  // asphalt: dark, grey, no edges, opaque
   s.satMean = 0.1;
-  s.lumStd = 25;
-  s.equalNeighbours = 0.05;
+  s.lumMean = 40;
+  s.edgeDensity = 0.02;
   s.w = 256;
   s.h = 32;
   CHECK(std::string(texup::PickModelFromStats(s).rule) == "asphalt");
-
-  s = Base();  // paint: big, not flat
-  s.w = s.h = 256;
-  CHECK(std::string(texup::PickModelFromStats(s).rule) == "paint");
-  s.equalNeighbours = 0.3;
+  s.lumMean = 90;  // bright grey: not asphalt
   CHECK(texup::PickModelFromStats(s).model == Model::Std);
+
+  s = Base();  // mask: a dark see-through shadow texture
+  s.lumMean = 0;
+  s.transparent = 0.4;
+  s.partial = 0.5;
+  CHECK(std::string(texup::PickModelFromStats(s).rule) == "mask");
+
+  s = Base();  // paint: big, very flat regions, opaque
+  s.w = s.h = 256;
+  s.equalNeighbours = 0.8;
+  CHECK(std::string(texup::PickModelFromStats(s).rule) == "paint");
+  s.equalNeighbours = 0.5;
+  CHECK(texup::PickModelFromStats(s).model == Model::Std);
+}
+
+// The 24 samples of .cache/scratch/upscale-compare (numbers only; glyph/few-colour flags false: they only move a Std result to the CPU art path).
+// Expected from samples.csv: road, foliage, car -> Nomos; rail_sign, ui_font, ui_panel, tiling -> Std; sky, softalpha -> Lanczos.
+TEST(sample_rows_24_of_24) {
+  struct Row {
+    const char* id;
+    Model want;
+    std::uint32_t w, h;
+    double eq, tr, part;
+    int col;
+    double sat, lum, lumsd, green, edge, gradx, wrapx, wrapy;
+  };
+  static const Row rows[] = {
+      {"s01", Model::Nomos, 256, 256, 0.26, 0.00, 0.00, 10, 0.16, 37, 10, 0.00, 0.01, 4.6, 3.24, 1.08},
+      {"s02", Model::Nomos, 256, 256, 0.32, 0.00, 0.00, 12, 0.25, 46, 23, 0.00, 0.02, 4.9, 1.17, 1.04},
+      {"s03", Model::Nomos, 128, 64, 0.20, 0.44, 0.00, 14, 0.45, 72, 23, 0.43, 0.31, 15.7, 0.57, 1.69},
+      {"s04", Model::Nomos, 128, 256, 0.21, 0.46, 0.54, 1, 0.00, 0, 0, 0.00, 0.00, 0.0, 0.0, 0.0},
+      {"s05", Model::Nomos, 128, 256, 0.73, 0.63, 0.37, 1, 0.00, 0, 0, 0.00, 0.00, 0.0, 0.0, 0.0},
+      {"s06", Model::Nomos, 512, 320, 0.91, 0.00, 0.00, 14, 0.76, 24, 15, 0.00, 0.03, 1.8, 1.51, 3.90},
+      {"s07", Model::Nomos, 128, 128, 0.79, 0.00, 0.00, 14, 0.04, 74, 49, 0.00, 0.14, 5.0, 2.85, 20.03},
+      {"s08", Model::Std, 128, 32, 0.43, 0.00, 0.00, 12, 0.06, 106, 23, 0.00, 0.08, 2.5, 1.40, 0.33},
+      {"s09", Model::Std, 64, 64, 0.52, 0.00, 0.00, 16, 0.03, 180, 93, 0.00, 0.30, 34.2, 0.0, 0.0},
+      {"s10", Model::Std, 128, 128, 0.48, 0.00, 0.00, 16, 0.42, 48, 30, 0.00, 0.13, 10.1, 3.36, 2.84},
+      {"s11", Model::Std, 256, 128, 0.24, 0.64, 0.00, 6, 0.03, 92, 22, 0.00, 0.51, 21.6, 1.29, 1.47},
+      {"s12", Model::Std, 368, 128, 0.56, 0.74, 0.04, 6, 0.00, 121, 119, 0.00, 0.27, 34.3, 0.0, 0.0},
+      {"s13", Model::Std, 256, 128, 0.45, 0.68, 0.04, 8, 0.00, 102, 115, 0.00, 0.36, 44.9, 0.0, 0.0},
+      {"s14", Model::Std, 128, 128, 0.27, 0.22, 0.59, 45, 0.02, 76, 63, 0.01, 0.20, 26.4, 0.0, 0.0},
+      {"s15", Model::Std, 128, 128, 0.53, 0.00, 0.00, 16, 0.21, 86, 47, 0.00, 0.42, 26.2, 1.83, 2.86},
+      {"s16", Model::Std, 256, 152, 0.34, 0.39, 0.03, 96, 0.11, 94, 43, 0.00, 0.12, 7.8, 0.0, 1.31},
+      {"s17", Model::Lanczos, 512, 256, 0.28, 0.00, 0.00, 147, 0.43, 121, 27, 0.00, 0.03, 4.8, 6.65, 6.08},
+      {"s18", Model::Lanczos, 256, 256, 0.37, 0.21, 0.31, 43, 0.25, 90, 39, 0.00, 0.05, 5.5, 4.17, 2.95},
+      {"s19", Model::Lanczos, 128, 128, 0.47, 0.11, 0.76, 1, 0.00, 255, 0, 0.00, 0.00, 0.0, 0.0, 0.0},
+      {"s20", Model::Lanczos, 160, 480, 0.53, 0.00, 0.00, 165, 0.42, 78, 75, 0.00, 0.01, 3.0, 58.39, 14.12},
+      {"s21", Model::Std, 64, 64, 0.21, 0.00, 0.00, 14, 0.27, 78, 19, 0.00, 0.20, 6.5, 1.95, 1.35},
+      {"s22", Model::Std, 64, 64, 0.20, 0.00, 0.00, 7, 0.23, 112, 6, 0.00, 0.01, 3.8, 1.18, 1.26},
+      {"s23", Model::Std, 128, 128, 0.25, 0.00, 0.00, 7, 0.14, 86, 9, 0.00, 0.01, 4.4, 0.98, 1.01},
+      {"s24", Model::Std, 128, 128, 0.66, 0.00, 0.00, 10, 0.42, 85, 11, 0.00, 0.00, 1.5, 3.31, 2.97},
+  };
+  int ok = 0;
+  for (const Row& r : rows) {
+    texup::ClassStats s;
+    s.w = r.w, s.h = r.h, s.equalNeighbours = r.eq, s.transparent = r.tr, s.partial = r.part, s.colours = r.col, s.satMean = r.sat, s.lumMean = r.lum;
+    s.lumStd = r.lumsd, s.greenShare = r.green, s.edgeDensity = r.edge, s.gradX = r.gradx, s.wrapX = r.wrapx, s.wrapY = r.wrapy;
+    const texup::Choice c = texup::PickModelFromStats(s);
+    const bool match = c.model == r.want;
+    if (match) ++ok;
+    else std::printf("sample %s: wanted %s, got %s (%s)\n", r.id, texup::ModelName(r.want), texup::ModelName(c.model), c.rule);
+  }
+  CHECK_EQ(ok, 24);
 }
 
 TEST(stats_of_synthetic_textures) {

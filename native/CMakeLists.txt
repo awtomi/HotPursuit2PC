@@ -38,6 +38,8 @@ if(BUILD_TESTING)
   target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_class SOURCES tests/test_upscale_class.cpp src/upscale_class.cpp src/upscale.cpp)  # model classifier cascade, stats, override table parser
   target_include_directories(test_upscale_class PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_upscale_method SOURCES tests/test_upscale_method.cpp)  # --method / --models-dir parsing, model resolution, grouping per model
+  target_include_directories(test_upscale_method PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_esrgan_policy SOURCES tests/test_esrgan_policy.cpp)
   target_include_directories(test_esrgan_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_quality SOURCES tests/test_hd_quality.cpp)  # .quality record, retry decision, _to_delete moves, plan/work progress lines (headers only)

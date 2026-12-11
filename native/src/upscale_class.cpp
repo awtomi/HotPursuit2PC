@@ -87,25 +87,28 @@ ClassStats ComputeClassStats(const std::vector<std::uint32_t>& bgra, std::uint32
 }
 
 Choice PickModelFromStats(const ClassStats& s) {
-  // 2. glyph / few-colour art: the CPU vector filters, no model
-  if (s.glyph || s.fewColour) return {Model::Std, "cpu-art", true};
-  // 3. soft alpha, sky
-  if (s.partial >= kSoftAlphaPartial) return {Model::Lanczos, "soft-alpha", false};
-  if (s.w >= kSkyMinWidth && s.satMean < kSkySatMax && s.gradX < kSkyGradMax && s.wrapX <= kSkyWrapMax && s.lumMean > kSkyLumMin)
-    return {Model::Lanczos, "sky", false};
-  // 4. UI-ness
-  if (s.equalNeighbours >= kUiEqualMin || s.colours <= kUiColoursMax || (s.w <= kUiSmallW && s.h <= kUiSmallH)) return {Model::Std, "ui", false};
-  // 5. tilers (Nomos invents patterns on brick tilers)
-  if (s.wrapX <= kTilerWrapMax && s.wrapY <= kTilerWrapMax && s.edgeDensity >= kTilerEdgeMin && s.satMean < kTilerSatMax)
-    return {Model::Std, "tiler", false};
-  // 6. vegetation
+  // 2. glyph: the CPU vector filters, no model
+  if (s.glyph) return {Model::Std, "cpu-art", true};
+  // 3. soft-alpha sprites (smoke, glows) and smooth gradients (sky, fog): the built-in filter
+  if (s.partial >= kSoftAlphaPartial && s.lumMean >= kSoftLumMin && s.lumStd < kSoftLumStdMax && s.edgeDensity < kSoftEdgeMax)
+    return {Model::Lanczos, "soft-alpha", false};
+  if (s.colours >= kSmoothColoursMin && s.gradX < kSmoothGradMax && s.edgeDensity < kSmoothEdgeMax) return {Model::Lanczos, "sky", false};
+  // 4. Nomos: vegetation, tree-shadow masks, asphalt, car paint (before the few-colour gate: dark road and leaf textures have few colours too)
   if ((s.greenShare >= kVegGreenMin && s.partial >= kVegPartialMin) ||
       (s.transparent >= kVegTransLo && s.transparent <= kVegTransHi && s.greenShare > kVegGreenAlt))
     return {Model::Nomos, "vegetation", false};
-  // 7. asphalt / paint
-  if (s.satMean < kAsphaltSatMax && s.lumStd < kAsphaltLumStdMax && s.equalNeighbours < kAsphaltEqualMax) return {Model::Nomos, "asphalt", false};
-  if (static_cast<std::uint64_t>(s.w) * s.h >= kCarMinTexels && s.equalNeighbours < kCarEqualMax) return {Model::Nomos, "paint", false};
-  // 8. unknown stays x4plus
+  if (s.colours > 0 && s.lumMean < kMaskLumMax && s.transparent + s.partial >= kMaskAlphaMin) return {Model::Nomos, "mask", false};
+  if (s.colours > 0 && s.lumMean < kAsphaltLumMax && s.satMean < kAsphaltSatMax && s.edgeDensity < kAsphaltEdgeMax && s.transparent < kAsphaltTransMax)
+    return {Model::Nomos, "asphalt", false};
+  if (static_cast<std::uint64_t>(s.w) * s.h >= kCarMinTexels && s.equalNeighbours >= kCarEqualMin && s.transparent < kCarTransMax)
+    return {Model::Nomos, "paint", false};
+  // 5. few-colour flat art: the CPU filters
+  if (s.fewColour) return {Model::Std, "cpu-art", true};
+  // 6. UI-ness, tilers (Nomos invents patterns on brick tilers): x4plus
+  if (s.equalNeighbours >= kUiEqualMin || s.colours <= kUiColoursMax || (s.w <= kUiSmallW && s.h <= kUiSmallH)) return {Model::Std, "ui", false};
+  if (s.wrapX <= kTilerWrapMax && s.wrapY <= kTilerWrapMax && s.edgeDensity >= kTilerEdgeMin && s.satMean < kTilerSatMax)
+    return {Model::Std, "tiler", false};
+  // 7. unknown stays x4plus
   return {Model::Std, "default", false};
 }
 

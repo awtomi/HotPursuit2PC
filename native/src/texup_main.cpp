@@ -1,5 +1,6 @@
 // hp2-texup: makes a texture pack from the textures the game dumped (ADR 0018), on the player's PC.
 //   hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--upgrade] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>]
+//             [--method standard|balanced|nomos|lanczos] [--models-dir <dir>] [--retry-model-change] (upscale_method.h)
 //             [--model <name>] [--only <hash prefix>] [--force] [--mark] [--classify] [--coverage] [--progress]
 //             [--usage maximum|high|balanced|moderate|low|background] [--threads N]
 // --usage (hd_gen_usage.h, default balanced): the share of this PC's hardware the run may use: CPU threads of the parallel stages
@@ -45,6 +46,7 @@
 #include "texup_health.h"
 #include "texture_pack.h"
 #include "upscale.h"
+#include "upscale_method.h"
 #include "upscale_overrides.h"
 
 #include "hp2/fileset.h"
@@ -63,6 +65,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <cstring>
 #include <cwchar>
@@ -225,12 +228,12 @@ struct ToolHealth {
 // The tool's stderr+stdout go through a pipe read by a thread into a bounded monitor (texup_health.h): the first failing line
 // (vkQueueSubmit failed -4 ...) sets health.failures and the tool is stopped at once, because it keeps EXITING 0 and writing
 // garbage after a lost device. false is returned then too.
-bool RunTool(const fs::path& tool, const std::wstring& model, int gpu, const hw::GenPreset& usage, const fs::path& in, const fs::path& out,
+bool RunTool(const fs::path& tool, const std::wstring& model, const fs::path& modelsDir, int gpu, const hw::GenPreset& usage, const fs::path& in, const fs::path& out,
              const std::function<void()>& tick, bool& stalled, ToolHealth& health) {
   stalled = false;
   health.failures = 0;
   std::wstring cmd = L"\"" + tool.wstring() + L"\" -i \"" + in.wstring() + L"\" -o \"" + out.wstring() + L"\" -n " + model + L" -s 4 -f png -m \"" +
-                     (tool.parent_path() / L"models").wstring() + L"\"";
+                     modelsDir.wstring() + L"\"";
   if (gpu >= 0) cmd += L" -g " + std::to_wstring(gpu);
   // -j: Maximum is 4:4:6. docs/research/texture-batching-benchmark.md: device lost showed up in 2 of 4 runs of 4:4:6, but 1:2:2 and
   // 2:4:2 were worse on the one machine measured; retuning the profile needs a GPU test (not done here).
@@ -307,6 +310,7 @@ struct Job {
   std::wstring name;
   std::uint32_t w = 0, h = 0;
   std::vector<std::uint32_t> bgra;
+  texup::Model model = texup::Model::Std;  // which model's group runs it (--method balanced/nomos; Std otherwise)
 };
 
 // --upgrade: the scale of an existing replacement (its PNG header against the size in its name), 0 when it cannot be told.
@@ -585,12 +589,13 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "
-                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--retry-low-quality] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
+                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--retry-low-quality] [--method <standard|balanced|nomos|lanczos>] [--models-dir <dir>] [--retry-model-change] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
   std::uint32_t scale = 4;
-  std::wstring filter = L"lanczos", only, model = L"realesrgan-x4plus", toolGpu, usageKey;
+  std::wstring filter = L"lanczos", only, stdModel = L"realesrgan-x4plus", toolGpu, usageKey;
+  texup::MethodOptions mo;
   unsigned threadsArg = 0;
   fs::path tool;
   bool force = false, mark = false, classify = false, coverage = false, progress = false, upgrade = false, retryLow = false;
@@ -599,7 +604,7 @@ int wmain(int argc, wchar_t** argv) {
     if (a == L"--scale" && i + 1 < argc) scale = static_cast<std::uint32_t>(std::wcstoul(argv[++i], nullptr, 10));
     else if (a == L"--filter" && i + 1 < argc) filter = argv[++i];
     else if (a == L"--tool" && i + 1 < argc) tool = argv[++i];
-    else if (a == L"--model" && i + 1 < argc) model = argv[++i];
+    else if (a == L"--model" && i + 1 < argc) stdModel = argv[++i];
     else if (a == L"--tool-gpu" && i + 1 < argc) toolGpu = argv[++i];
     else if (a == L"--only" && i + 1 < argc) only = argv[++i];
     else if (a == L"--usage" && i + 1 < argc) usageKey = argv[++i];
@@ -611,9 +616,19 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--classify") classify = true;
     else if (a == L"--coverage") coverage = true;
     else if (a == L"--progress") progress = true;
-    else {
-      std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
-      return 2;
+    else {  // --method, --models-dir, --retry-model-change (upscale_method.h); anything else is an error
+      const std::wstring next = i + 1 < argc ? argv[i + 1] : L"";
+      std::wstring err;
+      const int used = texup::ConsumeMethodArg(a, i + 1 < argc ? &next : nullptr, mo, err);
+      if (used < 0) {
+        std::fwprintf(stderr, L"%ls\n", err.c_str());
+        return 2;
+      }
+      if (used == 0) {
+        std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());
+        return 2;
+      }
+      i += used - 1;
     }
   }
   if (filter != L"lanczos" && filter != L"nearest" && filter != L"flat" && filter != L"esrgan" && filter != L"auto") {
@@ -634,9 +649,27 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   std::error_code ec;
-  if (ml && !classify && !fs::is_regular_file(tool, ec)) {
+  if (ml && !classify && mo.method != texup::Method::Lanczos && !fs::is_regular_file(tool, ec)) {  // (--method lanczos: CPU only, no tool)
     std::fwprintf(stderr, L"--filter %ls needs --tool <path of realesrgan-ncnn-vulkan.exe>\n", filter.c_str());
     return 2;
+  }
+  // --method balanced|nomos: where the Nomos model lives (--models-dir first, then <tool folder>\models); missing = Nomos textures use x4plus
+  const fs::path toolModels = tool.parent_path() / L"models";
+  if (!mo.modelsDir.empty()) mo.modelsDir = fs::absolute(mo.modelsDir);  // (the tool runs in its own work folder)
+  const auto fileExists = [](const fs::path& p) {
+    std::error_code fec;
+    return fs::is_regular_file(p, fec);
+  };
+  const fs::path nomosDir = (mo.method == texup::Method::Balanced || mo.method == texup::Method::Nomos) && ml && !classify
+                                ? texup::FindModelDir(texup::NomosModelName(), mo.modelsDir, toolModels, fileExists)
+                                : fs::path();
+  const bool nomosInstalled = !nomosDir.empty();
+  if ((mo.method == texup::Method::Balanced || mo.method == texup::Method::Nomos) && ml && !classify && !nomosInstalled)
+    std::fwprintf(stderr, L"hp2-texup: WARNING 4xNomos8kSC-x4 (.param/.bin) not found in --models-dir or %ls: its textures use realesrgan-x4plus\n", toolModels.c_str());
+  texup::Overrides overrides;  // (balanced only) <data root>\hp2-upscale-classes.txt, the data root being the parent of --models-dir
+  if (mo.method == texup::Method::Balanced && !mo.modelsDir.empty()) {
+    std::string raw;
+    if (hdquality::ReadWholeFile(fs::absolute(mo.modelsDir).parent_path() / L"hp2-upscale-classes.txt", raw)) overrides = texup::Overrides::Parse(raw);
   }
   // Hardware usage (hd_gen_usage.h): threads of the parallel stages, the process priority (the upscaler inherits it)
   // An unknown key is an error (exit 2), never a silent Balanced; no --usage at all is Balanced and says so in the log.
@@ -755,14 +788,43 @@ int wmain(int argc, wchar_t** argv) {
   int made = 0, kept = 0, failed = 0, rejected = 0, tiny = 0, fewColour = 0, glyphs = 0;
   int gpuFailLines = 0, gpuFailedRuns = 0, gpuRetryProcs = 0, gpuRecovered = 0, gpuUnrecovered = 0;  // (device-lost handling, texup_health.h)
   std::vector<Job> forTool;
-  // An existing result: is it made again (--upgrade: a lower scale; --retry-low-quality: its record says it is weak, or has none)?
-  // `oldScale` gets its scale (for the _to_delete folder).
+  // --method: which model (or none) a texture that goes to the tool gets; standard (the default) is always x4plus, nothing is computed
+  const auto pickModel = [&](const std::wstring& name, const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+    if (mo.method == texup::Method::Balanced) {
+      const texup::Choice c = texup::PickModel(bgra, w, h);
+      return texup::ResolveModel(mo.method, &c, overrides.Lookup(hdquality::KeyOf(name)), nomosInstalled);
+    }
+    return texup::ResolveModel(mo.method, nullptr, std::nullopt, nomosInstalled);
+  };
+  // --retry-model-change: the record says a photo texture was made by another model than the one wanted now (read here, single-threaded)
+  std::unordered_map<std::wstring, bool> changedMemo;
+  const auto modelChanged = [&](const std::wstring& name) {
+    const auto memo = changedMemo.find(name);
+    if (memo != changedMemo.end()) return memo->second;
+    bool changed = false;
+    const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
+    std::uint32_t w = 0, h = 0;
+    std::vector<std::uint32_t> px;
+    if (e && e->cls == "photo" && texpack::ReadPng((in / name).wstring(), w, h, px))
+      changed = texup::ModelChanged(e->cls, e->result, pickModel(name, px, w, h));
+    changedMemo[name] = changed;
+    return changed;
+  };
+  // An existing result: is it made again (--upgrade: a lower scale; --retry-low-quality: its record says it is weak, or has none;
+  // --retry-model-change: made by another model than --method wants now)? `oldScale` gets its scale (for the _to_delete folder).
   const auto needsWork = [&](const std::wstring& name, std::uint32_t& oldScale) {
     oldScale = 0;
-    if (!upgrade && !retryLow) return false;
+    if (!upgrade && !retryLow && !(mo.retryModelChange && ml)) return false;
     const std::uint32_t had = FileScale(out / name, name);
     oldScale = had;
     if (upgrade && had && had < scale) return true;
+    if (mo.retryModelChange && ml && modelChanged(name)) {
+      if (!oldScale) {
+        const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
+        if (e) oldScale = e->scale;
+      }
+      return true;
+    }
     if (!retryLow) return false;
     const std::string key = hdquality::KeyOf(name);
     std::uint32_t w = 0, h = 0;
@@ -889,15 +951,20 @@ int wmain(int argc, wchar_t** argv) {
       if (n > 0) slots[i].text.assign(line, static_cast<std::size_t>(n));
       return;
     }
-    bool isTiny = false;
+    bool isTiny = false, lanczosByChoice = false;
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
-      if (!esrgan::TooSmallForTool(job.w, job.h)) {  // (the tool fails on images under 16 px on a side: Lanczos for them)
+      const texup::Model pick = pickModel(name, job.bgra, job.w, job.h);
+      if (pick == texup::Model::Lanczos) {
+        lanczosByChoice = true;
+      } else if (!esrgan::TooSmallForTool(job.w, job.h)) {  // (the tool fails on images under 16 px on a side: Lanczos for them)
+        job.model = pick;
         slots[i].toTool = true;
         slots[i].job = std::move(job);
         return;
+      } else {
+        bump(tiny);
+        isTiny = true;
       }
-      bump(tiny);
-      isTiny = true;
     }
     std::vector<std::uint32_t> big;
     // flat art of a few colours (fonts, icons): the vector-style upscaler; not applicable (or another filter): Lanczos as before
@@ -922,7 +989,7 @@ int wmain(int argc, wchar_t** argv) {
     if (filter != L"nearest") big = texup::WithAlpha(big, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
     // Lanczos/nearest: flat art made as intended by a flat-aware filter is fine ("ok"); a photo, a tiny texture the tool cannot take
     // or an explicit classic filter is "low" (a model result would be better)
-    const bool flatOk = kind == texup::Kind::Flat && (filter == L"flat" || filter == L"auto");
+    const bool flatOk = lanczosByChoice || (kind == texup::Kind::Flat && (filter == L"flat" || filter == L"auto"));
     if (finish(name, std::move(big), job.w * scale, job.h * scale, isTiny ? "cpu-tiny" : kind == texup::Kind::Flat ? "flat" : "photo", flatOk ? "ok" : "low", "cpu")) bump(made);
     else bump(failed);
     step(i);
@@ -943,7 +1010,20 @@ int wmain(int argc, wchar_t** argv) {
   slots.clear();
 
   int upscaled = 0, retried = 0, fellBack = tiny;
-  if (!forTool.empty()) {
+  // One tool run set per model (a tool process loads one model): the textures are grouped by Job.model, Std first. Without --method every
+  // texture is Std: one group holding the whole list in its original order, exactly as before.
+  const bool toolRan = !forTool.empty();
+  std::vector<Job> allTool = std::move(forTool);
+  std::vector<texup::Model> modelOfJob;
+  for (const Job& j : allTool) modelOfJob.push_back(j.model);
+  const std::vector<texup::ModelGroup> groups = texup::GroupByModel(modelOfJob);
+  for (const texup::ModelGroup& grp : groups) {
+    forTool.clear();
+    for (const std::size_t id : grp.ids) forTool.push_back(std::move(allTool[id]));
+    const std::wstring model = texup::ModelNameFor(grp.model, stdModel);
+    // -m of this group: the folder that holds its files (--models-dir first, then <tool folder>\models, where x4plus lives)
+    const fs::path foundDir = texup::FindModelDir(model, mo.modelsDir, toolModels, fileExists);
+    const fs::path modelsDir = foundDir.empty() ? toolModels : foundDir;
     secPrepare = phaseSec(startedAt);
     // a work folder of our own next to the results: colour-only inputs (one folder per batch), the tool's outputs (removed afterwards)
     const fs::path work = out / L".texup-work";
@@ -1011,8 +1091,8 @@ int wmain(int argc, wchar_t** argv) {
     batchItemCap = hw::MaxRunItemsFor(usage.vramBudgetMb);
     batchPixelCap = hw::MaxRunPixelsFor(usage.vramBudgetMb, ram);
     const auto batches = hw::PlanBatches(estimates, ~0ull, batchItemCap, &pixels, batchPixelCap);
-    batchCount = batches.size();
-    batchItems = forTool.size();
+    batchCount += batches.size();
+    batchItems += forTool.size();
     const unsigned toolThreads = hw::StageThreads(threads, maxPixels * 16 * std::max<std::uint64_t>(16, static_cast<std::uint64_t>(scale) * scale), ram);
     std::wprintf(L"hp2-texup: %zu texture(s) through %ls (%ls, GPU %ls), %zu run(s), usage %ls: %u thread(s), %u MB, -j %d:%d:%d -t %d...\n", forTool.size(),
                  tool.filename().c_str(), model.c_str(), gpu >= 0 ? std::to_wstring(gpu).c_str() : L"chosen by the tool", batches.size(),
@@ -1108,7 +1188,7 @@ int wmain(int argc, wchar_t** argv) {
       bool stalled = false;
       const int device = retry ? safeGpu : gpu;
       health.hold = false;
-      bool ok = RunTool(tool, model, device, usage, in, outDir, polled, stalled, health);
+      bool ok = RunTool(tool, model, modelsDir, device, usage, in, outDir, polled, stalled, health);
       // The tool can lose the GPU device and still exit 0 with garbage files (texup_health.h): a run whose output reported a failure,
       // or whose untaken results are missing/empty/the wrong size, is discarded for those textures and redone with safer settings.
       // A clean run changes nothing here (the check only reads the PNG headers of results the consumer has not taken yet).
@@ -1155,7 +1235,7 @@ int wmain(int argc, wchar_t** argv) {
             health.hold = false;
             for (const std::size_t k : part) taken[k] = 0;  // (released: the consumer may take what this process writes)
             ++retryProcesses;
-            const bool fixed = RunTool(tool, model, device, safer, sub, outDir, polled, stalled, health);
+            const bool fixed = RunTool(tool, model, modelsDir, device, safer, sub, outDir, polled, stalled, health);
             const std::vector<std::size_t> bad = claimBad(part, health.failures.load() > 0 || !fixed);
             health.hold = false;
             still.insert(still.end(), bad.begin(), bad.end());
@@ -1222,7 +1302,7 @@ int wmain(int argc, wchar_t** argv) {
         if (scale == 2) big = texup::Half(big, rw, rh);
       }
       const std::string device = st[k].viaRetry || (gpu >= 0 && gpu == safeGpu) ? "safe-d3d12" : gpu >= 0 ? "native-" + std::to_string(gpu) : "tool-default";
-      if (finish(j.name, std::move(big), j.w * scale, j.h * scale, "photo", v == hw::Verdict::Ok ? "esrgan" : v == hw::Verdict::Rejected ? "rejected" : "missing", device)) bump(made);
+      if (finish(j.name, std::move(big), j.w * scale, j.h * scale, "photo", v == hw::Verdict::Ok ? texup::ResultWord(j.model) : v == hw::Verdict::Rejected ? "rejected" : "missing", device)) bump(made);
       else bump(failed);
       std::vector<std::uint32_t>().swap(st[k].rgb);  // (what this texture held is freed now)
       std::vector<std::uint32_t>().swap(st[k].plain);
@@ -1238,14 +1318,14 @@ int wmain(int argc, wchar_t** argv) {
     };
     const ULONGLONG pipeStart = GetTickCount64();
     const hw::PipelineStats ps = hw::RunBatchPipeline(forTool.size(), batches, hooks);
-    secGpu = gpuSeconds;
-    runCount = ps.runs;
-    secFinish = phaseSec(pipeStart);
-    upscaled = ps.upscaled;
+    secGpu += gpuSeconds;
+    runCount += ps.runs;
+    secFinish += phaseSec(pipeStart);
+    upscaled += ps.upscaled;
     fellBack += ps.fellBack;
-    retried = ps.retried;
-    gpuFailLines = health.totalFailures.load(), gpuFailedRuns = failedRuns.load(), gpuRetryProcs = retryProcesses.load(), gpuRecovered = recovered.load(), gpuUnrecovered = unrecovered.load();
-    rejected = ps.rejected;
+    retried += ps.retried;
+    gpuFailLines += health.totalFailures.load(), gpuFailedRuns += failedRuns.load(), gpuRetryProcs += retryProcesses.load(), gpuRecovered += recovered.load(), gpuUnrecovered += unrecovered.load();
+    rejected += ps.rejected;
     if (!autoMode) {
       probeResult = L"not applicable (explicit device choice: no probe, no fallback)";
       if (ps.toolFailed || ps.stalled || ps.rejected > 0) std::wprintf(L"hp2-texup: explicit device %ls: tool %ls, %d result(s) rejected (no automatic fallback)\n", gpuMode.c_str(), ps.toolFailed ? L"failed" : ps.stalled ? L"stalled" : L"ok", ps.rejected);
@@ -1329,7 +1409,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (listed) std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
   }
-  if (!forTool.empty() || tiny > 0)
+  if (toolRan || tiny > 0)
     std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);
   if (gpuFailedRuns > 0) std::wprintf(L"hp2-texup: gpu-failures: %d run(s) lost the GPU, %d texture(s) recovered by retries, %d could not be upscaled\n", gpuFailedRuns, gpuRecovered, gpuUnrecovered);
   else if (fewColour > 0)
@@ -1352,7 +1432,7 @@ int wmain(int argc, wchar_t** argv) {
     add(L"summary: usage %ls%ls, scale %ux, filter %ls", hw::GenUsageKey(usageKind), usageGiven ? L"" : L" (no --usage given: default)", scale, filter.c_str());
     add(L"summary: threads %u of %u logical processors (%ls), priority class 0x%X%ls", threads, cores, threadsArg ? L"--threads" : L"preset", usedPreset.priorityClass,
         usedPreset.backgroundIo ? L" + background I/O" : L"");
-    if (!forTool.empty() || tiny > 0) {
+    if (toolRan || tiny > 0) {
       add(L"summary: GPU %ls (%u MB video memory), choice: %ls", gpuName.c_str(), gpuVramMb, gpuChoice.c_str());
       add(L"summary: GPU probe: %ls", probeResult.c_str());
       add(L"summary: realesrgan -j %d:%d:%d -t %d, video memory budget %u MB, pause %u ms", usedPreset.jLoad, usedPreset.jProc, usedPreset.jSave,

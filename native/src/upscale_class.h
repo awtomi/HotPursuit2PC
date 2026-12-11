@@ -36,18 +36,19 @@ struct Choice {
   bool cpuArt = false;           // glyph / few-colour art: the CPU vector filters, no model involved (model stays Std)
 };
 
-// Thresholds (starting points from the spec, NOT yet tuned on the 24 samples: see the spec, brief 5).
-inline constexpr double kSoftAlphaPartial = 0.25;
-inline constexpr std::uint32_t kSkyMinWidth = 256;
-inline constexpr double kSkySatMax = 0.45, kSkyGradMax = 6.0, kSkyWrapMax = 1.5, kSkyLumMin = 90.0;
+// Thresholds, tuned on the 24 samples (.cache/scratch/upscale-compare, 24/24 against samples.csv; numeric rows in test_upscale_class.cpp).
+inline constexpr double kSoftAlphaPartial = 0.25, kSoftLumMin = 20.0, kSoftLumStdMax = 45.0, kSoftEdgeMax = 0.10;
+inline constexpr int kSmoothColoursMin = 100;
+inline constexpr double kSmoothGradMax = 6.0, kSmoothEdgeMax = 0.06;
 inline constexpr double kUiEqualMin = 0.35;
 inline constexpr int kUiColoursMax = 64;
 inline constexpr std::uint32_t kUiSmallW = 128, kUiSmallH = 64;
 inline constexpr double kTilerWrapMax = 1.5, kTilerEdgeMin = 0.15, kTilerSatMax = 0.35;
 inline constexpr double kVegGreenMin = 0.35, kVegPartialMin = 0.05, kVegTransLo = 0.15, kVegTransHi = 0.6, kVegGreenAlt = 0.25;
-inline constexpr double kAsphaltSatMax = 0.20, kAsphaltLumStdMax = 40.0, kAsphaltEqualMax = 0.15;
+inline constexpr double kMaskLumMax = 20.0, kMaskAlphaMin = 0.5;  // dark see-through masks (tree shadows)
+inline constexpr double kAsphaltLumMax = 60.0, kAsphaltSatMax = 0.30, kAsphaltEdgeMax = 0.05, kAsphaltTransMax = 0.05;
 inline constexpr std::uint32_t kCarMinTexels = 128 * 128;
-inline constexpr double kCarEqualMax = 0.25;
+inline constexpr double kCarEqualMin = 0.75, kCarTransMax = 0.05;
 
 ClassStats ComputeClassStats(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
 // The cascade (rules 2..8; the override table, rule 1, is applied by the caller: upscale_overrides.h).
