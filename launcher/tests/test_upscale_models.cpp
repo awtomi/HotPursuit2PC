@@ -165,10 +165,18 @@ TEST(wrong_hash_truncated_and_unknown_are_refused) {
   Drop(r);
 }
 
-TEST(unpinned_table_entries_are_never_installable) {
+TEST(shipped_table_is_pinned_and_rejects_wrong_files) {
   const fs::path r = Scratch("pin"), data = r / "data";
-  // the shipped table (hashes still to be pinned): even the right file names are refused
-  for (const Known& k : kKnownModels) CHECK(!IsPinned(k));
+  const auto hex64 = [](const char* h) {
+    const std::string s(h);
+    return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+  };
+  for (const Known& k : kKnownModels) {
+    CHECK(IsPinned(k));
+    CHECK(hex64(k.param.sha256) && hex64(k.bin.sha256));
+    CHECK(k.param.size > 0 && k.bin.size > 0);
+  }
+  // right names but synthetic content: refused (size/hash differ), nothing installed
   Put(r / "s" / "4xNomos8kSC-x4.param", kParam);
   Put(r / "s" / "4xNomos8kSC-x4.bin", kBin);
   Options o;
@@ -176,7 +184,7 @@ TEST(unpinned_table_entries_are_never_installable) {
   o.dataRoot = data;
   fs::create_directories(data);
   const Result res = InstallModel(o);
-  CHECK(res.status == Status::NotPinned);
+  CHECK(res.status == Status::Mismatch);
   CHECK(!Exists(data / "upscale-models" / "4xNomos8kSC-x4.bin"));
   Drop(r);
 }

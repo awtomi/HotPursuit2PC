@@ -28,11 +28,12 @@ struct Known {
   FileSpec param, bin;
 };
 
-// TODO(hashes): the SHA-256 and sizes of the converted 4xNomos8kSC ncnn pair are NOT pinned: they must be computed from the release
-// asset `4xNomos8kSC-ncnn.zip` once it is published (brief 5). Until then a Known entry with an empty hash is never installable (every
-// import of it is refused as NotPinned). Do NOT invent values here.
+// Pinned from the converted ncnn pair that hp2-texup runs (upscale-models/ncnn-run/models). A Known entry with an empty hash is never
+// installable (refused as NotPinned).
 inline constexpr Known kKnownModels[] = {
-    {"4xNomos8kSC-x4", "Nomos8kSC 4x", "CC BY 4.0 (Helaman)", {"4xNomos8kSC-x4.param", 0, ""}, {"4xNomos8kSC-x4.bin", 0, ""}},
+    {"4xNomos8kSC-x4", "Nomos8kSC 4x", "CC BY 4.0 (Helaman)",
+     {"4xNomos8kSC-x4.param", 102765, "3203034dfbcb3f1b26b7766598f2c78b809bea4e27c150f93dff66d841c29974"},
+     {"4xNomos8kSC-x4.bin", 33424520, "a6a3eab6a7854104caca349596171d06ad49585c49a19cf0e5f10d73e98ea5f9"}},
 };
 
 inline bool IsPinned(const Known& k) {
