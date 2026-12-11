@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Controls
+- **Vibration:** the game's rumble now reaches XInput controllers. The pad area now reports two actuators (scePadInfoAct), so the game sends its actuator align (RPC 8) and direct data (SifSetDma of the libpad command block); the heavy motor drives the left motor and the light on/off motor the right one, stopped in menus, pause, on focus loss and at exit. New Settings row "Vibration" (Off, 25-100 %, `[controls] rumble`, `HP2_RUMBLE`; `HP2_RUMBLE_LOG=1` prints the computed values). Notes: docs/research/rumble.md.
+
 ### Launcher
 - **Storage page:** shows what the data folder holds (cache, HD textures, base game, saves, screenshots, disc copy, other) with sizes and file counts. "Delete all cache" and "Delete all HD textures (keep base game)" press-twice buttons send the files to the Recycle Bin, run in the background and never touch saves, screenshots, your disc copy or the base game. A drive with no Recycle Bin asks for an explicit extra confirmation before deleting permanently.
 - **Screenshots manager:** thumbnail grid with count and size, full-size viewer (arrows, Esc), multi-select, delete to the Recycle Bin, copy image, rename, show in Explorer. Thumbnails never keep a file open, so delete and rename always work.

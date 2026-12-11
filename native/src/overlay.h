@@ -3,6 +3,7 @@
 #pragma once
 #include "audio_gain.h"
 #include "deadzone.h"
+#include "rumble.h"
 
 #include <cstdint>
 #include <string>
@@ -33,6 +34,7 @@ struct Settings {
   int hdTextures = 2;  // [textures] (not saved by Save): 0 Original (1x / Off) = replace=0, 1 2x, 2 4x, 3 8x = replace=1 + hd_scale (hd_option.h)
   audiogain::Volumes vol;  // [audio] master / music / effects / radio, percent: changed live in the menu Audio panel (no Apply)
   int deadzone = deadzone::kDefault;  // [controls] deadzone: percent of the pad sticks' travel ignored around the centre (0..40; launcher Settings; HP2_DEADZONE wins)
+  int rumble = rumble::kDefault;  // [controls] rumble: strength of the controller vibration in percent (0 = off, 100 default; launcher Settings; HP2_RUMBLE wins)
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
 };
 

@@ -5,16 +5,16 @@
 
 TEST(pick_follows_the_actuator_align) {
   const std::uint8_t data[6] = {0, 200, 0, 0, 0, 0};
-  const std::uint8_t align[6] = {0, 1, 0xFF, 0xFF, 0xFF, 0xFF};  // what the game sends: byte 0 small motor, byte 1 large motor
+  const std::uint8_t align[6] = {0, 1, 0xFF, 0xFF, 0xFF, 0xFF};  // what the game sends: byte 0 light motor, byte 1 heavy motor
   const rumble::Motors m = rumble::Pick(data, align);
-  CHECK(m.small == 0 && m.large == 200);
-  const std::uint8_t swapped[6] = {1, 0, 0xFF, 0xFF, 0xFF, 0xFF};  // byte 0 drives the large motor instead
+  CHECK(m.light == 0 && m.heavy == 200);
+  const std::uint8_t swapped[6] = {1, 0, 0xFF, 0xFF, 0xFF, 0xFF};  // byte 0 drives the heavy motor instead
   const rumble::Motors s = rumble::Pick(data, swapped);
-  CHECK(s.small == 200 && s.large == 0);
+  CHECK(s.light == 200 && s.heavy == 0);
   const std::uint8_t none[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // before scePadSetActAlign: nothing is driven
   const std::uint8_t loud[6] = {255, 255, 255, 255, 255, 255};
   const rumble::Motors z = rumble::Pick(loud, none);
-  CHECK(z.small == 0 && z.large == 0);
+  CHECK(z.light == 0 && z.heavy == 0);
 }
 
 TEST(scaling_8_to_16_bit) {
@@ -22,8 +22,8 @@ TEST(scaling_8_to_16_bit) {
   CHECK(full.left == 65535 && full.right == 65535);  // v * 257: 255 -> 65535
   CHECK(rumble::ToXInput({0, 1}, 100, true).left == 257);
   CHECK(rumble::ToXInput({0, 128}, 100, true).left == 128 * 257);
-  const auto small = rumble::ToXInput({1, 0}, 100, true);  // the small motor is on/off: right, no left
-  CHECK(small.right == 65535 && small.left == 0);
+  const auto light = rumble::ToXInput({1, 0}, 100, true);  // the light motor is on/off: right, no left
+  CHECK(light.right == 65535 && light.left == 0);
   CHECK(rumble::ToXInput({0, 0}, 100, true).left == 0 && rumble::ToXInput({0, 0}, 100, true).right == 0);
 }
 

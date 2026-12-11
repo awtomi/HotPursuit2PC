@@ -2336,7 +2336,7 @@ void RumbleUpdate(bool active) {
   if (log) {
     static int n = 0;
     if (n++ < 3000)
-      Log("rumble: small %u large %u strength %d%% active %d -> xinput left %u right %u (vblank %llu)", m.small, m.large, percent, active ? 1 : 0,
+      Log("rumble: light %u heavy %u strength %d%% active %d -> xinput left %u right %u (vblank %llu)", m.light, m.heavy, percent, active ? 1 : 0,
           sp.left, sp.right, static_cast<unsigned long long>(g_vblanks));
   }
   if (g_xinputSet) {

@@ -1,0 +1,10 @@
+# Rumble: how the game drives the actuators (2026-12-11)
+
+libpad 2500 / padman 4.3, as linked into SLUS-20362. Addresses are guest addresses.
+
+- Pad area (type 2, 0x80 bytes per struct): `scePadInfoAct` (0x002824C8) answers only when byte 0x72 ("ok") is 1, byte 0x64 >= 2 and the requested actuator < byte 0x6A (actuator count; -1 returns the count). Per-actuator info is read at 0x30 + 4n. The stub used to leave 0x64/0x6A at 0, so the game skipped all actuator code.
+- `scePadSetActAlign` (0x002829B8): RPC on the pad service 80000100, function 1, send word 0 = 8, word 1 = port, word 2 = slot, bytes 12..17 = align (which actuator each data byte drives, 0xFF none). Reply word 5 must be 1. The game sends {0, 1, FF, FF, FF, FF}: data byte 0 = light motor (on/off), byte 1 = heavy motor (0..255). 80000101 (client 0x00336B28) is bound but never called.
+- `scePadSetActDirect` (0x002828F8): writes six bytes at +12 of a 32-byte command block at 0x00336C40 + port*128 + slot*32 (+0 counter, +4 = 1, +8 = 6) and DMAs it to the I/O side with SifSetDma (syscall 0x77, list on the scratchpad stack, destination IOP 0/0x20 alternating). The runtime reads the block at the syscall.
+- Game side: effects update 0x00155D40 (called from 0x0012F5D8) -> 0x0011D3D8 stores 6 bytes at 0x002DE608 + port*6 and a send flag at 0x0032FC08 + port*4; the pad update 0x0011CA78 sends it. Gates: pad id byte at 0x00330350 + player must be 0x73 or 0x79 (set from the pad setup state machine), and the per-player Vibration option byte at 0x0030CDCD + 1744*player (on by default in a new profile). Effects start from the car physics (0x001560F0 and neighbours): collisions and rough ground.
+- Runtime: `rumble.h` (pure mapping, tests in `native/tests/test_rumble.cpp`), `RumbleUpdate` in `native/src/main.cpp` (XInput pad 0). Heavy motor v -> left v*257, light motor nonzero -> right 65535, both scaled by `[controls] rumble`.
+- Unverified: how it feels on a real pad (no physical pad was available); whether the light motor byte can be other than 0/1.

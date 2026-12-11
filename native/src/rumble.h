@@ -24,29 +24,29 @@ inline bool ParseEnv(const char* text, int& out) {
   return true;
 }
 
-// The two DualShock actuators as the game drives them: motor 0 is the small one (on/off), motor 1 the large one (0..255).
-struct Motors { std::uint8_t small = 0, large = 0; };
+// The two DualShock actuators as the game drives them: motor 0 is the light one (on/off), motor 1 the heavy one (0..255).
+struct Motors { std::uint8_t light = 0, heavy = 0; };
 
 // libpad's actuator data: data[i] drives the actuator align[i] (0xFF = none; set with scePadSetActAlign), six bytes each.
 inline Motors Pick(const std::uint8_t* data, const std::uint8_t* align) {
   Motors m;
   for (int i = 0; i < 6; ++i) {
-    if (align[i] == 0) m.small = std::max(m.small, data[i]);
-    else if (align[i] == 1) m.large = std::max(m.large, data[i]);
+    if (align[i] == 0) m.light = std::max(m.light, data[i]);
+    else if (align[i] == 1) m.heavy = std::max(m.heavy, data[i]);
   }
   return m;
 }
 
-// XInput speeds (0..65535). The small motor is on when its byte is not 0 (ASSUMPTION: the game sends 0/1 or 0/FF) and runs the right,
-// high-frequency motor at full speed; the large motor's byte scales 8 -> 16 bit (v * 257) on the left, low-frequency one. `percent` is
+// XInput speeds (0..65535). The light motor is on when its byte is not 0 (ASSUMPTION: the game sends 0/1 or 0/FF) and runs the right,
+// high-frequency motor at full speed; the heavy motor's byte scales 8 -> 16 bit (v * 257) on the left, low-frequency one. `percent` is
 // the strength setting; `enabled` false (menus, pause, focus lost, setting off) gives zero.
 struct XInputSpeeds { std::uint16_t left = 0, right = 0; };
 inline XInputSpeeds ToXInput(Motors m, int percent, bool enabled) {
   XInputSpeeds s;
   const int p = Clamp(percent);
   if (!enabled || p == 0) return s;
-  s.right = static_cast<std::uint16_t>(m.small ? 65535 * p / 100 : 0);
-  s.left = static_cast<std::uint16_t>(m.large * 257 * p / 100);
+  s.right = static_cast<std::uint16_t>(m.light ? 65535 * p / 100 : 0);
+  s.left = static_cast<std::uint16_t>(m.heavy * 257 * p / 100);
   return s;
 }
 

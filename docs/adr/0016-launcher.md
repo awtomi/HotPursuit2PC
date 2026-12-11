@@ -128,3 +128,7 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
 - **About > Copy diagnostics** (`diagnostics.{h,cpp}`): system, settings and the last log lines; the user and PC names and any drive:/Users/<name> prefix are replaced by placeholders (also inside the log tail).
 - **Disc Artwork** row, Restore Default Icon, Storage "Delete disc artwork": ADR 0035. Labels that did not fit the 16 px floor were shortened in es/pt/fr/de/it.
 - **HD Textures:** when the game wrote quarantine.txt in the data root (ADR 0018 addendum) the page shows how many replacements were skipped and a "Regenerate Skipped Textures" button (the full Generate).
+
+## Addendum 2026-12-11: Vibration row
+
+General group, after Stick Deadzone: "Vibration", a dropdown Off / 25% / 50% / 75% / 100% (default 100%), stored as `[controls] rumble` (percent) in `hp2native.ini` and read by the game through `rumble_ini.h` (`HP2_RUMBLE` wins). It scales the strength of the controller motors; the game's own per-player Vibration option (on by default) still decides whether the game asks for vibration. Labels and help are in all six languages and `Vibration` is in the label-fit test list.
