@@ -6,7 +6,7 @@
 ; No game files, ROM or ISO content is ever part of the installer: the player's own disc is read by the launcher afterwards.
 ; Install modes (PrivilegesRequiredOverridesAllowed=dialog): "just for me" (per-user, no administrator, %LOCALAPPDATA%\Programs)
 ; or "for all users" (administrator, Program Files). The player's data (saves, settings, textures) lives in
-; %LOCALAPPDATA%\HotPursuit2PC (installed.flag, userdata.h) and survives updates and uninstalling.
+; %LOCALAPPDATA%\HotPursuit2PC (installed.flag, userdata.h) and survives updates and, by default, uninstalling (the uninstaller offers an unchecked, guarded "delete my user data" option).
 
 #ifndef AppVersion
   #error Pass the version: ISCC.exe /DAppVersion=0.5.4 installer\hp2.iss
@@ -120,6 +120,84 @@ brazilianportuguese.Downgrade=A versão %1 já está instalada e este instalador
 french.Downgrade=La version %1 est déjà installée et ce programme d'installation est de la version plus ancienne %2. Installer quand même l'ancienne version ? Vos sauvegardes et paramètres ne sont pas affectés.
 german.Downgrade=Version %1 ist bereits installiert, dieses Setup enthält die ältere Version %2. Die ältere Version trotzdem installieren? Ihre Spielstände und Einstellungen bleiben unberührt.
 italian.Downgrade=La versione %1 è già installata e questo programma di installazione è della versione più vecchia %2. Installare comunque la versione più vecchia? I tuoi salvataggi e le impostazioni non vengono toccati.
+english.UdTitle=Uninstall Hot Pursuit 2 PC
+spanish.UdTitle=Desinstalar Hot Pursuit 2 PC
+brazilianportuguese.UdTitle=Desinstalar Hot Pursuit 2 PC
+french.UdTitle=Désinstaller Hot Pursuit 2 PC
+german.UdTitle=Hot Pursuit 2 PC deinstallieren
+italian.UdTitle=Disinstalla Hot Pursuit 2 PC
+english.UdIntro=The program files will be removed. Your own data is kept unless you choose otherwise below.
+spanish.UdIntro=Se eliminarán los archivos del programa. Tus datos se conservan, salvo que elijas lo contrario más abajo.
+brazilianportuguese.UdIntro=Os arquivos do programa serão removidos. Seus dados são mantidos, a menos que você escolha o contrário abaixo.
+french.UdIntro=Les fichiers du programme seront supprimés. Vos données sont conservées, sauf si vous choisissez le contraire ci-dessous.
+german.UdIntro=Die Programmdateien werden entfernt. Ihre Daten bleiben erhalten, sofern Sie unten nichts anderes wählen.
+italian.UdIntro=I file del programma verranno rimossi. I tuoi dati vengono conservati, a meno che tu non scelga diversamente qui sotto.
+english.UdPath=User data folder: %1
+spanish.UdPath=Carpeta de datos del usuario: %1
+brazilianportuguese.UdPath=Pasta de dados do usuário: %1
+french.UdPath=Dossier des données utilisateur : %1
+german.UdPath=Ordner der Benutzerdaten: %1
+italian.UdPath=Cartella dei dati utente: %1
+english.UdCheck=Also delete my user data (saves, screenshots, textures, caches, settings)
+spanish.UdCheck=Borrar también mis datos de usuario (partidas, capturas, texturas, cachés, ajustes)
+brazilianportuguese.UdCheck=Apagar também meus dados de usuário (jogos salvos, capturas, texturas, caches, configurações)
+french.UdCheck=Supprimer aussi mes données utilisateur (sauvegardes, captures, textures, caches, paramètres)
+german.UdCheck=Auch meine Benutzerdaten löschen (Spielstände, Screenshots, Texturen, Caches, Einstellungen)
+italian.UdCheck=Elimina anche i miei dati utente (salvataggi, schermate, texture, cache, impostazioni)
+english.UdOther=Only the folder above is ever deleted. If you use another data location (a portable copy or a custom data folder), it is not touched.
+spanish.UdOther=Solo se borra la carpeta indicada arriba. Si usas otra ubicación de datos (una copia portátil o una carpeta personalizada), no se toca.
+brazilianportuguese.UdOther=Somente a pasta indicada acima é apagada. Se você usa outro local de dados (uma cópia portátil ou uma pasta personalizada), ele não é tocado.
+french.UdOther=Seul le dossier indiqué ci-dessus est supprimé. Si vous utilisez un autre emplacement de données (copie portable ou dossier personnalisé), il n'est pas touché.
+german.UdOther=Es wird nur der oben genannte Ordner gelöscht. Ein anderer Datenspeicherort (portable Kopie oder benutzerdefinierter Ordner) bleibt unberührt.
+italian.UdOther=Viene eliminata solo la cartella indicata sopra. Un'altra posizione dei dati (copia portatile o cartella personalizzata) non viene toccata.
+english.UdNone=The user data folder does not exist: there is nothing to delete.
+spanish.UdNone=La carpeta de datos del usuario no existe: no hay nada que borrar.
+brazilianportuguese.UdNone=A pasta de dados do usuário não existe: não há nada para apagar.
+french.UdNone=Le dossier des données utilisateur n'existe pas : il n'y a rien à supprimer.
+german.UdNone=Der Ordner der Benutzerdaten existiert nicht: Es gibt nichts zu löschen.
+italian.UdNone=La cartella dei dati utente non esiste: non c'è nulla da eliminare.
+english.UdRefused=For safety, this folder cannot be deleted automatically (unexpected path or link). Nothing was deleted; remove it by hand if you want to.
+spanish.UdRefused=Por seguridad, esta carpeta no se puede borrar automáticamente (ruta inesperada o enlace). No se borró nada; elimínala a mano si lo deseas.
+brazilianportuguese.UdRefused=Por segurança, esta pasta não pode ser apagada automaticamente (caminho inesperado ou link). Nada foi apagado; remova-a manualmente se quiser.
+french.UdRefused=Par sécurité, ce dossier ne peut pas être supprimé automatiquement (chemin inattendu ou lien). Rien n'a été supprimé ; supprimez-le à la main si vous le souhaitez.
+german.UdRefused=Aus Sicherheitsgründen kann dieser Ordner nicht automatisch gelöscht werden (unerwarteter Pfad oder Verknüpfung). Es wurde nichts gelöscht; entfernen Sie ihn bei Bedarf manuell.
+italian.UdRefused=Per sicurezza questa cartella non può essere eliminata automaticamente (percorso inatteso o collegamento). Non è stato eliminato nulla; rimuovila a mano se vuoi.
+english.UdWarn=WARNING: this PERMANENTLY deletes your saves, screenshots, HD textures and settings.%n%nIt cannot be recovered or undone (it does not go to the Recycle Bin).%n%nDo you really want to delete your user data?
+spanish.UdWarn=ADVERTENCIA: esto BORRA PERMANENTEMENTE tus partidas, capturas, texturas HD y ajustes.%n%nNo se puede recuperar ni deshacer (no va a la Papelera de reciclaje).%n%n¿Seguro que quieres borrar tus datos de usuario?
+brazilianportuguese.UdWarn=AVISO: isto APAGA PERMANENTEMENTE seus jogos salvos, capturas, texturas HD e configurações.%n%nNão é possível recuperar nem desfazer (não vai para a Lixeira).%n%nTem certeza de que quer apagar seus dados de usuário?
+french.UdWarn=AVERTISSEMENT : cela SUPPRIME DÉFINITIVEMENT vos sauvegardes, captures, textures HD et paramètres.%n%nIl est impossible de les récupérer ou d'annuler (ils ne vont pas dans la Corbeille).%n%nVoulez-vous vraiment supprimer vos données utilisateur ?
+german.UdWarn=WARNUNG: Dadurch werden Ihre Spielstände, Screenshots, HD-Texturen und Einstellungen UNWIDERRUFLICH gelöscht.%n%nSie können nicht wiederhergestellt und der Vorgang nicht rückgängig gemacht werden (kein Papierkorb).%n%nMöchten Sie Ihre Benutzerdaten wirklich löschen?
+italian.UdWarn=ATTENZIONE: questo elimina DEFINITIVAMENTE i tuoi salvataggi, le schermate, le texture HD e le impostazioni.%n%nNon è possibile recuperarli né annullare (non vanno nel Cestino).%n%nVuoi davvero eliminare i tuoi dati utente?
+english.UdFinal=Last confirmation: uninstall and PERMANENTLY delete everything in%n%n%1%n%nThis cannot be undone. Continue?
+spanish.UdFinal=Última confirmación: desinstalar y BORRAR PERMANENTEMENTE todo lo que hay en%n%n%1%n%nNo se puede deshacer. ¿Continuar?
+brazilianportuguese.UdFinal=Última confirmação: desinstalar e APAGAR PERMANENTEMENTE tudo em%n%n%1%n%nIsso não pode ser desfeito. Continuar?
+french.UdFinal=Dernière confirmation : désinstaller et SUPPRIMER DÉFINITIVEMENT tout le contenu de%n%n%1%n%nCette action est irréversible. Continuer ?
+german.UdFinal=Letzte Bestätigung: deinstallieren und alles in%n%n%1%n%nUNWIDERRUFLICH löschen. Dies kann nicht rückgängig gemacht werden. Fortfahren?
+italian.UdFinal=Ultima conferma: disinstallare ed eliminare DEFINITIVAMENTE tutto in%n%n%1%n%nL'operazione non può essere annullata. Continuare?
+english.UdDone=Your user data was deleted: %1
+spanish.UdDone=Tus datos de usuario se borraron: %1
+brazilianportuguese.UdDone=Seus dados de usuário foram apagados: %1
+french.UdDone=Vos données utilisateur ont été supprimées : %1
+german.UdDone=Ihre Benutzerdaten wurden gelöscht: %1
+italian.UdDone=I tuoi dati utente sono stati eliminati: %1
+english.UdFail=Some user data could not be deleted (a file may be in use). Close the game or launcher and delete this folder by hand: %1
+spanish.UdFail=No se pudieron borrar algunos datos del usuario (puede que un archivo esté en uso). Cierra el juego o el lanzador y borra esta carpeta a mano: %1
+brazilianportuguese.UdFail=Alguns dados de usuário não puderam ser apagados (um arquivo pode estar em uso). Feche o jogo ou o launcher e apague esta pasta manualmente: %1
+french.UdFail=Certaines données utilisateur n'ont pas pu être supprimées (un fichier est peut-être utilisé). Fermez le jeu ou le lanceur et supprimez ce dossier à la main : %1
+german.UdFail=Einige Benutzerdaten konnten nicht gelöscht werden (eine Datei ist evtl. in Benutzung). Schließen Sie Spiel oder Launcher und löschen Sie diesen Ordner manuell: %1
+italian.UdFail=Alcuni dati utente non sono stati eliminati (un file potrebbe essere in uso). Chiudi il gioco o il launcher ed elimina questa cartella a mano: %1
+english.UdBtnUninstall=Uninstall
+spanish.UdBtnUninstall=Desinstalar
+brazilianportuguese.UdBtnUninstall=Desinstalar
+french.UdBtnUninstall=Désinstaller
+german.UdBtnUninstall=Deinstallieren
+italian.UdBtnUninstall=Disinstalla
+english.UdBtnCancel=Cancel
+spanish.UdBtnCancel=Cancelar
+brazilianportuguese.UdBtnCancel=Cancelar
+french.UdBtnCancel=Annuler
+german.UdBtnCancel=Abbrechen
+italian.UdBtnCancel=Annulla
 english.TypeFull=Complete
 spanish.TypeFull=Completa
 brazilianportuguese.TypeFull=Completa
@@ -245,8 +323,215 @@ begin
   WizardForm.WelcomeLabel2.Caption := WizardForm.WelcomeLabel2.Caption + #13#10#13#10 + CustomMessage('AboutDisc');
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+// ---- uninstall: optional deletion of the player's data (off by default, guarded; ADR 0029) ----
+function GetFileAttributesW(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+var
+  DeleteUserData: Boolean;
+  DataBox: TNewCheckBox;
+
+// 0 = the standard data root may be deleted, 1 = it does not exist, 2 = unsafe path (refused), 3 = reparse point / junction (refused)
+function UserDataState(var Root: String): Integer;
+var
+  Base, App: String;
+  Attr: Cardinal;
 begin
-  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
-    MsgBox(CustomMessage('KeptData'), mbInformation, MB_OK);
+  Result := 2;
+  Base := RemoveBackslash(ExpandConstant('{localappdata}'));
+  Root := Base + '\HotPursuit2PC';
+  App := RemoveBackslash(ExpandConstant('{app}'));
+  if Length(Base) < 10 then Exit;
+  if Length(Root) < 20 then Exit;
+  if (Base[2] <> ':') or (Base[3] <> '\') then Exit;  // absolute local path only
+  if CompareText(ExtractFileName(Root), 'HotPursuit2PC') <> 0 then Exit;
+  if CompareText(Root, Base) = 0 then Exit;
+  // the program folder is never inside the data root, and the data root is never inside the program folder
+  if (App <> '') and ((Pos(Lowercase(Root) + '\', Lowercase(App) + '\') = 1) or (Pos(Lowercase(App) + '\', Lowercase(Root) + '\') = 1)) then Exit;
+  if not DirExists(Root) then
+  begin
+    Result := 1;
+    Exit;
+  end;
+  Attr := GetFileAttributesW(Root);
+  if (Attr = $FFFFFFFF) or ((Attr and $400) <> 0) then  // INVALID_FILE_ATTRIBUTES or FILE_ATTRIBUTE_REPARSE_POINT
+  begin
+    Result := 3;
+    Exit;
+  end;
+  Result := 0;
+end;
+
+function CmdDeleteUserData: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/DELETEUSERDATA=1') = 0 then Result := True;
+end;
+
+procedure DataBoxClick(Sender: TObject);
+begin
+  if DataBox.Checked then
+    if MsgBox(CustomMessage('UdWarn'), mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+      DataBox.Checked := False;
+end;
+
+// Returns True when the player chose to go on (DeleteUserData tells whether to delete the data), False to cancel the uninstall.
+function AskUserData(const Root: String; State: Integer): Boolean;
+var
+  F: TSetupForm;
+  Intro, PathLbl, Other, Note: TNewStaticText;
+  BtnOk, BtnCancel: TNewButton;
+  W, Y: Integer;
+begin
+  F := CreateCustomForm;
+  try
+    F.Caption := CustomMessage('UdTitle');
+    F.ClientWidth := ScaleX(560);
+    F.ClientHeight := ScaleY(250);
+    F.Position := poScreenCenter;
+    W := F.ClientWidth - ScaleX(32);
+
+    Intro := TNewStaticText.Create(F);
+    Intro.Parent := F;
+    Intro.WordWrap := True;
+    Intro.AutoSize := True;
+    Intro.Left := ScaleX(16);
+    Intro.Top := ScaleY(16);
+    Intro.Width := W;
+    Intro.Caption := CustomMessage('UdIntro');
+
+    PathLbl := TNewStaticText.Create(F);
+    PathLbl.Parent := F;
+    PathLbl.WordWrap := True;
+    PathLbl.AutoSize := True;
+    PathLbl.Left := ScaleX(16);
+    PathLbl.Top := Intro.Top + Intro.Height + ScaleY(12);
+    PathLbl.Width := W;
+    PathLbl.Caption := FmtMessage(CustomMessage('UdPath'), [Root]);
+
+    DataBox := TNewCheckBox.Create(F);
+    DataBox.Parent := F;
+    DataBox.Left := ScaleX(16);
+    DataBox.Top := PathLbl.Top + PathLbl.Height + ScaleY(14);
+    DataBox.Width := W;
+    DataBox.Height := ScaleY(18);
+    DataBox.Caption := CustomMessage('UdCheck');
+    DataBox.Checked := False;
+    DataBox.Enabled := (State = 0);
+    DataBox.OnClick := @DataBoxClick;
+    Y := DataBox.Top + DataBox.Height + ScaleY(8);
+
+    if State <> 0 then
+    begin
+      Note := TNewStaticText.Create(F);
+      Note.Parent := F;
+      Note.WordWrap := True;
+      Note.AutoSize := True;
+      Note.Left := ScaleX(16);
+      Note.Top := Y;
+      Note.Width := W;
+      if State = 1 then Note.Caption := CustomMessage('UdNone')
+      else Note.Caption := CustomMessage('UdRefused');
+      Y := Note.Top + Note.Height + ScaleY(8);
+    end;
+
+    Other := TNewStaticText.Create(F);
+    Other.Parent := F;
+    Other.WordWrap := True;
+    Other.AutoSize := True;
+    Other.Left := ScaleX(16);
+    Other.Top := Y;
+    Other.Width := W;
+    Other.Caption := CustomMessage('UdOther');
+    Y := Other.Top + Other.Height + ScaleY(16);
+
+    BtnOk := TNewButton.Create(F);
+    BtnOk.Parent := F;
+    BtnOk.Caption := CustomMessage('UdBtnUninstall');
+    BtnOk.ModalResult := mrOk;
+    BtnOk.Default := True;
+    BtnOk.Width := ScaleX(110);
+    BtnOk.Height := ScaleY(26);
+    BtnOk.Top := Y;
+    BtnOk.Left := F.ClientWidth - ScaleX(16) - ScaleX(110) - ScaleX(8) - ScaleX(110);
+
+    BtnCancel := TNewButton.Create(F);
+    BtnCancel.Parent := F;
+    BtnCancel.Caption := CustomMessage('UdBtnCancel');
+    BtnCancel.ModalResult := mrCancel;
+    BtnCancel.Cancel := True;
+    BtnCancel.Width := ScaleX(110);
+    BtnCancel.Height := ScaleY(26);
+    BtnCancel.Top := Y;
+    BtnCancel.Left := F.ClientWidth - ScaleX(16) - ScaleX(110);
+
+    F.ClientHeight := Y + BtnOk.Height + ScaleY(16);
+
+    Result := False;
+    while True do
+    begin
+      if F.ShowModal <> mrOk then Break;  // Cancel / Esc / close: the uninstall does not run
+      if DataBox.Checked then
+      begin
+        // last confirmation (default No); No goes back to this form
+        if MsgBox(FmtMessage(CustomMessage('UdFinal'), [Root]), mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Continue;
+        DeleteUserData := True;
+      end;
+      Result := True;
+      Break;
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Root: String;
+  State: Integer;
+begin
+  Result := True;
+  DeleteUserData := False;
+  State := UserDataState(Root);
+  if UninstallSilent then
+  begin
+    // silent uninstalls keep the data unless /DELETEUSERDATA=1 is given explicitly
+    if CmdDeleteUserData and (State = 0) then DeleteUserData := True;
+    Exit;
+  end;
+  Result := AskUserData(Root, State);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Root: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  if DeleteUserData then
+  begin
+    // the guards run again right before deleting
+    if UserDataState(Root) = 0 then
+    begin
+      Log('User data deletion: ' + Root);
+      if DelTree(Root, True, True, True) and not DirExists(Root) then
+      begin
+        Log('User data deleted: ' + Root);
+        if not UninstallSilent then MsgBox(FmtMessage(CustomMessage('UdDone'), [Root]), mbInformation, MB_OK);
+      end else
+      begin
+        Log('User data deletion incomplete: ' + Root);
+        if not UninstallSilent then MsgBox(FmtMessage(CustomMessage('UdFail'), [Root]), mbError, MB_OK);
+      end;
+    end else
+    begin
+      Log('User data deletion refused by the guards: ' + Root);
+      if not UninstallSilent then MsgBox(CustomMessage('UdRefused'), mbError, MB_OK);
+    end;
+  end else
+  begin
+    Log('User data kept.');
+    if not UninstallSilent then MsgBox(CustomMessage('KeptData'), mbInformation, MB_OK);
+  end;
 end;

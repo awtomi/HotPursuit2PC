@@ -10,4 +10,4 @@ Need for Speed and Hot Pursuit are trademarks of Electronic Arts Inc. This proje
 Electronic Arts or Sony Interactive Entertainment.
 
 Uninstalling removes only the program files. Your saves, screenshots, settings, textures and caches live in
-%LOCALAPPDATA%\HotPursuit2PC and are never deleted by the uninstaller.
+%LOCALAPPDATA%\HotPursuit2PC and are kept by the uninstaller unless you explicitly tick "Also delete my user data".

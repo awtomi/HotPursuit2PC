@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Installer
+- **Safer updates and optional data deletion:** the setup reuses the existing install (folder, per-user/all-users mode, tasks), always replaces the program files even for a rebuild of the same version (the build stamp is shown in Add/Remove Programs), closes a running launcher or game first and asks before installing an older version over a newer one. The uninstaller keeps your data by default; a new unchecked option "Also delete my user data" (warning plus final confirmation, only `%LOCALAPPDATA%\HotPursuit2PC`; silent uninstalls need `/DELETEUSERDATA=1`) removes saves, screenshots, textures, caches and settings permanently.
+
 ### Controls
 - **Vibration:** the game's rumble now reaches XInput controllers. The pad area now reports two actuators (scePadInfoAct), so the game sends its actuator align (RPC 8) and direct data (SifSetDma of the libpad command block); the heavy motor drives the left motor and the light on/off motor the right one, stopped in menus, pause, on focus loss and at exit. New Settings row "Vibration" (Off, 25-100 %, `[controls] rumble`, `HP2_RUMBLE`; `HP2_RUMBLE_LOG=1` prints the computed values). Notes: docs/research/rumble.md.
 

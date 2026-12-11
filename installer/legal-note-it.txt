@@ -10,4 +10,4 @@ Need for Speed e Hot Pursuit sono marchi di Electronic Arts Inc. Questo progetto
 Electronic Arts o Sony Interactive Entertainment.
 
 La disinstallazione rimuove solo i file del programma. I tuoi salvataggi, schermate, impostazioni, texture e cache si trovano in
-%LOCALAPPDATA%\HotPursuit2PC e non vengono mai eliminati dal programma di disinstallazione.
+%LOCALAPPDATA%\HotPursuit2PC e vengono conservati dal programma di disinstallazione, a meno che tu non selezioni espressamente "Elimina anche i miei dati utente".
