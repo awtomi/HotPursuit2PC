@@ -723,4 +723,11 @@ TEST(fit_and_lower_step_through_6x_and_8x) {
   CHECK_EQ(gpuscale::Fit(7, 10, 448, kL), 6);                 // between listed: next one down
 }
 
+TEST(hud_far_z_is_not_a_halo) {
+  CHECK(gpuscale::IsHudFarZ(1.0f));
+  CHECK(gpuscale::IsHudFarZ(0.99f));
+  CHECK(!gpuscale::IsHudFarZ(0.5f));  // a brake-light halo in the 3D world
+  CHECK(!gpuscale::IsHudFarZ(0.0039f));
+}
+
 MINITEST_MAIN()

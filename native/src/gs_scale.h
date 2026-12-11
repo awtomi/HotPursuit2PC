@@ -257,6 +257,10 @@ inline std::uint64_t StripScissor(std::uint64_t strip, std::uint64_t drawnQuad) 
   return (strip & ~kHudSharpBit) | (drawnQuad & kHudSharpBit);
 }
 
+// The race HUD is drawn at the far end of the depth range; an additive sprite there (tachometer face, countdown 3-2-1) is HUD art,
+// never a brake-light halo (SoftHalo's radial falloff made it dark).
+inline bool IsHudFarZ(float z) { return z >= 0.99f; }
+
 // Whether a quad's edge may be extended into the side bars with a strip: a picture of 256x256 or more (the main menu's changing
 // preview) is never repeated; its edge strip would toggle on and off with the image.
 inline bool EdgeStripAllowed(unsigned tw, unsigned th) { return !(tw >= 256 && th >= 256); }

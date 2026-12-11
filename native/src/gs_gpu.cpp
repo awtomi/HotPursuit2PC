@@ -3188,6 +3188,7 @@ void SoftHalo(State& st, const Texture& tex, const GpuVertex* g) {
   // (Cs * As + Cd, or the variants of the white reverse lights: Cs * FIX + Cd, (Cs - Cd) * As + Cd - A = Cs, D = Cd, B = 0 / Cd, C = As / FIX)
   const std::uint64_t a = st.alpha & 0xFF, ea = a & 3, eb = (a >> 2) & 3, ec = (a >> 4) & 3, ed = (a >> 6) & 3;
   if (ea != 0 || ed != 1 || (eb != 2 && eb != 1) || (ec != 0 && ec != 2) || g[0].z <= 0.01f || tex.w > 128 || tex.h > 128) return;
+  if (gpuscale::IsHudFarZ(g[0].z)) return;  // the race HUD (tachometer face, countdown 3-2-1) is additive art, not a halo: the radial falloff made it dark
   {  // the radar's 10-cell light bar (z > 0.01 too) stays rectangular
     float x0 = g[0].x, x1 = x0, y0 = g[0].y, y1 = y0;
     for (int i = 1; i < 3; ++i) { x0 = std::min(x0, g[i].x); x1 = std::max(x1, g[i].x); y0 = std::min(y0, g[i].y); y1 = std::max(y1, g[i].y); }
