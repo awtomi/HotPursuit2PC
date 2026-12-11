@@ -64,6 +64,7 @@
 #include "hp2/native_state.h"
 #include "hp2/r5900.h"
 #include "controls.h"
+#include "rumble_ini.h"
 
 using namespace hp2;
 
@@ -337,6 +338,7 @@ std::uint32_t g_heapStart = 0, g_heapEnd = 0;
 std::deque<std::pair<std::uint32_t, std::uint32_t>> g_pendingDmac;  // channel, unused
 std::map<std::uint32_t, std::uint32_t> g_hw;                       // hardware registers as last written
 void PadPoll();
+void PadActDma(std::uint32_t src);
 std::uint64_t g_vblanks = 0, g_steps = 0, g_syscalls = 0, g_rpcCalls = 0;
 std::unordered_map<std::uint32_t, std::uint64_t> g_funcCount;  // function -> entries (traced packages)
 std::vector<std::uint32_t> g_funcOrder;                        // functions in order of their first entry
@@ -1662,6 +1664,12 @@ void Syscall(NativeState& s) {
     case 0x73: g_vsyncFlag1 = A(s, 0); g_vsyncFlag2 = A(s, 1); return;        // SetVSyncFlag
     case 0x76: Ret(s, -1); return;  // SifDmaStat: transfer finished
     case 0x77: {  // SifSetDma(list of {EE source, IOP destination, bytes, attributes}, count): accepted
+      for (std::uint32_t k = 0, list = A(s, 0); k < A(s, 1) && k < 32; ++k)  // (libpad's actuator data travels this way)
+      {
+        const std::uint32_t at = list + k * 16;  // (the list is on the scratchpad stack or in main memory)
+        if ((at >> 28) == 7) PadActDma(*reinterpret_cast<const std::uint32_t*>(g_spr + (at & 0x3FF0)));
+        else if (InRam(at, 16)) PadActDma(Rd<std::uint32_t>(at));
+      }
       static const bool sifLog = std::getenv("HP2_SIF_LOG") != nullptr;  // development: every transfer
       if (sifLog)
         for (std::uint32_t k = 0, list = A(s, 0); k < A(s, 1) && k < 32; ++k) {
@@ -2148,6 +2156,31 @@ std::uint16_t g_padButtons = 0xFFFF;                                   // 0 = pr
 std::uint8_t g_padAxes[4] = {0x7F, 0x7F, 0x7F, 0x7F};                  // right x, right y, left x, left y
 std::uint8_t g_padPressure[16] = {};                                    // per bit of g_padButtons: 0..255 while pressed
 std::uint64_t g_padOpens = 0;
+// Actuators (vibration). libpad (padman 4.3 era) asks the pad area: scePadInfoAct (0x002824C8) needs the "ok" byte 1, byte 0x64 >= 2 and
+// answers byte 0x6A (actuator count, -1 = all) or the per-actuator info at 0x30 + 4 * n. scePadSetActAlign is RPC 8 on the pad service
+// (bytes 12..17 = which actuator each data byte drives), scePadSetActDirect writes six bytes at +12 of its 32-byte command block
+// (0x00336C40 + port * 128 + slot * 32, flag at +4 = 1, length at +8 = 6) and DMAs the block to the I/O side (SifSetDma, syscall 0x77).
+std::uint8_t g_padActAlign[2][6] = {{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}};
+std::uint8_t g_padActData[2][6] = {};
+constexpr std::uint32_t kPadCmdBlocks = 0x00336C40;
+void PadActDma(std::uint32_t src) {  // an EE -> IOP DMA whose source may be a pad command block: remember the actuator data
+  if (src < kPadCmdBlocks || src >= kPadCmdBlocks + 0x100) return;
+  const std::uint32_t port = (src - kPadCmdBlocks) >> 7, slot = ((src - kPadCmdBlocks) >> 5) & 3;
+  if (slot != 0 || port > 1 || !InRam(src, 32)) return;
+  const std::uint8_t* b = g_ram + Phys(src);
+  std::uint32_t flag, len;
+  memcpy(&flag, b + 4, 4);
+  memcpy(&len, b + 8, 4);
+  if (flag != 1 || len != 6) return;
+  static const bool log = std::getenv("HP2_RUMBLE_LOG") != nullptr;
+  if (log) {
+    static int n = 0;
+    if (n++ < 200 && memcmp(g_padActData[port], b + 12, 6) != 0)
+      Log("rumble: act direct port %u: %02X %02X %02X %02X %02X %02X (vblank %llu)", port, b[12], b[13], b[14], b[15], b[16], b[17],
+          static_cast<unsigned long long>(g_vblanks));
+  }
+  memcpy(g_padActData[port], b + 12, 6);
+}
 
 void PadWrite(const PadPort& p, int index) {  // fill struct `index` of the pad area
   if (!p.address || !InRam(p.address, 0x100)) return;
@@ -2190,6 +2223,9 @@ void PadOpen(int port, std::uint32_t address) {
     memcpy(b + len, &n, 4);
     if (type == 2) {  // mode info as the real padman leaves it (reference RAM): current id 0x79, modes {4 digital, 7 DualShock}, current offset 1
       b[0x65] = 0x79; b[0x68] = 2; b[0x69] = 1;
+      b[0x64] = 2; b[0x6A] = 2;  // actuators present (g_padActAlign): scePadInfoAct answers 2
+      b[0x30] = 0; b[0x31] = 1; b[0x32] = 2; b[0x33] = 0;  // actuator 0: the small motor; ASSUMPTION: the game reads only the count
+      b[0x34] = 0; b[0x35] = 1; b[0x36] = 2; b[0x37] = 0;  // actuator 1: the large motor
       const std::uint16_t m[2] = {4, 7};
       memcpy(b + 0x50, m, 4);
     }
@@ -2206,8 +2242,25 @@ void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsi
   switch (args[0]) {
     case 0x00000001: case 0x80000100: PadOpen(static_cast<int>(args[1]), args[4]); ret[3] = 1; break;
     case 0x80000105: ret[3] = 1; break;                      // set main mode
-    case 0x8000010D: if (args[1] < 2) g_pad[args[1]].address = 0; ret[3] = 1; break;  // close
-    case 0x00000008: ret[5] = 1; break;                      // actuator align
+    case 0x8000010D:  // close
+      if (args[1] < 2) {
+        g_pad[args[1]].address = 0;
+        memset(g_padActData[args[1]], 0, 6);
+        memset(g_padActAlign[args[1]], 0xFF, 6);
+      }
+      ret[3] = 1;
+      break;
+    case 0x00000008:                                         // scePadSetActAlign: bytes 12..17 = the actuator each data byte drives
+      if (args[1] < 2) {
+        memcpy(g_padActAlign[args[1]], reinterpret_cast<const std::uint8_t*>(args) + 12, 6);
+        if (std::getenv("HP2_RUMBLE_LOG")) {
+          const std::uint8_t* a = g_padActAlign[args[1]];
+          Log("rumble: act align port %u: %02X %02X %02X %02X %02X %02X (vblank %llu)", args[1], a[0], a[1], a[2], a[3], a[4], a[5],
+              static_cast<unsigned long long>(g_vblanks));
+        }
+      }
+      ret[5] = 1;
+      break;
     case 0x00000010: ret[3] = 1; break;                      // init
     case 0x00000012: ret[3] = 0x400; break;                  // module version
     default: LogOnce("padfn" + std::to_string(args[0]), "io: pad server: unknown method %08X", args[0]); break;
@@ -2241,6 +2294,55 @@ int CurrentPadContext(bool racing) {
     Log("pad: context %d -> %d (race %d screen kind %d vblank %llu)", last, ctx, racing ? 1 : 0, kind, static_cast<unsigned long long>(g_vblanks));
   last = ctx;
   return ctx;
+}
+// Vibration: the game's actuator data (g_padActData, set through libpad) -> the first XInput controller's motors (the one PadPoll reads).
+// `active` is false in menus, the pause screen, the F1 overlay and when the window lost focus: the motors stop there.
+// [controls] rumble (percent, launcher Settings) / HP2_RUMBLE scale them; HP2_RUMBLE_LOG=1 logs each change of the computed values.
+using XInputSetStateFn = DWORD(WINAPI*)(DWORD, void*);
+XInputSetStateFn g_xinputSet = nullptr;
+void RumbleStopAtExit() {
+  if (!g_xinputSet) return;
+  struct { WORD left, right; } zero = {0, 0};
+  g_xinputSet(0, &zero);
+}
+void RumbleUpdate(bool active) {
+  static const int percent = rumble::Load(userdata::IniPath().wstring());
+  static const bool log = std::getenv("HP2_RUMBLE_LOG") != nullptr;
+  static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
+  static const bool loaded = [] {
+    if (noInput) return false;
+    if (HMODULE m = LoadLibraryW(L"xinput1_4.dll")) g_xinputSet = reinterpret_cast<XInputSetStateFn>(GetProcAddress(m, "XInputSetState"));
+    if (g_xinputSet) atexit(RumbleStopAtExit);
+    return g_xinputSet != nullptr;
+  }();
+  (void)loaded;
+  if (log) {  // the game's side: pad ids it stored (gp-21920) and the per-player Vibration option byte (player record + 1605); logged on change
+    static std::uint32_t seen = ~0u;
+    const std::uint32_t now = Rd<std::uint8_t>(0x00330350) | Rd<std::uint8_t>(0x00330351) << 8 | Rd<std::uint8_t>(0x0030CDCD) << 16 |
+                              static_cast<std::uint32_t>(Rd<std::uint8_t>(0x0030CDCD + 1744)) << 24;
+    static int n = 0;
+    const std::uint32_t gate = Rd<std::uint32_t>(0x00330540), ptr = Rd<std::uint32_t>(0x00330228), mode = InRam(ptr) ? Rd<std::uint32_t>(ptr) : 99;
+    static std::uint32_t seenGate = ~0u, seenMode = ~0u;
+    if ((now != seen || gate != seenGate || mode != seenMode) && n++ < 100)
+      Log("rumble: game pad ids %02X %02X, Vibration option p1 %u p2 %u, effects gate %u game mode %u (vblank %llu)", now & 0xFF, (now >> 8) & 0xFF,
+          (now >> 16) & 0xFF, now >> 24, gate, mode, static_cast<unsigned long long>(g_vblanks));
+    seen = now; seenGate = gate; seenMode = mode;
+  }
+  static rumble::XInputSpeeds last;
+  const rumble::Motors m = rumble::Pick(g_padActData[0], g_padActAlign[0]);
+  const rumble::XInputSpeeds sp = rumble::ToXInput(m, percent, active);
+  if (sp.left == last.left && sp.right == last.right) return;
+  last = sp;
+  if (log) {
+    static int n = 0;
+    if (n++ < 3000)
+      Log("rumble: small %u large %u strength %d%% active %d -> xinput left %u right %u (vblank %llu)", m.small, m.large, percent, active ? 1 : 0,
+          sp.left, sp.right, static_cast<unsigned long long>(g_vblanks));
+  }
+  if (g_xinputSet) {
+    struct { WORD left, right; } v = {sp.left, sp.right};
+    g_xinputSet(0, &v);
+  }
 }
 // Keyboard and the first XInput controller, read at every vertical blank.
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
@@ -2621,6 +2723,7 @@ void PadPoll() {
     Log("pad: vblank %llu game pad-setup states (gp-23776): port0 %d port1 %d", static_cast<unsigned long long>(g_vblanks), static_cast<int>(Rd<std::uint32_t>(0x0032FC10)), static_cast<int>(Rd<std::uint32_t>(0x0032FC14)));
     Log("pad: vblank %llu area of port 0: %s", static_cast<unsigned long long>(g_vblanks), hex);
   }
+  RumbleUpdate(racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused()));
   g_padButtons = static_cast<std::uint16_t>(~pressed);
   memcpy(g_padAxes, axes, 4);
   for (int b = 0; b < 16; ++b) g_padPressure[b] = pressure[b] ? pressure[b] : 0xFF;

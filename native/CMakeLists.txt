@@ -72,6 +72,8 @@ if(BUILD_TESTING)
   target_include_directories(test_audio_gain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_deadzone SOURCES tests/test_deadzone.cpp)  # stick dead zone rescale (header only)
   target_include_directories(test_deadzone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_rumble SOURCES tests/test_rumble.cpp)  # vibration: actuator align, 8->16 bit scaling, strength, zero when disabled (header only)
+  target_include_directories(test_rumble PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_quarantine_file SOURCES tests/test_quarantine_file.cpp)  # quarantine.txt writer/parser (header only)
   target_include_directories(test_quarantine_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
