@@ -3485,7 +3485,7 @@ void PaintWizard(Graphics& gr) {
       }
       Button(gr, kWizIso, RectF(x0, y + 6, 520, 46), L"Select an .iso file...", row, 0, 22, true, Align::Left);
       if (!g.cfg.iso.empty())  // the image chosen last time (the dialog opens there)
-        st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 46), 14, pal.faint);
+        st::Plain(gr, F(L"Last image: {0}", {g.cfg.iso}), RectF(x0 + 536, y + 6, x1 - x0 - 540, 100), 14, pal.faint, st::Align::Left, true);  // (wraps: real paths are long)
       Button(gr, kWizFolder, RectF(x0, y + 52 + hp2layout::kGapS, 520, 46), L"Choose a Folder With the Disc's Files...", row + 1, 0, 22, true, Align::Left);
       if (!g.discError.empty()) {
         st::Mark(gr, x0, y + 130, 20, false);
@@ -6865,6 +6865,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       // (optional argv[3]: one language index, so ctest can run the six in parallel); fails on any text that would be cut ("..." or overflow)
       const int only = argc >= 4 ? _wtoi(argv[3]) : -1;
       std::set<std::wstring> seen;
+      // Hermetic: a long remembered image path (never saved; the audit does not write the config) so the wizard's "Last image" label is covered
+      g.cfg.iso = L"D:\\Very Long Folder Name For Game Backups\\Console Disc Images\\Racing Games Collection\\Original Retail Dumps\\Need for Speed - Hot Pursuit 2 (USA).iso";
       for (int lang = 0; lang < i18n::kLangCount; ++lang) {
         if (only >= 0 && lang != only) continue;
         for (int step = 0; step < uiscale::kStepCount; ++step) {
