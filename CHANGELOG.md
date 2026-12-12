@@ -8,6 +8,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.9] — 2026-12-12
+
 ### DPI awareness of the game
 - The game now declares Per-Monitor-V2 DPI awareness in its manifest (like the launcher). On mixed-DPI setups (for example a 4K TV at 150 % next to 100 % monitors) it is no longer scaled and blurred by Windows, and full screen covers the real monitor. A DPI change moves a normal window to Windows' suggested rectangle and never resizes a full-screen one. ADR 0040 addendum. Not tested on real mixed-DPI hardware.
 
