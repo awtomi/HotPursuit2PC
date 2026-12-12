@@ -18,6 +18,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - **Audit fixes:** `pso_seen.bin` drops invalid keys and is capped at the load limit; the legacy model migration stops at the first failed copy.
 
 ### Upscaler sources
+- **Direct .pth import:** `Add model...` accepts the Nomos8kSC `.pth` (allowlisted by SHA-256), converts it with your own Python (torch+spandrel) and pnnx via `tools/convert-pth-to-ncnn.ps1`, and marks the result "Converted locally". The converter script also runs standalone.
 - **GitHub link and Import from Downloads:** the upscaler manager links to the model's GitHub page and can import the files from your Downloads folder; legacy model folders are migrated. No hashes are pinned because the GitHub digest was null, so the per-upscaler Download button stays hidden.
 
 ### Interface wave

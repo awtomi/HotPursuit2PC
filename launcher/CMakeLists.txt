@@ -67,6 +67,9 @@ if(BUILD_TESTING)
   # Upscale model allowlist + import (folder / zip source, hash and size verification, atomic install, licence guard).
   hp2_add_test(test_upscale_models SOURCES tests/test_upscale_models.cpp src/upscale_models.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
   target_include_directories(test_upscale_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Direct .pth import: allowlist, plausibility, quoting, exit codes via a fake converter, staging -> install with provenance.
+  hp2_add_test(test_pth_import SOURCES tests/test_pth_import.cpp src/upscale_models.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
+  target_include_directories(test_pth_import PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # HD upscaling method: setting parse, effective method, generation cache key (Standard unchanged), texup arguments, estimate factors.
   hp2_add_test(test_hd_upscaler SOURCES tests/test_hd_upscaler.cpp)
   target_include_directories(test_hd_upscaler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

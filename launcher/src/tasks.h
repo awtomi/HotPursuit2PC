@@ -56,6 +56,7 @@ struct Config {
   bool recycleImport = false;  // [textures] recycle_import: after importing the upscaler, send the downloaded archive to the Recycle Bin (default off)
   int esrganGpu = 0;           // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
+  std::wstring pythonPath, pnnxPath;  // [textures] python_path / pnnx_path: the player's python.exe / pnnx.exe for the .pth import (empty: PATH, looked up on use)
   int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
   std::wstring skippedUpdate;   // [updates] skipped_tag: the release tag the player chose "Skip and don't remind me again" for
   std::wstring lastVersion;     // [updates] last_version: the version that last ran (a change triggers the older-versions prompt)
@@ -136,6 +137,9 @@ fs::path FindUpscaleModel(const Paths& p, std::string_view id);
 // its size and SHA-256 (nothing unknown is ever installed). Job::ModelImport; Cancel works until the files are renamed into place. On
 // success Status() holds the message; on failure the error. `result` is the hp2models::Status.
 bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void* window, unsigned done);
+// Direct .pth import: an allowlisted .pth (SHA-256) is converted with the player's python (torch + spandrel) and pnnx by tools\convert-pth-to-ncnn.ps1
+// (hidden, 15 min cap, staging under <data>\tmp) and the pair installed into <data>\upscale-models with a provenance note. Job::ModelImport.
+bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done);
 // The HD upscaling method (hd_upscaler.h). `HdUpscalerSetting`: the choice in launcher.ini; `NomosInstalled`: the Nomos model is installed;
 // `HdMethodChanged`: textures\replace\disc\generated.ini was made with another effective method than the one the next Generate would use
 // (an old file without the keys is Standard). `texturesFolder` empty: the default folder.

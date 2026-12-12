@@ -281,6 +281,8 @@ Config LoadConfig(const Paths& p) {
   c.lastPlayed = ReadIniInt(p, L"stats", L"last_played");
   c.sessions = static_cast<int>(ReadIniInt(p, L"stats", L"sessions"));
   c.esrganFolder = ReadIni(p, L"textures", L"esrgan_folder");
+  c.pythonPath = ReadIni(p, L"textures", L"python_path");
+  c.pnnxPath = ReadIni(p, L"textures", L"pnnx_path");
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
   c.recycleImport = ReadIni(p, L"textures", L"recycle_import") == L"on";
   c.hdGenUsage = static_cast<int>(hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()));
@@ -319,6 +321,8 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));
   WriteIni(p, L"textures", L"esrgan_folder", c.esrganFolder);
+  WriteIni(p, L"textures", L"python_path", c.pythonPath);
+  WriteIni(p, L"textures", L"pnnx_path", c.pnnxPath);
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
   WriteIni(p, L"textures", L"recycle_import", c.recycleImport ? L"on" : L"off");
   WriteIni(p, L"textures", L"hd_gen_usage", hw::GenUsageKey(static_cast<hw::GenUsage>(std::clamp(c.hdGenUsage, 0, hw::kGenUsageCount - 1))));
@@ -741,6 +745,53 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
       case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
     }
     if (r.status == S::Ok) pr.SetStatus(i18n::T(L"Upscale model installed."));
+    Finish(pr, err, window, done, static_cast<int>(r.status));
+  });
+  return true;
+}
+
+bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done) {
+  if (!Begin(pr, Job::ModelImport)) return false;
+  g_worker = std::thread([&pr, p, pth, window, done, py = fs::path(cfg.pythonPath), pn = fs::path(cfg.pnnxPath)] {
+    hp2models::PthOptions o;
+    o.pth = pth;
+    o.dataRoot = p.data;
+    o.script = p.dir / L"tools" / L"convert-pth-to-ncnn.ps1";
+    o.python = py;
+    o.pnnx = pn;
+    o.cancel = &pr.cancel;
+    o.progress = [&pr](double f, const std::wstring& what) {
+      pr.fraction = f;
+      pr.SetStatus(i18n::T(what == L"Converting" ? L"Converting the model (this can take several minutes)..." : what.c_str()));
+    };
+    const hp2models::PthResult r = hp2models::ConvertPth(o);
+    using S = hp2models::PthStatus;
+    using E = hp2models::ConvertExit;
+    const std::wstring d = r.detail;
+    std::wstring err;
+    switch (r.status) {
+      case S::Ok: case S::OkPinned: break;
+      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::ReadFailed: err = i18n::T(L"That .pth file could not be read."); break;
+      case S::UnknownPth: err = i18n::T(L"This .pth is not one of the models the launcher can convert. Only the listed models can be added."); break;
+      case S::NoPython: case S::NoPnnx:
+        err = i18n::F(L"Needs Python with torch+spandrel and pnnx ({0} not found); see docs/research/upscale-models-integration.md. Set python_path / pnnx_path in launcher.ini or add them to PATH.",
+                      {r.status == S::NoPython ? L"python" : L"pnnx"});
+        break;
+      case S::NoScript: err = i18n::F(L"The converter script is missing ({0}). Reinstall the launcher.", {d}); break;
+      case S::LaunchFailed: err = i18n::F(L"The converter could not be started ({0}).", {d}); break;
+      case S::TimedOut: err = i18n::T(L"The conversion took longer than 15 minutes and was stopped. Nothing was installed."); break;
+      case S::ConvertFailed:
+        if (r.exit == E::NoTorch) err = i18n::T(L"This Python has no torch and spandrel. Install them yourself; see docs/research/upscale-models-integration.md.");
+        else if (r.exit == E::NoPython) err = i18n::T(L"Python was not found. Install Python 3 yourself; see docs/research/upscale-models-integration.md.");
+        else if (r.exit == E::NoPnnx) err = i18n::T(L"pnnx was not found. Get it yourself; see docs/research/upscale-models-integration.md.");
+        else err = i18n::F(L"The conversion failed ({0}). Nothing was installed.", {d});
+        break;
+      case S::BadOutput: err = i18n::F(L"The converter produced an unusable file ({0}). Nothing was installed.", {d}); break;
+      case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
+    }
+    if (r.status == S::Ok) pr.SetStatus(i18n::T(L"Upscale model converted locally and installed."));
+    else if (r.status == S::OkPinned) pr.SetStatus(i18n::T(L"Upscale model installed."));
     Finish(pr, err, window, done, static_cast<int>(r.status));
   });
   return true;

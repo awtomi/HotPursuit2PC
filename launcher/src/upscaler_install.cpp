@@ -144,7 +144,8 @@ bool FilesOk(const fs::path& dir, const Upscaler& u) {
     const fs::path p = dir / Wide(f.name);
     if (!fs::is_regular_file(p, ec) || fs::is_symlink(p, ec)) return false;
     const std::uintmax_t sz = fs::file_size(p, ec);
-    if (ec || sz == 0 || (f.size && sz != f.size)) return false;
+    // a pair converted locally from an allowlisted .pth (note next to it) may differ in size from the pinned one
+    if (ec || sz == 0 || (f.size && sz != f.size && !hp2models::IsConvertedLocally(dir, u.id))) return false;
   }
   return true;
 }

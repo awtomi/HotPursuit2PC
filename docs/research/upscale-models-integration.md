@@ -184,3 +184,29 @@ Per class (road, foliage, car, rail_sign, ui_font, ui_panel, sky, softalpha, til
 original / Std / Nomos / Lanczos / Balanced choice), owner rates the better one per class; classifier accuracy (24/24 target, then spot-check 100 random dump textures by
 eye); seconds per output Mpx per method on the 5070 Ti (Nomos vs x4plus parity), full-run time Standard vs Balanced for the real texture set; count of textures
 changed by Standard -> Balanced; `rejected` and device-lost counts per model; size of `replace\disc` and the prepared cache per method.
+
+## Converting the Nomos8kSC .pth yourself (direct .pth import)
+
+The launcher only installs the ncnn pair `4xNomos8kSC-x4.param` + `.bin`. If you have the original PyTorch file (`4xNomos8kSC.pth`, 67,010,245 bytes,
+SHA-256 `07a7ccd6443d012d528999cd77e40c7d265aaf1f656c499b37936e49603a0b1d`) you can let the launcher convert it (**Add model...**, pick the `.pth`) or run the
+script by hand. Nothing is downloaded or installed for you.
+
+Prerequisites (yours): Python 3 with `torch` and `spandrel` (pytorch.org, pypi.org/project/spandrel) and the `pnnx` executable (github.com/pnnx/pnnx releases or the
+ncnn project). In the launcher, set `python_path` / `pnnx_path` under `[textures]` in `launcher.ini`, or put them on `PATH`; they are looked up only when you
+click, never at start-up. Any other `.pth` is refused (closed allowlist by SHA-256 + size).
+
+By hand:
+
+    pwsh tools/convert-pth-to-ncnn.ps1 -Pth D:\models\4xNomos8kSC.pth -OutDir D:\models\out [-Python <python.exe>] [-Pnnx <pnnx.exe>]
+
+It checks the .pth hash, loads it with spandrel, `torch.jit.trace`s a fixed 1x3x64x64 input (`tools/convert_pth_to_ncnn.py`), runs `pnnx ... inputshape=[1,3,64,64] fp16=1`,
+renames the result to `4xNomos8kSC-x4.param/.bin` in OutDir and prints sizes and SHA-256 next to the pinned values. Intermediates stay in `OutDir\.pnnx-work`
+(delete when done). The .pth is never modified. Exit codes: 0 identical to the pinned pair; 10 converted, bytes differ from the pinned pair; 11 converted but the .pth is
+not the reference; 1 bad arguments; 2 .pth unreadable; 3 python missing; 4 torch/spandrel missing; 5 pnnx missing; 6 load/trace failed; 7 pnnx failed.
+
+Expected sizes (pinned pair): `.param` 102,765 B, `.bin` 33,424,520 B. **Discrepancy:** section 2 above says "~64 MB"; that is the size of the `.pth` (fp32). The pinned
+`.bin` is about 33 MB because pnnx stores fp16 weights (`fp16=1`, its default). Both are consistent; a real run must confirm the exact byte counts (untested here).
+
+In the launcher the .pth route runs the script hidden (15 minute cap), stages under `<data>\tmp`, and installs into `<data>\upscale-models` when the SOURCE hash matched the
+allowlist and the pair is plausible (`.bin` > 1 MB, `.param` starts with `7767517`). If the bytes differ from the pinned pair a note `4xNomos8kSC-x4.converted.ini`
+(`source_pth_sha256`, `converted=1`) is written and the upscaler card shows "Converted locally"; equal bytes are a normal pinned install.

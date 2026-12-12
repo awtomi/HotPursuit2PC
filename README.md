@@ -82,6 +82,7 @@ What's new in each version: [CHANGELOG.md](CHANGELOG.md).
 - Use the launcher for settings with a recommendation for your screen, memory card backups and the screenshot gallery (**F12**).
 - It works with mouse, keyboard or controller.
 - Optional Real-ESRGAN HD textures: the **HD Textures** page has a built-in **Real-ESRGAN Guide** (steps, 2x/4x/8x trade-offs, fallback); the full tutorial is in [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
+- Optional: convert the Nomos8kSC `.pth` model yourself (**Add model...** or `tools/convert-pth-to-ncnn.ps1`; needs your own Python with torch+spandrel and pnnx): see [docs/research/upscale-models-integration.md](docs/research/upscale-models-integration.md).
 - Recommended on a strong GPU: **internal resolution 8x** with **4x Real-ESRGAN textures**.
 - The controller layout can also be switched in the game with **F1**.
 

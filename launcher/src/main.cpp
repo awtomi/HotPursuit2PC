@@ -76,6 +76,7 @@
 #include "frame_rate.h"
 #include "overlay_ini.h"
 #include "tasks.h"
+#include "upscale_models.h"
 #include "tex_cache.h"
 #include "theme.h"
 #include "settings_groups.h"
@@ -276,6 +277,7 @@ struct App {
   fs::path esrgan;   // realesrgan-ncnn-vulkan.exe when found (the HD texture step; empty: built-in filter)
   HdState hd;                 // what the textures folder holds (ReadHdState)
   bool nomos = false;         // the Nomos upscale model is installed (<data>\upscale-models; refreshed with the textures state)
+  bool nomosConverted = false; // the installed Nomos pair was converted locally from an allowlisted .pth (provenance note next to it)
   int makeScale = 4;          // the HD scale of the running / last Generate
   bool playAfterHd = false;   // Play was pressed while HD textures were being made (asked once)
   fs::path esrganZip;         // an unknown-build Real-ESRGAN zip waiting for the second press (kTexImport armed)
@@ -1031,6 +1033,7 @@ std::wstring Widen(const std::string& s) {
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
   g.nomos = NomosInstalled(g.paths);
+  g.nomosConverted = g.nomos && hp2models::IsConvertedLocally(hp2models::ModelsDir(g.paths.data), hp2models::kKnownModels[0].id);
   g.hd = ReadHdState(g.paths);
   hdEst.valid = false;
   hdRetry.valid = false;
@@ -1381,8 +1384,8 @@ fs::path PickModelSource() {
   DWORD opts = 0;
   dlg->GetOptions(&opts);
   dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
-  const std::wstring models = T(L"Upscale model (.zip, .param, .bin)"), all = T(L"All files");
-  const COMDLG_FILTERSPEC types[] = {{models.c_str(), L"*.zip;*.param;*.bin"}, {all.c_str(), L"*.*"}};
+  const std::wstring models = T(L"Upscale model (.zip, .param, .bin, .pth)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{models.c_str(), L"*.zip;*.param;*.bin;*.pth"}, {all.c_str(), L"*.*"}};
   dlg->SetFileTypes(2, types);
   dlg->SetTitle(T(L"Choose the upscale model file or folder"));
   {  // opens in Downloads (only the path is asked for here)
@@ -1488,7 +1491,10 @@ void AddUpscaleModel() {
   const fs::path src = PickModelSource();
   if (src.empty()) return;
   g.texResult.clear();
-  StartModelImport(g.job, g.paths, src, g.wnd, kJobDone);
+  std::wstring ext = src.extension().wstring();
+  for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towlower(c));
+  if (ext == L".pth") StartPthConvert(g.job, g.paths, g.cfg, src, g.wnd, kJobDone);  // python / pnnx are looked up now, not at start-up
+  else StartModelImport(g.job, g.paths, src, g.wnd, kJobDone);
 }
 
 // "Open GitHub page": the official Real-ESRGAN releases page in the default browser, only when the player presses it.
@@ -3035,7 +3041,8 @@ void PaintTextures(Graphics& gr) {
         ay += rh + gap - 3.0f;
         if (!u) return;
         const upscalers::InstallState st = UpscalerState(id);
-        const std::wstring line = F(L"{0}  ·  {1}", {T(StateChip(st)), T(SpecialtyTag(*u, slot))});
+        std::wstring line = F(L"{0}  ·  {1}", {T(StateChip(st)), T(SpecialtyTag(*u, slot))});
+        if (g.nomosConverted && id == upscalers::kNomos) line += L"  ·  " + std::wstring(T(L"Converted locally"));
         const float lh = std::max(22.0f, st::PlainHeight(gr, line, noteW, 15));
         st::Plain(gr, line, RectF(x + 16, ay, noteW, lh), 15, upscalers::Usable(st) ? pal.dim : pal.orangeHi, Align::Left, true);
         ay += lh + gap;
