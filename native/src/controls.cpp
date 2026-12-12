@@ -2,6 +2,7 @@
 #include "controls.h"
 
 #include "deadzone.h"
+#include "glyph_style.h"
 
 #include <windows.h>
 
@@ -102,6 +103,9 @@ int ReadInt(const std::wstring& ini, const wchar_t* section, const wchar_t* key,
 std::atomic<int> g_activePad{-1};
 void SetActivePadLayout(int layout) { g_activePad = std::clamp(layout, 0, 2); }
 int ActivePadLayout() { return g_activePad; }
+std::atomic<int> g_glyphStyle{0};
+void SetGlyphStyle(int style) { g_glyphStyle = glyphstyle::ToInt(glyphstyle::FromInt(style)); }
+int GlyphStyle() { return g_glyphStyle; }
 std::atomic<int> g_deadzone{deadzone::kDefault};
 void SetDeadzone(int percent) { g_deadzone = deadzone::Clamp(percent); }
 int Deadzone() { return g_deadzone; }
@@ -127,6 +131,8 @@ Config Load(const std::wstring& ini) {
   c.keyLayout = std::clamp(ReadInt(ini, L"controls", L"keyboard_layout", kKeyDefault), 0, 1);
   c.modernContextSwitch = std::clamp(ReadInt(ini, L"controls", L"modern_context_switch", 1), 0, 1);
   c.modernMenuConfirm = std::clamp(ReadInt(ini, L"controls", L"modern_menu_confirm", 0), 0, 1);
+  c.glyphStyle = glyphstyle::ToInt(glyphstyle::Parse(ReadIni(ini, L"controls", L"glyphs")));  // label-only: Xbox letters or PlayStation symbols
+  SetGlyphStyle(c.glyphStyle);  // (the legends and the startup card of this process draw it)
   c.customPad = ClassicPad();
   c.customKeys = DefaultKeys();
   auto pair = [](const std::wstring& v, int max, auto* out) {  // "n" or "n,n"
@@ -148,6 +154,7 @@ void Save(const std::wstring& ini, const Config& c) {
   WritePrivateProfileStringW(L"controls", L"keyboard_layout", std::to_wstring(c.keyLayout).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"modern_context_switch", std::to_wstring(c.modernContextSwitch).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"modern_menu_confirm", std::to_wstring(c.modernMenuConfirm).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"controls", L"glyphs", glyphstyle::IniValue(glyphstyle::FromInt(c.glyphStyle)), ini.c_str());
   for (int a = 0; a < kActionCount; ++a) {
     auto pair = [](unsigned x, unsigned y) { return std::to_wstring(x) + (y ? L"," + std::to_wstring(y) : L""); };
     WritePrivateProfileStringW(L"controller_custom", kActions[a].key, pair(c.customPad.pad[a][0], c.customPad.pad[a][1]).c_str(), ini.c_str());

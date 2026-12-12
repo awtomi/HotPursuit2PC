@@ -46,3 +46,15 @@ state, never nags an existing install, and can be skipped at any point.
 ## Consequences
 New first-run strings exist in all six languages (key parity checked by the i18n tests); the launcher clip audit covers every OOBE
 screen, including the Controls step with and without a controller and with a test press.
+
+## Addendum: Controls step as tabs, large diagram, face-button labels
+- The four cards became tabs (Classic, Modern, Keyboard, Custom) over one large diagram. Switching slides the panels horizontally with
+  `tab_slide.h`'s 160 ms ease-out (the amber bar under the tabs moves with them); with "Reduce animations and effects" it snaps. LB/RB,
+  Q/E and the arrow keys (on a tab) switch tabs and apply the layout like a click; on this step Back / Next are the buttons only.
+- The diagram is a generic GDI+ pad (silhouette, sticks, D-pad, face buttons, bumpers/triggers, Back/Start) or a generic keyboard, with
+  leader lines to labels (accelerate, brake, handbrake, nitro, camera, pause, steer). Held inputs light up (the test). No console logos.
+- New label-only preference `[controls] glyphs = xbox | playstation` (default xbox; `glyph_style.h`, `ctl::Config::glyphStyle`): the
+  face buttons read A B X Y or Cross Circle Square Triangle, Start/Back read Options/Create in the diagram. Nothing is remapped (a
+  PlayStation pad translated to XInput already has A = Cross). The launcher's legends and the in-game F1 legend / startup controls card
+  draw the same style (`ctl::GlyphStyle()`, set by `ctl::Load`). It is also the "Labels" option on the Controls page. No brand detection.
+- No layout fingerprint or `NativeState` change; the "Connect a controller any time" line was dropped to give the diagram the room.

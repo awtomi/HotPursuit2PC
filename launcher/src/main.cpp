@@ -46,6 +46,8 @@
 
 #include "anim.h"
 #include "app_identity.h"
+#include "glyph_style.h"
+#include "tab_slide.h"
 #include "branding.h"
 #include "cache_clean.h"
 #include "esrgan_import.h"
@@ -129,7 +131,7 @@ enum : int {
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
-  kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
+  kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
@@ -140,7 +142,7 @@ enum : int {
   kOobeLang = 150000,  // + language (0..5)
   kOobeCard = 150010,  // + profile (0..3)
   kOobe120 = 150020, kOobeBack, kOobeSkip, kOobeNext, kOobeLookYes, kOobeLookNo, kOobeSumLang, kOobeSumProfile, kOobeSumLook, kOobePlay, kOobeLauncher, kOobeSumCtl, kOobeStartCard,
-  kHomeSetupAgain,
+  kHomeSetupAgain, kOobeGlyphXbox, kOobeGlyphPs,  // the Controls step's face-button label style (glyph_style.h)
   kOobeCtl = 150040,  // + controls preset (0..3: Classic, Modern, Keyboard, Custom)
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
@@ -203,6 +205,7 @@ struct App {
   bool oobeCtlCustom = false;  // "Custom..." picked: the Controls page opens when the setup ends
   std::uint32_t oobePadMask = 0;  // the Controls step's live test: bit n = ctl::Source n held now
   unsigned oobeKey = 0;        // ... and the last key pressed there (virtual-key code)
+  tabslide::Underline ctlSlide;  // the Controls step's tab strip: the amber bar and the diagram slide together (snaps with Reduce animations)
   double refreshHz = 60.0;     // the display's refresh rate (EnumDisplaySettings; HP2_LAUNCHER_REFRESH_HZ overrides it for tests)
   Step step = Step::Welcome;
   Page page = Page::Home;
@@ -1201,6 +1204,7 @@ oobe::ControlsPreset OobeCtlSel() {
 void OobeGo(oobe::Step s) {
   g.step = OobeScreenOf(s);
   g.drivesAt = -10;  // (the Disc screen looks for drives again)
+  g.ctlSlide.Reset();  // (the Controls step opens on its tab without sliding)
   g.focusRail = false;
   g.armed = -1;
   g.dirty = true;
@@ -2657,8 +2661,10 @@ void PaintSettingsPlate(Graphics& gr) {
 // ---- Controls: the layouts, every binding, "press a key / button", restore defaults ----
 const wchar_t* kPadLayouts[] = {L"Classic (PS2)", L"Modern (triggers)", L"Custom"};
 const wchar_t* kKeyLayouts[] = {L"Default", L"Custom"};
+const wchar_t* kGlyphStyles[] = {L"Xbox", L"PlayStation"};  // [controls] glyphs (label-only: A B X Y or Cross Circle Square Triangle)
 
 void SaveControls() {
+  ctl::SetGlyphStyle(g.ctl.glyphStyle);  // (the legends of this window draw the style at once)
   g.set.padLayout = g.ctl.padLayout;  // (the in-game menu's copy of the controller layout)
   ui::Save(g.set); IniDirty();
   ctl::Save(g.ini, g.ctl);
@@ -2686,17 +2692,19 @@ void Assign(bool pad, int action, int slot, int value) {
 
 void PaintControls(Graphics& gr) {
   const float x = kIn0, w = kIn1 - kIn0;
-  auto option = [&](int id, float ox, float ow, const std::wstring& label, const std::wstring& value, int col) {
+  auto option = [&](int id, float ox, float ow, const std::wstring& label, const std::wstring& value, int col, float lw = 160) {
     const RectF r(ox, 150, ow, 34);
     const bool f = Add(id, r, 0, col, true);
     FxRow(gr, id, r, f);
-    const RectF valueR(r.X + 170, r.Y, ow - 206, r.Height);
-    MenuItem(gr, id, label, RectF(r.X + 14, r.Y, 160, r.Height), 20, f, Align::Left);
+    const RectF valueR(r.X + lw + 10, r.Y, ow - lw - 46, r.Height);
+    MenuItem(gr, id, label, RectF(r.X + 14, r.Y, lw, r.Height), 20, f, Align::Left);
     st::Item(gr, value, valueR, 20, f, Align::Right);
     DropArrow(gr, id, r, f);
   };
-  option(kCtlPad, x, w / 2 - 10, L"Controller", kPadLayouts[g.ctl.padLayout], 0);
-  option(kCtlKeys, x + w / 2 + 10, w / 2 - 10, L"Keyboard", kKeyLayouts[g.ctl.keyLayout], 1);
+  const float cw3 = (w - 20) / 3;  // Controller | Keyboard | Button labels (Xbox / PlayStation: the names of the face buttons, nothing remapped)
+  option(kCtlPad, x, cw3, L"Controller", kPadLayouts[g.ctl.padLayout], 0, 110);
+  option(kCtlKeys, x + cw3 + 10, cw3, L"Keyboard", kKeyLayouts[g.ctl.keyLayout], 1, 90);
+  option(kCtlGlyphs, x + 2 * (cw3 + 10), cw3, L"Labels", kGlyphStyles[std::clamp(g.ctl.glyphStyle, 0, 1)], 2, 120);
 
   const float cAction = x, cK1 = x + 330, cK2 = x + 478, cP1 = x + 626, cP2 = x + 776, cw = 140, top = 206, rh = 24.6f;
   st::Plain(gr, L"Action (the game's Configuration A)", RectF(cAction + 4, 188, 320, 18), 13, pal.dim);
@@ -3638,134 +3646,327 @@ void OobeChoice(Graphics& gr, int id, const RectF& r, bool f, bool chosen) {
   }
 }
 
-// ---- the Controls step's cards: a schematic of the pad or the keys, and the six actions with the button each one is on ----
-// Where a controller input sits on the 180 x 62 schematic pad: top-left corner and size (a circle when round).
+// ---- the Controls step (ADR 0039 addendum): Classic / Modern / Keyboard / Custom as tabs, a large diagram of the chosen layout under them ----
+glyphstyle::Style CtlStyle() { return glyphstyle::FromInt(g.ctl.glyphStyle); }
+void SetCtlStyle(glyphstyle::Style s) {  // label-only: the face buttons are named A B X Y or Cross Circle Square Triangle; nothing is remapped
+  if (g.ctl.glyphStyle == glyphstyle::ToInt(s)) return;
+  g.ctl.glyphStyle = glyphstyle::ToInt(s);
+  SaveControls();  // ([controls] glyphs; the legends of this window follow at once)
+  g.dirty = true;
+}
+
+// Where a controller input sits on the diagram's pad (local space 380 x 190): top-left corner and size (a circle when round).
 struct PadSpot { float x, y, w, h; bool round; };
 bool PadSpotOf(int src, PadSpot& s) {
   switch (src) {
-    case ctl::kLT: s = {12, 0, 36, 9, false}; return true;
-    case ctl::kRT: s = {132, 0, 36, 9, false}; return true;
-    case ctl::kLB: s = {10, 10, 42, 8, false}; return true;
-    case ctl::kRB: s = {128, 10, 42, 8, false}; return true;
-    case ctl::kLS: s = {30, 24, 16, 16, true}; return true;
-    case ctl::kRS: s = {108, 38, 16, 16, true}; return true;
-    case ctl::kBack: s = {78, 26, 10, 8, true}; return true;
-    case ctl::kStart: s = {94, 26, 10, 8, true}; return true;
-    case ctl::kDUp: s = {60, 36, 8, 8, false}; return true;
-    case ctl::kDDown: s = {60, 52, 8, 8, false}; return true;
-    case ctl::kDLeft: s = {52, 44, 8, 8, false}; return true;
-    case ctl::kDRight: s = {68, 44, 8, 8, false}; return true;
-    case ctl::kY: s = {138, 22, 12, 12, true}; return true;
-    case ctl::kA: s = {138, 46, 12, 12, true}; return true;
-    case ctl::kX: s = {126, 34, 12, 12, true}; return true;
-    case ctl::kB: s = {150, 34, 12, 12, true}; return true;
+    case ctl::kLT: s = {44, 0, 70, 18, false}; return true;
+    case ctl::kRT: s = {266, 0, 70, 18, false}; return true;
+    case ctl::kLB: s = {36, 22, 92, 16, false}; return true;
+    case ctl::kRB: s = {252, 22, 92, 16, false}; return true;
+    case ctl::kLS: s = {74, 54, 44, 44, true}; return true;
+    case ctl::kRS: s = {210, 106, 44, 44, true}; return true;
+    case ctl::kBack: s = {164, 66, 16, 16, true}; return true;
+    case ctl::kStart: s = {200, 66, 16, 16, true}; return true;
+    case ctl::kDUp: s = {141, 101, 18, 18, false}; return true;
+    case ctl::kDDown: s = {141, 137, 18, 18, false}; return true;
+    case ctl::kDLeft: s = {123, 119, 18, 18, false}; return true;
+    case ctl::kDRight: s = {159, 119, 18, 18, false}; return true;
+    case ctl::kY: s = {278, 40, 28, 28, true}; return true;
+    case ctl::kA: s = {278, 92, 28, 28, true}; return true;
+    case ctl::kX: s = {252, 66, 28, 28, true}; return true;
+    case ctl::kB: s = {304, 66, 28, 28, true}; return true;
     default: return false;
   }
 }
-// The input a held stick direction counts as on the schematic (the stick itself), else the input.
+// The input a held stick direction counts as on the diagram (the stick itself), else the input.
 int PadBaseSource(int s) { return s >= ctl::kLStickLeft && s <= ctl::kLStickDown ? ctl::kLS : s >= ctl::kRStickLeft && s <= ctl::kRStickDown ? ctl::kRS : s; }
+int FaceOf(int src) { return src == ctl::kA ? 0 : src == ctl::kB ? 1 : src == ctl::kX ? 2 : src == ctl::kY ? 3 : -1; }
+std::wstring PadMark(int src, glyphstyle::Style st) {  // a button's name on the chosen console's pad (the sources are XInput's)
+  if (src == ctl::kBack) return glyphstyle::BackName(st);
+  if (src == ctl::kStart) return glyphstyle::StartName(st);
+  return ctl::SourceName(src);
+}
 
-// A schematic of the controller: every input as a small shape; the ones the six actions use outlined in orange, the ones held now (the
-// test) filled. (ox, oy) is its top-left corner.
-void DrawPadSchematic(Graphics& gr, float ox, float oy, const ctl::Layout& lay, std::uint32_t held) {
-  {
-    GraphicsPath body;
-    const float rx = ox + 4, ry = oy + 17, rw = 172, rh = 44, d = 24;
-    body.AddArc(rx, ry, d, d, 180, 90);
-    body.AddArc(rx + rw - d, ry, d, d, 270, 90);
-    body.AddArc(rx + rw - d, ry + rh - d, d, d, 0, 90);
-    body.AddArc(rx, ry + rh - d, d, d, 90, 90);
-    body.CloseFigure();
-    SolidBrush fill(Ca(pal.steel, 150));
-    gr.FillPath(&fill, &body);
-    Pen edge(Ca(pal.silverLo, 170), 1.2f);
-    gr.DrawPath(&edge, &body);
+// The actions the diagram names, in reading order (the six of oobe::kDiagramActions plus the steering).
+constexpr int kCalloutActions[] = {ctl::kAccelerate, ctl::kBrake, ctl::kHandbrake, ctl::kBoost, ctl::kView, ctl::kPause, ctl::kSteerLeft};
+const wchar_t* CalloutLabel(int a) {
+  switch (a) {
+    case ctl::kAccelerate: return L"Accelerate";
+    case ctl::kBrake: return L"Brake";
+    case ctl::kHandbrake: return L"Handbrake";
+    case ctl::kBoost: return L"Nitro";
+    case ctl::kView: return L"Camera";
+    case ctl::kPause: return L"Pause";
+    default: return L"Steer";
   }
-  std::uint32_t bound = 0;  // inputs used by the six labelled actions
-  for (const int a : oobe::kDiagramActions)
-    for (int k = 0; k < ctl::kBindings; ++k) bound |= 1u << PadBaseSource(lay.pad[a][k]);
-  std::uint32_t heldBase = 0;
+}
+
+// One label of the diagram: the action, the button's mark (a face glyph, or its name), the spot it points at, and whether it is held now.
+struct Callout { int action; std::wstring mark; int face; PointF at; bool on; bool dot = true; };
+
+// The labels in two columns (left of the diagram's centre / right), each at the height of its spot, pushed apart to stay readable; a
+// leader line from the label to its spot. colW: the width of a column.
+void DrawCallouts(Graphics& gr, const RectF& area, float colW, const std::vector<Callout>& cs, int parts = 3) {  // parts: 1 leaders, 2 labels and dots
+  const float cx = area.X + area.Width / 2, rowH = 34, pillH = 24;
+  // Which column each label goes to: its spot's side of the centre, then moved so the columns stay balanced (the label nearest the centre of
+  // the heavier column crosses over; at most two apart), so one column is never left empty while the other is crowded.
+  std::vector<bool> toLeft(cs.size());
+  for (std::size_t i = 0; i < cs.size(); ++i) toLeft[i] = cs[i].at.X < cx;
+  for (;;) {
+    int nl = 0, nr = 0;
+    for (const bool l : toLeft) (l ? nl : nr) += 1;
+    const bool fromRight = nr - nl > 2, fromLeft = nl - nr > 2;
+    if (!fromRight && !fromLeft) break;
+    int pick = -1;
+    for (std::size_t i = 0; i < cs.size(); ++i)
+      if (toLeft[i] == fromLeft && (pick < 0 || std::fabs(cs[i].at.X - cx) < std::fabs(cs[static_cast<std::size_t>(pick)].at.X - cx))) pick = static_cast<int>(i);
+    toLeft[static_cast<std::size_t>(pick)] = !toLeft[static_cast<std::size_t>(pick)];
+  }
+  for (int side = 0; side < 2; ++side) {
+    const bool left = side == 0;
+    std::vector<const Callout*> v;
+    for (std::size_t i = 0; i < cs.size(); ++i)
+      if (toLeft[i] == left) v.push_back(&cs[i]);
+    std::sort(v.begin(), v.end(), [](const Callout* a, const Callout* b) { return a->at.Y < b->at.Y; });
+    std::vector<float> ys;
+    for (const Callout* c : v) ys.push_back(std::clamp(c->at.Y, area.Y + 20, area.GetBottom() - 20));
+    for (std::size_t i = 1; i < ys.size(); ++i) ys[i] = std::max(ys[i], ys[i - 1] + rowH);
+    if (!ys.empty() && ys.back() > area.GetBottom() - 20) {
+      const float up = ys.back() - (area.GetBottom() - 20);
+      for (float& y : ys) y -= up;
+    }
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const Callout& c = *v[i];
+      const float y = ys[i];
+      const float pillW = c.face >= 0 ? pillH : std::clamp(st::PlainWidth(gr, c.mark, 14, true) + 16, 40.0f, 84.0f);
+      const float edge = left ? area.X + 14 + colW : area.GetRight() - 14 - colW;  // the label's edge towards the diagram
+      const RectF pill(left ? edge - pillW : edge, y - pillH / 2, pillW, pillH);
+      Pen lead(Ca(c.on ? pal.orangeHi : pal.orange, c.on ? 255 : 170), c.on ? 2.2f : 1.4f);
+      if (parts & 1) gr.DrawLine(&lead, PointF(left ? pill.GetRight() : pill.X, y), c.at);
+      if (!(parts & 2)) continue;
+      SolidBrush dot(Ca(c.on ? pal.orangeHi : pal.orange, 240));
+      if (c.dot) gr.FillEllipse(&dot, c.at.X - 3.5f, c.at.Y - 3.5f, 7.0f, 7.0f);
+      if (c.face >= 0) {
+        glyphs::Glyph gl{static_cast<glyphs::Kind>(static_cast<int>(glyphs::Kind::FaceA) + c.face), L"", 0};
+        st::DrawGlyph(gr, pill.X, pill.Y, pillH, gl);
+      } else {
+        SolidBrush fill(c.on ? Color(pal.orangeHi) : Ca(pal.ink, 200));
+        Pen edgePen(c.on ? Color(pal.white) : Ca(pal.orange, 210), 1.3f);
+        gr.FillRectangle(&fill, pill);
+        gr.DrawRectangle(&edgePen, pill.X, pill.Y, pill.Width, pill.Height);
+        st::Plain(gr, c.mark, RectF(pill.X, pill.Y + 1, pill.Width, pill.Height), 14, c.on ? pal.ink : pal.orangeHi, Align::Center, false, true);
+      }
+      const float tw = colW - pillW - 10;
+      const RectF tr(left ? area.X + 14 : pill.GetRight() + 10, y - 12, tw, 24);
+      const st::FitResult fit = st::FitPlain(gr, T(CalloutLabel(c.action)), tw, 17, true);
+      st::Plain(gr, fit.text, tr, fit.size, c.on ? pal.orangeHi : pal.text, left ? Align::Right : Align::Left, false, true);
+    }
+  }
+}
+
+// The generic pad: a silhouette, sticks, D-pad, four face buttons, bumpers and triggers, Back / Start. The inputs the labels point at are outlined
+// in amber, the ones held now (the live test) filled. `area` is the diagram's rectangle (the pad sits in its middle).
+void DrawPadView(Graphics& gr, const RectF& area, const ctl::Layout& lay, std::uint32_t held, glyphstyle::Style st) {
+  const float S = (area.Height - 12) / 190.0f;
+  const float ox = area.X + area.Width / 2 - 190 * S, oy = area.Y + 6;
+  const std::uint32_t hit = oobe::ActionsForSources(lay, held);
+  std::uint32_t heldBase = 0, used = 0;
   for (int s = 1; s < ctl::kSourceCount; ++s)
     if (held >> s & 1u) heldBase |= 1u << PadBaseSource(s);
-  const int order[] = {ctl::kLT, ctl::kRT, ctl::kLB, ctl::kRB, ctl::kLS, ctl::kRS, ctl::kBack, ctl::kStart, ctl::kDUp, ctl::kDDown, ctl::kDLeft,
-                       ctl::kDRight, ctl::kY, ctl::kA, ctl::kX, ctl::kB};
-  const wchar_t* const face[] = {L"Y", L"A", L"X", L"B"};
-  for (const int s : order) {
-    PadSpot p;
-    if (!PadSpotOf(s, p)) continue;
-    const bool on = (heldBase >> s & 1u) != 0, use = (bound >> s & 1u) != 0;
-    SolidBrush fill(on ? Color(pal.orangeHi) : use ? Ca(pal.orange, 90) : Ca(pal.ink, 200));
-    Pen edge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 190), use || on ? 1.6f : 1.0f);
-    const RectF r(ox + p.x, oy + p.y, p.w, p.h);
-    if (p.round) {
-      gr.FillEllipse(&fill, r);
-      gr.DrawEllipse(&edge, r);
-    } else {
-      gr.FillRectangle(&fill, r);
-      gr.DrawRectangle(&edge, r.X, r.Y, r.Width, r.Height);
-    }
-    if (s == ctl::kY || s == ctl::kA || s == ctl::kX || s == ctl::kB) {
-      const wchar_t* const letter = s == ctl::kY ? face[0] : s == ctl::kA ? face[1] : s == ctl::kX ? face[2] : face[3];
-      st::Plain(gr, letter, RectF(r.X - 2, r.Y + 0.5f, r.Width + 4, r.Height), 11, on ? pal.ink : use ? pal.orangeHi : pal.silverLo, Align::Center, false, true);
-    }
+  std::vector<Callout> cs;
+  for (const int a : kCalloutActions) {
+    const int src = lay.pad[a][0];
+    PadSpot sp;
+    if (src == ctl::kNone || !PadSpotOf(PadBaseSource(src), sp)) continue;
+    used |= 1u << PadBaseSource(src);
+    cs.push_back({a, PadMark(src, st), FaceOf(src), PointF(ox + S * (sp.x + sp.w / 2), oy + S * (sp.y + sp.h / 2)), (hit >> a & 1u) != 0});
   }
-}
-
-// A schematic of the keyboard's default keys (only what the six actions and the steering use).
-void DrawKeysSchematic(Graphics& gr, float ox, float oy, const ctl::Layout& lay, unsigned held) {
-  struct Key { unsigned vk; float x, y, w; const wchar_t* label; };
-  const Key keys[] = {{'Q', 0, 0, 17, L"Q"}, {'W', 19, 0, 17, L"W"}, {'E', 38, 0, 17, L"E"}, {'A', 6, 19, 17, L"A"}, {'S', 25, 19, 17, L"S"},
-                      {'Z', 12, 38, 17, L"Z"}, {VK_RETURN, 96, 0, 52, L"Enter"}, {VK_UP, 128, 19, 17, L"↑"}, {VK_LEFT, 109, 38, 17, L"←"},
-                      {VK_DOWN, 128, 38, 17, L"↓"}, {VK_RIGHT, 147, 38, 17, L"→"}};
-  for (const Key& k : keys) {
-    bool use = false;
-    for (const int a : oobe::kDiagramActions)
-      for (int b = 0; b < ctl::kBindings; ++b) use = use || lay.keys[a][b] == k.vk;
-    const bool on = held == k.vk;
-    const RectF r(ox + k.x, oy + k.y, k.w, 17);
-    SolidBrush fill(on ? Color(pal.orangeHi) : use ? Ca(pal.orange, 90) : Ca(pal.ink, 200));
-    Pen edge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 190), use || on ? 1.6f : 1.0f);
-    gr.FillRectangle(&fill, r);
-    gr.DrawRectangle(&edge, r.X, r.Y, r.Width, r.Height);
-    st::Plain(gr, k.label, RectF(r.X, r.Y + 0.5f, r.Width, r.Height), 11, on ? pal.ink : use ? pal.orangeHi : pal.silverLo, Align::Center, false, true);
-  }
-}
-
-// One card of the Controls step: title, the schematic, the six actions with the input each one is on; the ones the test is pressing light up.
-void PaintControlsCard(Graphics& gr, int id, const RectF& r, oobe::ControlsPreset p, bool f, bool chosen) {
-  OobeChoice(gr, id, r, f, chosen);
-  const wchar_t* const names[oobe::kControlsPresetCount] = {L"Classic (PS2)", L"Modern (triggers)", L"Keyboard (default)", L"Custom..."};
-  MenuItem(gr, id, T(names[static_cast<int>(p)]), RectF(r.X + 14, r.Y + 2, r.Width - 56, 30), 22, f);
-  if (chosen) st::Mark(gr, r.GetRight() - 36, r.Y + 6, 20, true);
-  const ctl::Layout* lay = oobe::LayoutOf(p);
-  if (!lay) {
-    Body(gr, L"Set every button yourself on the Controls page, which opens when the setup ends.", RectF(r.X + 14, r.Y + 36, r.Width - 28, 58), pal.dim, 15);
-    return;
-  }
-  const bool keys = p == oobe::ControlsPreset::Keyboard;
-  {  // (the schematics are drawn 180 wide and shown at 85 %: the legend needs the room)
+  {
     const GraphicsState gs = gr.Save();
-    gr.TranslateTransform(r.X + 12, r.Y + 34, MatrixOrderPrepend);
-    gr.ScaleTransform(0.85f, 0.85f, MatrixOrderPrepend);
-    if (keys) DrawKeysSchematic(gr, 0, 0, *lay, g.oobeKey);
-    else DrawPadSchematic(gr, 0, 0, *lay, g.oobePadMask);
+    gr.TranslateTransform(ox, oy, MatrixOrderPrepend);
+    gr.ScaleTransform(S, S, MatrixOrderPrepend);
+    GraphicsPath body, gripL, gripR;
+    {
+      const float x = 14, y = 34, w = 352, h = 98, d = 70;
+      body.AddArc(x, y, d, d, 180, 90);
+      body.AddArc(x + w - d, y, d, d, 270, 90);
+      body.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+      body.AddArc(x, y + h - d, d, d, 90, 90);
+      body.CloseFigure();
+      gripL.AddEllipse(22.0f, 84.0f, 110.0f, 104.0f);
+      gripR.AddEllipse(248.0f, 84.0f, 110.0f, 104.0f);
+    }
+    Pen outline(Ca(pal.silverLo, 230), 3.0f);
+    gr.DrawPath(&outline, &gripL);
+    gr.DrawPath(&outline, &gripR);
+    gr.DrawPath(&outline, &body);
+    SolidBrush fill(Color(0xFF, 0x2A, 0x36, 0x44));  // (opaque: it hides the inner halves of the outlines, leaving one silhouette)
+    gr.FillPath(&fill, &gripL);
+    gr.FillPath(&fill, &gripR);
+    gr.FillPath(&fill, &body);
+    {  // the D-pad's cross
+      SolidBrush cross(Ca(pal.ink, 235));
+      Pen crossEdge(Ca(pal.silverLo, 200), 1.2f);
+      gr.FillRectangle(&cross, 141.0f, 101.0f, 18.0f, 54.0f);
+      gr.FillRectangle(&cross, 123.0f, 119.0f, 54.0f, 18.0f);
+      gr.DrawRectangle(&crossEdge, 141.0f, 101.0f, 18.0f, 54.0f);
+      gr.DrawRectangle(&crossEdge, 123.0f, 119.0f, 54.0f, 18.0f);
+    }
+    const int order[] = {ctl::kLT, ctl::kRT, ctl::kLB, ctl::kRB, ctl::kLS, ctl::kRS, ctl::kBack, ctl::kStart, ctl::kDUp, ctl::kDDown, ctl::kDLeft,
+                         ctl::kDRight, ctl::kY, ctl::kA, ctl::kX, ctl::kB};
+    for (const int s : order) {
+      PadSpot p;
+      if (!PadSpotOf(s, p)) continue;
+      const bool on = (heldBase >> s & 1u) != 0, use = (used >> s & 1u) != 0;
+      const RectF r(p.x, p.y, p.w, p.h);
+      const int face = FaceOf(s);
+      if (face >= 0) {
+        glyphs::Glyph gl{static_cast<glyphs::Kind>(static_cast<int>(glyphs::Kind::FaceA) + face), L"", 0};
+        st::DrawGlyph(gr, p.x, p.y, p.h, gl);
+        if (use || on) {
+          Pen ring(on ? Color(pal.white) : Color(pal.orange), on ? 3.2f : 2.4f);
+          gr.DrawEllipse(&ring, p.x - 2.5f, p.y - 2.5f, p.w + 5, p.h + 5);
+        }
+        if (on) {
+          SolidBrush glow(Ca(pal.orangeHi, 120));
+          gr.FillEllipse(&glow, r);
+        }
+        continue;
+      }
+      SolidBrush spotFill(on ? Color(pal.orangeHi) : use ? Ca(pal.orange, 90) : Ca(pal.ink, 215));
+      Pen spotEdge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 200), use || on ? 2.2f : 1.2f);
+      if (p.round) {
+        gr.FillEllipse(&spotFill, r);
+        gr.DrawEllipse(&spotEdge, r);
+        if (s == ctl::kLS || s == ctl::kRS) {  // a stick's cap
+          SolidBrush cap(on ? Ca(pal.white, 160) : Ca(pal.steelHi, 150));
+          gr.FillEllipse(&cap, p.x + 9, p.y + 9, p.w - 18, p.h - 18);
+        }
+      } else {
+        gr.FillRectangle(&spotFill, r);
+        gr.DrawRectangle(&spotEdge, r.X, r.Y, r.Width, r.Height);
+      }
+      const wchar_t* shoulder = s == ctl::kLT ? L"LT" : s == ctl::kRT ? L"RT" : s == ctl::kLB ? L"LB" : s == ctl::kRB ? L"RB" : nullptr;
+      if (shoulder) st::Plain(gr, shoulder, RectF(r.X, r.Y + (r.Height > 17 ? 0.5f : -0.5f), r.Width, r.Height), 12, on ? pal.ink : use ? pal.orangeHi : pal.silver, Align::Center, false, true);
+    }
     gr.Restore(gs);
   }
-  const std::uint32_t hit = keys ? oobe::ActionsForKey(*lay, g.oobeKey) : oobe::ActionsForSources(*lay, g.oobePadMask);
-  const wchar_t* const labels[oobe::kDiagramActionCount] = {L"Accelerate", L"Brake", L"Handbrake", L"Nitro", L"Camera", L"Pause"};
-  for (int i = 0; i < oobe::kDiagramActionCount; ++i) {  // two columns of three
-    const int a = oobe::kDiagramActions[i];
-    const float lx = r.X + 172 + static_cast<float>(i / 3) * 150.0f, ly = r.Y + 36 + static_cast<float>(i % 3) * 20.0f;
-    const bool on = (hit >> a & 1u) != 0;
-    const std::wstring mark = keys ? ctl::KeyName(lay->keys[a][0]) : ctl::SourceName(lay->pad[a][0]);
-    const RectF pill(lx, ly, 40, 18);
-    SolidBrush fill(on ? Color(pal.orangeHi) : Ca(pal.ink, 190));
-    Pen edge(on ? Color(pal.white) : Ca(pal.orange, 200), 1.2f);
-    gr.FillRectangle(&fill, pill);
-    gr.DrawRectangle(&edge, pill.X, pill.Y, pill.Width, pill.Height);
-    st::Plain(gr, mark, pill, 12, on ? pal.ink : pal.orangeHi, Align::Center, false, true);
-    st::Plain(gr, T(labels[i]), RectF(lx + 42, ly, 108, 18), 13, on ? pal.orangeHi : pal.text, Align::Left, false, on);
+  DrawCallouts(gr, area, 250, cs);
+}
+
+// The generic keyboard: the letter block, Enter, Shift, Space and the arrows, in key caps (local space 606 x 156).
+struct KeySpot { unsigned vk; float x, y, w; const wchar_t* label; };
+const std::vector<KeySpot>& KeySpots() {
+  static const std::vector<KeySpot> keys = [] {
+    std::vector<KeySpot> k;
+    static const wchar_t* const r0 = L"QWERTYUIOP";
+    static const wchar_t* const r1 = L"ASDFGHJKL";
+    static const wchar_t* const r2 = L"ZXCVBNM";
+    static wchar_t names[26][2];
+    auto letter = [&](wchar_t c, float x, float y) {
+      names[c - L'A'][0] = c;
+      names[c - L'A'][1] = 0;
+      k.push_back({static_cast<unsigned>(c), x, y, 36, names[c - L'A']});
+    };
+    for (int i = 0; i < 10; ++i) letter(r0[i], static_cast<float>(i) * 40, 0);
+    for (int i = 0; i < 9; ++i) letter(r1[i], 14 + static_cast<float>(i) * 40, 40);
+    for (int i = 0; i < 7; ++i) letter(r2[i], 56 + static_cast<float>(i) * 40, 80);
+    k.push_back({VK_RETURN, 374, 40, 76, L"Enter"});
+    k.push_back({0, 0, 80, 52, L"Shift"});
+    k.push_back({VK_SPACE, 100, 120, 240, L"Space"});
+    k.push_back({VK_UP, 530, 80, 36, L"↑"});
+    k.push_back({VK_LEFT, 490, 120, 36, L"←"});
+    k.push_back({VK_DOWN, 530, 120, 36, L"↓"});
+    k.push_back({VK_RIGHT, 570, 120, 36, L"→"});
+    return k;
+  }();
+  return keys;
+}
+void DrawKeysView(Graphics& gr, const RectF& area, const ctl::Layout& lay, unsigned heldKey) {
+  const float colW = 190;
+  const float S = std::min((area.Width - 2 * (colW + 34)) / 606.0f, (area.Height - 24) / 156.0f);
+  const float ox = area.X + (area.Width - 606 * S) / 2, oy = area.Y + (area.Height - 156 * S) / 2;
+  const std::uint32_t hit = oobe::ActionsForKey(lay, heldKey);
+  std::vector<Callout> cs;
+  std::vector<unsigned> used;
+  for (const int a : kCalloutActions) {
+    const unsigned vk = lay.keys[a][0];
+    for (const KeySpot& k : KeySpots()) {
+      if (!vk || k.vk != vk) continue;
+      used.push_back(vk);
+      cs.push_back({a, ctl::KeyName(static_cast<std::uint16_t>(vk)), -1, PointF(ox + S * (k.x + k.w / 2), oy + S * (k.y + 18)), (hit >> a & 1u) != 0, false});
+    }
   }
+  DrawCallouts(gr, area, colW, cs, 1);  // (the leaders run under the key caps)
+  const GraphicsState gs = gr.Save();
+  gr.TranslateTransform(ox, oy, MatrixOrderPrepend);
+  gr.ScaleTransform(S, S, MatrixOrderPrepend);
+  for (const KeySpot& k : KeySpots()) {
+    const bool use = std::find(used.begin(), used.end(), k.vk) != used.end() && k.vk != 0;
+    const bool on = k.vk != 0 && heldKey == k.vk;
+    const RectF r(k.x, k.y, k.w, 36);
+    SolidBrush fill(on ? Color(pal.orangeHi) : use ? Color(0xFF, 0x6B, 0x45, 0x15) : Color(0xFF, 0x2A, 0x36, 0x44));
+    Pen edge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 200), use || on ? 2.2f : 1.2f);
+    gr.FillRectangle(&fill, r);
+    gr.DrawRectangle(&edge, r.X, r.Y, r.Width, r.Height);
+    st::Plain(gr, k.label, RectF(r.X, r.Y + 2, r.Width, r.Height), k.w > 40 ? 15.0f : 17.0f, on ? pal.ink : use ? pal.orangeHi : pal.silver, Align::Center, false, true);
+  }
+  gr.Restore(gs);
+  DrawCallouts(gr, area, colW, cs, 2);
+}
+
+// The Controls step's content between the heading and the Back / Next bar: the tabs, the diagram, the labels row, the startup card row.
+void PaintControlsStep(Graphics& gr, float x0, float x1) {
+  const oobe::ControlsPreset sel = OobeCtlSel();
+  const float pos = g.ctlSlide.Pos(static_cast<float>(sel), Clock() * 1000.0, g.perf);  // (snaps with Reduce animations and effects)
+  const float tabY = 270, tabH = 34, gap = 8, chipW = (x1 - x0 - 3 * gap) / 4;
+  const wchar_t* const names[oobe::kControlsPresetCount] = {L"Classic", L"Modern", L"Keyboard", L"Custom"};
+  for (int i = 0; i < oobe::kControlsPresetCount; ++i) {
+    const RectF r(x0 + static_cast<float>(i) * (chipW + gap), tabY, chipW, tabH);
+    const bool f = Add(kOobeCtl + i, r, 0, i);
+    FxRow(gr, kOobeCtl + i, r, f);
+    MenuText(gr, kOobeCtl + i, T(names[i]), RectF(r.X + 8, r.Y, r.Width - 16, r.Height - 3), 22, f, static_cast<int>(sel) == i ? pal.orange : pal.text, Align::Center);
+  }
+  {  // the amber bar under the chips slides with the diagram
+    SolidBrush bar(Color(pal.orange));
+    gr.FillRectangle(&bar, x0 + pos * (chipW + gap), tabY + tabH - 4, chipW, 4.0f);
+  }
+  const RectF D(x0, 312, x1 - x0, 210);
+  st::Cell(gr, D, false);
+  {
+    const GraphicsState gs = gr.Save();
+    gr.SetClip(D, CombineModeIntersect);
+    for (int i = 0; i < oobe::kControlsPresetCount; ++i) {
+      if (!glyphstyle::PanelVisible(i, pos)) continue;
+      const RectF pr(D.X + glyphstyle::PanelOffset(i, pos, D.Width), D.Y, D.Width, D.Height);
+      const ctl::Layout* lay = oobe::LayoutOf(static_cast<oobe::ControlsPreset>(i));
+      if (!lay) Body(gr, L"Set every button yourself on the Controls page, which opens when the setup ends.", RectF(pr.X + 80, pr.Y + 76, pr.Width - 160, 70), pal.dim, 20);
+      else if (i == static_cast<int>(oobe::ControlsPreset::Keyboard)) DrawKeysView(gr, pr, *lay, g.oobeKey);
+      else DrawPadView(gr, pr, *lay, g.oobePadMask, CtlStyle());
+    }
+    gr.Restore(gs);
+  }
+  const float ya = 527;  // the detected device on the left, the face-button labels on the right
+  st::Plain(gr, g.controller ? F(L"Detected: {0}", {T(L"Xbox-style controller (A B X Y)")}) : T(L"No controller found"), RectF(x0 + 2, ya, 460, 22), 15, pal.text, Align::Left, false, true);
+  st::Plain(gr, T(L"Button labels"), RectF(x0 + 470, ya, 190, 22), 15, pal.dim, Align::Right);
+  const RectF cx(x0 + 672, ya, 140, 22), cp(x0 + 820, ya, 160, 22);
+  const bool fxb = Add(kOobeGlyphXbox, cx, 1, 1), fpb = Add(kOobeGlyphPs, cp, 1, 2);
+  OobeChoice(gr, kOobeGlyphXbox, cx, fxb, CtlStyle() == glyphstyle::Style::Xbox);
+  OobeChoice(gr, kOobeGlyphPs, cp, fpb, CtlStyle() == glyphstyle::Style::PlayStation);
+  MenuItem(gr, kOobeGlyphXbox, T(L"Xbox"), cx, 16, fxb, Align::Center);
+  MenuItem(gr, kOobeGlyphPs, T(L"PlayStation"), cp, 16, fpb, Align::Center);
+  const RectF sr(x0, 550, 460, 22);  // the startup card's switch, the test hint beside it
+  const bool fs = Add(kOobeStartCard, sr, 2, 0);
+  FxRow(gr, kOobeStartCard, sr, fs);
+  const RectF box(sr.X + 8, sr.Y + 3, 16, 16);
+  Pen boxEdge(Ca(fs ? pal.orange : pal.silver, 255), 1.5f);
+  gr.DrawRectangle(&boxEdge, box);
+  if (StartupCardOn()) {
+    SolidBrush on(Color(pal.orange));
+    gr.FillRectangle(&on, box.X + 3, box.Y + 3, 10.0f, 10.0f);
+  }
+  MenuItem(gr, kOobeStartCard, T(L"Controls card at start"), RectF(sr.X + 36, sr.Y, sr.Width - 42, sr.Height), 18, fs);
+  st::Plain(gr, g.controller ? T(L"Press a button on your controller to test it.") : T(L"Press a key to test it."), RectF(x0 + 480, 550, x1 - x0 - 480, 22), 15, pal.dim, Align::Right);
 }
 
 void PaintWizard(Graphics& gr) {
@@ -3940,32 +4141,12 @@ void PaintWizard(Graphics& gr) {
       break;
     }
     case Step::Controls: {
-      oheading(L"Controls", L"Pick a layout for your keyboard or controller. You can change every button later on the Controls page.");
-      const oobe::ControlsPreset sel = OobeCtlSel();
-      for (int i = 0; i < oobe::kControlsPresetCount; ++i) {  // 2 x 2 cards
-        const RectF r(x0 + static_cast<float>(i % 2) * 500.0f, 292 + static_cast<float>(i / 2) * 104.0f, 480, 98);
-        const bool f = Add(kOobeCtl + i, r, i / 2, i % 2);
-        PaintControlsCard(gr, kOobeCtl + i, r, static_cast<oobe::ControlsPreset>(i), f, static_cast<int>(sel) == i);
+      st::Outlined(gr, T(L"Controls"), RectF(x0, 198, x1 - x0, 44), st::HeaderFamily(), FontStyleBold, 34, pal.text, Align::Left, 0.12f);
+      {  // (one line: the tabs and the large diagram need the room)
+        const st::FitResult fit = st::FitPlain(gr, T(L"Pick a layout for your keyboard or controller. You can change every button later on the Controls page."), x1 - x0 - 4, 16);
+        st::Plain(gr, fit.text, RectF(x0 + 2, 242, x1 - x0 - 4, 24), fit.size, pal.dim);
       }
-      st::Plain(gr, g.controller ? F(L"Detected: {0}", {T(L"Xbox-style controller (A B X Y)")}) : T(L"No controller found"),
-                RectF(x0 + 2, 498, 480, 22), 15, pal.text, Align::Left, false, true);
-      st::Plain(gr, g.controller ? T(L"Press a button on your controller to test it.") : T(L"Press a key to test it."),
-                RectF(x0 + 500, 498, x1 - x0 - 500, 22), 15, pal.dim);
-      if (!g.controller)
-        st::Plain(gr, T(L"Connect a controller any time; you can change this in Settings."), RectF(x0 + 2, 520, x1 - x0 - 4, 22), 15, pal.dim);
-      {
-        const RectF r(x0, 542, 520, 30);
-        const bool f = Add(kOobeStartCard, r, 2, 0);
-        FxRow(gr, kOobeStartCard, r, f);
-        const RectF box(r.X + 10, r.Y + 5, 20, 20);
-        Pen edge(Ca(f ? pal.orange : pal.silver, 255), 1.5f);
-        gr.DrawRectangle(&edge, box);
-        if (StartupCardOn()) {
-          SolidBrush on(Color(pal.orange));
-          gr.FillRectangle(&on, box.X + 4, box.Y + 4, 12.0f, 12.0f);
-        }
-        MenuItem(gr, kOobeStartCard, T(L"Controls card at start"), RectF(r.X + 42, r.Y, r.Width - 48, r.Height), 19, f);
-      }
+      PaintControlsStep(gr, x0, x1);
       PaintOobeBar(gr, x0, x1, 3, true);
       break;
     }
@@ -4814,8 +4995,8 @@ void ChangeOption(int id, int delta) {
   }
   if (id == kTexVram) return ChangeMemory(L"hd_vram_mb", hw::kVramChoicesMb, 4, VramChoiceOk, delta);
   if (id == kTexRam) return ChangeMemory(L"ram_cache_mb", hw::kRamChoicesMb, 4, RamChoiceOk, delta);
-  if (id == kCtlPad || id == kCtlKeys) {
-    int& v = id == kCtlPad ? g.ctl.padLayout : g.ctl.keyLayout;
+  if (id == kCtlPad || id == kCtlKeys || id == kCtlGlyphs) {
+    int& v = id == kCtlPad ? g.ctl.padLayout : id == kCtlKeys ? g.ctl.keyLayout : g.ctl.glyphStyle;
     const int n = id == kCtlPad ? 3 : 2;
     v = (v + delta + n) % n;
     SaveControls();
@@ -5269,6 +5450,9 @@ bool DropFill(int id, Drop& d) {
   } else if (id == kCtlKeys) {
     for (const wchar_t* s : kKeyLayouts) add(s);
     cur = g.ctl.keyLayout;
+  } else if (id == kCtlGlyphs) {
+    for (const wchar_t* s : kGlyphStyles) add(s);
+    cur = std::clamp(g.ctl.glyphStyle, 0, 1);
   } else if (row >= 0 && row < kRowCount) {
     const int setting = kRows[row].setting;
     int count = 0;
@@ -5361,8 +5545,8 @@ void DropApply(int id, int idx) {
     IniPut(L"memory", vram ? L"hd_vram_mb" : L"ram_cache_mb", std::to_wstring(choices[std::clamp(idx, 0, 3)]).c_str(), g.ini.c_str());
     return;
   }
-  if (id == kCtlPad || id == kCtlKeys) {
-    (id == kCtlPad ? g.ctl.padLayout : g.ctl.keyLayout) = idx;
+  if (id == kCtlPad || id == kCtlKeys || id == kCtlGlyphs) {
+    (id == kCtlPad ? g.ctl.padLayout : id == kCtlKeys ? g.ctl.keyLayout : g.ctl.glyphStyle) = idx;
     SaveControls();
     return;
   }
@@ -5906,6 +6090,8 @@ void Activate(int id) {
     case kOobeSumProfile: return OobeGo(oobe::kProfile);
     case kOobeSumLook: return OobeGo(oobe::kLook);
     case kOobeSumCtl: return OobeGo(oobe::kControls);
+    case kOobeGlyphXbox: SetCtlStyle(glyphstyle::Style::Xbox); return;
+    case kOobeGlyphPs: SetCtlStyle(glyphstyle::Style::PlayStation); return;
     case kOobeStartCard:
       SetStartupCard(!StartupCardOn());
       g.dirty = true;
@@ -5951,10 +6137,20 @@ void Move(int dRow, int dCol) {
   }
 }
 
+// The Controls step's tabs: one to the left / right (LB / RB, Q / E, the arrows); the tab is applied like a click and takes the focus.
+void CtlTabMove(int delta) {
+  const int cur = static_cast<int>(OobeCtlSel()), next = glyphstyle::TabStep(cur, delta);
+  g.dirty = true;
+  if (next == cur) return;
+  OobeApplyControls(static_cast<oobe::ControlsPreset>(next));
+  g.focus = kOobeCtl + next;
+}
+
 void Input(In in) {
   g.dirty = true;
   if (in == In::PrevTab || in == In::NextTab) {  // tabs: ignored (not queued) under a modal (ADR 0037 A); otherwise the page cycle
     if (g.wizard && g.oobeOn && IsOobeScreen(g.step) && !g.prompt && g.drop.id < 0) {  // the OOBE's steps: LB / Q back, RB / E next
+      if (g.step == Step::Controls) return CtlTabMove(in == In::NextTab ? 1 : -1);  // (on Controls they switch the tabs; Back / Next are buttons)
       if (in == In::PrevTab) OobeBack();
       else OobeNext();
       return;
@@ -6056,6 +6252,8 @@ void Input(In in) {
     case In::Left:
     case In::Right: {
       const int d = in == In::Left ? -1 : 1;
+      if (g.wizard && g.step == Step::Controls && cur && cur->id >= kOobeCtl && cur->id < kOobeCtl + oobe::kControlsPresetCount)
+        return CtlTabMove(d);  // (an arrow on a tab switches it)
       if (cur && cur->option) return ChangeOption(cur->id, d);
       if (cur && cur->col < 0) {
         if (d > 0) {
@@ -6497,6 +6695,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         vw.scroll = g.perf ? vw.target : anim::SmoothSnap(vw.scroll, vw.target, 28.0f, dt, 0.5f);
         g.dirty = true;
       }
+      if (g.wizard && g.step == Step::Controls && g.ctlSlide.Moving(Clock() * 1000.0 - 40.0)) g.dirty = true;  // (the tabs' slide: frames until it lands)
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
       const bool visible = !IsIconic(h) && IsWindowVisible(h);
       const bool zooming = visible && FxBusy();  // a focus echo or press flash is running: one interface frame per tick until it settles
@@ -7077,7 +7276,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"oobe-look", true, Step::Look, Page::Home, 0, 8, -1, 0, 1},       {L"oobe-summary", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1},
       // the Controls step (part 3): no controller found, a controller found, a controller with RT + A held (Modern chosen), a key held (keyboard)
       {L"oobe-controls", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1}, {L"oobe-controls-pad", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1},
-      {L"oobe-controls-test", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-controls-keytest", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1},
+      {L"oobe-controls-test", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-controls-keytest", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1}, {L"oobe-controls-ps", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1},
       {L"oobe-summary-pad", true, Step::Summary, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-disc", true, Step::Disc, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-copy", true, Step::Copy, Page::Home, 0, 8, -1, 0, 1},        {L"oobe-prepare", true, Step::Prepare, Page::Home, 0, 8, -1, 0, 1},
   };
@@ -7102,7 +7301,10 @@ int DrawScreens(const fs::path* outDir) {
       const std::wstring nm = s.name;
       g.oobeCtlChosen = nm == L"oobe-controls-test";
       g.oobeCtl = static_cast<int>(oobe::ControlsPreset::Modern);
-      g.oobePadMask = nm == L"oobe-controls-test" ? (1u << ctl::kRT) | (1u << ctl::kA) : 0u;
+      g.oobePadMask = nm == L"oobe-controls-test" ? (1u << ctl::kRT) | (1u << ctl::kA) : nm == L"oobe-controls-ps" ? (1u << ctl::kA) | (1u << ctl::kLB) : 0u;
+      g.ctl.glyphStyle = nm == L"oobe-controls-ps" ? 1 : 0;  // (PlayStation labels: Cross, Circle, Square, Triangle; Options / Create)
+      ctl::SetGlyphStyle(g.ctl.glyphStyle);
+      g.ctlSlide.Reset();  // (every picture shows its tab settled, not mid-slide)
       g.oobeKey = nm == L"oobe-controls-keytest" ? static_cast<unsigned>('Z') : 0u;
     }
     const DiscState disc0 = g.disc.state;

@@ -1664,6 +1664,12 @@ const Row kRows[] = {
      L"Conecta un mando cuando quieras; puedes cambiarlo en Ajustes.", L"Conecte um controle quando quiser; você pode alterar isso em Configurações.",
      L"Branchez une manette à tout moment ; vous pourrez le modifier dans les Paramètres.",
      L"Schließe jederzeit einen Controller an; du kannst das in den Einstellungen ändern.", L"Collega un controller quando vuoi; puoi cambiarlo in Impostazioni."},
+    // The Controls step's tabs and the face-button label style (ADR 0039 addendum; Xbox / PlayStation are names, the same in every language).
+    {L"Modern", L"Moderno", L"Moderno", L"Moderne", L"Modern", L"Moderna"},
+    {L"Button labels", L"Nombres de botones", L"Nomes dos botões", L"Noms des boutons", L"Tastennamen", L"Nomi dei pulsanti"},
+    {L"Labels", L"Etiquetas", L"Rótulos", L"Libellés", L"Beschriftung", L"Etichette"},  // (the Controls page's short name of Button labels)
+    {L"Xbox", L"Xbox", L"Xbox", L"Xbox", L"Xbox", L"Xbox"},
+    {L"PlayStation", L"PlayStation", L"PlayStation", L"PlayStation", L"PlayStation", L"PlayStation"},
 };
 
 std::atomic<int> g_lang{kEnglish};

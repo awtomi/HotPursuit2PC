@@ -440,6 +440,29 @@ float DrawGlyph(Graphics& g, float x, float y, float h, const glyphs::Glyph& gl,
       static const ARGB fills[4] = {0xFF3E9A32, 0xFFC93A30, 0xFF2F6FC4, 0xFFD9A81E};
       static const wchar_t* names[4] = {L"A", L"B", L"X", L"Y"};
       const int i = static_cast<int>(gl.kind) - static_cast<int>(Kind::FaceA);
+      if (ctl::GlyphStyle() == 1) {  // PlayStation labels (same button): a steel disc with a drawn symbol, A = Cross, B = Circle, X = Square, Y = Triangle
+        static const ARGB sym[4] = {0xFF7FA6F0, 0xFFEE6A62, 0xFFE59AC8, 0xFF62D2A4};
+        Pen ring(Color(col::silverLo), 1.2f);
+        g.FillEllipse(&dark, x, y, h, h);
+        g.DrawEllipse(&ring, x, y, h, h);
+        Pen ink{Color(sym[i]), std::max(1.4f, h * 0.1f)};
+        const float c = h * 0.5f, k = h * 0.2f;
+        const auto smooth = g.GetSmoothingMode();
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        if (i == 0) {
+          g.DrawLine(&ink, x + c - k, y + c - k, x + c + k, y + c + k);
+          g.DrawLine(&ink, x + c - k, y + c + k, x + c + k, y + c - k);
+        } else if (i == 1) {
+          g.DrawEllipse(&ink, x + c - k, y + c - k, k * 2, k * 2);
+        } else if (i == 2) {
+          g.DrawRectangle(&ink, x + c - k, y + c - k, k * 2, k * 2);
+        } else {
+          const PointF t[3] = {{x + c, y + c - k * 1.1f}, {x + c + k * 1.15f, y + c + k * 0.9f}, {x + c - k * 1.15f, y + c + k * 0.9f}};
+          g.DrawPolygon(&ink, t, 3);
+        }
+        g.SetSmoothingMode(smooth);
+        return h;
+      }
       SolidBrush fill{Color(fills[i])};
       Pen edge(Color(0xB0, 0, 0, 0), 1.2f);
       g.FillEllipse(&fill, x, y, h, h);

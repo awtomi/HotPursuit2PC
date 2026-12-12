@@ -134,6 +134,10 @@ if(BUILD_TESTING)
                LIBS hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
   target_include_directories(test_oobe_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_oobe_profile PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/oobe-profile")
+  # The Controls view's pure logic: face-button glyph style (xbox / playstation, label-only), its [controls] glyphs ini key, tab stepping and slide offsets.
+  hp2_add_test(test_controls_ui SOURCES tests/test_controls_ui.cpp "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" LIBS user32)
+  target_include_directories(test_controls_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
+  target_compile_definitions(test_controls_ui PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/controls-ui")
   # Both executables carry the embedded app icon (RT_GROUP_ICON); the taskbar and shortcuts read it from the exe.
   add_executable(test_icon_resource "${PROJECT_SOURCE_DIR}/tests/test_icon_resource.cpp")
   target_link_libraries(test_icon_resource PRIVATE hp2_build_flags)

@@ -47,6 +47,8 @@ struct Config {
   // triggers; 0 = the previous behaviour (the race table everywhere, A dropped only while racing).
   int modernContextSwitch = 1;  // modern_context_switch
   int modernMenuConfirm = 0;    // modern_menu_confirm: 0 Xbox (A accept, B back), 1 PS2 (A accept, Y back; B = Circle)
+  int glyphStyle = 0;           // glyphs (glyph_style.h): 0 xbox, 1 playstation. LABEL-ONLY: the diagrams and legends name the face buttons A B X Y or
+                                // Cross Circle Square Triangle; no mapping changes (a PS pad translated to XInput has A = Cross, ...)
   // The layout in use.
   const std::uint8_t (*Pad() const)[kBindings];
   const std::uint16_t (*Keys() const)[kBindings];
@@ -59,6 +61,10 @@ bool DropWhileRacing(int padLayout, int action, int source, bool racing);
 // The controller layout in use in the game (the F1 menu changes it while playing).
 void SetActivePadLayout(int layout);
 int ActivePadLayout();
+
+// The face-button glyph style in use (glyph_style.h; Load sets it from [controls] glyphs, the launcher sets it when the player picks one).
+void SetGlyphStyle(int style);
+int GlyphStyle();
 
 // The pad sticks' dead zone in use (percent, deadzone.h): PadPoll rescales the axes past it.
 void SetDeadzone(int percent);
