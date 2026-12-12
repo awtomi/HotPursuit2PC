@@ -768,6 +768,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE: g_closed = true; DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_DISPLAYCHANGE:
+    case WM_MOVE:
+      if (g_d3dActive) present::InvalidateRefreshHz();
+      return m == WM_MOVE ? 0 : DefWindowProcW(h, m, w, l);
     case WM_SIZE:
       if (g_d3dActive) present::Resize();
       g_overlayDirty = g_redraw = true;

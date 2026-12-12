@@ -807,6 +807,8 @@ namespace present {
 void RequestShot(const char* path) { g_shotPath = path; }
 void RequestScreenshot(const wchar_t* folder) { g_screenshotFolder = folder; }
 
+void AddNote(const char* text);
+
 bool Init(HWND__* window) {
   g_hwnd = window;
   HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
@@ -833,7 +835,9 @@ bool Init(HWND__* window) {
     sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.BufferCount = 2;
+    const bool vsyncOn = ui::Load().vsync != 0;  // (Settings + HP2_VSYNC; the menu can change it later, the buffer count stays)
+    sd.BufferCount = (g_tearing && !vsyncOn) ? 3 : 2;
+    if (!vsyncOn && !g_tearing) AddNote("Swap chain: vsync is off but the system has no ALLOW_TEARING support: presents will still wait for the display");
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     g_waitableWanted = std::getenv("HP2_NO_WAITABLE") == nullptr;
     sd.Flags = SwapFlags();
@@ -842,7 +846,9 @@ bool Init(HWND__* window) {
     if (ok && g_waitableWanted) {  // at most two pictures queued; the presenter waits for a slot before it takes the graphics lock
       IDXGISwapChain2* sc2 = nullptr;
       if (SUCCEEDED(g_swap->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void**>(&sc2)))) {
-        if (SUCCEEDED(sc2->SetMaximumFrameLatency(2))) g_waitable = sc2->GetFrameLatencyWaitableObject();
+        UINT latency = 1;  // HP2_FRAME_LATENCY 1..3
+        if (const char* e = std::getenv("HP2_FRAME_LATENCY")) latency = static_cast<UINT>(std::clamp(std::atoi(e), 1, 3));
+        if (SUCCEEDED(sc2->SetMaximumFrameLatency(latency))) g_waitable = sc2->GetFrameLatencyWaitableObject();
         sc2->Release();
       }
     }
@@ -1046,6 +1052,39 @@ void AddNote(const char* text) {
 std::string TakeNotes() {
   std::lock_guard<std::mutex> lk(g_notesMutex);
   return std::exchange(g_notes, std::string());
+}
+
+namespace {
+std::mutex g_hzMutex;
+HMONITOR g_hzMonitor = nullptr;
+double g_hzValue = 0.0;
+ULONGLONG g_hzStamp = 0;
+bool g_hzDirty = true;
+}  // namespace
+void InvalidateRefreshHz() {
+  std::lock_guard<std::mutex> lk(g_hzMutex);
+  g_hzDirty = true;
+}
+double RefreshHz() {
+  HWND wnd = g_hwnd;
+  if (!wnd) return 0.0;
+  HMONITOR mon = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
+  std::lock_guard<std::mutex> lk(g_hzMutex);
+  const ULONGLONG now = GetTickCount64();
+  if (!g_hzDirty && mon == g_hzMonitor && now - g_hzStamp < 1000) return g_hzValue;
+  double hz = 0.0;
+  MONITORINFOEXW mi = {};
+  mi.cbSize = sizeof mi;
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = static_cast<double>(dm.dmDisplayFrequency);
+  }
+  g_hzMonitor = mon;
+  g_hzValue = hz;
+  g_hzStamp = now;
+  g_hzDirty = false;
+  return hz;
 }
 
 void WaitForFrameSlot(unsigned ms) {

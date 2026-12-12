@@ -18,6 +18,11 @@ void Resize();              // after the window's client size changed
 // while the flip queue is full blocks, and the GS thread's renderer would wait for the lock all that time (P5). No effect
 // without a waitable swap chain (HP2_NO_WAITABLE=1 or an old system).
 void WaitForFrameSlot(unsigned ms);
+// Refresh rate (Hz) of the monitor the window is on (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS); 0 when unknown. Any thread.
+// Cached per monitor and re-read when the window moves to another monitor, the display mode changes (WM_DISPLAYCHANGE: the
+// next call after the cache's 1 s expiry), or InvalidateRefreshHz() is called.
+double RefreshHz();
+void InvalidateRefreshHz();
 // Diagnostic notes (a failed Present, a removed device) since the last call, cleared on read; main.cpp writes them to native.log.
 std::string TakeNotes();
 // frame: BGRA (alpha ignored), overlay: premultiplied BGRA of the client size (nullptr when hidden).
