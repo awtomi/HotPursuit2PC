@@ -11,6 +11,7 @@
 #include "i18n.h"
 #include "nav_repeat.h"
 #include "overlay_ini.h"
+#include "tab_slide.h"
 #include "userdata.h"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ std::atomic<bool> g_visible{false};
 int g_selected = 0;
 enum class Mode { List, ConfirmApply, ConfirmQuit };
 navrep::TabBar g_tabs{kTabCount, 0, true};  // Display, Audio, Controls, System (wraps)
+tabslide::Underline g_underline;            // the sliding underline of the tab strip (snaps with reduce_motion)
 std::atomic<bool> g_showCard{false};        // "Show controls card" chosen (TakeShowCard)
 Mode g_mode = Mode::List;
 int g_choice = 0;                   // the selected button of a confirmation panel
@@ -40,7 +42,7 @@ using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
     {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
-    {L"framerate", L"Frame rate", &Settings::frameRate, 3, {L"30 (original)", L"60", L"120 (experimental)"}},
+    {L"framerate", L"Frame rate", &Settings::frameRate, 3, {L"30 (original)", L"60", L"120 FPS (Experimental)"}},
     {L"fullscreen", L"Display mode", &Settings::fullscreen, 2, {L"Window", L"Full screen"}},
     {L"vsync", L"V-Sync", &Settings::vsync, 2, {L"Off", L"On"}},
     {L"filter", L"Scaling filter", &Settings::filter, 3, {L"Sharp bilinear", L"Bilinear", L"Nearest"}},
@@ -233,6 +235,7 @@ void Toggle() {
   g_mode = Mode::List;
   g_selected = 0;
   g_tabs.index = 0;  // opens on Display
+  g_underline.Reset();  // (the underline starts under the first tab, no slide on opening)
   g_splitRow = -1;  // the value text's middle is measured again by the next Render
   g_fromGame = false;
   g_sync = true;  // the pending values start equal to the current ones (Sync)
@@ -613,10 +616,6 @@ void DrawTabStrip(Gdiplus::Graphics& g, const Settings& cur) {
     g.FillPath(&fill, &path);
     Pen edge(on ? Color(kAmber) : Color(0xA0, 0x6A, 0x78, 0x84), on ? 1.6f : 1.2f);
     g.DrawPath(&edge, &path);
-    if (on) {
-      SolidBrush underline{Color(kAmber)};
-      g.FillRectangle(&underline, r.X + 1, r.GetBottom() - 3, r.Width - cut, 3.0f);
-    }
     const st::FitResult fit = st::FitOutlined(g, kTabNames[i], r.Width - 2 * cut, 19);
     st::Outlined(g, fit.text, RectF(r.X + 4, r.Y, r.Width - 8, r.Height), st::ItemFamily(), FontStyleBold, fit.size,
                  on ? kAmber : hp2style::col::text, st::Align::Center, 0.0f);
@@ -624,6 +623,19 @@ void DrawTabStrip(Gdiplus::Graphics& g, const Settings& cur) {
       SolidBrush dot{Color(kAmber)};
       g.FillEllipse(&dot, r.GetRight() - 14, r.Y + 5, 7.0f, 7.0f);
     }
+  }
+  {  // the underline slides to the selected tab (reduce_motion: at once); reduce_motion is re-read once a second, not per frame
+    static std::uint64_t checkedAt = 0;
+    static bool reduce = false;
+    const std::uint64_t tick = GetTickCount64();
+    if (checkedAt == 0 || tick - checkedAt > 1000) {
+      reduce = overlayini::LoadReduceMotion(IniPath()) != 0;
+      checkedAt = tick;
+    }
+    const RectF sel = TabRect(g_tabs.index);
+    const float x = g_underline.Pos(sel.X, static_cast<double>(tick), reduce);
+    SolidBrush underline{Color(kAmber)};
+    g.FillRectangle(&underline, x + 1, sel.GetBottom() - 3, sel.Width - 9.0f, 3.0f);
   }
 }
 }  // namespace

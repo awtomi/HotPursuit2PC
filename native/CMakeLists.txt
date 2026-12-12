@@ -90,6 +90,8 @@ if(BUILD_TESTING)
   target_include_directories(test_quarantine_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_startup_card SOURCES tests/test_startup_card.cpp LIBS user32)  # controls card: timing / animation state, trigger, placement, [overlay] settings
   target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_framerate_ui SOURCES tests/test_framerate_ui.cpp LIBS user32)  # [graphics] framerate 0/1/2 round-trip, F1 tab underline slide / reduce_motion snap
+  target_include_directories(test_framerate_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

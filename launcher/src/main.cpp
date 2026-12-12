@@ -73,6 +73,7 @@
 #include "i18n.h"
 #include "quarantine_file.h"
 #include "overlay.h"
+#include "frame_rate.h"
 #include "overlay_ini.h"
 #include "tasks.h"
 #include "tex_cache.h"
@@ -1982,7 +1983,7 @@ void PaintHome(Graphics& gr) {
   else if (g.pkg == Pkg::Checking || g.pkg == Pkg::Unknown) cell(L"Checking the game...", -1);
   else cell(g.pkg == Pkg::Missing ? L"Not prepared yet" : L"New version: prepare again", 0);
   cell(F(L"Internal resolution {0}x  ·  {1} fps  ·  {2}",
-         {std::to_wstring(DrawScaleChosen()), g.set.frameRate ? L"60" : L"30", T(ui::Setting(6).names[g.set.aspect])}), -1);
+         {std::to_wstring(DrawScaleChosen()), framerate::FpsText(g.set.frameRate), T(ui::Setting(6).names[g.set.aspect])}), -1);
   {  // the HD texture pack's scale and the video memory it may take; what the last race really drew at when the game lowered it
     const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
     cell(F(L"HD textures {0}  ·  VRAM {1}", {pack ? std::to_wstring(pack) + L"x" : std::wstring(T(L"off")), VramText(MemoryInt(L"hd_vram_mb"))}), -1);
@@ -2078,6 +2079,9 @@ struct SettingRow {
   int group;          // 0 Picture, 1 Filters (left column); 2 16:9 layout, 3 General, 4 Audio, 5 Launcher (right column)
   const wchar_t* help;
 };
+// The frame-rate row's help while "120 FPS (Experimental)" is chosen (in place of the 30 / 60 text).
+const wchar_t* const kHelpFrameRate120 =
+    L"Experimental: menus and overlay at 120 Hz; game motion stays 60 (authentic speed). Needs a 120 Hz+ display; falls back to 60 automatically.";
 const SettingRow kRows[] = {
     {-3, L"", 0,
      L"Sets resolution, frame rate, filtering and the texture pack's quality together for a kind of PC. Minimum suits two-core PCs "
@@ -2467,7 +2471,8 @@ void PaintSettingsPlate(Graphics& gr) {
     Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
     Body(gr, RowLocked(kRows[focusedRow].setting) ? T(L"Fixed by PlayStation 2 Native Edition, which plays the game as the console showed it. "
                                                        L"Switch to Enhanced on Home to change it.")
-                                                  : T(kRows[focusedRow].help),
+                                                  : kRows[focusedRow].setting == 2 && g.set.frameRate == framerate::kExperimental ? T(kHelpFrameRate120)
+                                                                                                                      : T(kRows[focusedRow].help),
          RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
     if (kRows[focusedRow].setting == -3 && !RowLocked(-3))
       st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, pal.orangeHi,
@@ -3521,7 +3526,7 @@ void PaintWizard(Graphics& gr) {
       };
       line(L"Disc checked: North America, SLUS-20362");
       line(L"Game prepared for your processor");
-      line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), g.set.frameRate ? L"60" : L"30",
+      line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), framerate::FpsText(g.set.frameRate),
                                                            T(ui::Setting(6).names[g.set.aspect]),
                                                            T(g.set.fullscreen ? L"full screen" : L"in a window")}));
       Button(gr, kWizPlay, RectF(x0, 452, 300, 60), L"Play Now", 0, 0, 34, true, Align::Left, Weight::Primary);
