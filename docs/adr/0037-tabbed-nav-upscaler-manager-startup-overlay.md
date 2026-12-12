@@ -313,3 +313,13 @@ fixed average-advance measure and fails when any would be ellipsized.
 - Not done: the sliding tab underline (the overlay picture is redrawn only when `Signature` changes; the selected tab jumps), so `reduce_motion` has no reader in
   the overlay yet (Pkg4's card reads it). Rumble now takes effect live (`rumble::Live()`), like the dead zone. "Show controls card" is accepted only with no pending changes;
   it sets the flag and closes the menu (Pkg4 consumes `TakeShowCard`). A held direction key re-triggers one step when a tab switch resets the repeaters.
+
+## Pkg4 implementation notes (2026-12-11, deviations from section C)
+- New: `native/src/startup_card.h` (pure `Card`, `Trigger`, `Place`), `startup_card_draw.h` + `startup_card.cpp` (GDI+ render at real size), `native/tests/test_startup_card.cpp`.
+  `present::Layer` (defaulted trailing `Draw` parameter), `g_card` texture, constant buffer 12 -> 16 floats (`gFade.x` = faded share, so an unwritten buffer means opaque).
+  gs.cpp: one block after the overlay render (show / tick / upload / consume `ui::TakeShowCard()`), `ToggleMenu` dismisses, Esc dismisses (and is not passed to the game) while the card is up.
+- The card sits in the 4:3 picture rectangle (`present::PictureRect`) in 4:3 mode, otherwise in the client; scale = min(height / 720, safe width x 0.5 / 420).
+- Trigger: >= 30 non-movie game frames after a movie came and went (600 frames when the start has no movie); a movie that starts while the card is up cancels it and the card is due again.
+- Not done: dismissing on any pad button (it would close the card while navigating the game's menus; the pad's Back + Start chord opens F1, which dismisses it); the controller press is therefore never swallowed.
+- Development hooks: `HP2_CARD_SHOW=1` shows the card at the first picture (over movies too), `=pad` draws the controller legend.
+- Launcher: Settings > General row "Controls card at start" (id -17, `[overlay] startup_controls` through `overlay_ini.h`); i18n block "---- controls card ----" and the budget test in `test_label_fit`.

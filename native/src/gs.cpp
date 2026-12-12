@@ -6,8 +6,10 @@
 #include "i18n.h"
 #include "mouse_nav.h"
 #include "overlay.h"
+#include "overlay_ini.h"
 #include "perf.h"
 #include "present.h"
+#include "startup_card_draw.h"
 #include "gs_gpu.h"
 #include "hd_option.h"
 #include "hw_budget.h"
@@ -745,8 +747,12 @@ void MouseMenu(HWND h, LPARAM l, int kind, int wheel = 0) {  // kind: 0 move, 1 
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);
   if (redraw) g_redraw = true;  // (ui::Signature decides whether the picture changed)
 }
+// ---- the startup controls card (ADR 0037 C): state of the window thread ----
+startupcard::Card g_card;
+startupcard::Trigger g_cardTrigger;
 void ToggleMenu() {
   if (!g_d3dActive) return;  // the menu needs the D3D11 presenter
+  g_card.Dismiss(MenuNowMs());  // F1 closes the card (it fades out under the menu) and opens the menu as usual
   ui::Toggle();
   g_menuPrimed = false;
   ResetMenuRepeaters();
@@ -795,6 +801,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
       }
       if (w == VK_ESCAPE) {  // the game's Back / Start (main.cpp PadPoll); bit 30 = auto-repeat
+        if (g_card.Visible() && g_card.phase() != startupcard::Phase::Out) {  // the startup card is up: this press closes it, the game never sees it
+          if (!(l & (1 << 30))) g_card.Dismiss(MenuNowMs());
+          g_redraw = true;
+          return 0;
+        }
         if (!(l & (1 << 30))) g_escape.store(1);
         return 0;
       }
@@ -1069,6 +1080,71 @@ void WindowThread() {
       }
       g_overlayDirty = false;
     }
+    // The startup controls card (ADR 0037 C): shown once per start after the boot movies (or by F1 > System > Show controls card), rendered
+    // at its real size only when something it shows changed; the presenter animates opacity and position.
+    present::Layer cardLayer;
+    bool cardOn = false;
+    if (g_d3dActive) {
+      static startupcard::Image cardImg;
+      static startupcard::Placement placed;
+      static ctl::Config cardCfg;
+      static glyphs::Device cardDev = glyphs::Device::Keyboard;
+      static int cardLang = -1;
+      static bool cardDirty = true, cardAuto = false;
+      const double nowMs = MenuNowMs();
+      const auto startCard = [&](bool automatic) {
+        cardCfg = ctl::Load(ui::IniPath());
+        if (ctl::ActivePadLayout() >= 0) cardCfg.padLayout = ctl::ActivePadLayout();  // (the F1 menu may have changed it)
+        g_card.Show(nowMs, overlayini::LoadReduceMotion(ui::IniPath()) != 0);
+        cardAuto = automatic;
+        cardDirty = true;
+      };
+      static const bool devCard = std::getenv("HP2_CARD_SHOW") != nullptr;  // development: the card at the first picture, over movies too
+      static bool devShown = false;
+      if (devCard && changed && !devShown) {
+        devShown = true;
+        g_cardTrigger.MarkDone();
+        startCard(false);
+      } else if (ui::TakeShowCard()) {
+        g_cardTrigger.MarkDone();
+        startCard(false);
+      } else if (g_cardTrigger.Update(g_settings.controlsCard != 0, shownMovie != 0, menu, changed)) {
+        startCard(true);
+      }
+      if (shownMovie != 0 && g_card.Visible() && !devCard) {  // never over a full-screen movie: gone, and due again after it
+        g_card.Cancel();
+        if (cardAuto) g_cardTrigger.Reopen();
+      }
+      if (g_card.Tick(nowMs)) {
+        RECT crc = {};
+        GetClientRect(g_hwnd, &crc);
+        float safe[4] = {0, 0, static_cast<float>(crc.right), static_cast<float>(crc.bottom)};
+        float pic[4] = {};
+        if (!g_widePicture && present::PictureRect(pic) && pic[2] > 0 && pic[3] > 0) std::copy(pic, pic + 4, safe);  // 4:3: inside the picture
+        const startupcard::Placement pl = startupcard::Place(safe[0], safe[1], safe[2], safe[3], startupcard::DesignHeight());
+        static const bool devPad = devCard && std::string(std::getenv("HP2_CARD_SHOW")) == "pad";  // development: HP2_CARD_SHOW=pad draws the controller legend
+        const glyphs::Device dev = devPad ? glyphs::Device::Pad : glyphs::Current();
+        const bool redo = cardDirty || dev != cardDev || i18n::Get() != cardLang || pl.w != placed.w || pl.h != placed.h;
+        placed = pl;
+        if (redo) {
+          cardDev = dev;
+          cardLang = i18n::Get();
+          cardDirty = !startupcard::Render(pl, dev, cardCfg, cardImg);
+        }
+        if (!cardDirty && !cardImg.pixels.empty()) {
+          cardLayer.pixels = cardImg.pixels.data();
+          cardLayer.w = cardImg.w;
+          cardLayer.h = cardImg.h;
+          cardLayer.x = pl.x;
+          cardLayer.y = pl.y;
+          cardLayer.offsetY = static_cast<int>(std::lround(g_card.OffsetY(nowMs) * pl.scale));
+          cardLayer.opacity = g_card.Opacity(nowMs);
+          cardLayer.changed = redo;
+          cardOn = true;
+        }
+        g_redraw = true;  // (the animation draws every pass)
+      }
+    }
     if (changed || menuChanged || g_redraw) {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
@@ -1079,7 +1155,8 @@ void WindowThread() {
       else if (shown.aspect == 0) shown.aspect = 1;
       present::Draw(gpuFrame || frame.empty() ? nullptr : frame.data(), fw, fh, changed && !gpuFrame,
                     menu && !g_overlayPixels.empty() ? g_overlayPixels.data() : nullptr, g_overlayW, g_overlayH, menuChanged, shown, gpuFrame,
-                    gw, gh, shownMovie, g_movieSector);  // (a full-screen movie: its picture fills the window)
+                    gw, gh, shownMovie, g_movieSector,  // (a full-screen movie: its picture fills the window)
+                    cardOn ? &cardLayer : nullptr);
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
     }

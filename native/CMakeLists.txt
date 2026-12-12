@@ -4,7 +4,7 @@
 # for this runtime's own state layout by `hp2recomp package`.
 # Presentation (ADR 0013): Direct3D 11 through the Windows system DLLs (d3dcompiler_47.dll is loaded at run time).
 # Audio: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, loaded at run time).
-add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
+add_executable(hp2-native src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
                           src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
@@ -84,13 +84,15 @@ if(BUILD_TESTING)
   target_include_directories(test_rumble PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_quarantine_file SOURCES tests/test_quarantine_file.cpp)  # quarantine.txt writer/parser (header only)
   target_include_directories(test_quarantine_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_startup_card SOURCES tests/test_startup_card.cpp LIBS user32)  # controls card: timing / animation state, trigger, placement, [overlay] settings
+  target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)
 if(BUILD_TESTING)
-  set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
+  set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
                           src/mouse_nav.cpp ${HP2_TEXPACK_SOURCES} src/shader_cache.cpp src/audio.cpp)
   hp2_add_test(test_gs_texcache SOURCES tests/test_gs_texcache.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
   target_include_directories(test_gs_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

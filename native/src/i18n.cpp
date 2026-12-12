@@ -1569,6 +1569,20 @@ const Row kRows[] = {
     {L"Rumble", L"Vibración", L"Vibração", L"Vibrations", L"Vibration", L"Vibrazione"},
     {L"Show controls card", L"Mostrar controles", L"Mostrar controles", L"Afficher les commandes", L"Steuerung anzeigen", L"Mostra comandi"},
     {L"Controls card at start", L"Controles al iniciar", L"Controles ao iniciar", L"Commandes au démarrage", L"Steuerung beim Start", L"Comandi all'avvio"},
+    // ---- controls card (ADR 0037 C; budgets: row labels 18 characters, footer 48, the launcher row's help text free) ----
+    {L"Brake", L"Frenar", L"Frear", L"Freiner", L"Bremse", L"Frena"},
+    {L"Steer", L"Girar", L"Virar", L"Diriger", L"Lenken", L"Sterza"},
+    {L"Nitro", L"Nitro", L"Nitro", L"Nitro", L"Nitro", L"Nitro"},
+    {L"Settings menu", L"Menú de ajustes", L"Menu de opções", L"Menu réglages", L"Einstellungen", L"Menu impostazioni"},
+    {L"Switch tabs", L"Cambiar pestaña", L"Trocar aba", L"Changer d'onglet", L"Tab wechseln", L"Cambia scheda"},
+    {L"Shown at every start - change in System", L"Se muestra al iniciar; cámbialo en Sistema", L"Exibido ao iniciar; altere em Sistema",
+     L"Affiché au démarrage ; modifiable dans Système", L"Bei jedem Start; änderbar unter System", L"Mostrato all'avvio; modificabile in Sistema"},
+    {L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, System tab.",
+     L"Muestra los controles del juego (de tu teclado o mando) unos segundos cada vez que se inicia el juego. En el juego: F1, pestaña Sistema.",
+     L"Mostra os controles do jogo (do teclado ou do controle) por alguns segundos sempre que o jogo inicia. No jogo: F1, aba Sistema.",
+     L"Affiche les commandes du jeu (clavier ou manette) quelques secondes à chaque démarrage. Dans le jeu : F1, onglet Système.",
+     L"Zeigt bei jedem Spielstart einige Sekunden lang die Steuerung (für Tastatur oder Controller). Im Spiel: F1, Tab System.",
+     L"Mostra per qualche secondo i comandi del gioco (tastiera o controller) a ogni avvio. Nel gioco: F1, scheda Sistema."},
 };
 
 std::atomic<int> g_lang{kEnglish};

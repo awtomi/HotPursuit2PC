@@ -72,6 +72,7 @@
 #include "i18n.h"
 #include "quarantine_file.h"
 #include "overlay.h"
+#include "overlay_ini.h"
 #include "tasks.h"
 #include "tex_cache.h"
 #include "theme.h"
@@ -2079,6 +2080,8 @@ const SettingRow kRows[] = {
      L"moves by itself; lower it for a very precise stick. Past the dead zone the stick still reaches its full range."},
     {-16, L"", 3,
      L"How strongly the controller vibrates when the game asks for it, in crashes and on rough ground. Off turns the vibration off here; the game's own Vibration option must be on as well."},
+    {-17, L"", 3,
+     L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, System tab."},
     {-10, L"", 4, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
     {-11, L"", 4, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
     {-12, L"", 4, L"The loudness of engines, tyres, crashes and the other sound effects."},
@@ -2096,6 +2099,12 @@ const wchar_t* const kAudioLabels[4] = {L"Master Volume", L"Music Volume", L"Eff
 bool IsAudioRow(int setting) { return setting <= -10 && setting >= -13; }
 bool IsDeadzoneRow(int setting) { return setting == -14; }  // General: the pad sticks' dead zone, 0..40 % in 5 % steps ([controls] deadzone)
 bool IsRumbleRow(int setting) { return setting == -16; }  // General: controller vibration strength, Off / 25 .. 100 % ([controls] rumble)
+bool IsCardRow(int setting) { return setting == -17; }  // General: the controls card shown at the start of the game ([overlay] startup_controls)
+bool StartupCardOn() { return IniInt(L"overlay", L"startup_controls", 1) != 0; }  // (cached: no disk read while painting)
+void SetStartupCard(bool on) {
+  overlayini::SaveStartupCard(g.ini, on ? 1 : 0);
+  IniDirty();
+}
 void SetRumble(int percent) {
   g.set.rumble = rumble::Clamp(percent);
   ui::Save(g.set);
@@ -2118,6 +2127,11 @@ int SetShortcutIcons(bool disc);
 void ApplyWindowIcon();  // (defined after MakeIcon)
 
 int RowValue(int row, int** field, int* count) {
+  if (IsCardRow(kRows[row].setting)) {  // Off / On ([overlay] startup_controls)
+    if (field) *field = nullptr;
+    if (count) *count = 2;
+    return StartupCardOn() ? 1 : 0;
+  }
   if (IsRumbleRow(kRows[row].setting)) {
     if (field) *field = nullptr;
     if (count) *count = rumble::kMax / rumble::kStep + 1;
@@ -2182,6 +2196,7 @@ std::wstring RowLabel(int r) {
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
          : IsDeadzoneRow(kRows[r].setting) ? L"Stick Deadzone"
          : IsRumbleRow(kRows[r].setting) ? L"Vibration"
+         : IsCardRow(kRows[r].setting) ? L"Controls card at start"
          : kRows[r].setting < 0 ? L"After the Game Closes" : ui::Setting(kRows[r].setting).label;
 }
 
@@ -2328,6 +2343,7 @@ void PaintSettings(Graphics& gr) {
                          : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
                          : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
                          : IsRumbleRow(setting) ? (v == 0 ? L"Off" : std::to_wstring(v * rumble::kStep) + L"%")
+                         : IsCardRow(setting) ? (v ? L"On" : L"Off")
                          : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
                                          : ui::Setting(setting).names[v];
     const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
@@ -4284,6 +4300,7 @@ void ChangeOption(int id, int delta) {
     SetRumble(RowValue(row, nullptr, nullptr) * rumble::kStep + delta * rumble::kStep);
     return;
   }
+  if (IsCardRow(kRows[row].setting)) return SetStartupCard(!StartupCardOn());
   if (IsAudioRow(kRows[row].setting)) {  // stepping, no wrap: 0% .. 100%
     SetVolume(-10 - kRows[row].setting, *g.set.vol.Field(-10 - kRows[row].setting) + delta * audiogain::kStep);
     return;
@@ -4729,7 +4746,7 @@ bool DropFill(int id, Drop& d) {
       add(L"Auto (follows Windows)");
       add(ThemeLight());
       add(L"Dark");
-    } else if (setting == -6 || setting == -9 || setting == -15) {
+    } else if (setting == -6 || setting == -9 || setting == -15 || IsCardRow(setting)) {
       add(L"Off");
       add(L"On");
     } else if (IsDeadzoneRow(setting)) {
@@ -4817,6 +4834,7 @@ void DropApply(int id, int idx) {
   if (setting == -8) return SetUiScale(uiscale::kSteps[std::clamp(idx, 0, uiscale::kStepCount - 1)]);
   if (IsDeadzoneRow(setting)) return SetDeadzone(idx * deadzone::kStep);
   if (IsRumbleRow(setting)) return SetRumble(idx * rumble::kStep);
+  if (IsCardRow(setting)) return SetStartupCard(idx == 1);
   if (IsAudioRow(setting)) return SetVolume(-10 - setting, idx * audiogain::kStep);
   if (RowLocked(setting)) return;
   int* field = nullptr;

@@ -28,10 +28,18 @@ void RequestScreenshot(const wchar_t* folder);
 // Any thread: the rectangle the game's picture filled in the window at the last Draw (x, y, w, h in client pixels, side-bar shift
 // included); false before the first picture. The mouse control of the game's menus maps the pointer through it.
 bool PictureRect(float out[4]);
+// A second overlay layer drawn above the picture (and under the F1 menu): the startup controls card (ADR 0037 C). `pixels` is a premultiplied
+// BGRA image w x h at its real size (uploaded when `changed`, drawn 1:1 at x, y + offsetY: sharp at every resolution); opacity 0..1.
+struct Layer {
+  const std::uint32_t* pixels = nullptr;
+  int w = 0, h = 0, x = 0, y = 0, offsetY = 0;
+  float opacity = 1.0f;
+  bool changed = false;
+};
 // gpuFrame (an ID3D11ShaderResourceView*, gpuW x gpuH): the GPU renderer's picture, shown instead of `frame` (ADR 0014).
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW,
           int overlayH, bool overlayChanged, const ui::Settings& s, void* gpuFrame = nullptr, int gpuW = 0, int gpuH = 0,
-          int movie = 0, std::uint32_t movieSector = 0);  // movie: the full-screen movie playing (a number per movie, 0 none); its picture's non-black
+          int movie = 0, std::uint32_t movieSector = 0, const Layer* card = nullptr);  // movie: the full-screen movie playing (a number per movie, 0 none); its picture's non-black
                            // part fills the window at its own shape (the black around it may fall outside)
 
 }  // namespace present

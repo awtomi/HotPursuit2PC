@@ -117,4 +117,27 @@ TEST(the_once_cut_labels_fit_in_every_language_without_an_ellipsis) {
   i18n::Set(saved);
 }
 
+// The startup controls card (ADR 0037 C): its row labels (230 design px column = 18 characters), the footer line (48) and the Settings / F1 row
+// labels (32), in every language, none ellipsized or shrunk by the fake measure.
+TEST(the_controls_card_texts_fit_their_budgets_in_every_language) {
+  struct Case { const wchar_t* key; int chars; };
+  const Case cases[] = {{L"Controls", 12},     {L"Accelerate", 18},   {L"Brake", 18},          {L"Steer", 18},         {L"Nitro", 18},
+                        {L"Handbrake", 18},    {L"Look back", 18},    {L"Change view", 18},    {L"Pause", 18},         {L"Settings menu", 18},
+                        {L"Switch tabs", 18},  {L"Screenshot", 18},   {L"Shown at every start - change in System", 48},
+                        {L"Show controls card", 28}, {L"Controls card at start", 32}};
+  const int saved = i18n::Get();
+  for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    for (const Case& c : cases) {
+      const std::wstring shown = i18n::T(c.key);
+      CHECK(!shown.empty());
+      CHECK(static_cast<int>(shown.size()) <= c.chars);
+      const FitResult r = FitLabel(shown, static_cast<float>(c.chars) * 10.0f, 20.0f, Fake);
+      CHECK(!r.ellipsized && !r.shrunk);
+      if (lang == i18n::kSpanish && std::wstring(c.key) != L"Nitro") CHECK(shown != c.key);  // (a row is missing when Spanish still says the English key)
+    }
+  }
+  i18n::Set(saved);
+}
+
 MINITEST_MAIN()

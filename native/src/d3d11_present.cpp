@@ -91,7 +91,7 @@ struct Tex {
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   int w = 0, h = 0;
-} g_frame, g_overlay;
+} g_frame, g_overlay, g_card;
 struct Target {  // the anti-aliased picture (PSFxaa's output, the size of the game's picture)
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
@@ -170,6 +170,7 @@ float4 PSFrame(V i) : SV_Target {
 cbuffer Glint : register(b2) {
   float4 gRect[2];  // text boxes in window pixels: x0, y0, x1, y1
   float4 gPrm;      // sweep progress of box 0 and box 1 (negative: idle), band half width, band lean
+  float4 gFade;     // x: how much of the layer is faded away (0 = fully shown; an unwritten buffer = opaque): the startup card's animation
 };
 // The menu lettering's glint (the game's own menu shine): a leaning band sweeps over each text box and brightens only the bright
 // lettering (silver or orange), not the panels, the outline or the strips behind it.
@@ -189,7 +190,7 @@ float4 PSOverlay(V i) : SV_Target {
       c.rgb = lerp(c.rgb, float3(1.0, 0.90, 0.62), b * mask * 0.9);
     }
   }
-  return c;
+  return c * (1.0 - gFade.x);  // (premultiplied: the whole colour fades with its alpha)
 }
 // Anti-aliasing (FXAA-style, on the game's picture at its own size): where the brightness changes sharply, find the edge's
 // direction and how far it runs each way, then sample across it by the pixel's place along the edge (stairs become ramps);
@@ -982,7 +983,7 @@ bool Init(HWND__* window) {
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     ok = ok && SUCCEEDED(g_dev->CreateBuffer(&cb, nullptr, &g_cb));
-    cb.ByteWidth = 48;
+    cb.ByteWidth = 64;  // the glint (12 floats) + the layer fade (4): 16-byte aligned
     ok = ok && SUCCEEDED(g_dev->CreateBuffer(&cb, nullptr, &g_glintCb));
   }
   if (!ok) Shutdown();
@@ -995,6 +996,9 @@ void Shutdown() {
   Release(g_frame.tex);
   Release(g_overlay.srv);
   Release(g_overlay.tex);
+  Release(g_card.srv);
+  Release(g_card.tex);
+  g_card.w = g_card.h = 0;
   Release(g_aa.rtv);
   Release(g_aa.srv);
   Release(g_aa.tex);
@@ -1152,7 +1156,7 @@ bool PictureRect(float out[4]) {
 }
 
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
-          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector) {
+          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector, const Layer* card) {
   if (!g_swap || !g_rtv) return;
   std::unique_lock<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
   const std::uint64_t heldT0 = __rdtsc();
@@ -1172,6 +1176,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   if (cw <= 0 || ch <= 0) return;
   if (frame && frameW > 0 && frameH > 0 && (frameChanged || !g_frame.tex)) Upload(g_frame, frame, frameW, frameH);
   if (overlay && overlayChanged) Upload(g_overlay, overlay, overlayW, overlayH);
+  if (card && card->pixels && card->w > 0 && card->h > 0 && (card->changed || !g_card.tex)) Upload(g_card, card->pixels, card->w, card->h);
 
   const bool passTimed = PassTimerBegin();
   const float black[4] = {0, 0, 0, 1};
@@ -1401,6 +1406,26 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_ctx->PSSetShaderResources(0, 1, &none);  // (g_aa is a render target again next frame)
     if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch, movie != 0 || tail > 0);
   }
+  if (card && card->opacity > 0.0f && g_card.srv && g_card.w == card->w && g_card.h == card->h) {
+    // The startup controls card: its own texture at real size, drawn 1:1 through a viewport of its own size (point sampling = sharp);
+    // the fade goes in the shared constant buffer's last register (the glint idle).
+    D3D11_VIEWPORT vp = {static_cast<float>(card->x), static_cast<float>(card->y + card->offsetY), static_cast<float>(card->w),
+                         static_cast<float>(card->h), 0, 1};
+    g_ctx->RSSetViewports(1, &vp);
+    g_ctx->OMSetBlendState(g_premul, nullptr, 0xFFFFFFFF);
+    g_ctx->PSSetShader(g_psOverlay, nullptr, 0);
+    D3D11_MAPPED_SUBRESOURCE cm = {};
+    ID3D11Buffer* cardCb = nullptr;
+    if (g_glintCb && SUCCEEDED(g_ctx->Map(g_glintCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+      const float p[16] = {0, 0, 0, 0, 0, 0, 0, 0, -1.0f, -1.0f, 0, 0, 1.0f - std::clamp(card->opacity, 0.0f, 1.0f), 0, 0, 0};
+      std::memcpy(cm.pData, p, sizeof p);
+      g_ctx->Unmap(g_glintCb, 0);
+      cardCb = g_glintCb;
+    }
+    g_ctx->PSSetConstantBuffers(2, 1, &cardCb);
+    g_ctx->PSSetShaderResources(0, 1, &g_card.srv);
+    g_ctx->Draw(3, 0);
+  }
   if (overlay && g_overlay.srv && g_overlay.w == cw && g_overlay.h == ch) {
     D3D11_VIEWPORT vp = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
     g_ctx->RSSetViewports(1, &vp);
@@ -1414,9 +1439,9 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     D3D11_MAPPED_SUBRESOURCE gm = {};
     ID3D11Buffer* glintCb = nullptr;
     if (g_glintCb && SUCCEEDED(g_ctx->Map(g_glintCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &gm))) {
-      const float p[12] = {gl.rect[0][0], gl.rect[0][1], gl.rect[0][2], gl.rect[0][3], gl.rect[1][0], gl.rect[1][1],
+      const float p[16] = {gl.rect[0][0], gl.rect[0][1], gl.rect[0][2], gl.rect[0][3], gl.rect[1][0], gl.rect[1][1],
                            gl.rect[1][2], gl.rect[1][3], glintOn ? gl.phase[0] : -1.0f, glintOn ? gl.phase[1] : -1.0f,
-                           gl.halfWidth, gl.slant};
+                           gl.halfWidth, gl.slant, 0.0f, 0.0f, 0.0f, 0.0f};  // (the last four: nothing faded)
       std::memcpy(gm.pData, p, sizeof p);
       g_ctx->Unmap(g_glintCb, 0);
       glintCb = g_glintCb;
