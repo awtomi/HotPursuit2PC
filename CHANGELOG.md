@@ -8,6 +8,17 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Pacing and Experimental 120 FPS
+- **Pacing core:** a drift-free vblank grid with an adaptive hybrid wait (sleep, then spin) keeps frame times flat; the swap chain latency follows 1/RefreshHz. Race-start max frame time went from 17.0/17.1 ms to 16.77/16.79/16.77 ms (p99 16.69). Details and honest limits: ADR 0038.
+- **Texture upload budget** (`HP2_UPLOAD_BUDGET_MB`) and **PSO prewarm** with a `pso_seen.bin` list of pipelines seen before, so races start with no pipeline-state creation hitches.
+- **Experimental 120 FPS:** 2 presents per 60 Hz simulation tick; game motion stays at 60 and frames are duplicated (no interpolation). It falls back to 60 automatically when it cannot hold: refresh that is not a multiple of 60, movies, turbo, reduce_motion, an RTSS present hook, etc. Option in F1 and in the launcher, translated into the 6 languages. Not yet verified on a 120 Hz or faster display.
+- **Frametime phases CSV** (`HP2_FRAMETIMES`) for diagnosing where a frame spends its time; `HP2_TIMER_RES` and `HP2_FRAME_LATENCY` for experiments.
+- **reduce_motion:** the tab underline no longer slides when reduce_motion is on.
+- **Audit fixes:** `pso_seen.bin` drops invalid keys and is capped at the load limit; the legacy model migration stops at the first failed copy.
+
+### Upscaler sources
+- **GitHub link and Import from Downloads:** the upscaler manager links to the model's GitHub page and can import the files from your Downloads folder; legacy model folders are migrated. No hashes are pinned because the GitHub digest was null, so the per-upscaler Download button stays hidden.
+
 ### Interface wave
 - **No clipped text:** launcher labels are measured and shortened or wrapped at every language and interface scale, with a test that fails if any label would be cut.
 - **Upscaler manager (Textures page):** choose what the upscaler applies to (UI, World or Custom targets) and manage each upscaler on its own (install state, import, remove). Each upscaler has its own cache identity, so switching never reuses another one's results. Honest note: the per-upscaler "Download" button stays hidden until a real URL and SHA-256 are pinned; today you import the files yourself.
