@@ -1,0 +1,2 @@
+// Game resources: the application icon (installer/art/hp2.ico, embedded; no loose .ico ships). Id 1 = IDI_HP2_APP.
+1 ICON "@HP2_APP_ICON@"

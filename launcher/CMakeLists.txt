@@ -20,7 +20,11 @@ foreach(line IN LISTS hp2_manifest_lines)
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest.inc" CONTENT "${hp2_manifest_body}" @ONLY)
 
-add_executable(hp2-frontend WIN32 src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
+set(HP2_APP_ICON "${PROJECT_SOURCE_DIR}/installer/art/hp2.ico")  # embedded as a resource; never shipped as a loose file
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HP2_APP_ICON}")
+configure_file(res/hp2-launcher.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" @ONLY)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
+add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
                src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/upscale_models.cpp src/upscale_models.h src/upscaler_install.cpp src/upscaler_install.h src/upscaler_registry.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
@@ -121,6 +125,10 @@ if(BUILD_TESTING)
                LIBS hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
   target_include_directories(test_usage_chain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_usage_chain PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/usage-chain")
+  # Both executables carry the embedded app icon (RT_GROUP_ICON); the taskbar and shortcuts read it from the exe.
+  add_executable(test_icon_resource "${PROJECT_SOURCE_DIR}/tests/test_icon_resource.cpp")
+  target_link_libraries(test_icon_resource PRIVATE hp2_build_flags)
+  add_test(NAME icon_resource COMMAND test_icon_resource "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")

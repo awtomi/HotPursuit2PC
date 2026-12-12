@@ -45,6 +45,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "app_identity.h"
 #include "branding.h"
 #include "cache_clean.h"
 #include "esrgan_import.h"
@@ -6167,8 +6168,10 @@ void ApplyWindowIcon() {
   if (!nb || !ns) {  // missing / unreadable: the drawn icon
     if (nb) DestroyIcon(nb);
     if (ns) DestroyIcon(ns);
-    nb = MakeIcon(32);
-    ns = MakeIcon(16);
+    nb = appid::Load(GetSystemMetrics(SM_CXICON));  // the embedded icon, then the drawn one
+    ns = appid::Load(GetSystemMetrics(SM_CXSMICON));
+    if (!nb) nb = MakeIcon(32);
+    if (!ns) ns = MakeIcon(16);
   }
   if (g.wnd) {
     SendMessageW(g.wnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(nb));
@@ -6760,6 +6763,7 @@ int BrandingTest(int argc, wchar_t** argv) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+  appid::SetProcessId(appid::kLauncher);  // taskbar grouping / pinned shortcut match (installer/hp2.iss)
   // The player's data root (userdata.h): HP2_LAUNCHER_DIR (tests, pictures) makes its folder the root unless HP2_DATA_DIR says another.
   if (const wchar_t* d = _wgetenv(L"HP2_LAUNCHER_DIR"); d && *d && !(_wgetenv(L"HP2_DATA_DIR") && *_wgetenv(L"HP2_DATA_DIR"))) _wputenv_s(L"HP2_DATA_DIR", d);
   int argc = 0;
@@ -6818,8 +6822,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wc.lpfnWndProc = WndProc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon = MakeIcon(32);
-  wc.hIconSm = MakeIcon(16);
+  wc.hIcon = appid::Load(GetSystemMetrics(SM_CXICON));  // embedded resource; the drawn icon is the fallback
+  wc.hIconSm = appid::Load(GetSystemMetrics(SM_CXSMICON));
+  if (!wc.hIcon) wc.hIcon = MakeIcon(32);
+  if (!wc.hIconSm) wc.hIconSm = MakeIcon(16);
   wc.lpszClassName = L"HotPursuit2PC.Launcher";
   RegisterClassExW(&wc);
   // Logical 1280x720 at the monitor's scale, kept inside the work area.

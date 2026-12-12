@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 project(HotPursuit2PC
   VERSION 0.5.5
   DESCRIPTION "A native Windows port of NFS Hot Pursuit 2 (PS2, NTSC-U), built from the user's own disc"
-  LANGUAGES C CXX)   # C: only for third-party libraries pulled in by engine/
+  LANGUAGES C CXX RC)   # C: only for third-party libraries pulled in by engine/; RC: the embedded app icon
 
 if(NOT WIN32)
   message(FATAL_ERROR "HotPursuit2PC targets Windows 10/11 x64 only (brief: target platform).")

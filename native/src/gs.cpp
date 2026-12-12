@@ -1,5 +1,6 @@
 #include "gs.h"
 
+#include "app_identity.h"
 #include "audio.h"
 #include "pacing.h"
 #include "controls.h"
@@ -973,6 +974,7 @@ void WindowThread() {
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpszClassName = L"HP2NativeWindow";
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hIcon = appid::Load(GetSystemMetrics(SM_CXICON));  // the embedded app icon (null in test binaries without the resource)
   RegisterClassW(&wc);
   g_settings = ui::Load();
   PublishRendererSettings(g_settings);
@@ -1015,6 +1017,10 @@ void WindowThread() {
                            L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",
                            WS_OVERLAPPEDWINDOW | (g_noActivate ? 0 : WS_VISIBLE), winX, winY, r.right - r.left, r.bottom - r.top, nullptr,
                            nullptr, wc.hInstance, nullptr);
+  if (g_hwnd) {  // title bar / taskbar icons from the embedded resource (the class only carries the big one)
+    if (HICON big = appid::Load(GetSystemMetrics(SM_CXICON))) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+    if (HICON smallIcon = appid::Load(GetSystemMetrics(SM_CXSMICON))) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+  }
   if (g_noActivate) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
   if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();

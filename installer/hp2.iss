@@ -253,9 +253,10 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "hp2-texup.exe"; Flags: ig
 Source: "{#SourceDir}\hp2-texup.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: texup
 
 [Icons]
-Name: "{group}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: startmenuicon
+; IconFilename = the exe's embedded icon (no loose .ico ships); AppUserModelID = the launcher's id (appid::kLauncher in native/src/app_identity.h).
+Name: "{group}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; IconFilename: "{app}\HotPursuit2Launcher.exe"; IconIndex: 0; AppUserModelID: "HotPursuit2PC.Launcher"; Tasks: startmenuicon
 Name: "{group}\{cm:UninstallProgram,Hot Pursuit 2 PC}"; Filename: "{uninstallexe}"; Tasks: startmenuicon
-Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe"; IconFilename: "{app}\HotPursuit2Launcher.exe"; IconIndex: 0; AppUserModelID: "HotPursuit2PC.Launcher"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC}"; Flags: nowait postinstall skipifsilent

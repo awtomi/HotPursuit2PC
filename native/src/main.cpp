@@ -34,6 +34,7 @@
 #include <algorithm>
 
 #include "virtual_disc.h"
+#include "app_identity.h"
 #include "audio.h"
 #include "streamer_speech.h"
 #include "escape_key.h"
@@ -3165,6 +3166,7 @@ int CheckPackage(const fs::path& rom, const fs::path& dll) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  appid::SetProcessId(appid::kGame);  // before any window: taskbar grouping / pinned shortcut match (installer/hp2.iss)
   try {
     fs::path exe_dir;
     {
