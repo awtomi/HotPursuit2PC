@@ -615,9 +615,11 @@ void SettingsChanged(HWND h) {
   ApplyDisplayMode(h);
   g_overlayDirty = g_redraw = true;
 }
-void ResetMenuRepeaters();
+void ResetMenuRepeaters(bool tabsToo);
 void MenuInput(HWND h, ui::Input in) {
-  if (in == ui::Input::PrevTab || in == ui::Input::NextTab) ResetMenuRepeaters();  // a tab switch: the directions start afresh
+  // A tab switch: the directions start afresh. The tab repeaters are NOT reset here: a held Q/E/LB/RB would read as a new edge at the
+  // next poll and switch tabs again at every pass.
+  if (in == ui::Input::PrevTab || in == ui::Input::NextTab) ResetMenuRepeaters(false);
   if (ui::Navigate(in, g_settings)) SettingsChanged(h);
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);  // Quit game: the same ending as the window's close button
   g_redraw = true;  // (the picture is drawn again only when ui::Signature changes: WindowThread)
@@ -641,9 +643,10 @@ navrep::Repeater g_navPad[4] = {navrep::Repeater(navrep::kDir), navrep::Repeater
                                 navrep::Repeater(navrep::kDir)};
 navrep::Repeater g_navTabKey[2] = {navrep::Repeater(navrep::kTab), navrep::Repeater(navrep::kTab)};  // Q, E
 navrep::Repeater g_navTabPad[2] = {navrep::Repeater(navrep::kTab), navrep::Repeater(navrep::kTab)};  // LB, RB
-void ResetMenuRepeaters() {
+void ResetMenuRepeaters(bool tabsToo) {
   for (auto& r : g_navKey) r.Reset();
   for (auto& r : g_navPad) r.Reset();
+  if (!tabsToo) return;
   for (auto& r : g_navTabKey) r.Reset();
   for (auto& r : g_navTabPad) r.Reset();
 }
@@ -755,7 +758,7 @@ void ToggleMenu() {
   g_card.Dismiss(MenuNowMs());  // F1 closes the card (it fades out under the menu) and opens the menu as usual
   ui::Toggle();
   g_menuPrimed = false;
-  ResetMenuRepeaters();
+  ResetMenuRepeaters(true);
   g_escape.store(0);  // nothing queued crosses the menu
   g_overlayDirty = g_redraw = true;
 }

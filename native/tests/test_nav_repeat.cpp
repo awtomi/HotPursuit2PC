@@ -118,4 +118,21 @@ TEST(a_tap_advances_exactly_one_tab_in_both_programs) {
   CHECK_EQ(bar.index, 1);
 }
 
+TEST(a_held_tab_key_whose_directions_are_reset_on_switch_moves_one_tab) {
+  // gs.cpp MenuInput: a tab switch resets only the direction repeaters. Resetting the tab repeater too (the audit bug) would turn a
+  // held LB/RB into a new edge at every poll; this checks both: the kept repeater steps once, a reset one fires again at once.
+  navrep::TabBar bar{4, 0, true};
+  navrep::Repeater rb(navrep::kTab), dir;
+  for (double t = 0; t < 1000; t += 5)
+    if (rb.Step(t, true)) {
+      bar.Move(1);
+      dir.Reset();
+    }
+  CHECK_EQ(bar.index, 1);
+  navrep::Repeater bad(navrep::kTab);
+  CHECK_EQ(bad.Step(0, true), 1);
+  bad.Reset();
+  CHECK_EQ(bad.Step(5, true), 1);
+}
+
 MINITEST_MAIN()
