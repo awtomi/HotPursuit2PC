@@ -344,6 +344,9 @@ std::uint64_t g_vblanks = 0, g_steps = 0, g_syscalls = 0, g_rpcCalls = 0;
 std::unordered_map<std::uint32_t, std::uint64_t> g_funcCount;  // function -> entries (traced packages)
 std::vector<std::uint32_t> g_funcOrder;                        // functions in order of their first entry
 LARGE_INTEGER g_qpf, g_nextVblank;
+// Drift-free refresh grid (real time, turbo 1): the refresh n is due at g_tickStart + n * 1001/60000 s (pacing::NextDeadline).
+std::uint64_t g_tickStart = 0, g_tickN = 0, g_ticksLostTotal = 0;
+bool g_tickGridOn = false;
 std::uint64_t g_ivN = 0, g_ivSlow = 0, g_ivFast = 0;  // real time between refreshes (ms): count, over 20 ms, under 12 ms, sum, sum of squares, longest
 double g_ivSum = 0, g_ivSq = 0, g_ivMax = 0;
 // A cheap clock in QPC units for the hot paths (refresh due checks, the game's timer and Count reads): the CPU's cycle
@@ -401,21 +404,43 @@ const void* g_spinThread = nullptr; // (the Thread)
 std::uint64_t g_spinSleeps = 0, g_spinSleepTicks = 0, g_fastSteps = 0, g_slowSteps = 0;  // perf line counters
 const bool g_idleSleepOn = [] { const char* e = std::getenv("HP2_IDLE_SLEEP"); return !(e && e[0] == '0'); }();
 const bool g_fastStepOn = [] { const char* e = std::getenv("HP2_FAST_STEP"); return !(e && e[0] == '0'); }();
-const std::int64_t g_idleMarginUs = [] { const char* e = std::getenv("HP2_IDLE_MARGIN_US"); return e ? std::max<std::int64_t>(0, atoll(e)) : 300; }();
+// HP2_IDLE_MARGIN_US overrides the margin; otherwise it adapts to the wake-up lateness seen (pacing::AdaptiveMarginUs, 64 samples).
+const std::int64_t g_idleMarginOverrideUs = [] { const char* e = std::getenv("HP2_IDLE_MARGIN_US"); return e ? std::max<std::int64_t>(0, atoll(e)) : -1; }();
 // Sleeps until `margin` before the QPC deadline (a high-resolution waitable timer: Sleep(1) is up to 15.6 ms without
-// timeBeginPeriod). Without such a timer (Windows before 10 1803) it returns at once: the caller spins as before.
+// timeBeginPeriod), then spins (_mm_pause) to the deadline. Without such a timer (Windows before 10 1803) it returns at once:
+// the caller spins as before.
 void WaitUntilQpc(LONGLONG deadline) {
   static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (!timer) return;
+  static float lateRing[64] = {};
+  static int lateN = 0, latePos = 0, lateSince = 0;
+  static std::int64_t adaptiveUs = 300;
+  const std::int64_t marginUs = g_idleMarginOverrideUs >= 0 ? g_idleMarginOverrideUs : adaptiveUs;
   LARGE_INTEGER a;
   QueryPerformanceCounter(&a);
-  const std::int64_t us = idle::WaitMicros(deadline - a.QuadPart, g_qpf.QuadPart, g_idleMarginUs);
-  if (us <= 0) return;
-  LARGE_INTEGER due;
-  due.QuadPart = -us * 10;  // (relative, 100 ns units)
-  if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+  const std::int64_t us = idle::WaitMicros(deadline - a.QuadPart, g_qpf.QuadPart, marginUs);
+  if (us > 0) {
+    LARGE_INTEGER due;
+    due.QuadPart = -us * 10;  // (relative, 100 ns units)
+    if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+    LARGE_INTEGER w;
+    QueryPerformanceCounter(&w);
+    const double lateUs = static_cast<double>(w.QuadPart - (a.QuadPart + us * g_qpf.QuadPart / 1000000)) * 1e6 / static_cast<double>(g_qpf.QuadPart);
+    lateRing[latePos] = static_cast<float>(std::max(lateUs, 0.0));
+    latePos = (latePos + 1) % 64;
+    if (lateN < 64) ++lateN;
+    if (++lateSince >= 8) {
+      lateSince = 0;
+      adaptiveUs = pacing::AdaptiveMarginUs(lateRing, lateN);
+    }
+  }
   LARGE_INTEGER b;
   QueryPerformanceCounter(&b);
+  while (b.QuadPart < deadline) {  // the last margin: spin to the deadline
+    _mm_pause();
+    QueryPerformanceCounter(&b);
+  }
+  if (us <= 0) return;
   g_idleTicks += static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
   ++g_spinSleeps;
   g_spinSleepTicks += static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
@@ -570,7 +595,10 @@ void StutterTick() {
           presentMs += static_cast<double>(perf::presentRing.qpc[ringTail & 255].load(std::memory_order_relaxed)) * 1000.0 / static_cast<double>(qpf.QuadPart);
         const std::uint64_t stateD = states - lastStates;
         const std::uint64_t gapV = g_vblanks - lastFlipVblank;
-        const std::uint64_t lost = gapV >= 2 ? gapV - 1 : 0;  // refreshes without a frame (stands in for pacing::Next::ticksLost until the loop uses it)
+        static std::uint64_t lastLostTotal = 0;
+        const std::uint64_t lost = g_ticksLostTotal - lastLostTotal;  // ticks skipped by pacing::NextDeadline resyncs since the previous frame
+        lastLostTotal = g_ticksLostTotal;
+        (void)gapV;
         const double swapMs = now.tsc > lastTsc ? static_cast<double>(swap - lastSwap) * secsQ * 1000.0 / static_cast<double>(now.tsc - lastTsc) : 0.0;
         PhaseStats& ps = g_phaseStats[phase];
         if (ps.frame.size() < kPhaseSampleCap) {
@@ -1477,8 +1505,21 @@ void DeliverInterrupts() {
       }
       lastRefresh = g_anchorQpc;
     }
-    g_nextVblank.QuadPart += static_cast<LONGLONG>(static_cast<double>(g_qpf.QuadPart) * 1001.0 / 60000.0 / g_turbo);
-    if (now.QuadPart > g_nextVblank.QuadPart) g_nextVblank.QuadPart = now.QuadPart;
+    if (g_turbo == 1.0 && !g_turboMax) {
+      if (!g_tickGridOn) {  // (re)start the grid at this refresh
+        g_tickGridOn = true;
+        g_tickStart = static_cast<std::uint64_t>(now.QuadPart);
+        g_tickN = 0;
+      }
+      const pacing::Next nx = pacing::NextDeadline(g_tickStart, g_tickN, static_cast<std::uint64_t>(now.QuadPart),
+                                                    static_cast<std::uint64_t>(g_qpf.QuadPart), 4);
+      g_ticksLostTotal += nx.ticksLost;
+      g_nextVblank.QuadPart = static_cast<LONGLONG>(pacing::TickDeadline(g_tickStart, g_tickN, static_cast<std::uint64_t>(g_qpf.QuadPart)));
+    } else {
+      g_tickGridOn = false;
+      g_nextVblank.QuadPart += static_cast<LONGLONG>(static_cast<double>(g_qpf.QuadPart) * 1001.0 / 60000.0 / g_turbo);
+      if (now.QuadPart > g_nextVblank.QuadPart) g_nextVblank.QuadPart = now.QuadPart;
+    }
     ++g_vblanks;
     ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
     ApplyGamePatches();
