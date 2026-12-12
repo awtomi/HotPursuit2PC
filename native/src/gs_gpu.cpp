@@ -20,6 +20,7 @@
 #include "shader_cache.h"
 #include "texture_pack.h"
 #include "upscale.h"
+#include "userdata.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -717,6 +718,12 @@ std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // AL
 
 using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
 
+std::set<u64> g_psoSeen;      // state combos drawn (this run and earlier ones, pso_seen.bin)
+bool g_psoDirty = false;      // g_psoSeen changed since the last write
+ULONGLONG g_psoLastWrite = 0;
+bool g_prewarming = false;    // PrewarmStates is creating states (not counted as lazy creations)
+void PrewarmStates();
+
 bool Init() {
   g_tried = true;
   if (!gfx::Device(&g_dev, &g_ctx)) {
@@ -797,7 +804,50 @@ bool Init() {
   r.DepthClipEnable = FALSE;
   ok = ok && SUCCEEDED(g_dev->CreateRasterizerState(&r, &g_raster));
   if (!ok && g_error.empty()) g_error = "creating the shaders, layout or buffers failed";
+  if (ok) PrewarmStates();
   return ok;
+}
+
+// Combos (blend factors/op, write mask, blend on, depth func, depth write) drawn so far, kept in cache\pso_seen.bin between runs.
+u64 PsoKey(u32 src, u32 dst, u32 op, u32 mask, bool on, u32 func, bool zw) {
+  return static_cast<u64>(src & 0xFF) | (static_cast<u64>(dst & 0xFF) << 8) | (static_cast<u64>(op & 0xFF) << 16) | (static_cast<u64>(mask & 0xF) << 24) |
+         (static_cast<u64>(on) << 28) | (static_cast<u64>(func & 0xFF) << 32) | (static_cast<u64>(zw) << 40);
+}
+void NotePso(u32 src, u32 dst, u32 op, u32 mask, bool on, u32 func, bool zw) {
+  static u64 last = ~0ull;
+  const u64 key = PsoKey(src, dst, op, mask, on, func, zw);
+  if (key == last) return;
+  last = key;
+  if (g_psoSeen.insert(key).second) g_psoDirty = true;
+}
+std::wstring PsoSeenPath() { return (userdata::Root() / L"cache" / L"pso_seen.bin").wstring(); }
+constexpr u32 kPsoMagic = 0x314F5350;  // "PSO1"
+void PsoSeenLoad() {
+  std::FILE* f = _wfopen(PsoSeenPath().c_str(), L"rb");
+  if (!f) return;
+  u32 head[2] = {};
+  if (std::fread(head, sizeof head, 1, f) == 1 && head[0] == kPsoMagic && head[1] <= 4096) {
+    std::vector<u64> v(head[1]);
+    if (v.empty() || std::fread(v.data(), sizeof(u64), v.size(), f) == v.size()) g_psoSeen.insert(v.begin(), v.end());
+  }
+  std::fclose(f);
+}
+// Written only when the set changed (at most every 10 s; called from the video-memory sampling on the GS thread).
+void PsoSeenFlush() {
+  if (!g_psoDirty) return;
+  const ULONGLONG now = GetTickCount64();
+  if (g_psoLastWrite != 0 && now - g_psoLastWrite < 10000) return;
+  g_psoLastWrite = now;
+  g_psoDirty = false;
+  const std::wstring path = PsoSeenPath(), tmp = path + L".part";
+  CreateDirectoryW((userdata::Root() / L"cache").wstring().c_str(), nullptr);
+  std::FILE* f = _wfopen(tmp.c_str(), L"wb");
+  if (!f) return;
+  const std::vector<u64> v(g_psoSeen.begin(), g_psoSeen.end());
+  const u32 head[2] = {kPsoMagic, static_cast<u32>(v.size())};
+  const bool ok = std::fwrite(head, sizeof head, 1, f) == 1 && (v.empty() || std::fwrite(v.data(), sizeof(u64), v.size(), f) == v.size());
+  std::fclose(f);
+  if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.c_str());  // (our own temporary file)
 }
 
 ID3D11BlendState* BlendState(u32 srcBlend, u32 destBlend, u32 op, u32 writeMask, bool on) {
@@ -816,6 +866,7 @@ ID3D11BlendState* BlendState(u32 srcBlend, u32 destBlend, u32 op, u32 writeMask,
     t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
     t.RenderTargetWriteMask = static_cast<UINT8>(writeMask);
     g_dev->CreateBlendState(&d, &s);
+    if (!g_prewarming) perf::Add(perf::g.stateCreates, 1);
   }
   return s;
 }
@@ -828,8 +879,149 @@ ID3D11DepthStencilState* DepthState(u32 func, bool write) {
     d.DepthWriteMask = write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
     d.DepthFunc = static_cast<D3D11_COMPARISON_FUNC>(func ? func : D3D11_COMPARISON_ALWAYS);
     g_dev->CreateDepthStencilState(&d, &s);
+    if (!g_prewarming) perf::Add(perf::g.stateCreates, 1);
   }
   return s;
+}
+
+// Creates the blend / depth states of every valid ALPHA combination and issues one tiny draw per combo (the ones seen in earlier
+// runs first) into an 8x8 target, so the driver compiles its pipeline states at start instead of during the first race frames.
+// Bounded to kPrewarmBudgetMs; any failure just stops it. Runs inside Init (graphics lock held).
+void PrewarmStates() {
+  g_prewarming = true;
+  LARGE_INTEGER f, t0, now;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t0);
+  auto elapsedMs = [&] {
+    QueryPerformanceCounter(&now);
+    return static_cast<double>(now.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+  };
+  constexpr double kPrewarmBudgetMs = 800.0;
+  int drawn = 0, seenDrawn = 0;
+  ID3D11Texture2D *rt = nullptr, *dt = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11DepthStencilView* dsv = nullptr;
+  try {
+    PsoSeenLoad();
+    struct Combo { u32 src, dst, op, mask; bool on; u32 func; bool zw; };
+    std::vector<Combo> order;
+    std::set<u64> queued;
+    auto add = [&](const Combo& c) {
+      if (queued.insert(PsoKey(c.src, c.dst, c.op, c.mask, c.on, c.func, c.zw)).second) order.push_back(c);
+    };
+    for (const u64 key : g_psoSeen)
+      add({static_cast<u32>(key & 0xFF), static_cast<u32>((key >> 8) & 0xFF), static_cast<u32>((key >> 16) & 0xFF), static_cast<u32>((key >> 24) & 0xF),
+           ((key >> 28) & 1) != 0, static_cast<u32>((key >> 32) & 0xFF), ((key >> 40) & 1) != 0});
+    const std::size_t nSeen = order.size();
+    // every distinct (source factor, dest factor, op) the ALPHA register can map to (FIX is a constant: low 8 bits are enough)
+    std::set<std::array<u32, 3>> triples;
+    for (u64 a = 0; a < 256; ++a) {
+      const gsblend::BlendKey bk = gsblend::MapAlpha(true, a);
+      triples.insert({bk.srcBlend, bk.destBlend, bk.op});
+    }
+    const gsblend::BlendKey off = gsblend::MapAlpha(false, 0);
+    static const u32 kFuncs[5] = {0, D3D11_COMPARISON_NEVER, D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_GREATER};
+    static const u32 kMasks[3] = {0xF, 0x7, 0x0};
+    for (const u32 func : kFuncs)
+      for (const bool zw : {false, true}) {
+        if (func == 0 && zw) continue;
+        DepthState(func, zw);
+      }
+    for (const u32 m : kMasks) {
+      BlendState(off.srcBlend, off.destBlend, off.op, m, false);
+      for (const auto& t : triples) BlendState(t[0], t[1], t[2], m, true);
+    }
+    // then the draws: the usual combos (opaque and every blend with colour writes, depth off / GE+write / GE)
+    for (const u32 func : kFuncs)
+      for (const bool zw : {false, true}) {
+        if (func == 0 && zw) continue;
+        add({off.srcBlend, off.destBlend, off.op, 0xF, false, func, zw});
+      }
+    for (const auto& t : triples) {
+      add({t[0], t[1], t[2], 0xF, true, 0, false});
+      add({t[0], t[1], t[2], 0xF, true, D3D11_COMPARISON_GREATER_EQUAL, true});
+      add({t[0], t[1], t[2], 0xF, true, D3D11_COMPARISON_GREATER_EQUAL, false});
+    }
+    for (const u32 m : {0x7u, 0x0u}) add({off.srcBlend, off.destBlend, off.op, m, false, 0, false});
+
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = d.Height = 8;
+    d.MipLevels = d.ArraySize = 1;
+    d.SampleDesc.Count = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    bool ready = SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &rt)) && rt && SUCCEEDED(g_dev->CreateRenderTargetView(rt, nullptr, &rtv)) && rtv;
+    d.Format = DXGI_FORMAT_R32_TYPELESS;  // as the game's depth buffers: D32_FLOAT view
+    d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
+    dv.Format = DXGI_FORMAT_D32_FLOAT;
+    dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    ready = ready && SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &dt)) && dt && SUCCEEDED(g_dev->CreateDepthStencilView(dt, &dv, &dsv)) && dsv;
+    if (ready) {
+      static const GpuVertex tri[3] = {{0, 0, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 1, 0, 0, {0, 0, 8, 8}},
+                                       {16, 0, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 1, 0, 0, {0, 0, 8, 8}},
+                                       {0, 16, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 1, 0, 0, {0, 0, 8, 8}}};
+      D3D11_MAPPED_SUBRESOURCE m = {};
+      ready = SUCCEEDED(g_ctx->Map(g_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
+      if (ready) {
+        std::memcpy(m.pData, tri, sizeof tri);
+        g_ctx->Unmap(g_vb, 0);
+      }
+    }
+    if (ready) {
+      Consts c = {};
+      c.target[0] = c.target[1] = 8.0f;
+      c.target[2] = 1.0f;
+      c.target[3] = 1.0f;
+      c.atest[3] = 1;
+      const float clear[4] = {};
+      g_ctx->ClearRenderTargetView(rtv, clear);
+      g_ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+      D3D11_VIEWPORT vp = {0, 0, 8, 8, 0, 1};
+      const D3D11_RECT sc = {0, 0, 8, 8};
+      const UINT stride = sizeof(GpuVertex), offset = 0;
+      g_ctx->RSSetViewports(1, &vp);
+      g_ctx->RSSetScissorRects(1, &sc);
+      g_ctx->RSSetState(g_raster);
+      g_ctx->IASetVertexBuffers(0, 1, &g_vb, &stride, &offset);
+      g_ctx->IASetInputLayout(g_layout);
+      g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      g_ctx->VSSetShader(g_vs, nullptr, 0);
+      g_ctx->PSSetShader(g_ps, nullptr, 0);
+      g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
+      g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
+      ID3D11ShaderResourceView* none = nullptr;
+      g_ctx->PSSetShaderResources(0, 1, &none);
+      for (std::size_t i = 0; i < order.size() && elapsedMs() < kPrewarmBudgetMs; ++i) {
+        const Combo& cb = order[i];
+        c.blend[0] = cb.on ? 1 : 0;
+        D3D11_MAPPED_SUBRESOURCE cm = {};
+        if (FAILED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) break;
+        std::memcpy(cm.pData, &c, sizeof c);
+        g_ctx->Unmap(g_cb, 0);
+        g_ctx->OMSetRenderTargets(1, &rtv, cb.func ? dsv : nullptr);
+        g_ctx->OMSetBlendState(BlendState(cb.src, cb.dst, cb.op, cb.mask, cb.on), nullptr, 0xFFFFFFFF);
+        g_ctx->OMSetDepthStencilState(DepthState(cb.func, cb.zw), 0);
+        g_ctx->Draw(3, 0);
+        ++drawn;
+        if (i < nSeen) ++seenDrawn;
+      }
+      g_ctx->Flush();
+      ID3D11RenderTargetView* noRt = nullptr;
+      g_ctx->OMSetRenderTargets(1, &noRt, nullptr);
+    }
+  } catch (...) {
+  }
+  Release(dsv);
+  Release(dt);
+  Release(rtv);
+  Release(rt);
+  g_cbHaveLast = false;
+  g_prewarming = false;
+  char line[200];
+  std::snprintf(line, sizeof line, "gpu: state prewarm %zu blend + %zu depth states, %d draws (%d from earlier runs), %.1f ms", g_blends.size(), g_depths.size(), drawn,
+                seenDrawn, elapsedMs());
+  AddScaleNote(line);
 }
 
 Target* FindTarget(u32 page, u32 fbw, bool is16) {
@@ -1347,6 +1539,7 @@ void BindHdSamplers() {
       d.ComparisonFunc = D3D11_COMPARISON_NEVER;
       d.MaxLOD = D3D11_FLOAT32_MAX;
       g_dev->CreateSamplerState(&d, &g_hdSamplers.s[i]);
+      perf::Add(perf::g.stateCreates, 1);
     }
     g_hdSamplers.aniso = a;
   }
@@ -1483,6 +1676,7 @@ void Flush() {
   const bool blendOn = k.c.blend[0] != 0;
   Consts c = k.c;
   if (k.failPass) c.atest[3] = 1;  // first the passing pixels, as configured
+  NotePso(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn, k.depthFunc, k.depthWrite);
   draw(c, BlendState(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn), DepthState(k.depthFunc, k.depthWrite));
   if (k.failPass) {  // then the failing ones, with what AFAIL still lets them update
     c.atest[3] = 2;
@@ -1490,6 +1684,7 @@ void Flush() {
     bool zwrite = false;
     if (k.failPass == 2) { mask = 0; zwrite = k.depthWrite; }
     else if (k.failPass == 3) mask &= D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+    NotePso(k.srcBlend, k.destBlend, k.op, mask, blendOn, k.depthFunc, zwrite);
     draw(c, BlendState(k.srcBlend, k.destBlend, k.op, mask, blendOn), DepthState(k.depthFunc, zwrite));
   }
   g_verts.clear();
@@ -3381,6 +3576,7 @@ std::atomic<u64> g_vramUsage{0}, g_vramBudget{0}, g_vramTargets{0}, g_vramDepth{
 std::atomic<u64> g_vramCounts{0};  // targets | depth buffers << 16 | highest used rows << 32
 std::atomic<u64> g_vramGrowths{0};  // target growths | depth regrowths << 32
 void NoteVideoMemory() {
+  PsoSeenFlush();
   static unsigned calls = 0;
   if (calls++ % 30) return;
   static IDXGIAdapter3* adapter = [] {
