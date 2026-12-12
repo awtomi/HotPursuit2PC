@@ -1,0 +1,3 @@
+# Hash-only registry of known game editions (no game data): serial, elf_sha256, elf_size, name, status. Tab separated.
+# status: supported = the runtime patches and hooks are verified for this executable.
+SLUS-20362	7335b8ed479481082c648958f4b5be4da65b74d042d0ab2f5237df801eafacc2	2321608	Need for Speed: Hot Pursuit 2 (NTSC-U v1.00)	supported

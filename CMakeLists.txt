@@ -37,6 +37,7 @@ add_subdirectory(assets-pipeline)
 add_subdirectory(recomp)
 add_subdirectory(native)     # the native runtime: no reference-core code
 add_subdirectory(launcher)   # the player's front end of the native game (ADR 0016)
+add_subdirectory(tools/disc_probe)  # hp2-disc-probe: read-only edition probe
 add_subdirectory(engine)      # before converter/: the converter embeds the launcher when it exists
 add_subdirectory(converter)
 if(BUILD_TESTING)

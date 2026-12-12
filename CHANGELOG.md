@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Edition probe and patch guards
+- **`hp2-disc-probe`:** read-only CLI that reports names, sizes, hashes and the runtime patch words of an ISO or extracted disc against a hash-only edition registry (`docs/disc-probe.md`). The runtime now verifies each patched word and disables its patches, 16:9 and screen-aware features on an unknown executable.
+
 ### Pacing and Experimental 120 FPS
 - **Pacing core:** a drift-free vblank grid with an adaptive hybrid wait (sleep, then spin) keeps frame times flat; the swap chain latency follows 1/RefreshHz. Race-start max frame time went from 17.0/17.1 ms to 16.77/16.79/16.77 ms (p99 16.69). Details and honest limits: ADR 0038.
 - **Texture upload budget** (`HP2_UPLOAD_BUDGET_MB`) and **PSO prewarm** with a `pso_seen.bin` list of pipelines seen before, so races start with no pipeline-state creation hitches.
