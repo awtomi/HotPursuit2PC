@@ -1,43 +1,12 @@
-// F1 menu input helpers (pure, unit-tested): key / button auto-repeat on a real clock, "dirty" tracking of the overlay picture,
-// the swallow mask for the buttons that closed the menu, and the dt-based exponential smoothing factor.
+// F1 menu input helpers (pure, unit-tested): "dirty" tracking of the overlay picture, the swallow mask for the buttons that
+// closed the menu, and the dt-based exponential smoothing factor.
 #pragma once
 #include <cmath>
 #include <cstdint>
 
 namespace menurep {
 
-constexpr double kDelayMs = 170.0;  // first repeat after this long held
-constexpr double kRateMs = 55.0;    // then one every this many ms
-
-// One held key / button. `now` in milliseconds from any steady clock.
-struct Timer {
-  bool held = false;
-  double next = 0;
-  // A fresh press (always fires).
-  bool Press(double now) {
-    held = true;
-    next = now + kDelayMs;
-    return true;
-  }
-  // Called each pass with the device's state. A rising edge fires when fireOnEdge (a device with its own press events, e.g.
-  // WM_KEYDOWN, passes false and calls Press itself); a held input fires again from kDelayMs on, then every kRateMs.
-  bool Update(bool down, double now, bool fireOnEdge) {
-    if (!down) {
-      held = false;
-      return false;
-    }
-    if (!held) {
-      if (fireOnEdge) return Press(now);
-      held = true;
-      next = now + kDelayMs;
-      return false;
-    }
-    if (now < next) return false;
-    next += kRateMs;
-    if (next <= now) next = now + kRateMs;  // (a long stall: one repeat, not a burst)
-    return true;
-  }
-};
+// (The key / button auto-repeat lives in nav_repeat.h: navrep::Repeater.)
 
 // The overlay picture needs drawing again.
 struct Dirty {

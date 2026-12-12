@@ -63,7 +63,7 @@ std::vector<Glyph> ForRole(Device device, Role role) {
       case Role::Change: return {{Kind::DPad, L"", kLeft | kRight}};
       case Role::Accept: return {{Kind::FaceA, L"", 0}};
       case Role::Back: return {{Kind::FaceB, L"", 0}};
-      case Role::Pages: return {{Kind::LB, L"", 0}, {Kind::RB, L"", 0}};
+      case Role::Pages: case Role::Tabs: return {{Kind::LB, L"", 0}, {Kind::RB, L"", 0}};
       case Role::Apply: case Role::Play: return {{Kind::Start, L"", 0}};
     }
     return {};
@@ -74,6 +74,7 @@ std::vector<Glyph> ForRole(Device device, Role role) {
     case Role::Accept: return {FromKey(VK_RETURN)};
     case Role::Back: return {{Kind::Key, L"Esc", 0}};
     case Role::Pages: return {{Kind::Key, L"PgUp", 0}, {Kind::Key, L"PgDn", 0}};
+    case Role::Tabs: return {{Kind::Key, L"Q", 0}, {Kind::Key, L"E", 0}};
     case Role::Apply: case Role::Play: return {};  // no keyboard key
   }
   return {};

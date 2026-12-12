@@ -1562,6 +1562,13 @@ const Row kRows[] = {
     {L"Download failed: {0}. Try again.", L"Descarga fallida: {0}. Inténtalo de nuevo.", L"Falha no download: {0}. Tente novamente.", L"Échec du téléchargement : {0}. Réessayez.", L"Download fehlgeschlagen: {0}. Versuche es erneut.", L"Download non riuscito: {0}. Riprova."},
     {L"This upscaler can only be imported.", L"Este escalador solo se puede importar.", L"Este ampliador só pode ser importado.", L"Cet upscaler ne peut être qu'importé.", L"Dieser Upscaler kann nur importiert werden.", L"Questo upscaler si può solo importare."},
     {L"{0} installed.", L"{0} instalado.", L"{0} instalado.", L"{0} installé.", L"{0} installiert.", L"{0} installato."},
+    // ---- tabs (ADR 0037 A; budgets: tab label 12 characters, row labels 32, "Show controls card" 28) ----
+    {L"Display", L"Pantalla", L"Tela", L"Affichage", L"Anzeige", L"Schermo"},
+    {L"System", L"Sistema", L"Sistema", L"Système", L"System", L"Sistema"},
+    {L"Dead zone", L"Zona muerta", L"Zona morta", L"Zone morte", L"Totzone", L"Zona morta"},
+    {L"Rumble", L"Vibración", L"Vibração", L"Vibrations", L"Vibration", L"Vibrazione"},
+    {L"Show controls card", L"Mostrar controles", L"Mostrar controles", L"Afficher les commandes", L"Steuerung anzeigen", L"Mostra comandi"},
+    {L"Controls card at start", L"Controles al iniciar", L"Controles ao iniciar", L"Commandes au démarrage", L"Steuerung beim Start", L"Comandi all'avvio"},
 };
 
 std::atomic<int> g_lang{kEnglish};

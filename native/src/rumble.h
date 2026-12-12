@@ -2,6 +2,7 @@
 // the tests. Header only; the ini part is rumble_ini.h. Stored key: hp2native.ini [controls] rumble, strength in percent (0 = off).
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 
@@ -13,6 +14,12 @@ constexpr const wchar_t* kKey = L"rumble";
 constexpr const char* kEnv = "HP2_RUMBLE";  // tests: wins over the file
 
 inline int Clamp(int percent) { return std::clamp(percent, kMin, kMax); }
+
+// The strength changed live from the F1 menu (-1: not changed, the game uses the file's value).
+inline std::atomic<int>& Live() {
+  static std::atomic<int> v{-1};
+  return v;
+}
 
 // "0".."100" (anything else: false); the value is clamped.
 inline bool ParseEnv(const char* text, int& out) {

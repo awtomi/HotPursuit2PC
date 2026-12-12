@@ -67,6 +67,7 @@
 #include "hd_quality.h"
 #include "hw_budget.h"
 #include "layout.h"
+#include "nav_repeat.h"
 #include "hwinfo.h"
 #include "i18n.h"
 #include "quarantine_file.h"
@@ -1639,6 +1640,17 @@ void PaintRail(Graphics& gr) {
     const RectF t(r.X + 16, r.Y, r.Width - 24, r.Height);
     const st::FitResult fit = st::FitOutlined(gr, names[i], t.Width - 8, 25);  // (the wider row face shrinks a long name before it cuts it)
     MenuText(gr, kRail + i, fit.text, t, fit.size, f, f ? pal.orange : sel ? pal.silver : pal.text, Align::Left, 0.1f);  // (a slight lean, as the game's lettering)
+  }
+  if (!g.wizard) {  // the tab keys (ADR 0037 A): [LB] / [Q] above the first row, [RB] / [E] under the last (the device in use)
+    const glyphs::Device dev = g.controller ? glyphs::Device::Pad : glyphs::Device::Keyboard;
+    const std::vector<glyphs::Glyph> tabs = glyphs::ForRole(dev, glyphs::Role::Tabs);
+    if (tabs.size() == 2) {
+      const float gh = 22, cx = 18 + 240.0f / 2;
+      const float lastBottom = kPanelY + 6 + (static_cast<int>(Page::Count) - 1) * 50.0f + 44;
+      const float wl = st::DrawGlyph(gr, 0, 0, gh, tabs[0], false), wr = st::DrawGlyph(gr, 0, 0, gh, tabs[1], false);
+      st::DrawGlyph(gr, cx - wl / 2, kPanelY - gh - 2, gh, tabs[0]);
+      st::DrawGlyph(gr, cx - wr / 2, lastBottom + hp2layout::kGapXS, gh, tabs[1]);
+    }
   }
 }
 
@@ -4167,7 +4179,7 @@ void Render(HDC target, bool uiStale) {
 }
 
 // ------------------------------------------------------------------------------------------------------ input ----
-enum class In { Up, Down, Left, Right, Accept, Back, PrevPage, NextPage, Start, Home, End };
+enum class In { Up, Down, Left, Right, Accept, Back, PrevPage, NextPage, Start, Home, End, PrevTab, NextTab };  // PrevTab / NextTab: LB / RB, Q / E (ignored under a modal; else the page cycle)
 
 const Widget* Find(int id) {
   for (const Widget& w : g.widgets)
@@ -5336,6 +5348,10 @@ void Move(int dRow, int dCol) {
 
 void Input(In in) {
   g.dirty = true;
+  if (in == In::PrevTab || in == In::NextTab) {  // tabs: ignored (not queued) under a modal (ADR 0037 A); otherwise the page cycle
+    if (g.wizard || g.prompt || g.ren.active || g.viewer >= 0 || g.drop.id >= 0 || g.capture.action >= 0) return;
+    in = in == In::NextTab ? In::NextPage : In::PrevPage;
+  }
   if (g.ren.active) {  // the rename box: typing goes through WM_CHAR; B / Esc cancels (a pad cannot type)
     if (in == In::Back) g.ren.active = false;
     return;
@@ -5503,7 +5519,10 @@ void PollController() {
     return m ? reinterpret_cast<GetStateFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
   }();
   static WORD prev = 0;
-  static double heldSince = 0, lastRepeat = 0, nextProbe = 0;
+  static double nextProbe = 0;
+  static const WORD kDirBit[4] = {XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT};
+  static navrep::Repeater dirRep[4];  // D-pad / stick up, down, left, right: the same repeat as the F1 menu (nav_repeat.h)
+  static navrep::Repeater tabRep[2] = {navrep::Repeater(navrep::kTab), navrep::Repeater(navrep::kTab)};  // LB, RB: one step per press
   static int slot = -1;  // the first connected controller of slots 0-3; looked for about once a second while there is none
   XINPUT_STATE st{};
   bool connected = get && slot >= 0 && get(static_cast<DWORD>(slot), &st) == ERROR_SUCCESS;
@@ -5521,6 +5540,8 @@ void PollController() {
   }
   if (!connected || GetForegroundWindow() != g.wnd) {
     prev = 0;
+    for (auto& r : dirRep) r.Reset();
+    for (auto& r : tabRep) r.Reset();
     return;
   }
   {  // waiting for a controller input for a binding: the first new press is it (6 seconds, then it gives up)
@@ -5533,7 +5554,10 @@ void PollController() {
       if (s != ctl::kNone) {
         Assign(true, g.capture.action, g.capture.slot, s);
         g.capture.action = -1;
-        prev = 0xFFFF;  // the press that was just taken does not also move the focus
+        prev = 0xFFFF;  // the press that was just taken does not also move the focus (the repeaters learn it as held)
+        for (int i = 0; i < 4; ++i) dirRep[i].Step(Clock() * 1000.0, (st.Gamepad.wButtons & kDirBit[i]) != 0);
+        tabRep[0].Step(Clock() * 1000.0, (st.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0);
+        tabRep[1].Step(Clock() * 1000.0, (st.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0);
       } else if (Clock() - g.capture.since > 6) {
         g.capture.action = -1;
       }
@@ -5548,26 +5572,21 @@ void PollController() {
   if (ly < -16000) b |= XINPUT_GAMEPAD_DPAD_DOWN;
   if (lx < -16000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
   if (lx > 16000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
-  const WORD pressed = static_cast<WORD>(b & ~prev);
-  const double now = Clock();
-  const WORD dirs = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT;
-  WORD fire = pressed;
-  if (b & dirs) {
-    if (pressed & dirs) heldSince = lastRepeat = now;
-    else if (now - heldSince > 0.38 && now - lastRepeat > 0.11) {
-      fire |= b & dirs;
-      lastRepeat = now;
-    }
-  }
+  const double nowMs = Clock() * 1000.0;
+  const WORD fire = static_cast<WORD>(b & ~prev);  // edges: A, B, Start, X, Y
+  bool stepDir[4];
+  for (int i = 0; i < 4; ++i) stepDir[i] = dirRep[i].Step(nowMs, (b & kDirBit[i]) != 0) != 0;
+  const bool stepLB = tabRep[0].Step(nowMs, (b & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0) != 0;
+  const bool stepRB = tabRep[1].Step(nowMs, (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0) != 0;
   prev = b;
-  if (fire & XINPUT_GAMEPAD_DPAD_UP) Input(In::Up);
-  if (fire & XINPUT_GAMEPAD_DPAD_DOWN) Input(In::Down);
-  if (fire & XINPUT_GAMEPAD_DPAD_LEFT) Input(In::Left);
-  if (fire & XINPUT_GAMEPAD_DPAD_RIGHT) Input(In::Right);
+  if (stepDir[0]) Input(In::Up);
+  if (stepDir[1]) Input(In::Down);
+  if (stepDir[2]) Input(In::Left);
+  if (stepDir[3]) Input(In::Right);
   if (fire & XINPUT_GAMEPAD_A) Input(In::Accept);
   if (fire & XINPUT_GAMEPAD_B) Input(In::Back);
-  if (fire & XINPUT_GAMEPAD_LEFT_SHOULDER) Input(In::PrevPage);
-  if (fire & XINPUT_GAMEPAD_RIGHT_SHOULDER) Input(In::NextPage);
+  if (stepLB) Input(In::PrevTab);
+  if (stepRB) Input(In::NextTab);
   if (fire & XINPUT_GAMEPAD_START) Input(In::Start);
   if ((fire & XINPUT_GAMEPAD_X) && ShotsKey('X')) g.dirty = true;                // select / unselect the focused screenshot
   if ((fire & XINPUT_GAMEPAD_Y) && !g.wizard && g.page == Page::Screenshots && g.viewer < 0 && !g.ren.active && !g.prompt && g.drop.id < 0) {
@@ -5983,6 +6002,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case VK_END: Input(In::End); break;
         case VK_PRIOR: Input(In::PrevPage); break;
         case VK_NEXT: case VK_TAB: Input(In::NextPage); break;
+        case 'Q': case 'E':  // previous / next tab: no modifier (Ctrl+E stays the Screenshots shortcut), one step per press
+          if (!(l & (1 << 30)) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0)
+            Input(w == 'Q' ? In::PrevTab : In::NextTab);
+          break;
         default: break;
       }
       return 0;

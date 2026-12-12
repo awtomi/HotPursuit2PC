@@ -42,7 +42,8 @@ std::vector<Glyph> ForAction(Device device, const ctl::Config& cfg, int action, 
 
 // What the menus of the launcher and of the in-game overlay say, by role. Their keys and buttons are fixed
 // (arrows, Enter, Esc, PgUp/PgDn; D-pad, A, B, LB/RB, Start). Empty when the device has no such control.
-enum class Role { Select, Change, Accept, Back, Pages, Apply, Play };
+// Tabs: the pair that switches the tab strip of the F1 overlay and the launcher's rail (pad LB/RB, keyboard Q/E).
+enum class Role { Select, Change, Accept, Back, Pages, Apply, Play, Tabs };
 std::vector<Glyph> ForRole(Device device, Role role);
 
 // Detection. Pad = a controller answers on one of XInput slots 0-3.

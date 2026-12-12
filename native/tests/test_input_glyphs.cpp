@@ -62,6 +62,9 @@ TEST(menu_roles_pad_and_keyboard) {
   CHECK(ForRole(Device::Keyboard, Role::Accept)[0] == FromKey(VK_RETURN));
   CHECK(ForRole(Device::Keyboard, Role::Back)[0].label == L"Esc");
   CHECK(ForRole(Device::Keyboard, Role::Pages).size() == 2);
+  CHECK(ForRole(Device::Pad, Role::Tabs)[0].kind == Kind::LB && ForRole(Device::Pad, Role::Tabs)[1].kind == Kind::RB);
+  CHECK(ForRole(Device::Keyboard, Role::Tabs).size() == 2);
+  CHECK(ForRole(Device::Keyboard, Role::Tabs)[0].label == L"Q" && ForRole(Device::Keyboard, Role::Tabs)[1].label == L"E");
   CHECK(ForRole(Device::Keyboard, Role::Apply).empty());  // no keyboard key
   CHECK(ForRole(Device::Keyboard, Role::Play).empty());
 }

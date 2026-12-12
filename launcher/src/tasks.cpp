@@ -17,6 +17,7 @@
 #include "storage.h"
 #include "iso_disc.h"
 #include "overlay.h"
+#include "overlay_ini.h"
 #include "userdata.h"
 
 #include <windows.h>
@@ -311,6 +312,8 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
   WriteIni(p, L"launcher", L"system_mode", c.systemMode == 1 ? L"light" : c.systemMode == 2 ? L"dark" : L"auto");
   WriteIni(p, L"launcher", L"performance", c.performance == 1 ? L"on" : c.performance == 0 ? L"off" : L"unset");
+  // the game never reads launcher.ini: Performance Mode is mirrored as [overlay] reduce_motion in hp2native.ini (ADR 0037 A9)
+  if (c.performance >= 0) overlayini::SaveReduceMotion((p.data / L"hp2native.ini").wstring(), c.performance == 1 ? 1 : 0);
   WriteIni(p, L"launcher", L"profile", c.profile == 1 ? L"ps2" : L"enhanced");
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));

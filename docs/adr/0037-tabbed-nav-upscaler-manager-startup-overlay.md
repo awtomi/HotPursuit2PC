@@ -305,3 +305,11 @@ fixed average-advance measure and fails when any would be ellipsized.
 - The card layer adds a second overlay texture and viewport draw; the CB growth must stay 16-byte aligned (64 bytes).
 - GDI+ card render on a device change (keyboard <-> pad) while animating: re-render keeps the phase (state machine is separate).
 - `IndexEntry::reserved` reuse: any external tool reading the cache must ignore it (only ours exist).
+
+## Pkg3 implementation notes (2026-12-11, deviations from section A)
+- Done: `nav_repeat.h` (+ `test_nav_repeat`), `menurep::Timer` removed, F1 tabs Display/Audio/Controls/System with LB/RB + Q/E (poll-based, WM_KEYDOWN ignored
+  for arrows and Q/E), `Role::Tabs`, `overlay_ini.h`, `ui::TakeShowCard()`, launcher `In::PrevTab/NextTab` (LB/RB via `navrep::kTab`, Q/E without modifiers,
+  ignored under wizard/prompt/viewer/rename/dropdown/binding capture), rail badges, pad repeat on `navrep::kDir`, Performance Mode mirrored to `[overlay] reduce_motion` in `SaveConfig`.
+- Not done: the sliding tab underline (the overlay picture is redrawn only when `Signature` changes; the selected tab jumps), so `reduce_motion` has no reader in
+  the overlay yet (Pkg4's card reads it). Rumble now takes effect live (`rumble::Live()`), like the dead zone. "Show controls card" is accepted only with no pending changes;
+  it sets the flag and closes the menu (Pkg4 consumes `TakeShowCard`). A held direction key re-triggers one step when a tab switch resets the repeaters.

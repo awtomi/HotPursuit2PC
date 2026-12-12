@@ -12,6 +12,7 @@
 #include "hd_option.h"
 #include "hw_budget.h"
 #include "menu_repeat.h"
+#include "nav_repeat.h"
 #include "hwinfo.h"
 #include "tex_content_cache.h"
 #include "texture_pack.h"
@@ -582,6 +583,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   mousenav::SetEnabled(s.mouseMenus != 0);  // "Mouse in game menus"
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
   ctl::SetDeadzone(s.deadzone);          // the sticks' dead zone (launcher Settings / [controls] deadzone)
+  rumble::Live() = rumble::Clamp(s.rumble);  // the vibration strength (F1 Controls tab / [controls] rumble)
 }
 
 // hp2native.ini is written once, when the menu closes (or the window ends), not at each press or Apply: g_settingsDirty.
@@ -611,13 +613,16 @@ void SettingsChanged(HWND h) {
   ApplyDisplayMode(h);
   g_overlayDirty = g_redraw = true;
 }
+void ResetMenuRepeaters();
 void MenuInput(HWND h, ui::Input in) {
+  if (in == ui::Input::PrevTab || in == ui::Input::NextTab) ResetMenuRepeaters();  // a tab switch: the directions start afresh
   if (ui::Navigate(in, g_settings)) SettingsChanged(h);
   if (ui::TakeQuit()) PostMessageW(h, WM_CLOSE, 0, 0);  // Quit game: the same ending as the window's close button
   g_redraw = true;  // (the picture is drawn again only when ui::Signature changes: WindowThread)
 }
-// The menu's own key / button repeat on a real clock (menu_repeat.h): 170 ms, then every 55 ms, polled at every pass of the window
-// thread (not once per game refresh). Windows' typematic repeat of WM_KEYDOWN is ignored while the menu is open.
+// The menu's own key / button input on a real clock (nav_repeat.h): edge + 40 ms release debounce, repeat from 240 ms every 95 ms for
+// the directions, one step per press for the tab keys. Polled at every pass of the window thread (not once per game refresh);
+// WM_KEYDOWN (and Windows' typematic repeat) is ignored for the arrows and Q/E while the menu is open.
 double MenuNowMs() {
   static const double perMs = [] {
     LARGE_INTEGER f;
@@ -628,7 +633,18 @@ double MenuNowMs() {
   QueryPerformanceCounter(&c);
   return static_cast<double>(c.QuadPart) / perMs;
 }
-menurep::Timer g_navKey[4], g_navPad[4];  // up, down, left, right (ui::Input 0..3)
+navrep::Repeater g_navKey[4] = {navrep::Repeater(navrep::kDir), navrep::Repeater(navrep::kDir), navrep::Repeater(navrep::kDir),
+                                navrep::Repeater(navrep::kDir)};  // up, down, left, right (ui::Input 0..3)
+navrep::Repeater g_navPad[4] = {navrep::Repeater(navrep::kDir), navrep::Repeater(navrep::kDir), navrep::Repeater(navrep::kDir),
+                                navrep::Repeater(navrep::kDir)};
+navrep::Repeater g_navTabKey[2] = {navrep::Repeater(navrep::kTab), navrep::Repeater(navrep::kTab)};  // Q, E
+navrep::Repeater g_navTabPad[2] = {navrep::Repeater(navrep::kTab), navrep::Repeater(navrep::kTab)};  // LB, RB
+void ResetMenuRepeaters() {
+  for (auto& r : g_navKey) r.Reset();
+  for (auto& r : g_navPad) r.Reset();
+  for (auto& r : g_navTabKey) r.Reset();
+  for (auto& r : g_navTabPad) r.Reset();
+}
 bool g_menuPrimed = false;               // the first poll after opening only learns what is already held
 void PollMenuDevices(HWND h) {
   using MenuXInputFn = DWORD(WINAPI*)(DWORD, void*);
@@ -645,9 +661,14 @@ void PollMenuDevices(HWND h) {
   g_menuPrimed = true;
   static const int kKeys[4] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
   const bool focused = !noInput && GetForegroundWindow() == h;
-  for (int i = 0; i < 4 && ui::Visible(); ++i) {  // the keyboard: WM_KEYDOWN gives the first press, this the repeats
+  const bool modifier = ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_SHIFT)) & 0x8000) != 0;
+  for (int i = 0; i < 4 && ui::Visible(); ++i) {  // the keyboard: polled (WM_KEYDOWN is ignored for the arrows)
     const bool down = focused && (GetAsyncKeyState(kKeys[i]) & 0x8000) != 0;
-    if (g_navKey[i].Update(down, now, false) && primed) MenuInput(h, static_cast<ui::Input>(i));
+    if (g_navKey[i].Step(now, down) && primed) MenuInput(h, static_cast<ui::Input>(i));
+  }
+  for (int i = 0; i < 2 && ui::Visible(); ++i) {  // Q / E: previous / next tab (no modifier)
+    const bool down = focused && !modifier && (GetAsyncKeyState(i == 0 ? 'Q' : 'E') & 0x8000) != 0;
+    if (g_navTabKey[i].Step(now, down) && primed) MenuInput(h, i == 0 ? ui::Input::PrevTab : ui::Input::NextTab);
   }
   // the controller (raw XInput, so any controller layout works): D-pad / left stick move and change, A accepts, B goes back,
   // Start applies (not together with Back: that pair is the menu's open / close chord)
@@ -655,7 +676,7 @@ void PollMenuDevices(HWND h) {
   if (xin && now >= nextProbe) {
     struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
     if (xin(0, &st) == 0) {
-      held = st.buttons & 0x303Fu;
+      held = st.buttons & 0x333Fu;  // D-pad, Start / Back, A / B, LB / RB
       const int dead = 16000;
       if (std::abs(st.lx) > dead || std::abs(st.ly) > dead) {  // the larger axis picks the direction
         if (std::abs(st.ly) >= std::abs(st.lx)) held |= st.ly > 0 ? 0x0001u : 0x0002u;
@@ -670,12 +691,16 @@ void PollMenuDevices(HWND h) {
     const bool down = (held & kPadBit[i]) != 0;
     bool fire;
     if (i < 4) {
-      fire = g_navPad[i].Update(down, now, true);
+      fire = g_navPad[i].Step(now, down) != 0;
     } else {
       fire = down && !(padPrev & kPadBit[i]);
       if (i == 6 && (held & 0x0020u)) fire = false;
     }
     if (fire && primed) MenuInput(h, static_cast<ui::Input>(i));
+  }
+  for (int i = 0; i < 2 && ui::Visible(); ++i) {  // LB / RB
+    const bool down = (held & (i == 0 ? 0x0100u : 0x0200u)) != 0;
+    if (g_navTabPad[i].Step(now, down) && primed) MenuInput(h, i == 0 ? ui::Input::PrevTab : ui::Input::NextTab);
   }
   padPrev = held;
 }
@@ -724,6 +749,7 @@ void ToggleMenu() {
   if (!g_d3dActive) return;  // the menu needs the D3D11 presenter
   ui::Toggle();
   g_menuPrimed = false;
+  ResetMenuRepeaters();
   g_escape.store(0);  // nothing queued crosses the menu
   g_overlayDirty = g_redraw = true;
 }
@@ -761,14 +787,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (ui::Visible()) {
         const bool typematic = (l & (1 << 30)) != 0;  // Windows' own repeat: the menu repeats by itself (PollMenuDevices)
         switch (w) {
-          case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: {
-            const int n = w == VK_UP ? 0 : w == VK_DOWN ? 1 : w == VK_LEFT ? 2 : 3;
-            if (!typematic) {
-              g_navKey[n].Press(MenuNowMs());
-              MenuInput(h, static_cast<ui::Input>(n));
-            }
-            return 0;
-          }
+          case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case 'Q': case 'E':
+            return 0;  // (polled by PollMenuDevices: one repeat controller for every device)
           case VK_RETURN: case VK_SPACE: if (!typematic) MenuInput(h, ui::Input::Accept); return 0;
           case VK_ESCAPE: case VK_BACK: if (!typematic) MenuInput(h, ui::Input::Back); return 0;
           default: break;

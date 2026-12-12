@@ -2306,7 +2306,9 @@ void RumbleStopAtExit() {
   g_xinputSet(0, &zero);
 }
 void RumbleUpdate(bool active) {
-  static const int percent = rumble::Load(userdata::IniPath().wstring());
+  static const int filePercent = rumble::Load(userdata::IniPath().wstring());
+  const int live = rumble::Live().load(std::memory_order_relaxed);  // (the F1 menu's Rumble row changes it at once)
+  const int percent = live >= 0 ? live : filePercent;
   static const bool log = std::getenv("HP2_RUMBLE_LOG") != nullptr;
   static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
   static const bool loaded = [] {
