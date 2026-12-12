@@ -572,6 +572,7 @@ void StutterTick() {
         PhaseLine(g_phase);
         if (phase == static_cast<int>(pacing::Phase::RaceStart)) driftBase = wallS - gameS;
         g_phase = phase;
+        perf::phase.store(phase, std::memory_order_relaxed);
       }
       if (!csvInit) {
         csvInit = true;
@@ -1524,6 +1525,7 @@ void DeliverInterrupts() {
       g_nextVblank.QuadPart += static_cast<LONGLONG>(static_cast<double>(g_qpf.QuadPart) * 1001.0 / 60000.0 / g_turbo);
       if (now.QuadPart > g_nextVblank.QuadPart) g_nextVblank.QuadPart = now.QuadPart;
     }
+    perf::turbo.store(g_turbo != 1.0 || g_turboMax, std::memory_order_relaxed);
     ++g_vblanks;
     ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
     ApplyGamePatches();

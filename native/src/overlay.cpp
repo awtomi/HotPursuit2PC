@@ -40,7 +40,7 @@ using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
     {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
-    {L"framerate", L"Frame rate", &Settings::frameRate, 2, {L"30 (original)", L"60"}},
+    {L"framerate", L"Frame rate", &Settings::frameRate, 3, {L"30 (original)", L"60", L"120 (experimental)"}},
     {L"fullscreen", L"Display mode", &Settings::fullscreen, 2, {L"Window", L"Full screen"}},
     {L"vsync", L"V-Sync", &Settings::vsync, 2, {L"Off", L"On"}},
     {L"filter", L"Scaling filter", &Settings::filter, 3, {L"Sharp bilinear", L"Bilinear", L"Nearest"}},
@@ -186,7 +186,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_DYNRES")) s.autoResolution = std::atoi(e) ? 1 : 0;
   i18n::Set(s.language);
   if (const char* e = std::getenv("HP2_ASPECT")) s.aspect = std::clamp(std::atoi(e), 0, 3);  // tests: without touching the file
-  if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 60 ? 1 : 0;
+  if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 120 ? 2 : std::atoi(e) >= 60 ? 1 : 0;
   if (const char* e = std::getenv("HP2_SIDEBARS")) s.sideBars = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HUD_EDGES")) s.hudEdges = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_LETTERBOX_WIDE")) s.letterboxWide = std::atoi(e) ? 1 : 0;

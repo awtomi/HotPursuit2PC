@@ -81,6 +81,8 @@ int g_barsNext = 0;
 sidebars::State g_bars;  // which columns are the content (side_bars.h)
 constexpr UINT kEdgeAccCount = 32 + 2 * 1024 * 4 + 2 * 1024, kEdgeResCount = 16 + 2 * 1024 * 3;
 bool g_tearing = false;
+std::atomic<int> g_syncOverride{0};  // SetSyncInterval: Present interval used with vsync on (0 = 1, the default)
+std::atomic<bool> g_deviceLost{false};
 bool g_waitableWanted = false;
 HANDLE g_waitable = nullptr;  // IDXGISwapChain2::GetFrameLatencyWaitableObject (owned by the swap chain)
 UINT SwapFlags() {            // creation and ResizeBuffers must agree
@@ -1053,6 +1055,10 @@ std::string TakeNotes() {
   std::lock_guard<std::mutex> lk(g_notesMutex);
   return std::exchange(g_notes, std::string());
 }
+void Note(const char* text) { AddNote(text); }
+void SetSyncInterval(int interval) { g_syncOverride.store(interval, std::memory_order_relaxed); }
+bool TearingSupported() { return g_tearing; }
+bool DeviceLost() { return g_deviceLost.load(); }
 
 namespace {
 std::mutex g_hzMutex;
@@ -1512,7 +1518,10 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   const std::uint64_t swapT0 = __rdtsc();
   LARGE_INTEGER presentQ0 = {}, presentQ1 = {};
   QueryPerformanceCounter(&presentQ0);
-  const HRESULT presentHr = s.vsync ? g_swap->Present(1, 0) : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  const int syncOverride = g_syncOverride.load(std::memory_order_relaxed);
+  const HRESULT presentHr = s.vsync ? g_swap->Present(syncOverride > 0 ? static_cast<UINT>(syncOverride) : 1u, 0)
+                                    : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) g_deviceLost = true;
   if (FAILED(presentHr)) {
     static bool failedLogged = false, removedLogged = false;
     char note[160];
@@ -1530,6 +1539,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   QueryPerformanceCounter(&presentQ1);
   perf::presentRing.Push(static_cast<std::uint64_t>(presentQ1.QuadPart - presentQ0.QuadPart));
   perf::Add(perf::g.swapPresent, __rdtsc() - swapT0);
+  perf::Add(perf::g.presents, 1);
 }
 
 }  // namespace present

@@ -48,6 +48,10 @@ struct PresentRing {
   }
 };
 inline PresentRing presentRing;
+// Shared run state published by main.cpp for other threads: the pacing::Phase of the frame just finished (-1 before the first) and
+// whether refreshes run faster than real time (turbo).
+inline std::atomic<int> phase{-1};
+inline std::atomic<bool> turbo{false};
 inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
 inline std::uint64_t Get(const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); }
 

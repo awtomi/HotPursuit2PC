@@ -1,6 +1,7 @@
 #include "gs.h"
 
 #include "audio.h"
+#include "pacing.h"
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
@@ -560,6 +561,7 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
 }
 // The renderer settings, handed from the window thread to the GS thread (applied there between frames: DoPresent).
 std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1};
+std::atomic<bool> g_want120{false};  // Settings::frameRate == 2 (experimental 120 Hz present cadence; FrameRate60 stays true)
 std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
@@ -575,7 +577,8 @@ void PublishRendererSettings(const ui::Settings& s) {
   static const int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices (gpuscale::kScales)
   g_wantScale = kScales[std::clamp(s.resolution, 0, 6)];
   g_wantWide = s.aspect == 0 ? 1 : 0;
-  g_want60 = s.frameRate == 1 ? 1 : 0;
+  g_want60 = s.frameRate >= 1 ? 1 : 0;  // (120 keeps the game's 60 Hz simulation: only the presents double)
+  g_want120 = s.frameRate == 2;
   g_wantRenderer = s.renderer;
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
@@ -1023,9 +1026,30 @@ void WindowThread() {
   int fw = 0, fh = 0;
   std::uint64_t seen = 0;
   bool gpuPicture = false;  // the GPU renderer's picture instead of `frame`
+  // Experimental 120 fps cadence (frameRate 2): the game keeps its 60 Hz simulation and vblank; after presenting a new GS frame the
+  // same picture is presented again half a tick later (frameChanged = false), so the overlay, menu and cursor animate at 120.
+  // The plan is re-decided once per second (pacing::Decide) and a FallbackGuard drops back to 60 when the pacing is bad.
+  LARGE_INTEGER qpfL = {};
+  QueryPerformanceFrequency(&qpfL);
+  const std::uint64_t qpf = static_cast<std::uint64_t>(qpfL.QuadPart), tickQ = qpf * 1001u / 60000u, spinQ = qpf * 300u / 1000000u;
+  const auto qpcNow = [] { LARGE_INTEGER q; QueryPerformanceCounter(&q); return static_cast<std::uint64_t>(q.QuadPart); };
+  pacing::Plan plan;
+  pacing::FallbackGuard guard;
+  std::string lastReason;
+  bool latchNoted = false;
+  std::uint64_t subDue = 0, planAt = 0, framesSec = 0, guardWarm = 0;
+  std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0;
+  const bool uploadEnvSet = std::getenv("HP2_UPLOAD_BUDGET_MB") != nullptr;  // (the environment wins over the phase budget)
+  int budgetPhase = -2;
   for (;;) {
     // one present per new game frame (at most the game's 60; more only with real in-between frames, ADR 0013 §4)
-    MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, ui::Visible() ? 16 : 50, QS_ALLINPUT);  // (the menu's glint animates)
+    DWORD waitMs = ui::Visible() ? 16 : 50;  // (the menu's glint animates)
+    if (subDue) {  // a second present of this tick is due: wake a little early, the rest is spun
+      const std::uint64_t t = qpcNow();
+      const std::uint64_t left = subDue > t + spinQ ? subDue - t - spinQ : 0;
+      waitMs = std::min<DWORD>(waitMs, static_cast<DWORD>(left * 1000u / qpf));
+    }
+    MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, waitMs, QS_ALLINPUT);
     MSG msg;
     bool quit = false;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1062,6 +1086,70 @@ void WindowThread() {
       shownWide = g_widePicture;
       shownMovie = g_movie;
       g_redraw = true;
+    }
+    if (changed) ++framesSec;
+    {  // texture pack upload budget by phase: unlimited in Boot / Menu / PreRace, 16 MiB per refresh in RaceStart / MidRace
+      const int ph = perf::phase.load(std::memory_order_relaxed);
+      if (!uploadEnvSet && ph != budgetPhase) {
+        budgetPhase = ph;
+        texpack::SetUploadBudget(ph == static_cast<int>(pacing::Phase::RaceStart) || ph == static_cast<int>(pacing::Phase::MidRace) ? (16ull << 20) : 0);
+      }
+    }
+    const bool presentable = !IsIconic(g_hwnd) && !present::DeviceLost();
+    {  // once per second: the 120 plan, the fallback guard on what was measured
+      const std::uint64_t t = qpcNow();
+      if (planAt == 0 || t - planAt >= qpf) {
+        const double dt = planAt == 0 ? 1.0 : static_cast<double>(t - planAt) / static_cast<double>(qpf);
+        const std::uint64_t presents = perf::Get(perf::g.presents), swapCyc = perf::Get(perf::g.swapPresent), tsc = __rdtsc();
+        const std::uint64_t gsUs = perf::Get(perf::g.gpuMicros), gsN = perf::Get(perf::g.gpuFrames);
+        const std::uint64_t prUs = perf::Get(perf::g.presentGpuMicros), prN = perf::Get(perf::g.presentGpuFrames);
+        if (planAt != 0 && plan.presentsPerTick == 2 && presentable && shownMovie == 0 && perf::phase.load(std::memory_order_relaxed) >= 1 &&
+            static_cast<double>(framesSec) >= 54.0 * dt) {  // (only seconds in which the game produced frames count)
+          const double pps = static_cast<double>(presents - lastPresents) / dt;
+          const double swapMs = presents > lastPresents && tsc > lastTsc
+                                    ? static_cast<double>(swapCyc - lastSwapCyc) / static_cast<double>(tsc - lastTsc) * dt * 1000.0 / static_cast<double>(presents - lastPresents)
+                                    : 0.0;
+          const double gsMs = gsN > lastGsN ? static_cast<double>(gsUs - lastGsUs) / 1000.0 / static_cast<double>(gsN - lastGsN) : 0.0;
+          const double prMs = prN > lastPrN ? static_cast<double>(prUs - lastPrUs) / 1000.0 / static_cast<double>(prN - lastPrN) : 0.0;
+          if (++guardWarm > 3 && guard.Tick(pps, 120000.0 / 1001.0, swapMs, gsMs + 2.0 * prMs) && !latchNoted) {
+            char note[200];
+            std::snprintf(note, sizeof note, "120->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms)", pps, swapMs, gsMs + 2.0 * prMs);
+            present::Note(note);
+            latchNoted = true;
+          }
+        }
+        lastPresents = presents; lastSwapCyc = swapCyc; lastTsc = tsc; lastGsUs = gsUs; lastGsN = gsN; lastPrUs = prUs; lastPrN = prN;
+        framesSec = 0;
+        planAt = t;
+        pacing::Inputs in;
+        in.fpsMode = g_want120 ? 2 : g_want60 == 1 ? 1 : 0;
+        in.vsync = g_settings.vsync != 0;
+        in.refreshHz = present::RefreshHz();
+        in.tearing = present::TearingSupported();
+        in.movie = shownMovie != 0;
+        in.turbo = perf::turbo.load(std::memory_order_relaxed);
+        in.reduceMotion = overlayini::LoadReduceMotion(ui::IniPath()) != 0;
+        in.latchedFallback = guard.Latched();
+        plan = pacing::Decide(in);
+        present::SetSyncInterval(plan.presentsPerTick == 2 && in.vsync ? plan.syncInterval : 0);
+        const std::string reason = in.fpsMode == 2 && !guard.Latched() ? plan.reason : "";  // (a latch was noted with its numbers)
+        if (reason != lastReason) {
+          if (!reason.empty()) present::Note(("120->60: " + reason).c_str());
+          else if (in.fpsMode == 2 && !lastReason.empty()) present::Note("60->120: conditions back");
+          lastReason = reason;
+        }
+      }
+    }
+    if (!presentable || plan.presentsPerTick != 2) subDue = 0;
+    bool subPresent = false;
+    if (subDue) {
+      if (changed) {
+        subDue = 0;  // a new game frame supersedes the second present of the old one
+      } else if (qpcNow() + spinQ >= subDue) {
+        while (qpcNow() < subDue) YieldProcessor();
+        subPresent = true;
+        subDue = 0;
+      }
     }
     if (ui::Visible()) PollMenuDevices(g_hwnd);
     else FlushSettings();  // the menu closed (or F11 / Alt+Enter): hp2native.ini is written once
@@ -1152,11 +1240,12 @@ void WindowThread() {
         g_redraw = true;  // (the animation draws every pass)
       }
     }
-    if (changed || menuChanged || g_redraw) {
+    if (changed || menuChanged || g_redraw || subPresent) {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
       void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh) : nullptr;
       present::WaitForFrameSlot(50);  // (before the graphics lock: the GS thread's renderer keeps drawing meanwhile)
+      const std::uint64_t drawStamp = qpcNow();
       ui::Settings shown = g_settings;  // the game's picture is 16:9 or 4:3 from the start (a change of mode needs a restart)
       if (g_widePicture) shown.aspect = 0;
       else if (shown.aspect == 0) shown.aspect = 1;
@@ -1166,7 +1255,8 @@ void WindowThread() {
                     cardOn ? &cardLayer : nullptr);
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
-    }
+      // 120 mode: this new game frame is presented again half a tick from now (the stamp is when it went out)
+      if (changed && presentable && plan.presentsPerTick == 2) subDue = pacing::SubDeadline(drawStamp, tickQ, 1, 2);    }
   }
   FlushSettings();
   if (g_d3dActive) present::Shutdown();

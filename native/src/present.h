@@ -25,6 +25,12 @@ double RefreshHz();
 void InvalidateRefreshHz();
 // Diagnostic notes (a failed Present, a removed device) since the last call, cleared on read; main.cpp writes them to native.log.
 std::string TakeNotes();
+void Note(const char* text);     // adds a note for native.log (any thread)
+// Present interval used when V-Sync is on (1 = every refresh; 0 = the default, 1). 120 fps mode on a 120 Hz+ display uses
+// pacing::SyncIntervalFor. Any thread.
+void SetSyncInterval(int interval);
+bool TearingSupported();         // the swap chain has ALLOW_TEARING
+bool DeviceLost();               // a Present reported device removed / reset
 // frame: BGRA (alpha ignored), overlay: premultiplied BGRA of the client size (nullptr when hidden).
 // Development: the next Draw also writes the back buffer (before it is presented) as a BMP file.
 void RequestShot(const char* path);
