@@ -376,7 +376,10 @@ Result MigrateLegacy(const Places& pl, const Options& o) {
     stage = ToolsRoot(o.dataRoot) / L".staging" / (Wide(o.id) + L"-legacy");
     RemoveOwn(o.dataRoot, stage);
     fs::create_directories(stage, ec);
-    for (const hp2models::FileSpec& f : u->files) fs::copy_file(src / Wide(f.name), stage / Wide(f.name), fs::copy_options::overwrite_existing, ec);
+    for (const hp2models::FileSpec& f : u->files) {  // (stop at the first failure: a later success would clear ec)
+      fs::copy_file(src / Wide(f.name), stage / Wide(f.name), fs::copy_options::overwrite_existing, ec);
+      if (ec) break;
+    }
     if (ec) {
       RemoveOwn(o.dataRoot, stage);
       Result r;
