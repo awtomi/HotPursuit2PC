@@ -2181,17 +2181,18 @@ void PaintSettings(Graphics& gr) {
   hp2groups::Params prm;
   prm.stack = stack;
   prm.mask = g.cfg.groupsOpen;
-  prm.leadingRight = Ps2On() ? 60.0f : rowH + hp2layout::kGapM;  // the Reset button (or its note) tops the right column
+  const wchar_t* const ps2Note = L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.";
+  const float ps2NoteH = Ps2On() ? std::max(48.0f, st::PlainHeight(gr, ps2Note, w, 14) + 2.0f) : 0.0f;  // (a language may need a third line)
+  prm.leadingRight = Ps2On() ? ps2NoteH + 12.0f : rowH + hp2layout::kGapM;  // the Reset button (or its note) tops the right column
   const std::wstring sub = T(L"Reduces animations and blur inside this launcher window only (does not affect in-game FPS).");
-  const float subLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, sub, 14) / (w - 8)));
-  prm.subtitleH[hp2groups::kLauncher] = subLines * 20.0f + 6;  // (shown under the Launcher header while it is open)
+  const float subH = st::PlainHeight(gr, sub, w - 4, 14);
+  prm.subtitleH[hp2groups::kLauncher] = subH + 6;  // (shown under the Launcher header while it is open)
   const hp2groups::Plan plan = hp2groups::Compute(rowGroup, kRowCount, prm);
 
   int nav = 0, focusedRow = -1, focusedGroup = -1, lastGroup = -1;
   auto resetControl = [&](float y, int c) {
     if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
-      Body(gr, L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.", RectF(colX[c], y, w, 48),
-           pal.orangeHi, 14);
+      Body(gr, ps2Note, RectF(colX[c], y, w, ps2NoteH), pal.orangeHi, 14);
     } else {
       Button(gr, kSetReset, RectF(colX[c], y, 300, rowH), L"Reset to Defaults", nav++, 0, 19, true, Align::Left);
     }
@@ -2215,7 +2216,7 @@ void PaintSettings(Graphics& gr) {
       const bool note = group == hp2groups::kLayout169 && dim169;
       GroupHeader(gr, group, groupCount[group], open, band, hf, note ? T(L"Applies to 16:9 only") : std::wstring());
       if (group == hp2groups::kLauncher && open)  // its subtitle: these options change only this window
-        Body(gr, sub, RectF(x + 4, plan.headY[group] + prm.headH, w - 4, subLines * 20.0f), pal.dim, 14);
+        Body(gr, sub, RectF(x + 4, plan.headY[group] + prm.headH, w - 4, subH), pal.dim, 14);
     }
     if (!rp.visible) continue;
     const float y = rp.y;
@@ -2251,18 +2252,19 @@ void PaintSettings(Graphics& gr) {
     const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
     const bool dimmed = !locked && dim169 && group == hp2groups::kLayout169;
     // the label gets the room the value leaves it (a long translation shrinks to 78 %, then is cut with "...")
-    const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), std::max(80.0f, boxR.X - 12 - (x + 16)), 20);
+    const float labW = std::max(80.0f, boxR.X - 12 - (x + 16));  // the room the value box leaves the label; it is fitted into it and drawn in it
+    const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), labW, 20);
     if (locked) {
-      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
       st::Outlined(gr, value, RectF(x + w * 0.34f, y, w * 0.66f - 34, rowH), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
       LockIcon(gr, row.GetRight() - 22, y + rowH / 2 - 7, f ? pal.dim : pal.faint);
     } else if (dimmed) {  // still changeable, drawn quiet
-      st::Outlined(gr, lab.text, RectF(x + 16, y, w - 150, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+      st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
       ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
       st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
       DropArrow(gr, kSetRow + r, boxR, false);
     } else {
-      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, w - 150, rowH), lab.size, f, Align::Left);
+      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, labW, rowH), lab.size, f, Align::Left);
       // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
       ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
       st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
@@ -2278,7 +2280,7 @@ void PaintSettings(Graphics& gr) {
   float bottom = std::max(plan.colEnd[0], plan.colEnd[1]);
   if (stack) {
     resetControl(bottom + hp2layout::kGapM, 0);
-    bottom += hp2layout::kGapM + (Ps2On() ? 48.0f : rowH);
+    bottom += hp2layout::kGapM + (Ps2On() ? ps2NoteH : rowH);
   }
   vw.bottom = bottom + hp2layout::kGapM;
   g_settingsFocusRow = focusedRow;
@@ -2302,7 +2304,7 @@ void PaintSettingsPlate(Graphics& gr) {
     Body(gr, RowLocked(kRows[focusedRow].setting) ? T(L"Fixed by PlayStation 2 Native Edition, which plays the game as the console showed it. "
                                                        L"Switch to Enhanced on Home to change it.")
                                                   : T(kRows[focusedRow].help),
-         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
+         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
     if (kRows[focusedRow].setting == -3 && !RowLocked(-3))
       st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, pal.orangeHi,
                 Align::Right);
@@ -2315,7 +2317,7 @@ void PaintSettingsPlate(Graphics& gr) {
     Section(gr, hp2groups::Title(g_settingsFocusGroup), plate.X + 16, plate.Y + 8, 300);
     Body(gr, open ? T(L"Press Enter (or A) to hide this group's options. Your choice is remembered.")
                   : T(L"Press Enter (or A) to show this group's options. Your choice is remembered."),
-         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 17);
+         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
   } else {
     Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
   }
@@ -2411,7 +2413,7 @@ void PaintControls(Graphics& gr) {
 }
 
 void PaintSaves(Graphics& gr) {
-  const float lw = 430;
+  const float lw = 480;
   Section(gr, L"On the Card", kIn0, 154, lw);
   float y = 182;
   if (g.saves.empty())
@@ -2430,7 +2432,7 @@ void PaintSaves(Graphics& gr) {
   Button(gr, kSaveFolder, RectF(kIn0, y2, bw, bh), L"Open Saves Folder", 2, 0, 19);
   Button(gr, kSaveDataFolder, RectF(kIn0 + bw + gap, y2, bw, bh), L"Open Data Folder", 2, 1, 19);
   Button(gr, kSaveImport, RectF(kIn0, y3, lw, bh), L"Restore From a .zip...", 3, 0, 19);  // (a file dialog, no "press again": Secondary)
-  Body(gr, L"A restore keeps the card as it was (the last 10 are kept).", RectF(kIn0 + 4, y3 + bh + gap - 2, lw, 20), pal.dim, 13, false);
+  Body(gr, L"A restore keeps the card as it was (the last 10 are kept).", RectF(kIn0 + 4, y3 + bh + gap - 2, kIn1 - kIn0 - 8, 20), pal.dim, 13, false);  // (a whole line: the Backups list above ends higher)
 
   const float bx = kIn0 + lw + 40, bw2 = kIn1 - bx;
   Section(gr, L"Backups", bx, 154, bw2);
@@ -2716,7 +2718,7 @@ void PaintTextures(Graphics& gr) {
   // Two columns while they fit (Interface Scale up to 100%), one column stacked below (a larger scale); the page scrolls.
   const float availW = (kIn1 - kIn0) / vw.s;
   const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
-  const float x = kIn0, w = narrow ? availW : 600, rh = 32;
+  const float x = kIn0, w = narrow ? availW : 576, rh = 32;
   const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport);
   auto row =[&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
@@ -2735,25 +2737,26 @@ void PaintTextures(Graphics& gr) {
   row(kTexScale, 0, 150, L"HD Scale", hdOff ? L"Original (1x / Off)" : std::to_wstring(HdScaleSetting()) + L"x", true);
   vw.dy = 38.0f;  // everything below is shifted down by one row
   gr.TranslateTransform(0.0f, vw.dy);
-  // the page's vertical plan (page units): the right-hand block (Scale and Memory) sits beside Method, or below it when stacked
-  const float dyR = narrow ? 116.0f : 0.0f;
+  // the page's vertical plan (page units): the right-hand block (Scale and Memory) sits beside Method, or below it when stacked; the Method text may need
+  // more than its two lines in some languages (dyM: the left column and, stacked, the right block move down by the extra)
+  const int method = g.hd.method;
+  const std::wstring methodText = method == 1 ? L"Real Time: the game makes the HD textures while you play, from what it draws. Nothing to wait for; "
+                                              L"a little processor time, and the quality is a step below the disc method."
+                                : method == 2 ? L"Both: the textures of your disc, made before you play, plus real time for whatever they do not cover."
+                                              : L"From Your Disc: the HD textures are made before you play, from the textures on your disc. Best quality; "
+                                                L"nothing to do while racing.";
+  const float dyM = std::max(0.0f, st::PlainHeight(gr, methodText, w, 15) - 48.0f);
+  const float dyR = narrow ? 116.0f + dyM : 0.0f;
   const float hx = narrow ? x : x + w + 30, hw = narrow ? w : availW - (w + 30);
   const std::wstring scaleGuide = T(L"2x: fast build for 720p/1080p screens and 2-4 GB VRAM. 4x (recommended): best balance of sharp text, HUD and car detail for 1080p/1440p (6+ GB VRAM). 8x: ultra detail for 4K screens and 10+ GB VRAM, with longer build time.");
-  const float guideLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, scaleGuide, 14) / (availW - 8)));
-  const float guideH = guideLines * 20.0f + 4.0f;
+  const float guideH = st::PlainHeight(gr, scaleGuide, availW, 14) + 4.0f;
   const float guideY = narrow ? 388.0f + dyR : 478.0f;
   const float afterGuide = guideY + guideH + 6.0f;
-  const float dyU = narrow ? afterGuide - 262.0f : 0.0f;  // the Upscaler block (left column; below the guide text when stacked)
-  const float dyT = narrow ? 518.0f + dyU + 12.0f - 456.0f : std::max(0.0f, afterGuide - 456.0f);  // everything from the status line down
-  const int method = g.hd.method;
+  const float dyU = narrow ? afterGuide - 262.0f : dyM;  // the Upscaler block (left column; below the guide text when stacked)
+  const float dyT = narrow ? 518.0f + dyU + 12.0f - 456.0f : std::max(dyM, std::max(0.0f, afterGuide - 456.0f));  // everything from the status line down
   Section(gr, L"Method", x, 154, std::min(300.0f, w));
   row(kTexMethod, 1, 180, L"HD Textures", method == 1 ? L"Real Time" : method == 2 ? L"Both" : L"From Your Disc", true);
-  Body(gr, method == 1 ? L"Real Time: the game makes the HD textures while you play, from what it draws. Nothing to wait for; "
-                         L"a little processor time, and the quality is a step below the disc method."
-         : method == 2 ? L"Both: the textures of your disc, made before you play, plus real time for whatever they do not cover."
-                       : L"From Your Disc: the HD textures are made before you play, from the textures on your disc. Best quality; "
-                         L"nothing to do while racing.",
-       RectF(x, 214, w, 48), pal.text, 15);
+  Body(gr, methodText, RectF(x, 214, w, 48 + dyM), pal.text, 15);
   // Scale and memory (ADR 0025): the HD scale of the next Generate, the video memory the textures may take, the RAM caches
   Section(gr, L"Scale and Memory", hx, 154 + dyR, hw);
   auto sideRow = [&](int id, int r, float y, const wchar_t* label, const std::wstring& value) {
@@ -2853,13 +2856,15 @@ void PaintTextures(Graphics& gr) {
       row(kTexUpscaler, nr++, ay, L"Upscaling method", UpscalerLabel(um), true);
       ay += rh + gap - 3.0f;
       const std::wstring note = T(UpscalerNote(um));
-      const st::FitResult nf = st::FitPlain(gr, note, std::min(availW, 600.0f) - 8, 15);
-      st::Plain(gr, nf.text, RectF(x + 16, ay, std::min(availW, 600.0f), 22), nf.size, pal.dim);
-      ay += 22.0f + gap;
+      const float noteW = std::min(availW - 16.0f, 800.0f);  // (wraps: a long translation or the longer notes take a second line, the rows below move)
+      const float noteH = std::max(22.0f, st::PlainHeight(gr, note, noteW, 15));
+      st::Plain(gr, note, RectF(x + 16, ay, noteW, noteH), 15, pal.dim, Align::Left, true);
+      ay += noteH + gap;
       if (hdup::NeedsNomos(um) && UpscalerEffective() != um) {
-        const st::FitResult hf = st::FitPlain(gr, T(g.nomos ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method."), std::min(availW, 600.0f) - 8, 15);
-        st::Plain(gr, hf.text, RectF(x + 16, ay, std::min(availW, 600.0f), 22), hf.size, pal.orangeHi);
-        ay += 22.0f + gap;
+        const std::wstring hint = T(g.nomos ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method.");
+        const float hintH = std::max(22.0f, st::PlainHeight(gr, hint, noteW, 15));
+        st::Plain(gr, hint, RectF(x + 16, ay, noteW, hintH), 15, pal.orangeHi, Align::Left, true);
+        ay += hintH + gap;
       }
       Button(gr, kTexAddModel, RectF(x, ay, std::min(availW, 520.0f), 38), L"Add upscale model...", nr++, 0, 19, !busy && !g.game, Align::Left);
       ay += 38.0f + gap;
@@ -2941,8 +2946,7 @@ void PaintTextures(Graphics& gr) {
   const float textW = std::min(900.0f, availW);
   float footY = contentEnd + hp2layout::kGapM;
   if (!busy) {
-    const float noteLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, note, 15) / (textW - 8)));
-    const float noteH = noteLines * 21.0f + 4.0f;
+    const float noteH = st::PlainHeight(gr, note, textW, 15) + 4.0f;
     Body(gr, note, RectF(x, noteY, textW, noteH), colour, 15);
     footY = std::max(footY, noteY + noteH + 6.0f);
   }
@@ -2952,8 +2956,7 @@ void PaintTextures(Graphics& gr) {
                                                L"Licence: see About. The game and the launcher never download or send anything."
                                              : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
                                                L"downloaded or sent anywhere.";
-  const float footLines = std::max(1.0f, std::ceil(st::PlainWidth(gr, foot, 14) / (textW - 8)));
-  const float footH = footLines * 20.0f + 6.0f;
+  const float footH = st::PlainHeight(gr, foot, textW, 14) + 6.0f;
   Body(gr, foot, RectF(x, footY, textW, footH), pal.faint, 14);
   vw.bottom = footY + footH + 8.0f + vw.dy;
   EndView(gr, view);
@@ -2980,8 +2983,7 @@ void PaintGuide(Graphics& gr) {
   float y = 192;
   auto text = [&](const std::wstring& s, float indent, ARGB c) {
     const float sz = 15, avail = w - indent;
-    const int lines = std::max(1, static_cast<int>(std::ceil(st::PlainWidth(gr, s, sz) / (avail - 8))));
-    const float h = lines * (sz + 6) + 2;
+    const float h = st::PlainHeight(gr, s, avail, sz) + 2;
     Body(gr, s, RectF(x + indent, y, avail, h), c, sz);
     y += h + 5;
   };
@@ -3117,7 +3119,7 @@ void PaintStorage(Graphics& gr) {
          g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), 1, 0, 21,
          have && !busy && cacheT.files != 0, Align::Center, Weight::Danger);
   Button(gr, kStorHd, ToRectF(low[1]),
-         g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures (keep base game)")), 1, 1, 21,
+         g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures")), 1, 1, 21,
          have && !busy && hdT.files != 0, Align::Center, Weight::Danger);
   Button(gr, kStorBrand, ToRectF(low[2]),
          g.armed == kStorBrand ? F(L"Press again to delete ({0})", {FormatBytes(brandT.bytes)}) : std::wstring(T(L"Delete disc artwork")), 1, 2, 21,
@@ -3198,29 +3200,30 @@ void PaintAbout(Graphics& gr) {
   float y = 150;
   auto block = [&](const wchar_t* title, const wchar_t* body, float h) {
     Section(gr, title, kIn0, y, w);
-    Body(gr, body, RectF(kIn0, y + 26, w, h), pal.text, 15);
-    y += h + 34;
+    const float bh = std::max(h, st::PlainHeight(gr, body, w, 15) + 2.0f);  // (the text decides: a language or the credits may need another line)
+    Body(gr, body, RectF(kIn0, y + 26, w, bh), pal.text, 15);
+    y += bh + 25;
   };
   block(L"What this is",
         L"HotPursuit2PC runs Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) natively on Windows. The game's program on "
         L"your own disc is translated into PC code right on your computer: no emulator, and no game files come with it.",
-        44);
+        0);
   block(L"Made with AI",
         L"I started this project to get hands-on with building software together with AI. Almost all of the code was written "
         L"by an AI coding agent (Claude, in Claude Code) under my direction. AI isn't going away - it's a tool, and a pretty "
         L"good one for bringing the games of my childhood to the PC. More in the project's README.",
-        64);
+        0);
   block(L"Credits",
         L"Widescreen and 60 fps values from the PCSX2 community patches by nemesis2000, Aero_ and asasega - thank you! Code "
         L"generation by LLVM (Apache 2.0 with LLVM exceptions). The Play! emulator (BSD 2-Clause) was a reference during "
         L"development; none of it is in the native game.\n"
         L"Optional, not included: HD Textures can use Real-ESRGAN (BSD 3-Clause, Xintao Wang), realesrgan-ncnn-vulkan (MIT) and "
         L"ncnn (BSD 3-Clause, Tencent) if you install them yourself. Licences: THIRD_PARTY_NOTICES.md.",
-        88);
+        0);
   block(L"Legal",
         L"Not affiliated with, sponsored by or endorsed by Electronic Arts or Sony. Need for Speed and Hot Pursuit 2 are "
         L"trademarks of Electronic Arts Inc.; PlayStation is a trademark of Sony Interactive Entertainment.",
-        44);
+        0);
   // (the artwork notice belongs to the Legal section: it follows the legal text, 72 px under the section's top; y is 78 below it now)
   Body(gr, L"Artwork shown in the launcher is read from your own disc on your PC and is never distributed.", RectF(kIn0, y - 6, w, 24), pal.text, 15);
   // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
@@ -6591,7 +6594,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g.pkg = Pkg::Ok;
     RefreshDisc();
     const fs::path out = screenshot ? fs::path(argv[2]) : fs::path();
-    const int r = DrawScreens(screenshot ? &out : nullptr);
+    int r = 0;
+    if (selftest && argc >= 3 && std::wstring(argv[2]) == L"--clip-audit") {  // every screen, theme and mode, in every language at every Interface Scale
+      // (optional argv[3]: one language index, so ctest can run the six in parallel); fails on any text that would be cut ("..." or overflow)
+      const int only = argc >= 4 ? _wtoi(argv[3]) : -1;
+      std::set<std::wstring> seen;
+      for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+        if (only >= 0 && lang != only) continue;
+        for (int step = 0; step < uiscale::kStepCount; ++step) {
+          if (uiscale::kSteps[step] != 75 && uiscale::kSteps[step] != 100 && uiscale::kSteps[step] != 125 && uiscale::kSteps[step] != 150) continue;
+          i18n::Set(lang);
+          g.cfg.uiScale = uiscale::kSteps[step];
+          hp2style::ClipAuditEnable(true);
+          DrawScreens(nullptr);  // (its own layout checks are the plain self-test's; here only the clip hits count)
+          for (const std::wstring& h : hp2style::ClipAuditHits())
+            if (seen.insert(h).second) {
+              fwprintf(stderr, L"clipped (lang %d, scale %d%%): %ls\n", lang, uiscale::kSteps[step], h.c_str());
+              r = 1;
+            }
+          hp2style::ClipAuditEnable(false);
+        }
+      }
+    } else {
+      r = DrawScreens(screenshot ? &out : nullptr);
+    }
     DestroyWindow(g.wnd);
     ReleaseGdiplusObjects();
     return r;

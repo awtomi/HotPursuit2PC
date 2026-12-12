@@ -113,4 +113,9 @@ if(BUILD_TESTING)
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")
+  # No text may be cut ("..." or overflow) in any language, theme, Performance Mode and Interface Scale 75..150 % (one test per language).
+  foreach(lang RANGE 0 5)
+    add_test(NAME launcher_clip_audit_${lang} COMMAND hp2-frontend --selftest --clip-audit ${lang})
+    set_tests_properties(launcher_clip_audit_${lang} PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest-clip${lang}")
+  endforeach()
 endif()

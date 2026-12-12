@@ -96,4 +96,25 @@ TEST(every_long_label_fits_in_every_language_with_a_width_for_the_english_text) 
   i18n::Set(saved);
 }
 
+// The labels that used to be cut in the launcher (button / row / value columns), in every language, against the room their column gives them
+// (in characters of the fake measure: 20 px, 10 px each): none needs an ellipsis, and no translation carries one of its own.
+// (The real measure runs in `HotPursuit2Launcher --selftest --clip-audit <lang>`, one ctest per language: every screen, all four themes, Performance
+// Mode on and off, Interface Scale 75 / 100 / 125 / 150 %; it fails on any "..." or text wider / taller than its rectangle.)
+TEST(the_once_cut_labels_fit_in_every_language_without_an_ellipsis) {
+  struct Case { const wchar_t* key; int chars; };
+  const Case cases[] = {{L"Letterbox to screen edges (16:9)", 34}, {L"Export Backup", 24}, {L"Open Saves Folder", 26}, {L"Open Data Folder", 24},
+                        {L"Desktop Shortcut", 24},          {L"Picture Quality", 16}, {L"Game UI Inspired", 34}, {L"Delete all HD textures", 24}};
+  const int saved = i18n::Get();
+  for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+    i18n::Set(lang);
+    for (const Case& c : cases) {
+      const std::wstring shown = i18n::T(c.key);
+      const FitResult r = FitLabel(shown, static_cast<float>(c.chars) * 10.0f, 20.0f, Fake);
+      CHECK(!r.ellipsized && !r.shrunk);
+      CHECK(shown.find(L'\u2026') == std::wstring::npos);
+    }
+  }
+  i18n::Set(saved);
+}
+
 MINITEST_MAIN()

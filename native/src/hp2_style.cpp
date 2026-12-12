@@ -104,7 +104,23 @@ StringFormat* Format(Align a, bool wrap) {
   return formats[i];
 }
 
+bool g_audit = false;
+std::vector<std::wstring> g_hits;
+
+// Records `text` when the box (w, h) is smaller than what the text needs (nw x nh).
+void AuditNote(const wchar_t* text, float needW, float needH, float w, float h) {
+  wchar_t buf[96];
+  swprintf(buf, 96, L"[needs %.0fx%.0f in %.0fx%.0f] ", needW, needH, w, h);
+  g_hits.push_back(std::wstring(buf) + text);
+}
+
 }  // namespace
+
+void ClipAuditEnable(bool on) {
+  g_audit = on;
+  if (on) g_hits.clear();
+}
+std::vector<std::wstring>& ClipAuditHits() { return g_hits; }
 
 void Startup() {
   std::call_once(g_started, [] {
@@ -188,6 +204,12 @@ void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family
   size = Floor(size);
   const wchar_t* s = i18n::T(text.c_str());  // every drawn string is shown in the chosen language (i18n.h)
   GraphicsPath path(FillModeWinding);  // winding: the fonts' overlapping contours stay filled
+  if (g_audit) {
+    Font font(family, size, style, UnitPixel);
+    RectF out;
+    g.MeasureString(s, -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
+    if (out.Width > r.Width + 1.0f) AuditNote(s, out.Width, out.Height, r.Width, r.Height);
+  }
   path.AddString(s, -1, family, style, size, r, Format(a, false));
   if (lean != 0.0f) {  // lean around the middle of the row, so the text stays where it was laid out
     const float cy = r.Y + r.Height / 2;
@@ -309,6 +331,13 @@ void Plain(Graphics& g, const std::wstring& s, RectF r, float size, ARGB c, Alig
   Font fallback(BodyFamily(), size, FontStyleRegular, UnitPixel);
   if (font.GetLastStatus() != Ok) f = &fallback;
   SolidBrush b{Color(c)};
+  if (g_audit && !s.empty()) {
+    const wchar_t* shown = i18n::T(s.c_str());
+    RectF out;
+    if (wrap) g.MeasureString(shown, -1, f, RectF(0, 0, r.Width, 100000.0f), Format(Align::Left, true), &out);
+    else g.MeasureString(shown, -1, f, PointF(0, 0), Format(Align::Left, false), &out);
+    if (wrap ? out.Height > r.Height + 1.0f : out.Width > r.Width + 1.0f) AuditNote(shown, out.Width, out.Height, r.Width, r.Height);
+  }
   g.DrawString(i18n::T(s.c_str()), -1, f, r, Format(a, wrap), &b);
 }
 
@@ -318,6 +347,14 @@ float PlainWidth(Graphics& g, const std::wstring& s, float size, bool bold) {
   RectF out;
   g.MeasureString(i18n::T(s.c_str()), -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
   return out.Width;
+}
+
+float PlainHeight(Graphics& g, const std::wstring& s, float width, float size, bool bold) {
+  size = Floor(size);
+  Font font(BodyFamily(), size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+  RectF out;
+  g.MeasureString(i18n::T(s.c_str()), -1, &font, RectF(0, 0, std::max(1.0f, width), 100000.0f), Format(Align::Left, true), &out);
+  return std::ceil(out.Height);
 }
 
 float ItemWidth(Graphics& g, const std::wstring& s, float size) {
@@ -345,6 +382,7 @@ FitResult FitIn(const std::wstring& s, float maxW, float size, const MeasureFn& 
   const float minScale = minTextSize > 0 && size > 0 ? std::clamp(minTextSize / size, 0.78f, 1.0f) : 0.78f;
   FitResult r = FitLabel(shown, maxW, size, measure, minScale);
   if (!r.ellipsized) r.text = s;
+  else if (g_audit) AuditNote(shown.c_str(), measure(shown, r.size), 0, maxW, 0);
   return r;
 }
 }  // namespace

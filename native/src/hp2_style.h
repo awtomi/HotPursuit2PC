@@ -127,11 +127,17 @@ void Item(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float s
 void Plain(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float size, Gdiplus::ARGB c, Align a = Align::Left,
            bool wrap = false, bool bold = false);
 float PlainWidth(Gdiplus::Graphics& g, const std::wstring& s, float size, bool bold = false);
+// Height the string needs when Plain wraps it (wrap = true) inside `width`: size the box with this, never with a line-count guess.
+float PlainHeight(Gdiplus::Graphics& g, const std::wstring& s, float width, float size, bool bold = false);
 // Width of an Item / outlined string (condensed bold, the look's text scale and the outline allowance), as Item would draw it.
 float ItemWidth(Gdiplus::Graphics& g, const std::wstring& s, float size);
 // Label fit (label_fit.h): the string in the current language, shrunk to >= 78 % of `size`, then ellipsized, to fit maxW. Draw `.text` at `.size`.
 FitResult FitOutlined(Gdiplus::Graphics& g, const std::wstring& s, float maxW, float size);
 FitResult FitPlain(Gdiplus::Graphics& g, const std::wstring& s, float maxW, float size, bool bold = false);
+// Clip audit (tests only): while on, every Outlined / Plain / Fit* call that would cut its text (ellipsis, a nowrap string wider than
+// its rectangle, wrapped text taller than it) appends "<text> [needs WxH in w x h]" to the list. Off by default (no measuring cost).
+void ClipAuditEnable(bool on);
+std::vector<std::wstring>& ClipAuditHits();
 // A round button glyph (controller) or a key cap (keyboard) with its label inside.
 void Glyph(Gdiplus::Graphics& g, Gdiplus::RectF r, const std::wstring& label, bool round, Gdiplus::ARGB ring);
 // A control glyph (glyphs::Glyph), height h, left edge x, top y; returns its width. Everything is drawn from shapes: coloured
