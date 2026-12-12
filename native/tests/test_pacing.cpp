@@ -63,8 +63,8 @@ int main() {
     in.refreshHz = 60;
     p = Decide(in);
     CHECK(p.presentsPerTick == 1 && p.syncInterval == 1 && *p.reason != 0);
-    in.refreshHz = 144;
-    CHECK(Decide(in).presentsPerTick == 1);
+    in.refreshHz = 144;  // tearing unsupported: vsync cadence, 120 falls to 60
+    CHECK(Decide(in).presentsPerTick == 1 && !Decide(in).tearingPresent && *Decide(in).reason != 0);
     in.vsync = false, in.tearing = false, in.refreshHz = 144;
     CHECK(Decide(in).presentsPerTick == 1 && *Decide(in).reason != 0);
     in.tearing = true;
@@ -89,10 +89,70 @@ int main() {
     CHECK(Decide(s).presentsPerTick == 1);
   }
 
+  // Policy matrix (vsync on): refresh x tearing support x framerate mode
+  {
+    const auto plan = [](double hz, bool tearing, int fps, PresentMode m = PresentMode::Auto) {
+      Inputs in;
+      in.fpsMode = fps, in.vsync = true, in.refreshHz = hz, in.tearing = tearing, in.presentMode = m;
+      return Decide(in);
+    };
+    // 144 Hz VRR TV, tearing supported: tearing present on our grid, 120 allowed (2 presents per tick)
+    Plan p = plan(144, true, 1);
+    CHECK(p.tearingPresent && p.syncInterval == 0 && p.allowTearing && p.presentsPerTick == 1);
+    p = plan(144, true, 2);
+    CHECK(p.tearingPresent && p.presentsPerTick == 2 && *p.reason == 0);
+    // 144 Hz, tearing unsupported: vsync cadence, 120 falls to 60 with a reason
+    p = plan(144, false, 1);
+    CHECK(!p.tearingPresent && p.syncInterval == 1 && !p.allowTearing);
+    p = plan(144, false, 2);
+    CHECK(!p.tearingPresent && p.presentsPerTick == 1 && std::string(p.reason) == "refresh rate is not a multiple of 119.88 Hz");
+    // 144 Hz with HP2_PRESENT_MODE=vsync: the old behaviour even with tearing support
+    p = plan(144, true, 2, PresentMode::Vsync);
+    CHECK(!p.tearingPresent && p.presentsPerTick == 1 && *p.reason != 0);
+    CHECK(!plan(144, true, 1, PresentMode::Vsync).tearingPresent);
+    // 165 Hz: tearing present, 120 allowed
+    p = plan(165, true, 2);
+    CHECK(p.tearingPresent && p.presentsPerTick == 2);
+    CHECK(!plan(165, false, 1).tearingPresent && plan(165, false, 2).presentsPerTick == 1);
+    // 240 / 360 Hz (accepted multiples, but >= 239 Hz uses the tearing present): both modes
+    p = plan(240, true, 2);
+    CHECK(p.tearingPresent && p.presentsPerTick == 2);
+    p = plan(360, true, 1);
+    CHECK(p.tearingPresent && p.presentsPerTick == 1);
+    p = plan(360, true, 2);
+    CHECK(p.tearingPresent && p.presentsPerTick == 2);
+    p = plan(240, false, 2);  // no tearing support: vsync interval 2 of the 119.88 grid
+    CHECK(!p.tearingPresent && p.presentsPerTick == 2 && p.syncInterval == 2);
+    // 100 Hz: 120 not allowed (below 125 Hz) even with tearing; 60 mode uses the tearing present
+    p = plan(100, true, 2);
+    CHECK(p.presentsPerTick == 1 && std::string(p.reason) == "refresh rate below 125 Hz" && p.tearingPresent);
+    p = plan(100, false, 2);
+    CHECK(p.presentsPerTick == 1 && *p.reason != 0 && !p.tearingPresent);
+    // 60 Hz and 120 Hz: accepted multiples, plain vsync
+    p = plan(60, true, 1);
+    CHECK(!p.tearingPresent && p.syncInterval == 1 && p.presentsPerTick == 1);
+    p = plan(60, true, 2);
+    CHECK(!p.tearingPresent && p.presentsPerTick == 1 && *p.reason != 0);
+    p = plan(120, true, 2);
+    CHECK(!p.tearingPresent && p.presentsPerTick == 2 && p.syncInterval == 1);
+    // 30 mode on 60 Hz: interval 2 of the 29.97 grid, no tearing present
+    p = plan(60, true, 0);
+    CHECK(!p.tearingPresent && p.syncInterval == 2);
+    // fallback reasons still win on the tearing path (movie, turbo, reduce motion, hook, latch)
+    for (int i = 0; i < 5; ++i) {
+      Inputs j;
+      j.fpsMode = 2, j.vsync = true, j.refreshHz = 144, j.tearing = true;
+      (i == 0 ? j.movie : i == 1 ? j.turbo : i == 2 ? j.reduceMotion : i == 3 ? j.hook : j.latchedFallback) = true;
+      CHECK(Decide(j).presentsPerTick == 1 && *Decide(j).reason != 0 && Decide(j).tearingPresent);
+    }
+  }
+
   // UseTearingPresent
   CHECK(UseTearingPresent(360, true, true) && UseTearingPresent(359.64, true, true) && UseTearingPresent(240, true, true));
   CHECK(UseTearingPresent(239.76, true, true));
-  CHECK(!UseTearingPresent(165, true, true) && !UseTearingPresent(144, true, true));
+  CHECK(UseTearingPresent(165, true, true) && UseTearingPresent(144, true, true) && UseTearingPresent(100, true, true));
+  CHECK(!UseTearingPresent(60, true, true) && !UseTearingPresent(120, true, true) && !UseTearingPresent(0, true, true));
+  CHECK(!UseTearingPresent(144, false, true));
   CHECK(!UseTearingPresent(360, false, true));  // no tearing support
   CHECK(!UseTearingPresent(360, true, false));  // vsync off: the vsync-off path presents with tearing by itself
   CHECK(!UseTearingPresent(360, true, true, PresentMode::Vsync));

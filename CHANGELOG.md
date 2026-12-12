@@ -16,6 +16,11 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Saved in `hp2native.ini [display]` by the monitor's identity, so re-ordering monitors does not change it. A monitor that is unplugged falls back to the main one (noted in native.log) and the choice is kept for when it returns. Plugging / unplugging while playing re-places the window.
 - native.log's `display:` line now names the monitor in use. Not tested on a real multi-monitor setup. ADR 0040.
 
+### Pacing for 144 Hz / VRR displays
+- On a display whose refresh is not a multiple of 59.94 Hz (144, 165, 100 Hz ...) and with tearing support, frames are presented with ALLOW_TEARING on the exact tick grid instead of `Present(1)` (uneven cadence). With FreeSync / G-Sync enabled for windowed games this gives a true 59.94 Hz cadence; without it tearing can be visible.
+- 120 FPS (experimental) is now allowed on such displays from 125 Hz up (144 and 165 Hz included); below that, or without tearing support, it still falls back to 60 with a reason in native.log. native.log's `display:` line shows `present tearing-present|vsync|immediate`.
+- `HP2_PRESENT_MODE=vsync` restores the old vsync behaviour; the V-Sync setting is the other escape. ADR 0038 addendum 2. Not tested on real 144 Hz / VRR hardware.
+
 ### Pacing on 240 Hz+ displays
 - With V-Sync on and a refresh of 240 Hz or more (tearing-capable swap chain), frames are presented with ALLOW_TEARING and paced by the exact tick grid instead of `Present(1)`, avoiding the periodic slot slip at 360 Hz. Unchanged below 240 Hz. `HP2_PRESENT_MODE=vsync|tearing|auto` forces a mode.
 - 120 FPS (experimental) now falls back to 60 when an overlay Present hook is seen (reason "present hook"); `HP2_ALLOW_HOOK_120=1` overrides.

@@ -1218,19 +1218,21 @@ void WindowThread() {
         in.latchedFallback = guard.Latched();
         static const bool allowHook120 = [] { const char* e = std::getenv("HP2_ALLOW_HOOK_120"); return e && std::atoi(e) != 0; }();
         in.hook = present::PresentHookSeen() && !allowHook120;
-        plan = pacing::Decide(in);
-        static const pacing::PresentMode presentMode = [] {  // HP2_PRESENT_MODE=vsync|tearing|auto (diagnosis)
+        static const pacing::PresentMode presentMode = [] {  // HP2_PRESENT_MODE=vsync|tearing|auto (vsync = always the classic vsync interval)
           const char* e = std::getenv("HP2_PRESENT_MODE");
           return e && !_stricmp(e, "vsync") ? pacing::PresentMode::Vsync : e && !_stricmp(e, "tearing") ? pacing::PresentMode::Tearing : pacing::PresentMode::Auto;
         }();
-        const bool tearingPresent = pacing::UseTearingPresent(in.refreshHz, in.tearing, in.vsync, presentMode);
+        in.presentMode = presentMode;
+        plan = pacing::Decide(in);
+        const bool tearingPresent = plan.tearingPresent;
         present::SetTearingPresent(tearingPresent);
         present::SetSyncInterval(plan.presentsPerTick == 2 && in.vsync ? plan.syncInterval : 0);
         {  // always-on display line (startup and on any change)
           const int shownSync = tearingPresent || !in.vsync ? 0 : plan.presentsPerTick == 2 ? plan.syncInterval : 1;
           char line[520];
-          std::snprintf(line, sizeof line, "display: %s, %.0f Hz, vsync %d, syncInterval %d, tearing %d, present hook %d, framerate mode %d, plan %d, reason %s",
+          std::snprintf(line, sizeof line, "display: %s, %.0f Hz, vsync %d, syncInterval %d, tearing %d, present %s, present hook %d, framerate mode %d, plan %d, reason %s",
                         g_monitorDesc, in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
+                        tearingPresent ? "tearing-present" : in.vsync ? "vsync" : "immediate",
                         present::PresentHookSeen() ? 1 : 0, in.fpsMode == 2 ? 120 : in.fpsMode == 1 ? 60 : 30, plan.presentsPerTick == 2 ? 120 : 60,
                         guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : "none");
           if (lastDisplayLine != line) {

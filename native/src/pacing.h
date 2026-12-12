@@ -52,15 +52,23 @@ inline int SyncIntervalFor(double refreshHz, double presentHz) {
 // Present mode override (HP2_PRESENT_MODE): auto decides by refresh rate, vsync / tearing force one for diagnosis.
 enum class PresentMode { Auto, Vsync, Tearing };
 
-// Vsync on: use Present(0, ALLOW_TEARING) paced by the deadline grid instead of Present(n, 0)? Only on very fast displays
-// (>= 240 Hz; EnumDisplaySettings reports the refresh as an integer, so 239.76 reads as 239), where a vsync interval of the
-// 59.94 / 119.88 Hz grid slips a slot every few seconds. Never without swap chain support; vsync off already presents with tearing.
-inline bool UseTearingPresent(double refreshHz, bool tearingSupported, bool vsync, PresentMode mode = PresentMode::Auto) {
+// Vsync on: use Present(0, ALLOW_TEARING) paced by the deadline grid instead of Present(n, 0)? Yes (ADR 0038 addendum 2) when
+//  - the display is very fast (>= 240 Hz; EnumDisplaySettings reports the refresh as an integer, so 239.76 reads as 239), where a
+//    vsync interval of the 59.94 / 119.88 Hz grid slips a slot every few seconds, or
+//  - the refresh is NOT an accepted multiple of presentHz (144, 165, 100, 75 Hz ...): a vsync interval would beat 144 against 59.94
+//    unevenly; with a variable-refresh display (ALLOW_TEARING implies the flip model that VRR needs) our own grid is the cadence.
+// Never without swap chain support; vsync off already presents with tearing. presentHz = the rate the plan presents at.
+inline bool UseTearingPresent(double refreshHz, bool tearingSupported, bool vsync, PresentMode mode = PresentMode::Auto,
+                              double presentHz = 60000.0 / 1001.0) {
   if (!tearingSupported || !vsync) return false;
   if (mode == PresentMode::Vsync) return false;
   if (mode == PresentMode::Tearing) return true;
-  return refreshHz >= 239.0;
+  if (refreshHz >= 239.0) return true;
+  return refreshHz > 0.0 && SyncIntervalFor(refreshHz, presentHz) == 0;
 }
+
+// With the tearing / VRR path the 120 plan runs on any display from this refresh up (2 presents per 16.68 ms tick, own grid).
+constexpr double kMin120TearingHz = 125.0;
 
 struct Inputs {
   int fpsMode = 1;  // 0 = 30, 1 = 60, 2 = 120 (experimental)
@@ -72,12 +80,14 @@ struct Inputs {
   bool reduceMotion = false;
   bool hook = false;  // a Present hook (overlay) was seen: 120 falls back to 60 (ADR 0038)
   bool latchedFallback = false;
+  PresentMode presentMode = PresentMode::Auto;  // HP2_PRESENT_MODE
 };
 
 struct Plan {
   int presentsPerTick = 1;  // presents per 59.94 Hz game tick (2 = 120 Hz mode); 30 mode: the caller runs every second tick
   int syncInterval = 0;     // IDXGISwapChain::Present interval (0 = no vsync)
   bool allowTearing = false;
+  bool tearingPresent = false;  // vsync on, but Present(0, ALLOW_TEARING) paced by our own grid (UseTearingPresent)
   const char* reason = "";  // why 120 fell back to 60, or "" when nothing changed
 };
 
@@ -86,13 +96,15 @@ inline Plan Decide(const Inputs& in) {
   const double presentHz = in.fpsMode == 0 ? 30000.0 / 1001.0 : in.fpsMode >= 2 ? 120000.0 / 1001.0 : 60000.0 / 1001.0;
   int mode = in.fpsMode < 0 ? 1 : in.fpsMode > 2 ? 2 : in.fpsMode;
   double hz = presentHz;
+  const bool tearingPath = in.tearing && in.presentMode != PresentMode::Vsync;  // the swap chain can present with tearing (VRR flip model)
   if (mode == 2) {
     const char* why = in.latchedFallback ? "fallback latched (frame pacing was bad)"
                       : in.movie         ? "movie playing"
                       : in.turbo         ? "turbo"
                       : in.reduceMotion  ? "reduce motion"
                       : in.hook          ? "present hook"
-                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0) ? "refresh rate is not a multiple of 119.88 Hz"
+                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0 && !tearingPath) ? "refresh rate is not a multiple of 119.88 Hz"
+                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0 && in.refreshHz < kMin120TearingHz) ? "refresh rate below 125 Hz"
                       : (!in.vsync && !in.tearing) ? "vsync off without tearing support"
                                                    : nullptr;
     if (why) {
@@ -102,7 +114,11 @@ inline Plan Decide(const Inputs& in) {
     }
   }
   p.presentsPerTick = mode == 2 ? 2 : 1;
-  if (in.vsync) {
+  if (in.vsync && UseTearingPresent(in.refreshHz, in.tearing, true, in.presentMode, hz)) {
+    p.tearingPresent = true;
+    p.syncInterval = 0;
+    p.allowTearing = true;
+  } else if (in.vsync) {
     const int k = SyncIntervalFor(in.refreshHz, hz);
     p.syncInterval = k > 0 ? k : 1;
     p.allowTearing = false;
