@@ -58,6 +58,15 @@ if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) {
 }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 foreach ($f in $files) { Copy-Item -LiteralPath $f -Destination $out }
+# the launcher's .pth import looks for <launcher dir>\tools\convert-pth-to-ncnn.ps1 (launcher/src/tasks.cpp)
+$toolsOut = Join-Path $out 'tools'
+New-Item -ItemType Directory -Force -Path $toolsOut | Out-Null
+foreach ($t in 'convert-pth-to-ncnn.ps1', 'convert_pth_to_ncnn.py') {
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $t) -Destination $toolsOut
+}
+foreach ($t in 'convert-pth-to-ncnn.ps1', 'convert_pth_to_ncnn.py') {
+  if (-not (Test-Path -LiteralPath (Join-Path $toolsOut $t) -PathType Leaf)) { throw "Release guard: tools\$t is missing from the staging folder (the launcher's .pth import needs it)." }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $out 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $out
 Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $out
@@ -118,6 +127,7 @@ What's in here:
   HotPursuit2Launcher.exe   the launcher (start this one)
   HotPursuit2Native.exe     the game's runtime
   hp2recomp.exe             translates the game's program from your disc into hp2code.dll, on your PC
+  tools\                    scripts the launcher uses to import a .pth upscaler (convert-pth-to-ncnn.ps1, convert_pth_to_ncnn.py)
   hp2-texup.exe             makes the optional HD texture pack from textures your game collected (launcher: HD Textures)
   CHANGELOG.md              what changed in each version
   LICENSE.txt               MIT license of this project
@@ -141,6 +151,13 @@ Test-BrandingTree -Folder $out
 if ($Installer) { Test-BrandingTree -Folder (Join-Path $repo 'installer') -Root $repo }
 
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
+# release guard on the finished zip: the .pth converter scripts must be inside
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$za = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try { $entries = @($za.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }) } finally { $za.Dispose() }
+foreach ($t in 'tools/convert-pth-to-ncnn.ps1', 'tools/convert_pth_to_ncnn.py') {
+  if ($entries -notcontains $t) { throw "Release guard: $t is missing from $zip." }
+}
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 Get-ChildItem -LiteralPath $out | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 Write-Host ("{0}  ({1} MB)" -f $zip, ((Get-Item -LiteralPath $zip).Length / 1MB).ToString('N1', [cultureinfo]::InvariantCulture))

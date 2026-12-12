@@ -249,6 +249,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "{app}"; Permissions: users-modify
 
 [Files]
+; the wildcard + recursesubdirs also installs {app}\tools\ (convert-pth-to-ncnn.ps1, convert_pth_to_ncnn.py: the launcher's .pth import needs them);
+; the uninstaller removes every file listed here, and the then-empty tools folder, through its own log
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "hp2-texup.exe"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: main
 Source: "{#SourceDir}\hp2-texup.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: texup
 
