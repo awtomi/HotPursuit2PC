@@ -48,7 +48,7 @@ struct Header {
   std::uint64_t indexOffset;
   std::uint32_t count, settings;
   std::uint64_t dataBytes;
-  std::uint64_t reserved[2];
+  std::uint64_t reserved[2];  // [0]: upscaler profile (ADR 0037): FNV-1a 64 of the canonical (ui, world) upscaler pair, 0 = the Standard pair (and every older cache)
 };
 static_assert(sizeof(Header) == 64);
 
@@ -60,9 +60,21 @@ struct IndexEntry {
   std::uint64_t checksum;  // texpack::Hash of the data (as u32 words)
   std::uint32_t w, h;      // level 0
   std::uint8_t scale, levels, format, flags;
-  std::uint32_t reserved;
+  std::uint32_t reserved;   // ADR 0037: bit 0 = a UI-category texture, bits 8..15 = the registry index of the upscaler slot that made it (0 in older caches; readers ignore it)
 };
 static_assert(sizeof(IndexEntry) == 56);
+inline bool EntryIsUi(const IndexEntry& e) { return (e.reserved & 1u) != 0; }
+inline unsigned EntrySlot(const IndexEntry& e) { return (e.reserved >> 8) & 0xFFu; }
+inline std::uint32_t MakeEntryReserved(bool ui, unsigned slot) { return (ui ? 1u : 0u) | ((slot & 0xFFu) << 8); }
+// FNV-1a 64 of the canonical upscaler pair text (launcher upscaler_registry.h CanonPair); "" = Standard = 0 (the profile of every cache made before).
+inline std::uint64_t ProfileHash(const std::string& canon) {
+  if (canon.empty()) return 0;
+  std::uint64_t h = 1469598103934665603ull;
+  for (const unsigned char c : canon) h = (h ^ c) * 1099511628211ull;
+  return h ? h : 1;
+}
+// The profile the generated textures were made with: `profile=<16 hex digits>` in <texRoot>\replace\disc\generated.ini (0 when absent).
+std::uint64_t GeneratedProfile(const fs::path& texRoot);
 
 // ---- sources ----
 struct Source {
@@ -133,6 +145,8 @@ struct BuildOptions {
   fs::path texRoot;   // the textures folder (replace\ and dump\ in it)
   fs::path output;    // empty: CachePath(texRoot)
   bool bc7 = true;
+  std::uint64_t profile = 0;       // Header::reserved[0] (ProfileHash)
+  unsigned uiSlot = 0, worldSlot = 0;  // registry indices of the two upscaler slots (IndexEntry::reserved)
   unsigned threads = 0;  // 0: one per logical processor
   const std::atomic<bool>* cancel = nullptr;
   std::function<void(std::uint32_t done, std::uint32_t total)> progress;
@@ -149,7 +163,7 @@ struct BuildResult {
 };
 BuildResult Build(const BuildOptions& o);
 // The command line shared by hp2-texup --prebuild and HotPursuit2Native --prebuild-textures:
-//   [<textures folder>] [--rgba8] [--threads N] [--progress] [--check]
+//   [<textures folder>] [--rgba8] [--threads N] [--progress] [--check] [--profile <hex>[:<ui slot>:<world slot>]]
 int RunCli(int argc, wchar_t** argv, int first, const fs::path& defaultRoot);
 
 }  // namespace texcache

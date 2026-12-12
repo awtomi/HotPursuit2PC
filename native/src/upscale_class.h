@@ -3,6 +3,7 @@
 // Lanczos = the built-in filter (sky, smoke, soft-alpha sprites).
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace texup {
@@ -49,6 +50,21 @@ inline constexpr double kMaskLumMax = 20.0, kMaskAlphaMin = 0.5;  // dark see-th
 inline constexpr double kAsphaltLumMax = 60.0, kAsphaltSatMax = 0.30, kAsphaltEdgeMax = 0.05, kAsphaltTransMax = 0.05;
 inline constexpr std::uint32_t kCarMinTexels = 128 * 128;
 inline constexpr double kCarEqualMin = 0.75, kCarTransMax = 0.05;
+
+// ADR 0037: which upscaler slot a texture belongs to. UI = glyph-listed (ADR 0027) or the classifier's cpu-art / ui rules (menus, HUD,
+// fonts); World = everything else (soft-alpha, sky, vegetation, mask, asphalt, paint, tiler, default). The cascade is unchanged.
+enum class Category { UI, World };
+inline const char* CategoryName(Category c) { return c == Category::UI ? "ui" : "world"; }
+inline bool ParseCategory(const char* s, Category& out) {
+  if (s && std::strcmp(s, "ui") == 0) out = Category::UI;
+  else if (s && std::strcmp(s, "world") == 0) out = Category::World;
+  else return false;
+  return true;
+}
+inline Category CategoryOf(const Choice& c, bool glyphListed) {
+  if (glyphListed || c.cpuArt || (c.rule && (std::strcmp(c.rule, "cpu-art") == 0 || std::strcmp(c.rule, "ui") == 0))) return Category::UI;
+  return Category::World;
+}
 
 ClassStats ComputeClassStats(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h);
 // The cascade (rules 2..8; the override table, rule 1, is applied by the caller: upscale_overrides.h).

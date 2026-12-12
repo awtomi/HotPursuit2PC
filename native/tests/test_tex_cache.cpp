@@ -395,4 +395,64 @@ TEST(originals_are_found_in_the_disc_folder) {  // the launcher's extraction (te
   CHECK((r2.Find(h)->flags & texcache::kRejected) != 0);
 }
 
+TEST(upscaler_profile_and_entry_categories) {  // ADR 0037: the header records the (ui, world) pair, the entries their category + slot
+  Pack p;
+  const auto a = Smooth(8, 8), b = Smooth(16, 4, 100);
+  const std::uint64_t ha = p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  const std::uint64_t hb = p.Add(b, 16, 4, Enlarge(b, 16, 4, false), false);
+  // a cache made before the profile existed: reserved words are zero and it reads as the Standard profile, up to date
+  REQUIRE(BuildIt(p).ok);
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(texcache::CachePath(p.root)));
+    CHECK_EQ(r.header().reserved[0], 0ull);
+    for (const texcache::IndexEntry& e : r.entries()) CHECK(!texcache::EntryIsUi(e) && texcache::EntrySlot(e) == 0u);
+  }
+  CHECK(texcache::Check(p.root).upToDate);
+  CHECK_EQ(texcache::GeneratedProfile(p.root), 0ull);
+  CHECK_EQ(texcache::ProfileHash(""), 0ull);
+  // a pair other than Standard: ui.txt lists the UI textures; the header and the entries carry the profile
+  const std::string canon = "pair;ui=realesrgan-x4plus@0.2.5.0;world=builtin";
+  const std::uint64_t profile = texcache::ProfileHash(canon);
+  CHECK(profile != 0 && profile != texcache::ProfileHash(canon + "x"));
+  std::error_code ec;
+  fs::create_directories(p.root / L"replace" / L"disc", ec);
+  if (std::FILE* f = _wfopen((p.root / L"replace" / L"disc" / L"ui.txt").c_str(), L"wb")) {
+    std::fprintf(f, "%016llX\n", static_cast<unsigned long long>(ha));
+    std::fclose(f);
+  }
+  texcache::BuildOptions o;
+  o.texRoot = p.root;
+  o.threads = 2;
+  o.profile = profile;
+  o.uiSlot = 1;
+  o.worldSlot = 3;
+  REQUIRE(texcache::Build(o).ok);
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(texcache::CachePath(p.root)));
+    CHECK_EQ(r.header().reserved[0], profile);
+    const texcache::IndexEntry* ea = r.Find(ha);
+    const texcache::IndexEntry* eb = r.Find(hb);
+    REQUIRE(ea && eb);
+    CHECK(texcache::EntryIsUi(*ea) && texcache::EntrySlot(*ea) == 1u);
+    CHECK(!texcache::EntryIsUi(*eb) && texcache::EntrySlot(*eb) == 3u);
+  }
+  // up to date only while generated.ini records the same profile (the launcher writes it after the build)
+  CHECK(!texcache::Check(p.root).upToDate);  // the folder still says Standard: a pair change means "not up to date"
+  if (std::FILE* f = _wfopen((p.root / L"replace" / L"disc" / L"generated.ini").c_str(), L"wb")) {
+    std::fprintf(f, "[generated]\nscale=4\ncount=2\nprofile=%016llx\n", static_cast<unsigned long long>(profile));
+    std::fclose(f);
+  }
+  CHECK_EQ(texcache::GeneratedProfile(p.root), profile);
+  CHECK(texcache::Check(p.root).upToDate);
+  // an entry's reserved word keeps the two fields apart
+  const std::uint32_t word = texcache::MakeEntryReserved(true, 5);
+  texcache::IndexEntry e{};
+  e.reserved = word;
+  CHECK(texcache::EntryIsUi(e) && texcache::EntrySlot(e) == 5u);
+  e.reserved = texcache::MakeEntryReserved(false, 255);
+  CHECK(!texcache::EntryIsUi(e) && texcache::EntrySlot(e) == 255u);
+}
+
 MINITEST_MAIN()

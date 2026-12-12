@@ -240,4 +240,38 @@ TEST(overrides_parse_lookup_precedence_and_garbage) {
   CHECK_EQ(texup::Overrides::Parse(std::string("\xff\xfe\0\x01 x", 6) + "\n0123456789ABCDEF std").Count(), 1u);
 }
 
+TEST(category_of_routes_ui_rules_and_glyphs_to_the_ui_slot) {  // ADR 0037
+  using texup::Category;
+  // every rule of the cascade: cpu-art and ui are the UI category, the rest the World
+  const char* ui[] = {"cpu-art", "ui"};
+  const char* world[] = {"soft-alpha", "sky", "vegetation", "mask", "asphalt", "paint", "tiler", "default"};
+  for (const char* r : ui) {
+    texup::Choice c;
+    c.rule = r;
+    CHECK(texup::CategoryOf(c, false) == Category::UI);
+  }
+  for (const char* r : world) {
+    texup::Choice c;
+    c.rule = r;
+    CHECK(texup::CategoryOf(c, false) == Category::World);
+    CHECK(texup::CategoryOf(c, true) == Category::UI);  // the glyph list (ADR 0027) wins
+  }
+  texup::Choice art;
+  art.cpuArt = true;  // whatever the rule word says
+  art.rule = "default";
+  CHECK(texup::CategoryOf(art, false) == Category::UI);
+  // the cascade itself still picks what it picked: a glyph row is UI, a soft sprite is World, the typical photo is World
+  texup::ClassStats s = Base();
+  s.glyph = true;
+  CHECK(texup::CategoryOf(texup::PickModelFromStats(s), false) == Category::UI);
+  s = Base();
+  CHECK(texup::CategoryOf(texup::PickModelFromStats(s), false) == Category::World);
+  // names
+  Category c = Category::World;
+  CHECK(texup::ParseCategory("ui", c) && c == Category::UI);
+  CHECK(texup::ParseCategory("world", c) && c == Category::World);
+  CHECK(!texup::ParseCategory("UI", c) && !texup::ParseCategory(nullptr, c) && c == Category::World);
+  CHECK(std::string(texup::CategoryName(Category::UI)) == "ui" && std::string(texup::CategoryName(Category::World)) == "world");
+}
+
 MINITEST_MAIN()

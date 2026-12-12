@@ -12,6 +12,8 @@
 #include "hd_eta.h"
 #include "profile.h"
 #include "recycle.h"
+#include "upscaler_install.h"
+#include "upscaler_registry.h"
 
 namespace launcher {
 namespace fs = std::filesystem;
@@ -48,7 +50,9 @@ struct Config {
   std::int64_t lastPlayed = 0;  // time() of the last session's end
   int sessions = 0;
   int hdGenUsage = 2;           // Hardware Usage of the HD generation ([textures] hd_gen_usage): hw::GenUsage index, 2 = balanced (default)
-  int hdUpscaler = 0;           // [textures] hd_upscaler: hdup::Method index, 0 standard (default, same output as before), 1 balanced, 2 nomos, 3 lanczos
+  int hdUpscaler = 0;           // [textures] hd_upscaler (legacy key, ADR 0036): hdup::Method index DERIVED from the settings below and still written for one release (0 standard, 1 balanced, 2 nomos, 3 lanczos)
+  int upscaleTarget = 1;        // [textures] upscale_target (ADR 0037): upscalers::Target index, 0 off, 1 all (default), 2 ui, 3 world, 4 custom
+  std::string upscalerAll = "realesrgan-x4plus", upscalerUi = "realesrgan-x4plus", upscalerWorld = "realesrgan-x4plus";  // [textures] upscaler_all / upscaler_ui / upscaler_world: registry ids
   bool recycleImport = false;  // [textures] recycle_import: after importing the upscaler, send the downloaded archive to the Recycle Bin (default off)
   int esrganGpu = 0;           // Real-ESRGAN GPU path ([textures] esrgan_gpu): 0 safe (Direct3D 12 layer), 1 fast (native Vulkan)
   std::wstring esrganFolder;    // folder with realesrgan-ncnn-vulkan.exe chosen by the user (the HD texture step; may be empty)
@@ -56,6 +60,8 @@ struct Config {
   std::wstring skippedUpdate;   // [updates] skipped_tag: the release tag the player chose "Skip and don't remind me again" for
   std::wstring lastVersion;     // [updates] last_version: the version that last ran (a change triggers the older-versions prompt)
 };
+// The upscaler settings of launcher.ini ([textures] upscale_target, upscaler_all, upscaler_ui, upscaler_world; absent upscale_target = migrated from the old hd_upscaler word, which is never deleted).
+upscalers::Setting LoadUpscalerSetting(const Paths& p);
 Config LoadConfig(const Paths& p);
 void SaveConfig(const Paths& p, const Config& c);
 // What hp2-texup gets for the Hardware Usage in launcher.ini ("--usage high --threads 12", always explicit). An unknown value is
@@ -81,7 +87,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding, ModelImport };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding, ModelImport, UpscalerInstall };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -135,6 +141,15 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
 // (an old file without the keys is Standard). `texturesFolder` empty: the default folder.
 int HdUpscalerSetting(const Paths& p);
 bool NomosInstalled(const Paths& p);
+// ADR 0037: where the upscalers live (data root, launcher folder, the user's Real-ESRGAN folder), the state of one registry entry, the pair a run really uses.
+hp2upscalers::Places UpscalerPlaces(const Paths& p, const Config& c);
+upscalers::InstallState ProbeUpscaler(const Paths& p, const Config& c, std::string_view id);
+upscalers::Pair EffectiveUpscalers(const Paths& p, const Config& c, bool haveTool);
+// Install an upscaler (Job::UpscalerInstall): `localSource` a .zip or folder (an import), empty = download the registry's pinned url (only when upscalers::Downloadable).
+// `download` streams a url to a file (the launcher passes update::Download; tests a fake). Cancel works until the swap. On success Status() holds the
+// message; on failure the error. `result` is hp2upscalers::Status.
+bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, const fs::path& localSource, void* window, unsigned done,
+                          const hp2upscalers::DownloadFn& download);
 bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder = {});
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
@@ -154,6 +169,7 @@ struct HdState {
   bool generated = false;
   bool extracted = false;  // textures\disc\manifest.ini: the disc was read
   std::string upscaler, models;  // generated.ini "upscaler=" / "models=" (empty: made by Standard)
+  std::string uiToken, worldToken;  // generated.ini "upscaler.ui=" / "upscaler.world=" (ADR 0037; empty when absent)
 };
 HdState ReadHdState(const Paths& p, const fs::path& texturesFolder = {});
 // Clear HD Textures: removes the files the launcher can make again from the disc (textures\disc, textures\replace\disc,

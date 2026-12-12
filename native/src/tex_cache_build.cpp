@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace texcache {
 namespace {
@@ -176,6 +177,17 @@ BuildResult Build(const BuildOptions& o) {
   h.encoder = kEncoderVersion;
   h.settings = settings;
   h.fingerprint = Fingerprint(sources);
+  h.reserved[0] = o.profile;
+  std::unordered_set<u64> uiHashes;  // ui.txt (ADR 0037): the textures routed to the UI upscaler
+  if (o.profile != 0) {
+    std::string text;
+    if (std::FILE* uf = _wfopen((o.texRoot / L"replace" / L"disc" / L"ui.txt").c_str(), L"rb")) {
+      char buf[4096];
+      for (std::size_t got; (got = std::fread(buf, 1, sizeof buf, uf)) > 0;) text.append(buf, got);
+      std::fclose(uf);
+    }
+    for (const u64 hv : texpack::ParseGlyphList(text)) uiHashes.insert(hv);
+  }
   bool writeOk = std::fwrite(&h, sizeof h, 1, f) == 1;
   u64 at = sizeof h;
 
@@ -248,6 +260,10 @@ BuildResult Build(const BuildOptions& o) {
       writeOk = std::fwrite(zero, 1, pad, f) == pad;
       at += pad;
     }
+    if (o.profile != 0) {  // (category and slot of the entry; a Standard-profile cache keeps its reserved word as it was)
+      const bool ui = uiHashes.count(m.e.hash) != 0;
+      m.e.reserved = MakeEntryReserved(ui, ui ? o.uiSlot : o.worldSlot);
+    }
     index.push_back(m.e);
     ++r.entries;
     r.reused += m.reused ? 1 : 0;
@@ -303,6 +319,15 @@ int RunCli(int argc, wchar_t** argv, int first, const fs::path& defaultRoot) {
     else if (a == L"--threads" && i + 1 < argc) o.threads = static_cast<unsigned>(std::wcstoul(argv[++i], nullptr, 10));
     else if (a == L"--progress") progress = true;
     else if (a == L"--check") check = true;
+    else if (a == L"--profile" && i + 1 < argc) {  // <hex>[:<ui slot>:<world slot>] (the launcher computes it from generated.ini's upscaler pair)
+      const std::wstring v = argv[++i];
+      wchar_t* end = nullptr;
+      o.profile = std::wcstoull(v.c_str(), &end, 16);
+      if (end && *end == L':') {
+        o.uiSlot = static_cast<unsigned>(std::wcstoul(end + 1, &end, 10));
+        if (end && *end == L':') o.worldSlot = static_cast<unsigned>(std::wcstoul(end + 1, nullptr, 10));
+      }
+    }
     else if (!a.empty() && a[0] != L'-') root = a;
     else {
       std::fwprintf(stderr, L"unknown option %ls\n", a.c_str());

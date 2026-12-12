@@ -213,38 +213,125 @@ TEST(every_new_launcher_string_has_all_six_languages_and_plurals_differ) {
   i18n::Set(i18n::kEnglish);
 }
 
-TEST(hd_upscaler_setting_round_trips_defaults_to_standard_and_tracks_generated_ini) {
+namespace {
+std::wstring IniRead(const launcher::Paths& p, const wchar_t* key) {
+  wchar_t b[64] = {};
+  GetPrivateProfileStringW(L"textures", key, L"", b, 64, (p.data / L"launcher.ini").c_str());
+  return b;
+}
+void IniWrite(const launcher::Paths& p, const wchar_t* key, const wchar_t* v) {
+  WritePrivateProfileStringW(L"textures", key, v, (p.data / L"launcher.ini").c_str());
+}
+}  // namespace
+
+TEST(upscaler_settings_round_trip_default_to_all_x4plus_and_write_the_legacy_key) {
   launcher::Paths p = TestPaths();
   launcher::SaveConfig(p, launcher::Config{});
-  CHECK_EQ(launcher::LoadConfig(p).hdUpscaler, 0);  // default: standard
-  for (int m = 0; m < 4; ++m) {
+  launcher::Config d = launcher::LoadConfig(p);
+  CHECK_EQ(d.upscaleTarget, 1);  // all
+  CHECK(d.upscalerAll == "realesrgan-x4plus" && d.upscalerUi == "realesrgan-x4plus" && d.upscalerWorld == "realesrgan-x4plus");
+  CHECK_EQ(d.hdUpscaler, 0);  // derived: standard
+  CHECK(IniRead(p, L"upscale_target") == L"all");
+  CHECK(IniRead(p, L"hd_upscaler") == L"standard");
+  for (int t = 0; t < upscalers::kTargetCount; ++t) {
     launcher::Config c;
-    c.hdUpscaler = m;
+    c.upscaleTarget = t;
+    c.upscalerAll = "nomos8ksc";
+    c.upscalerUi = "builtin";
+    c.upscalerWorld = "auto";
     launcher::SaveConfig(p, c);
-    CHECK_EQ(launcher::LoadConfig(p).hdUpscaler, m);
+    const launcher::Config r = launcher::LoadConfig(p);
+    CHECK_EQ(r.upscaleTarget, t);
+    CHECK(r.upscalerAll == "nomos8ksc" && r.upscalerUi == "builtin" && r.upscalerWorld == "auto");
   }
-  WritePrivateProfileStringW(L"textures", L"hd_upscaler", nullptr, (p.data / L"launcher.ini").c_str());  // a fresh install
-  CHECK_EQ(launcher::HdUpscalerSetting(p), 0);
-  WritePrivateProfileStringW(L"textures", L"hd_upscaler", L"bogus", (p.data / L"launcher.ini").c_str());
-  CHECK_EQ(launcher::HdUpscalerSetting(p), 0);
-  CHECK(!launcher::NomosInstalled(p));  // nothing installed: Balanced / Nature fall back to Standard
-  // generated.ini: no keys = made by Standard; Fast then means "regenerate", Standard does not
+  {  // the legacy word kept for one release: world = auto -> balanced (custom / world), ui-only -> standard, off -> lanczos, all nomos -> nomos
+    launcher::Config c;
+    c.upscalerAll = "nomos8ksc";
+    c.upscalerWorld = "auto";
+    c.upscaleTarget = 1;
+    launcher::SaveConfig(p, c);
+    CHECK(IniRead(p, L"hd_upscaler") == L"nomos");
+    c.upscaleTarget = 4;
+    launcher::SaveConfig(p, c);
+    CHECK(IniRead(p, L"hd_upscaler") == L"balanced");
+    c.upscaleTarget = 2;
+    launcher::SaveConfig(p, c);
+    CHECK(IniRead(p, L"hd_upscaler") == L"standard");
+    c.upscaleTarget = 0;
+    launcher::SaveConfig(p, c);
+    CHECK(IniRead(p, L"hd_upscaler") == L"lanczos");
+  }
+  CHECK(!launcher::NomosInstalled(p));  // nothing installed
+}
+
+TEST(old_hd_upscaler_key_migrates_when_upscale_target_is_absent_and_is_never_deleted) {
+  launcher::Paths p = TestPaths();
+  struct Case { const wchar_t* old; int target; const char* all; const char* ui; const char* world; } cases[] = {
+      {L"standard", 1, "realesrgan-x4plus", "realesrgan-x4plus", "realesrgan-x4plus"},
+      {L"nomos", 1, "nomos8ksc", "realesrgan-x4plus", "realesrgan-x4plus"},
+      {L"lanczos", 0, "realesrgan-x4plus", "realesrgan-x4plus", "realesrgan-x4plus"},
+      {L"balanced", 4, "realesrgan-x4plus", "realesrgan-x4plus", "auto"},
+      {L"bogus", 1, "realesrgan-x4plus", "realesrgan-x4plus", "realesrgan-x4plus"},
+  };
+  for (const Case& k : cases) {
+    launcher::SaveConfig(p, launcher::Config{});
+    IniWrite(p, L"upscale_target", nullptr);  // as launchers before ADR 0037 left the file
+    IniWrite(p, L"hd_upscaler", k.old);
+    const launcher::Config c = launcher::LoadConfig(p);
+    CHECK_EQ(c.upscaleTarget, k.target);
+    CHECK(c.upscalerAll == k.all && c.upscalerUi == k.ui && c.upscalerWorld == k.world);
+    CHECK(IniRead(p, L"hd_upscaler") == k.old);  // read, never deleted
+    CHECK(IniRead(p, L"upscale_target").empty());  // (written only when the settings are saved)
+  }
+  launcher::SaveConfig(p, launcher::Config{});
+  IniWrite(p, L"upscale_target", L"bogus");  // a present but unknown target is the default, not a migration
+  CHECK_EQ(launcher::LoadConfig(p).upscaleTarget, 1);
+}
+
+TEST(generated_ini_tracks_the_effective_pair_per_slot) {
+  launcher::Paths p = TestPaths();
   p.textures = p.data / L"textures";
   std::filesystem::create_directories(p.textures / L"replace" / L"disc");
-  if (std::FILE* f = _wfopen((p.textures / L"replace" / L"disc" / L"generated.ini").c_str(), L"wb")) {
-    std::fputs("[generated]\nscale=4\ncount=3\n", f);
-    std::fclose(f);
-  }
+  const auto gen = [&](const char* extra) {
+    if (std::FILE* f = _wfopen((p.textures / L"replace" / L"disc" / L"generated.ini").c_str(), L"wb")) {
+      std::fprintf(f, "[generated]\nscale=4\ncount=3\n%s", extra);
+      std::fclose(f);
+    }
+  };
+  gen("");  // no keys = made by Standard
   launcher::Config c;
-  c.hdUpscaler = 0;
   launcher::SaveConfig(p, c);
   CHECK(!launcher::HdMethodChanged(p, true));
-  c.hdUpscaler = 3;
+  c.upscaleTarget = 0;  // off: the built-in filter everywhere
   launcher::SaveConfig(p, c);
   CHECK(launcher::HdMethodChanged(p, true));
-  c.hdUpscaler = 2;  // Nature without the model installed is Standard: nothing to redo
+  c.upscaleTarget = 1;
+  c.upscalerAll = "nomos8ksc";  // Nomos without the model installed is x4plus: nothing to redo
   launcher::SaveConfig(p, c);
   CHECK(!launcher::HdMethodChanged(p, true));
+  c.upscaleTarget = 2;  // ui only: the World is now built in, the UI stays x4plus
+  c.upscalerUi = "realesrgan-x4plus";
+  launcher::SaveConfig(p, c);
+  CHECK(launcher::HdMethodChanged(p, true));
+  // a folder made by the ui-only pair records both tokens; the same setting is then up to date, a world-only one is not
+  const upscalers::Pair uiOnly{"realesrgan-x4plus", "builtin"};
+  gen(upscalers::IniLines(upscalers::Target::UiOnly, uiOnly).c_str());
+  CHECK(!launcher::HdMethodChanged(p, true));
+  c.upscaleTarget = 3;
+  c.upscalerWorld = "realesrgan-x4plus";
+  launcher::SaveConfig(p, c);
+  CHECK(launcher::HdMethodChanged(p, true));
+  CHECK(launcher::HdMethodChanged(p, false));  // no tool: everything is built in; the folder holds a UI slot made by x4plus -> redo
+}
+
+TEST(install_state_probe_reaches_the_launcher_through_the_config) {
+  launcher::Paths p = TestPaths();
+  launcher::Config c;
+  CHECK(launcher::ProbeUpscaler(p, c, "builtin") == upscalers::InstallState::Builtin);
+  CHECK(launcher::ProbeUpscaler(p, c, "nomos8ksc") == upscalers::InstallState::NotInstalled);
+  CHECK(launcher::ProbeUpscaler(p, c, "no-such-upscaler") == upscalers::InstallState::NotInstalled);
+  const upscalers::Pair eff = launcher::EffectiveUpscalers(p, c, false);  // no tool: every slot is built in
+  CHECK(eff.ui == "builtin" && eff.world == "builtin");
 }
 
 MINITEST_MAIN()

@@ -71,6 +71,7 @@ std::mutex g_mutex;  // g_entries, g_dumped, the queue
 std::unordered_map<u64, Entry> g_entries;  // replacements found in the folder
 std::unordered_set<u64> g_dumped;
 std::unordered_set<u64> g_glyphs;  // glyph list (ADR 0027), immutable after Init
+std::unordered_set<u64> g_uiHashes;  // ui.txt (ADR 0037): the textures hp2-texup routed to the UI upscaler (glyph list included by IsUiHash)
 std::unordered_map<u64, u64> g_firstUse;  // dump mode: hash -> the refresh it was first used in (not written yet)
 std::deque<std::function<void()>> g_queue;
 std::condition_variable g_wake;
@@ -93,7 +94,7 @@ constexpr std::size_t kMaxDumps = 50000;  // (a safety net: textures that change
 
 struct Counters {
   u64 hashed = 0, hashBytes = 0, hashNs = 0, frameNs = 0, maxFrameNs = 0, frames = 0;
-  u64 dumped = 0, replaced = 0, rejected = 0, loadNs = 0;
+  u64 dumped = 0, replaced = 0, replacedUi = 0, rejected = 0, loadNs = 0;
   u64 fromCache = 0, cacheMiss = 0;  // loads from the prepared cache; cache entries that sent the load to the PNG
   u64 autoQueued = 0, autoMade = 0, autoNs = 0, autoPersisted = 0, cropHits = 0;  // real-time upscaler; textures found by their crop key
 } g_count;
@@ -276,6 +277,17 @@ void Init() {
       for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
       std::fclose(f);
       for (const u64 h : ParseGlyphList(text)) g_glyphs.insert(h);
+    }
+    for (const auto& l : lists) {  // ui.txt next to each glyphs.txt (ADR 0037)
+      std::filesystem::path u = l;
+      u.replace_filename(L"ui.txt");
+      std::FILE* f = _wfopen(u.c_str(), L"rb");
+      if (!f) continue;
+      std::string text;
+      char buf[4096];
+      for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+      std::fclose(f);
+      for (const u64 h : ParseGlyphList(text)) g_uiHashes.insert(h);
     }
   }
   g_active = g_dump || !g_entries.empty() || g_auto || !g_glyphs.empty();
@@ -597,6 +609,8 @@ bool Dump(std::uint64_t hash, const std::shared_ptr<const std::uint32_t[]>& rgba
 
 bool IsGlyphHash(std::uint64_t hash) { return !g_glyphs.empty() && g_glyphs.count(hash) != 0; }
 bool AnyGlyphs() { return !g_glyphs.empty(); }
+bool IsUiHash(std::uint64_t hash) { return (!g_glyphs.empty() && g_glyphs.count(hash) != 0) || (!g_uiHashes.empty() && g_uiHashes.count(hash) != 0); }
+bool AnyUiList() { return !g_uiHashes.empty(); }
 
 std::vector<std::uint64_t> ParseGlyphList(const std::string& text) {
   std::vector<std::uint64_t> out;
@@ -742,6 +756,7 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
         {
           std::lock_guard<std::mutex> countLock(g_countMutex);
           ++g_count.replaced;
+          if (g_glyphs.count(hash) || g_uiHashes.count(hash)) ++g_count.replacedUi;
         }
         return Found::Ready;
       case Entry::Queued: return Found::Pending;
@@ -818,13 +833,14 @@ std::string StatsText() {
   std::snprintf(line, sizeof line,
                 "texture pack: %llu hashed (%.1f MB, %.2f ms; %.3f ms per refresh, at most %.2f ms in one), %llu dumped, %llu replaced, "
                 "%llu rejected, loading %.1f ms (%llu prepared, %llu prepared sent to the PNG), crop hits %llu, "
-                "autoQueued %llu autoMade %llu (%.1f ms, %llu kept in replace\\auto)",
+                "autoQueued %llu autoMade %llu (%.1f ms, %llu kept in replace\\auto), ui %llu / world %llu",
                 static_cast<unsigned long long>(c.hashed), static_cast<double>(c.hashBytes) / 1048576.0, static_cast<double>(c.hashNs) / 1e6,
                 c.frames ? static_cast<double>(c.hashNs) / 1e6 / static_cast<double>(c.frames) : 0.0, static_cast<double>(c.maxFrameNs) / 1e6,
                 static_cast<unsigned long long>(c.dumped), static_cast<unsigned long long>(c.replaced), static_cast<unsigned long long>(c.rejected),
                 static_cast<double>(c.loadNs) / 1e6, static_cast<unsigned long long>(c.fromCache), static_cast<unsigned long long>(c.cacheMiss),
                 static_cast<unsigned long long>(c.cropHits), static_cast<unsigned long long>(c.autoQueued), static_cast<unsigned long long>(c.autoMade),
-                static_cast<double>(c.autoNs) / 1e6, static_cast<unsigned long long>(c.autoPersisted));
+                static_cast<double>(c.autoNs) / 1e6, static_cast<unsigned long long>(c.autoPersisted),
+                static_cast<unsigned long long>(c.replacedUi), static_cast<unsigned long long>(c.replaced - c.replacedUi));
   return notes + line;
 }
 

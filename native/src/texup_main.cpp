@@ -589,7 +589,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc < 3) {
     std::fwprintf(stderr, L"usage: hp2-texup <dump folder> <replace folder> [--scale 2|4|8] [--filter lanczos|nearest|flat|esrgan|auto] [--tool <exe>] "
-                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--retry-low-quality] [--method <standard|balanced|nomos|lanczos>] [--models-dir <dir>] [--retry-model-change] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
+                          L"[--tool-gpu <auto|fast|N>] [--model <name>] [--only <hash prefix>] [--force] [--upgrade] [--retry-low-quality] [--method <standard|balanced|nomos|lanczos>] [--ui-upscaler <id>] [--world-upscaler <id>] [--only-category <ui|world>] [--models-dir <dir>] [--retry-model-change] [--mark] [--classify] [--coverage] [--progress] [--usage <maximum|high|balanced|moderate|low|background>] [--threads N]\n");
     return 2;
   }
   const fs::path in = fs::absolute(argv[1]), out = fs::absolute(argv[2]);  // (the upscaler runs in its work folder)
@@ -660,16 +660,21 @@ int wmain(int argc, wchar_t** argv) {
     std::error_code fec;
     return fs::is_regular_file(p, fec);
   };
-  const fs::path nomosDir = (mo.method == texup::Method::Balanced || mo.method == texup::Method::Nomos) && ml && !classify
-                                ? texup::FindModelDir(texup::NomosModelName(), mo.modelsDir, toolModels, fileExists)
-                                : fs::path();
+  // ADR 0037: the (ui, world) slots of the run (--ui-upscaler / --world-upscaler, else the --method alias)
+  const texup::SlotPair upSlots = texup::SlotsOf(mo);
+  const bool pairMode = mo.PairMode();
+  const bool wantsNomos = pairMode ? texup::PairUsesNomos(upSlots) : (mo.method == texup::Method::Balanced || mo.method == texup::Method::Nomos);
+  const bool wantsAuto = pairMode ? (upSlots.ui == texup::kSlotAuto || upSlots.world == texup::kSlotAuto) : mo.method == texup::Method::Balanced;
+  const fs::path nomosDir = wantsNomos && ml && !classify ? texup::FindModelDir(texup::NomosModelName(), mo.modelsDir, toolModels, fileExists) : fs::path();
   const bool nomosInstalled = !nomosDir.empty();
-  if ((mo.method == texup::Method::Balanced || mo.method == texup::Method::Nomos) && ml && !classify && !nomosInstalled)
+  if (wantsNomos && ml && !classify && !nomosInstalled)
     std::fwprintf(stderr, L"hp2-texup: WARNING 4xNomos8kSC-x4 (.param/.bin) not found in --models-dir or %ls: its textures use realesrgan-x4plus\n", toolModels.c_str());
-  texup::Overrides overrides;  // (balanced only) <data root>\hp2-upscale-classes.txt, the data root being the parent of --models-dir
-  if (mo.method == texup::Method::Balanced && !mo.modelsDir.empty()) {
+  texup::Overrides overrides;  // (auto only) <data root>\hp2-upscale-classes.txt, the data root being the parent of --models-dir (or of <data>\tools)
+  if (wantsAuto && !mo.modelsDir.empty()) {
     std::string raw;
-    if (hdquality::ReadWholeFile(fs::absolute(mo.modelsDir).parent_path() / L"hp2-upscale-classes.txt", raw)) overrides = texup::Overrides::Parse(raw);
+    const fs::path up = fs::absolute(mo.modelsDir).parent_path();
+    if (hdquality::ReadWholeFile(up / L"hp2-upscale-classes.txt", raw) || (up.has_parent_path() && hdquality::ReadWholeFile(up.parent_path() / L"hp2-upscale-classes.txt", raw)))
+      overrides = texup::Overrides::Parse(raw);
   }
   // Hardware usage (hd_gen_usage.h): threads of the parallel stages, the process priority (the upscaler inherits it)
   // An unknown key is an error (exit 2), never a silent Balanced; no --usage at all is Balanced and says so in the log.
@@ -790,6 +795,12 @@ int wmain(int argc, wchar_t** argv) {
   std::vector<Job> forTool;
   // --method: which model (or none) a texture that goes to the tool gets; standard (the default) is always x4plus, nothing is computed
   const auto pickModel = [&](const std::wstring& name, const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+    if (pairMode) {  // ADR 0037: the category of the texture decides the slot (the classifier runs only when the answer depends on it)
+      if (!texup::NeedsClassifier(upSlots)) return texup::ResolveModelFor(texup::Category::World, upSlots, nullptr, std::nullopt, nomosInstalled);
+      const texup::Choice c = texup::PickModel(bgra, w, h);
+      const texup::Category cat = texup::CategoryOf(c, texup::IsGlyph(bgra, w, h));
+      return texup::ResolveModelFor(cat, upSlots, &c, overrides.Lookup(hdquality::KeyOf(name)), nomosInstalled);
+    }
     if (mo.method == texup::Method::Balanced) {
       const texup::Choice c = texup::PickModel(bgra, w, h);
       return texup::ResolveModel(mo.method, &c, overrides.Lookup(hdquality::KeyOf(name)), nomosInstalled);
@@ -950,6 +961,13 @@ int wmain(int argc, wchar_t** argv) {
                                   texup::IsGlyph(job.bgra, job.w, job.h) ? L"glyph" : L"-");
       if (n > 0) slots[i].text.assign(line, static_cast<std::size_t>(n));
       return;
+    }
+    if (mo.onlyCategory) {  // --only-category: the other category's textures are left as they are (ADR 0037)
+      const texup::Choice oc = texup::PickModel(job.bgra, job.w, job.h);
+      if (texup::CategoryOf(oc, texup::IsGlyph(job.bgra, job.w, job.h)) != *mo.onlyCategory) {
+        step(i);
+        return;
+      }
     }
     bool isTiny = false, lanczosByChoice = false;
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
@@ -1372,7 +1390,7 @@ int wmain(int argc, wchar_t** argv) {
   if (!classify && (filter == L"flat" || filter == L"auto")) {
     // The glyph list (ADR 0027): the hashes of the glyph textures (made now or kept from before), one per line, for the runtime's text
     // path. <replace folder>/glyphs.txt; --only limits it like everything else.
-    std::vector<std::uint64_t> list;
+    std::vector<std::uint64_t> list, uiList;  // uiList (ADR 0037, pair mode only): glyphs plus the classifier's UI category
     for (const auto& f : fs::directory_iterator(in, ec)) {
       const std::wstring name = f.path().filename().wstring();
       std::uint64_t hash = 0;
@@ -1380,34 +1398,40 @@ int wmain(int argc, wchar_t** argv) {
       if (!only.empty() && _wcsnicmp(name.c_str(), only.c_str(), only.size()) != 0) continue;
       std::uint32_t gw = 0, gh = 0;
       std::vector<std::uint32_t> px;
-      if (texpack::ReadPng(f.path().wstring(), gw, gh, px) && texup::IsGlyph(px, gw, gh)) list.push_back(hash);
+      if (!texpack::ReadPng(f.path().wstring(), gw, gh, px)) continue;
+      const bool isGlyph = texup::IsGlyph(px, gw, gh);
+      if (isGlyph) list.push_back(hash);
+      if (pairMode && (isGlyph || texup::CategoryOf(texup::PickModel(px, gw, gh), false) == texup::Category::UI)) uiList.push_back(hash);
     }
-    std::sort(list.begin(), list.end());
-    list.erase(std::unique(list.begin(), list.end()), list.end());
-    std::string text;
-    for (const std::uint64_t hash : list) {
-      char line[24];
-      std::snprintf(line, sizeof line, "%016llX\n", static_cast<unsigned long long>(hash));
-      text += line;
-    }
-    // written (temporary file + MoveFileExW) only when the content changed
-    std::string oldText;
-    const fs::path glyphFile = out / L"glyphs.txt";
-    bool listed = hdquality::ReadWholeFile(glyphFile, oldText) && oldText == text;
-    if (!listed) {
-      const fs::path tmpFile = glyphFile.wstring() + L".tmp";
-      bool wrote = false;
-      if (std::FILE* gf = _wfopen(tmpFile.c_str(), L"wb")) {
-        wrote = std::fwrite(text.data(), 1, text.size(), gf) == text.size();
-        wrote = std::fclose(gf) == 0 && wrote;
+    // written (temporary file + MoveFileExW) only when the content changed; false when it could not be written
+    const auto writeList = [&](std::vector<std::uint64_t>& l, const fs::path& file) {
+      std::sort(l.begin(), l.end());
+      l.erase(std::unique(l.begin(), l.end()), l.end());
+      std::string text;
+      for (const std::uint64_t hash : l) {
+        char line[24];
+        std::snprintf(line, sizeof line, "%016llX\n", static_cast<unsigned long long>(hash));
+        text += line;
       }
-      listed = wrote && MoveFileExW(tmpFile.c_str(), glyphFile.c_str(), MOVEFILE_REPLACE_EXISTING);
+      std::string oldText;
+      bool listed = hdquality::ReadWholeFile(file, oldText) && oldText == text;
       if (!listed) {
-        std::error_code rmEc;
-        fs::remove(tmpFile, rmEc);  // (the old glyph list stays intact)
+        const fs::path tmpFile = file.wstring() + L".tmp";
+        bool wrote = false;
+        if (std::FILE* gf = _wfopen(tmpFile.c_str(), L"wb")) {
+          wrote = std::fwrite(text.data(), 1, text.size(), gf) == text.size();
+          wrote = std::fclose(gf) == 0 && wrote;
+        }
+        listed = wrote && MoveFileExW(tmpFile.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (!listed) {
+          std::error_code rmEc;
+          fs::remove(tmpFile, rmEc);  // (the old list stays intact)
+        }
       }
-    }
-    if (listed) std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
+      return listed;
+    };
+    if (writeList(list, out / L"glyphs.txt")) std::wprintf(L"hp2-texup: %zu glyph texture(s) listed in glyphs.txt (%d made now)\n", list.size(), glyphs);
+    if (pairMode && writeList(uiList, out / L"ui.txt")) std::wprintf(L"hp2-texup: %zu UI texture(s) listed in ui.txt\n", uiList.size());
   }
   if (toolRan || tiny > 0)
     std::wprintf(L"hp2-texup: %d textures upscaled with Real-ESRGAN, %d retried, %d fell back to Lanczos, %d few-colour flat\n", upscaled, retried, fellBack, fewColour);

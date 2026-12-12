@@ -62,6 +62,8 @@
 #include "hd_option.h"
 #include "hd_estimate.h"
 #include "hd_upscaler.h"
+#include "upscaler_install.h"
+#include "upscaler_registry.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
 #include "layout.h"
@@ -117,7 +119,7 @@ enum : int {
   kShotFolder = 60, kShotAll, kShotRename, kShotCopy, kShotShow, kShotDelete, kShot = 1000,  // + screenshot
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
-  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel,
+  kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -735,25 +737,80 @@ int PackScale() {
 bool ScaleChanged() { return g.hd.generated && HdScaleSetting() != g.hd.scale; }
 // The upscaling method ([textures] hd_upscaler): the one that is chosen, the one a run really uses (Balanced / Nomos need the Nomos
 // model and Real-ESRGAN), and whether the folder was made with another one (then Generate Again redoes only what differs).
-hdup::Method UpscalerChosen() { return hdup::FromIndex(g.cfg.hdUpscaler); }
-hdup::Method UpscalerEffective() { return hdup::Effective(UpscalerChosen(), g.nomos, !g.esrgan.empty()); }
-bool MethodChanged() { return g.hd.generated && hdup::Changed(UpscalerEffective(), g.hd.upscaler, g.hd.models); }
-// Dropdown / row text of a method (the first strings are the i18n keys; labels stay within about 26 characters).
-const wchar_t* UpscalerLabel(hdup::Method m) {
-  switch (m) {
-    case hdup::Method::Balanced: return L"Balanced (by texture)";
-    case hdup::Method::Nomos: return L"Nature (Nomos8kSC)";
-    case hdup::Method::Lanczos: return L"Fast (built-in filter)";
-    default: return L"Standard (x4plus)";
+upscalers::Setting UpscalerSetting() {
+  upscalers::Setting st;
+  st.target = upscalers::TargetFromIndex(g.cfg.upscaleTarget);
+  st.all = upscalers::Known(g.cfg.upscalerAll);
+  st.ui = upscalers::Known(g.cfg.upscalerUi);
+  st.world = upscalers::Known(g.cfg.upscalerWorld);
+  return st;
+}
+upscalers::Pair UpscalerChosen() {
+  const upscalers::Setting st = UpscalerSetting();
+  return upscalers::EffectivePair(st.target, st.all, st.ui, st.world);
+}
+upscalers::Pair UpscalerEffective() { return upscalers::Demote(UpscalerChosen(), !g.esrgan.empty(), g.nomos); }
+bool MethodChanged() {
+  return g.hd.generated && upscalers::ChangedMask(UpscalerEffective(), upscalers::RecordedTokens(g.hd.upscaler, g.hd.uiToken, g.hd.worldToken)) != 0;
+}
+// ---- Upscaler manager (ADR 0037 B): the target, the registry entries, their state and tags (the English strings are the i18n keys) ----
+const wchar_t* TargetLabel(upscalers::Target t) {
+  switch (t) {
+    case upscalers::Target::Off: return L"Off";
+    case upscalers::Target::UiOnly: return L"UI only";
+    case upscalers::Target::WorldOnly: return L"World only";
+    case upscalers::Target::Custom: return L"Custom";
+    default: return L"All (UI + World)";
   }
 }
-const wchar_t* UpscalerNote(hdup::Method m) {
-  switch (m) {
-    case hdup::Method::Balanced: return L"Real-ESRGAN x4plus plus Nomos8kSC chosen per texture type. A little faster than Standard; switching regenerates only part of the textures.";
-    case hdup::Method::Nomos: return L"Nomos8kSC on every texture: best for vegetation, asphalt and paint, weaker on brick patterns. Same speed as Standard.";
-    case hdup::Method::Lanczos: return L"Built-in filter only, no graphics card needed: much faster, but softer textures.";
-    default: return L"Real-ESRGAN x4plus on photographic textures: best for signs, UI and fonts. The default.";
+const wchar_t* UpscalerName(std::string_view id) {
+  if (id == upscalers::kBuiltin) return L"Built-in filter";
+  if (id == upscalers::kNomos) return L"Nomos8kSC 4x";
+  if (id == upscalers::kAuto) return L"Auto (by texture)";
+  return L"Real-ESRGAN x4plus";
+}
+upscalers::InstallState UpscalerState(std::string_view id) { return ProbeUpscaler(g.paths, g.cfg, id); }
+const wchar_t* StateChip(upscalers::InstallState s) {
+  using S = upscalers::InstallState;
+  switch (s) {
+    case S::Builtin: return L"Built-in";
+    case S::Installed: case S::Legacy: return L"Installed";
+    case S::Outdated: return L"New version";
+    case S::Damaged: return L"Damaged";
+    default: return L"Not installed";
   }
+}
+// The specialty tag shown for `u` in a slot (0 all, 1 UI, 2 World): the tag of the side the upscaler is good at.
+const wchar_t* SpecialtyTag(const upscalers::Upscaler& u, int slot) {
+  const std::string_view sp = u.specialty;
+  if (sp == "soft") return L"Fast, softer";
+  if (sp == "ui") return L"Crisp 2D UI & Fonts";
+  if (sp == "world") return L"3D World & Car Details";
+  return slot == 1 ? L"Crisp 2D UI & Fonts" : slot == 2 ? L"3D World & Car Details" : L"All-round";
+}
+// The upscalers a slot offers, those that suit it first (the others follow: the registry order inside each part).
+std::vector<int> SlotOrder(int slot) {
+  std::vector<int> fit, rest;
+  for (int i = 0; i < upscalers::kCount; ++i) {
+    const std::string_view sp = upscalers::kRegistry[i].specialty;
+    const bool suits = slot == 0 || sp == "general" || (slot == 1 && sp == "ui") || (slot == 2 && sp == "world");
+    (suits ? fit : rest).push_back(i);
+  }
+  fit.insert(fit.end(), rest.begin(), rest.end());
+  return fit;
+}
+std::string& SlotId(int slot) { return slot == 1 ? g.cfg.upscalerUi : slot == 2 ? g.cfg.upscalerWorld : g.cfg.upscalerAll; }
+// The part of a chosen upscaler that has to be fetched (auto: the first of the two it needs that is not usable); "" = nothing to do.
+std::string UpscalerToFetch(std::string_view id) {
+  if (id == upscalers::kAuto) {
+    if (!upscalers::Usable(UpscalerState(upscalers::kX4plus))) return upscalers::kX4plus;
+    if (!upscalers::Usable(UpscalerState(upscalers::kNomos))) return upscalers::kNomos;
+    return std::string();
+  }
+  const upscalers::InstallState st = UpscalerState(id);
+  if (st == upscalers::InstallState::Builtin || st == upscalers::InstallState::Installed || st == upscalers::InstallState::Legacy) return std::string();
+  if (st == upscalers::InstallState::MissingRuntime) return upscalers::kX4plus;
+  return std::string(id);
 }
 std::wstring VramText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(VramAuto())}); }
 std::wstring RamText(int mb) { return mb ? FormatBytes(static_cast<std::uint64_t>(mb) << 20) : F(L"Auto ({0})", {FormatBytes(RamAuto())}); }
@@ -1342,6 +1399,28 @@ fs::path PickModelSource() {
     if (ext == L".param" || ext == L".bin") result = result.parent_path();
   }
   return result;
+}
+
+// The slot's Download / Repair / Import... button: Download (a pinned url + zip hash) runs the background install flow; without a pinned download the
+// import of what the player downloaded (the same dialogs as the Advanced buttons below) is the way.
+void AddUpscaleModel();
+void UpscalerAction(int slot) {
+  if (g.job.running || g.game) return;
+  const std::string fetch = UpscalerToFetch(SlotId(slot));
+  const upscalers::Upscaler* u = upscalers::Find(fetch);
+  if (!u) return;
+  g.texResult.clear();
+  if (upscalers::Downloadable(*u)) {
+    const hp2upscalers::DownloadFn dl = [](const std::string& url, const fs::path& dest, const std::atomic<bool>& cancel,
+                                          const std::function<void(std::uint64_t, std::uint64_t)>& progress, std::string& err) {
+      return update::Download(url, dest, progress, cancel, err);
+    };
+    StartUpscalerInstall(g.job, g.paths, fetch, fs::path(), g.wnd, kJobDone, dl);
+    return;
+  }
+  Toast(T(L"This upscaler can only be imported."));
+  if (fetch == upscalers::kNomos) AddUpscaleModel();
+  else ImportEsrgan();
 }
 
 void AddUpscaleModel() {
@@ -2691,7 +2770,10 @@ std::wstring EstimateText() {
   const bool native = hdest::UsesNative(g.cfg.esrganGpu == 1, nativeDiscrete, hdEst.verdict);
   if (g.esrgan.empty()) return std::wstring();  // (the built-in filter takes seconds: nothing to estimate)
   const double outMpx = static_cast<double>(hdEst.pixels) * HdScaleSetting() * HdScaleSetting() / 1.0e6;
-  double s = hdup::Seconds(UpscalerEffective(), hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native), outMpx, UsageNow(UsageIndex()).threads);
+  const upscalers::Pair upPair = UpscalerEffective();
+  const double toolSec = hdest::Seconds(hdEst.pixels, HdScaleSetting(), UsageIndex(), native);
+  double s = upscalers::UsesTool(upPair) ? toolSec * upscalers::ToolShare(upPair)
+                                         : outMpx / (hdup::kCpuMpxPerSecPerThread * static_cast<double>(std::max(1u, UsageNow(UsageIndex()).threads)));
   if (MethodChanged() && !ScaleChanged()) s *= 0.4;  // (only the textures whose model differs are made again: about 25-45 %, spec section 4)
   return hdest::Estimate(s);
 }
@@ -2719,7 +2801,7 @@ void PaintTextures(Graphics& gr) {
   const float availW = (kIn1 - kIn0) / vw.s;
   const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
   const float x = kIn0, w = narrow ? availW : 576, rh = 32;
-  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport);
+  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport) || JobIs(Job::UpscalerInstall);
   auto row =[&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
     const RectF box = option ? ValueBox(gr, rc, value, 21, x + 270) : RectF();
@@ -2851,17 +2933,36 @@ void PaintTextures(Graphics& gr) {
     const float gap = static_cast<float>(hp2layout::kGapS);
     float ay = advHead.GetBottom() + gap;
     int nr = 10 + rg;
-    {  // Upscaling method ([textures] hd_upscaler): what the next Generate uses; Balanced / Nature need the Nomos model
-      const hdup::Method um = UpscalerChosen();
-      row(kTexUpscaler, nr++, ay, L"Upscaling method", UpscalerLabel(um), true);
+    {  // Upscaler manager (ADR 0037 B): the target, then one (All) or two (Custom) upscaler rows with their state, tag and action
+      const upscalers::Target tg = upscalers::TargetFromIndex(g.cfg.upscaleTarget);
+      row(kTexUpscaler, nr++, ay, L"Upscale target", TargetLabel(tg), true);
       ay += rh + gap - 3.0f;
-      const std::wstring note = T(UpscalerNote(um));
-      const float noteW = std::min(availW - 16.0f, 800.0f);  // (wraps: a long translation or the longer notes take a second line, the rows below move)
-      const float noteH = std::max(22.0f, st::PlainHeight(gr, note, noteW, 15));
-      st::Plain(gr, note, RectF(x + 16, ay, noteW, noteH), 15, pal.dim, Align::Left, true);
-      ay += noteH + gap;
-      if (hdup::NeedsNomos(um) && UpscalerEffective() != um) {
-        const std::wstring hint = T(g.nomos ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method.");
+      const float noteW = std::min(availW - 16.0f, 800.0f);  // (wraps: a long translation takes a second line, the rows below move)
+      const auto slotRow = [&](int slot, int dropId, int actId, const wchar_t* label) {
+        const std::string& id = SlotId(slot);
+        const upscalers::Upscaler* u = upscalers::Find(id);
+        row(dropId, nr++, ay, label, T(UpscalerName(id)), true);
+        ay += rh + gap - 3.0f;
+        if (!u) return;
+        const upscalers::InstallState st = UpscalerState(id);
+        const std::wstring line = F(L"{0}  ·  {1}", {T(StateChip(st)), T(SpecialtyTag(*u, slot))});
+        const float lh = std::max(22.0f, st::PlainHeight(gr, line, noteW, 15));
+        st::Plain(gr, line, RectF(x + 16, ay, noteW, lh), 15, upscalers::Usable(st) ? pal.dim : pal.orangeHi, Align::Left, true);
+        ay += lh + gap;
+        const std::string fetch = UpscalerToFetch(id);
+        if (!fetch.empty()) {
+          const upscalers::Upscaler* fu = upscalers::Find(fetch);
+          const upscalers::InstallState fstate = UpscalerState(fetch);
+          const wchar_t* lab = fu && upscalers::Downloadable(*fu) ? (fstate == upscalers::InstallState::Damaged ? L"Repair" : L"Download") : L"Import...";
+          Button(gr, actId, RectF(x, ay, std::min(availW, 320.0f), 38), lab, nr++, 0, 19, !busy && !g.game, Align::Left);
+          ay += 38.0f + gap;
+        }
+      };
+      if (upscalers::ShowsAll(tg)) slotRow(0, kTexUpAll, kTexActAll, L"Upscaler");
+      if (upscalers::ShowsUi(tg)) slotRow(1, kTexUpUi, kTexActUi, L"UI upscaler");
+      if (upscalers::ShowsWorld(tg)) slotRow(2, kTexUpWorld, kTexActWorld, L"World upscaler");
+      if (upscalers::UsesTool(UpscalerChosen()) && UpscalerEffective() != UpscalerChosen()) {  // (a part is missing: the run would use another, said once)
+        const std::wstring hint = T(g.esrgan.empty() ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method.");
         const float hintH = std::max(22.0f, st::PlainHeight(gr, hint, noteW, 15));
         st::Plain(gr, hint, RectF(x + 16, ay, noteW, hintH), 15, pal.orangeHi, Align::Left, true);
         ay += hintH + gap;
@@ -4111,13 +4212,20 @@ void ChangeOption(int id, int delta) {
     SaveConfig(g.paths, g.cfg);
     return;
   }
-  if (id == kTexUpscaler) {  // the four methods in turn, skipping the ones that need a Nomos model that is not installed
-    int i = g.cfg.hdUpscaler;
-    for (int n = 0; n < hdup::kCount; ++n) {
-      i = (i + delta + hdup::kCount) % hdup::kCount;
-      if (!hdup::NeedsNomos(hdup::FromIndex(i)) || g.nomos) break;
-    }
-    g.cfg.hdUpscaler = i;
+  if (id == kTexUpscaler) {  // the five targets in turn
+    g.cfg.upscaleTarget = (g.cfg.upscaleTarget + delta + upscalers::kTargetCount) % upscalers::kTargetCount;
+    SaveConfig(g.paths, g.cfg);
+    hdEst.valid = false;
+    return;
+  }
+  if (id == kTexUpAll || id == kTexUpUi || id == kTexUpWorld) {  // the slot's upscaler in the order its dropdown lists them
+    const int slot = id == kTexUpUi ? 1 : id == kTexUpWorld ? 2 : 0;
+    const std::vector<int> order = SlotOrder(slot);
+    int at = 0;
+    for (std::size_t k = 0; k < order.size(); ++k)
+      if (SlotId(slot) == upscalers::kRegistry[order[k]].id) at = static_cast<int>(k);
+    at = (at + delta + static_cast<int>(order.size())) % static_cast<int>(order.size());
+    SlotId(slot) = upscalers::kRegistry[order[static_cast<std::size_t>(at)]].id;
     SaveConfig(g.paths, g.cfg);
     hdEst.valid = false;
     return;
@@ -4553,13 +4661,17 @@ bool DropFill(int id, Drop& d) {
   } else if (id == kTexUsage) {
     for (int k = 0; k < hw::kGenUsageCount; ++k) add(kUsageNames[k], true, L"", k == static_cast<int>(hw::kDefaultGenUsage));
     cur = UsageIndex();
-  } else if (id == kTexUpscaler) {  // (Balanced / Nature greyed out, with a note, until the Nomos model is installed)
-    for (int k = 0; k < hdup::kCount; ++k) {
-      const hdup::Method m = hdup::FromIndex(k);
-      const bool ok = !hdup::NeedsNomos(m) || g.nomos;
-      add(UpscalerLabel(m), ok, ok ? std::wstring(UpscalerNote(m)) : std::wstring(L"Not installed: add the Nomos8kSC model first"), m == hdup::Method::Standard);
+  } else if (id == kTexUpscaler) {  // the upscale target
+    for (int k = 0; k < upscalers::kTargetCount; ++k) add(TargetLabel(upscalers::TargetFromIndex(k)), true, L"", k == 1);
+    cur = g.cfg.upscaleTarget;
+  } else if (id == kTexUpAll || id == kTexUpUi || id == kTexUpWorld) {  // the upscalers that suit the slot first, with state and tag as the note
+    const int slot = id == kTexUpUi ? 1 : id == kTexUpWorld ? 2 : 0;
+    const std::vector<int> order = SlotOrder(slot);
+    for (std::size_t k = 0; k < order.size(); ++k) {
+      const upscalers::Upscaler& u = upscalers::kRegistry[order[k]];
+      add(UpscalerName(u.id), true, F(L"{0}  ·  {1}", {T(StateChip(UpscalerState(u.id))), T(SpecialtyTag(u, slot))}), std::string_view(u.id) == upscalers::kX4plus);
+      if (SlotId(slot) == u.id) cur = static_cast<int>(k);
     }
-    cur = g.cfg.hdUpscaler;
   } else if (id == kTexGpu) {
     add(L"Safe (Direct3D 12)");
     add(L"Fast (native Vulkan)");
@@ -4651,9 +4763,16 @@ void DropApply(int id, int idx) {
     return;
   }
   if (id == kTexUpscaler) {
-    const hdup::Method m = hdup::FromIndex(idx);
-    if (hdup::NeedsNomos(m) && !g.nomos) return;
-    g.cfg.hdUpscaler = static_cast<int>(m);
+    g.cfg.upscaleTarget = std::clamp(idx, 0, upscalers::kTargetCount - 1);
+    SaveConfig(g.paths, g.cfg);
+    hdEst.valid = false;
+    return;
+  }
+  if (id == kTexUpAll || id == kTexUpUi || id == kTexUpWorld) {
+    const int slot = id == kTexUpUi ? 1 : id == kTexUpWorld ? 2 : 0;
+    const std::vector<int> order = SlotOrder(slot);
+    if (idx < 0 || idx >= static_cast<int>(order.size())) return;
+    SlotId(slot) = upscalers::kRegistry[order[static_cast<std::size_t>(idx)]].id;
     SaveConfig(g.paths, g.cfg);
     hdEst.valid = false;
     return;
@@ -5099,7 +5218,10 @@ void Activate(int id) {
         default: return Toast(L"The shortcut could not be made");
       }
     case kJobCancel: g.job.cancel = true; return;
-    case kTexMethod: case kTexGpu: case kTexUsage: case kTexUpscaler: return OpenDrop(id);
+    case kTexMethod: case kTexGpu: case kTexUsage: case kTexUpscaler: case kTexUpAll: case kTexUpUi: case kTexUpWorld: return OpenDrop(id);
+    case kTexActAll: return UpscalerAction(0);
+    case kTexActUi: return UpscalerAction(1);
+    case kTexActWorld: return UpscalerAction(2);
     case kTexAddModel: return AddUpscaleModel();
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
@@ -5580,8 +5702,14 @@ void JobDone(Job job) {
       g.texResult = error.empty() ? g.job.Status() : error;
       return Toast(g.texResult);
     case Job::ModelImport:
-      RefreshTextures();  // (g.nomos: Balanced and Nature become selectable)
+      RefreshTextures();  // (g.nomos: the Nomos upscaler becomes usable)
       return Toast(error.empty() ? g.job.Status() : error);
+    case Job::UpscalerInstall:
+      RefreshTextures();  // (g.esrgan / g.nomos: the installed upscaler is used from now on)
+      hdEst.valid = false;
+      g.texBad = !error.empty();
+      g.texResult = error.empty() ? g.job.Status() : error;
+      return Toast(g.texResult);
     case Job::TextureCache:
       RefreshTextures();
       g.prepBad = false;
@@ -6252,6 +6380,10 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures-guide", false, Step::Welcome, Page::Textures, 6},        // the Real-ESRGAN guide open
       {L"textures-memory", false, Step::Welcome, Page::Textures, 1, 8},  // (the Video Memory row focused)
       {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 1, 2},  // (8x and 4 GB greyed out)
+      // the upscaler manager (ADR 0037), Advanced group open: 7 Custom (UI + World), 8 All, 9 UI only, 10 World only, 11 Off; the last with the tool present
+      {L"textures-upscaler-custom", false, Step::Welcome, Page::Textures, 7},  {L"textures-upscaler-all", false, Step::Welcome, Page::Textures, 8},
+      {L"textures-upscaler-ui", false, Step::Welcome, Page::Textures, 9},      {L"textures-upscaler-world", false, Step::Welcome, Page::Textures, 10},
+      {L"textures-upscaler-off", false, Step::Welcome, Page::Textures, 11},
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -6288,6 +6420,16 @@ int DrawScreens(const fs::path* outDir) {
     const hw::HwProfile savedProfile = g.profile;
     const hw::Recommendation savedRec = g.rec;
     const int savedRecommended = g.recommended;
+    const unsigned savedGroups = g.cfg.groupsOpen;
+    const int savedTarget = g.cfg.upscaleTarget;
+    const std::string savedUp[3] = {g.cfg.upscalerAll, g.cfg.upscalerUi, g.cfg.upscalerWorld};
+    if (s.tex >= 7) {  // the upscaler manager: the Advanced group open, the target of the screen, the two slots on different upscalers
+      g.cfg.groupsOpen |= 1u << hp2groups::kAdvanced;
+      g.cfg.upscaleTarget = s.tex == 7 ? 4 : s.tex == 8 ? 1 : s.tex == 9 ? 2 : s.tex == 10 ? 3 : 0;
+      g.cfg.upscalerAll = upscalers::kX4plus;
+      g.cfg.upscalerUi = upscalers::kX4plus;
+      g.cfg.upscalerWorld = upscalers::kNomos;
+    }
     if (s.lowEnd) {  // the recommendation for another PC
       g.profile = hw::HwProfile{};
       g.profile.vramDedicated = s.lowEnd == 1 ? 128ull << 20 : 1ull << 30;
@@ -6364,6 +6506,11 @@ int DrawScreens(const fs::path* outDir) {
     g.profile = savedProfile;
     g.rec = savedRec;
     g.recommended = savedRecommended;
+    g.cfg.groupsOpen = savedGroups;
+    g.cfg.upscaleTarget = savedTarget;
+    g.cfg.upscalerAll = savedUp[0];
+    g.cfg.upscalerUi = savedUp[1];
+    g.cfg.upscalerWorld = savedUp[2];
     if (g.widgets.empty()) {
       fwprintf(stderr, L"screen %ls has no controls\n", s.name);
       ++failures;

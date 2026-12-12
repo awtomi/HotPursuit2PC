@@ -57,6 +57,10 @@ bool Has(std::uint64_t hash);
 // or without a replacement, through the sharp text path on screens (HP2_TEXT_SHARP=0 turns that off). Read once at start-up.
 bool IsGlyphHash(std::uint64_t hash);
 bool AnyGlyphs();
+// ADR 0037: ui.txt (written by hp2-texup next to glyphs.txt when the UI and World upscalers differ) lists the textures the UI upscaler made. IsUiHash = glyph or
+// listed (the category of the texture for the statistics); AnyUiList: the file was found.
+bool IsUiHash(std::uint64_t hash);
+bool AnyUiList();
 // The hashes of a glyph list's text: one per line, '#' lines and anything that is not a 16-digit hexadecimal number are skipped.
 std::vector<std::uint64_t> ParseGlyphList(const std::string& text);
 

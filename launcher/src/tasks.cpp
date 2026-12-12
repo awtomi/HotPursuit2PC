@@ -11,6 +11,7 @@
 #include "i18n.h"
 #include "tex_cache.h"
 #include "upscale_models.h"
+#include "upscaler_install.h"
 #include "ui_scale.h"
 #include "settings_groups.h"
 #include "storage.h"
@@ -224,6 +225,37 @@ hw::GenUsage UsageKind(const Paths& p, std::wstring* problem);
 }
 std::wstring HdGenUsageArgs(const Paths& p, unsigned logicalCpus, std::wstring* problem) { return hw::UsageArgs(UsageKind(p, problem), logicalCpus); }
 
+namespace {
+std::string LowerAscii(const std::wstring& w) {
+  std::string s;
+  for (const wchar_t c : w) s.push_back(c < 128 ? static_cast<char>(std::towlower(c)) : '?');
+  return s;
+}
+}  // namespace
+
+upscalers::Setting LoadUpscalerSetting(const Paths& p) {
+  const std::string t = LowerAscii(ReadIni(p, L"textures", L"upscale_target"));
+  if (t.empty()) return upscalers::Migrate(LowerAscii(ReadIni(p, L"textures", L"hd_upscaler")));  // (the old key is read, never deleted)
+  upscalers::Setting s;
+  upscalers::Target tg = upscalers::Target::All;
+  if (upscalers::TryParseTarget(t, tg)) s.target = tg;
+  s.all = upscalers::Known(LowerAscii(ReadIni(p, L"textures", L"upscaler_all")));
+  s.ui = upscalers::Known(LowerAscii(ReadIni(p, L"textures", L"upscaler_ui")));
+  s.world = upscalers::Known(LowerAscii(ReadIni(p, L"textures", L"upscaler_world")));
+  return s;
+}
+
+namespace {
+upscalers::Setting SettingOf(const Config& c) {
+  upscalers::Setting s;
+  s.target = upscalers::TargetFromIndex(c.upscaleTarget);
+  s.all = upscalers::Known(c.upscalerAll);
+  s.ui = upscalers::Known(c.upscalerUi);
+  s.world = upscalers::Known(c.upscalerWorld);
+  return s;
+}
+}  // namespace
+
 Config LoadConfig(const Paths& p) {
   Config c;
   c.disc = ReadIni(p, L"disc", L"folder");
@@ -251,7 +283,14 @@ Config LoadConfig(const Paths& p) {
   c.esrganGpu = ReadIni(p, L"textures", L"esrgan_gpu") == L"fast" ? 1 : 0;
   c.recycleImport = ReadIni(p, L"textures", L"recycle_import") == L"on";
   c.hdGenUsage = static_cast<int>(hw::ParseGenUsage(ReadIni(p, L"textures", L"hd_gen_usage").c_str()));
-  c.hdUpscaler = HdUpscalerSetting(p);
+  {
+    const upscalers::Setting us = LoadUpscalerSetting(p);
+    c.upscaleTarget = static_cast<int>(us.target);
+    c.upscalerAll = us.all;
+    c.upscalerUi = us.ui;
+    c.upscalerWorld = us.world;
+    c.hdUpscaler = static_cast<int>(hdup::Parse(upscalers::LegacyKey(us)));  // derived: the legacy key's index
+  }
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
@@ -280,7 +319,14 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"textures", L"esrgan_gpu", c.esrganGpu == 1 ? L"fast" : L"safe");
   WriteIni(p, L"textures", L"recycle_import", c.recycleImport ? L"on" : L"off");
   WriteIni(p, L"textures", L"hd_gen_usage", hw::GenUsageKey(static_cast<hw::GenUsage>(std::clamp(c.hdGenUsage, 0, hw::kGenUsageCount - 1))));
-  WriteIni(p, L"textures", L"hd_upscaler", Widen(hdup::Key(hdup::FromIndex(c.hdUpscaler))));
+  {
+    const upscalers::Setting us = SettingOf(c);
+    WriteIni(p, L"textures", L"upscale_target", Widen(upscalers::TargetKey(us.target)));
+    WriteIni(p, L"textures", L"upscaler_all", Widen(us.all));
+    WriteIni(p, L"textures", L"upscaler_ui", Widen(us.ui));
+    WriteIni(p, L"textures", L"upscaler_world", Widen(us.world));
+    WriteIni(p, L"textures", L"hd_upscaler", Widen(upscalers::LegacyKey(us)));  // (kept for one release so an older launcher still runs)
+  }
   WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
   WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
   WriteIni(p, L"updates", L"last_version", c.lastVersion);
@@ -607,7 +653,7 @@ bool StartBranding(Progress& pr, const Paths& p, const fs::path& disc, void* win
 
 fs::path FindRealesrgan(const Paths& p, const Config& c) {
   std::error_code ec;
-  for (const fs::path& dir : {p.dir / L"tools" / L"realesrgan", fs::path(c.esrganFolder)}) {
+  for (const fs::path& dir : {hp2upscalers::InstallDir(p.data, upscalers::kX4plus), p.dir / L"tools" / L"realesrgan", fs::path(c.esrganFolder)}) {
     if (dir.empty()) continue;
     const fs::path exe = dir / L"realesrgan-ncnn-vulkan.exe";
     if (fs::is_regular_file(exe, ec) && fs::is_directory(dir / L"models", ec)) return exe;
@@ -692,6 +738,54 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
       case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
     }
     if (r.status == S::Ok) pr.SetStatus(i18n::T(L"Upscale model installed."));
+    Finish(pr, err, window, done, static_cast<int>(r.status));
+  });
+  return true;
+}
+
+bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, const fs::path& localSource, void* window, unsigned done,
+                          const hp2upscalers::DownloadFn& download) {
+  if (!Begin(pr, Job::UpscalerInstall)) return false;
+  g_worker = std::thread([&pr, p, id = std::string(id), localSource, window, done, download] {
+    hp2upscalers::Options o;
+    o.dataRoot = p.data;
+    o.id = id;
+    o.localSource = localSource;
+    o.download = download;
+    o.cancel = &pr.cancel;
+    const upscalers::Upscaler* u = upscalers::Find(id);
+    const std::wstring name = u ? Widen(u->display) : Widen(id);
+    o.progress = [&pr, name](double f, const std::wstring& what) {
+      pr.fraction = f;
+      if (what == L"Downloading") pr.SetStatus(i18n::F(L"Downloading {0}...", {name}));
+      else if (what == L"Verifying") pr.SetStatus(i18n::T(L"Verifying..."));
+      else pr.SetStatus(i18n::T(L"Installing..."));
+    };
+    o.bytes = [&pr](std::uint64_t d, std::uint64_t t) {
+      pr.bytes = d;
+      pr.total = t;
+    };
+    const hp2upscalers::Result r = hp2upscalers::Install(o);
+    using S = hp2upscalers::Status;
+    const std::wstring d = r.detail;
+    std::wstring err;
+    switch (r.status) {
+      case S::Ok: break;
+      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::NotDownloadable: err = i18n::T(L"This upscaler can only be imported."); break;
+      case S::NetworkFailed: err = i18n::F(L"Download failed: {0}. Try again.", {d}); break;
+      case S::UnknownId: err = i18n::T(L"No supported upscale model was found there. Only the models listed by the launcher can be added."); break;
+      case S::OpenFailed: err = i18n::T(L"That folder or zip could not be read."); break;
+      case S::Corrupt: err = i18n::F(L"The zip is damaged or incomplete ({0}). Download it again.", {d}); break;
+      case S::Unsupported: err = i18n::F(L"This zip uses a feature the launcher does not read ({0}). Use the official .zip.", {d}); break;
+      case S::Unsafe: err = i18n::F(L"The zip contains an unsafe file name ({0}). Nothing was installed.", {d}); break;
+      case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {d}); break;
+      case S::NotPinned: err = i18n::F(L"{0} cannot be verified yet, so it was not installed.", {d}); break;
+      case S::Mismatch: err = i18n::F(L"{0} is not the expected file (damaged, incomplete or another version). Nothing was installed.", {d}); break;
+      case S::Incomplete: err = i18n::F(L"This is not the Real-ESRGAN ncnn-vulkan Windows build: {0} is missing.", {d}); break;
+      case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
+    }
+    if (r.status == S::Ok) pr.SetStatus(i18n::F(L"{0} installed.", {name}));
     Finish(pr, err, window, done, static_cast<int>(r.status));
   });
   return true;
@@ -859,29 +953,49 @@ HdState ReadHdState(const Paths& p, const fs::path& texturesFolder) {
   if (const std::string ct = IniValue(gen, "count"); !ct.empty()) s.count = std::atoi(ct.c_str());
   s.upscaler = IniValue(gen, "upscaler");
   s.models = IniValue(gen, "models");
+  s.uiToken = IniValue(gen, "upscaler.ui");
+  s.worldToken = IniValue(gen, "upscaler.world");
   s.generated = s.scale > 0 && s.count > 0;
   std::error_code ec;
   s.extracted = fs::is_regular_file(root / L"disc" / L"manifest.ini", ec);
   return s;
 }
 
-int HdUpscalerSetting(const Paths& p) {
-  const std::wstring w = ReadIni(p, L"textures", L"hd_upscaler");
-  std::string s;
-  for (const wchar_t c : w) s.push_back(c < 128 ? static_cast<char>(std::towlower(c)) : '?');
-  return static_cast<int>(hdup::Parse(s));
+int HdUpscalerSetting(const Paths& p) { return static_cast<int>(hdup::Parse(upscalers::LegacyKey(LoadUpscalerSetting(p)))); }
+
+namespace {
+hp2upscalers::Places PlacesOf(const Paths& p, const fs::path& esrganFolder) { return {p.data, p.dir, esrganFolder}; }
+hp2upscalers::Places PlacesOf(const Paths& p) { return PlacesOf(p, fs::path(ReadIni(p, L"textures", L"esrgan_folder"))); }
+}  // namespace
+
+bool NomosInstalled(const Paths& p) { return !hp2upscalers::FindModelsDir(PlacesOf(p)).empty(); }
+
+hp2upscalers::Places UpscalerPlaces(const Paths& p, const Config& c) { return PlacesOf(p, fs::path(c.esrganFolder)); }
+
+upscalers::InstallState ProbeUpscaler(const Paths& p, const Config& c, std::string_view id) {
+  const upscalers::Upscaler* u = upscalers::Find(id);
+  return u ? hp2upscalers::Probe(UpscalerPlaces(p, c), *u) : upscalers::InstallState::NotInstalled;
 }
 
-bool NomosInstalled(const Paths& p) { return !hp2models::FindUpscaleModel(p.data, hdup::kNomosId).empty(); }
+upscalers::Pair EffectiveUpscalers(const Paths& p, const Config& c, bool haveTool) {
+  const upscalers::Setting s = SettingOf(c);
+  return upscalers::Demote(upscalers::EffectivePair(s.target, s.all, s.ui, s.world), haveTool, !hp2upscalers::FindModelsDir(UpscalerPlaces(p, c)).empty());
+}
 
-bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder) {
+namespace {
+// Which slots of the generated textures were made with another upscaler than the next Generate would use (bit 0 UI, bit 1 World).
+unsigned UpscalerChangedMask(const Paths& p, bool haveTool, const fs::path& texturesFolder) {
   const fs::path root = texturesFolder.empty() ? p.textures : texturesFolder;
   const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
   std::error_code ec;
-  if (!fs::is_regular_file(gen, ec)) return false;
-  const hdup::Method eff = hdup::Effective(hdup::FromIndex(HdUpscalerSetting(p)), NomosInstalled(p), haveTool);
-  return hdup::Changed(eff, IniValue(gen, "upscaler"), IniValue(gen, "models"));
+  if (!fs::is_regular_file(gen, ec)) return 0;
+  const upscalers::Setting s = LoadUpscalerSetting(p);
+  const upscalers::Pair eff = upscalers::Demote(upscalers::EffectivePair(s.target, s.all, s.ui, s.world), haveTool, NomosInstalled(p));
+  return upscalers::ChangedMask(eff, upscalers::RecordedTokens(IniValue(gen, "upscaler"), IniValue(gen, "upscaler.ui"), IniValue(gen, "upscaler.world")));
 }
+}  // namespace
+
+bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder) { return UpscalerChangedMask(p, haveTool, texturesFolder) != 0; }
 
 bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const fs::path& esrgan, unsigned scale, bool force, void* window,
                      unsigned done, const fs::path& texturesFolder, bool fastGpu, bool upgrade, bool retryLow) {
@@ -971,14 +1085,22 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     pr.EtaReset(hdeta::MakePriors(static_cast<int>(UsageKind(p)), sc));
     std::wstring args = L"\"" + originals.wstring() + L"\" \"" + replace.wstring() + L"\" --progress --scale " + std::to_wstring(sc) + (force ? L" --force " : L" ") + UsageCommandLine(p) + L" ";
     // The upscaling method ([textures] hd_upscaler, hd_upscaler.h): Standard adds nothing to the arguments of before.
-    const hdup::Method method = hdup::Effective(hdup::FromIndex(HdUpscalerSetting(p)), NomosInstalled(p), !esrgan.empty());
-    args += hdup::Filter(method, !esrgan.empty(), L"\"" + esrgan.wstring() + L"\"", fastGpu);
-    args += hdup::MethodArgs(method, L"\"" + hp2models::ModelsDir(p.data).wstring() + L"\"");
+    const upscalers::Setting upSet = LoadUpscalerSetting(p);
+    const upscalers::Pair eff = upscalers::Demote(upscalers::EffectivePair(upSet.target, upSet.all, upSet.ui, upSet.world), !esrgan.empty(), NomosInstalled(p));
+    args += hdup::Filter(upscalers::UsesTool(eff) ? hdup::Method::Standard : hdup::Method::Lanczos, !esrgan.empty(), L"\"" + esrgan.wstring() + L"\"", fastGpu);
+    {  // the folder that holds the Nomos pair (the new tools\nomos8ksc, else the legacy upscale-models)
+      fs::path mdir = hp2upscalers::FindModelsDir(PlacesOf(p));
+      if (mdir.empty()) mdir = hp2models::ModelsDir(p.data);
+      args += upscalers::PairArgs(eff, L"\"" + mdir.wstring() + L"\"");
+    }
+    const unsigned changedMask = UpscalerChangedMask(p, !esrgan.empty(), texturesFolder);
     // Only the method changed (same scale): redo just the textures whose model differs (--upgrade --retry-model-change).
-    const bool modelChange = !force && HdMethodChanged(p, !esrgan.empty(), texturesFolder) &&
+    const bool modelChange = !force && changedMask != 0 &&
                              IniValue(replace / L"generated.ini", "scale") == std::to_string(sc);
     if ((upgrade || modelChange) && !force) args += L" --upgrade";
     if (modelChange) args += hdup::kRetryModelChange;
+    if (modelChange && changedMask == 1) args += L" --only-category ui";  // (only one slot changed: only that category is made again)
+    else if (modelChange && changedMask == 2) args += L" --only-category world";
     if (retryLow && !esrgan.empty()) args += L" --retry-low-quality";
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();
@@ -993,7 +1115,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     span = 0.15;
     pr.fraction = from;
     pr.SetStatus(L"Preparing");
-    code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress --threads " + std::to_wstring(UsagePreset(p).threads), L"prebuild.log", line, startError);
+    code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress --threads " + std::to_wstring(UsagePreset(p).threads) + (upscalers::ProfileArg(eff).empty() ? std::wstring() : L" --profile " + Widen(upscalers::ProfileArg(eff))), L"prebuild.log", line, startError);
     if (code == -1) return startFailed();
     if (pr.cancel) return cancelled();
     if (!prepSummary) return Finish(pr, i18n::F(L"Preparing the textures failed: {0} (details in prebuild.log)", {Widen(last)}), window, done);
@@ -1002,7 +1124,7 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
       std::FILE* f = _wfopen((replace / L"generated.ini").c_str(), L"wb");
       if (f) {
         const std::string ext = IniValue(originals / L"manifest.ini", "disc");
-        std::fprintf(f, "[generated]\nscale=%u\ncount=%d\ndisc=%s\nextractor=1\n%s", sc, CountTextures(replace), ext.c_str(), hdup::IniLines(method).c_str());
+        std::fprintf(f, "[generated]\nscale=%u\ncount=%d\ndisc=%s\nextractor=1\n%s", sc, CountTextures(replace), ext.c_str(), upscalers::IniLines(upSet.target, eff).c_str());
         std::fclose(f);
       }
     }
@@ -1108,7 +1230,17 @@ bool StartTextureCache(Progress& pr, const Paths& p, void* window, unsigned done
       }
     };
     DWORD startError = 0;
-    const int code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress", L"prebuild.log", line, startError);
+    std::wstring profile;  // the pair the generated textures were made with (generated.ini), so the cache header records it (ADR 0037)
+    {
+      const fs::path gen = root / L"replace" / L"disc" / L"generated.ini";
+      const std::string hex = IniValue(gen, "profile");
+      if (!hex.empty()) {
+        const auto idOf = [](const std::string& token) { return token.substr(0, token.find('@')); };
+        profile = L" --profile " + Widen(hex + ":" + std::to_string(upscalers::IndexOf(idOf(IniValue(gen, "upscaler.ui")))) + ":" +
+                                         std::to_string(upscalers::IndexOf(idOf(IniValue(gen, "upscaler.world")))));
+      }
+    }
+    const int code = RunTexup(pr, p, L"--prebuild \"" + root.wstring() + L"\" --progress" + profile, L"prebuild.log", line, startError);
     if (code == -1)
       return Finish(pr, i18n::F(L"hp2-texup.exe could not be started (Windows error {0}).", {std::to_wstring(startError)}), window, done);
     // Cancelled: hp2-texup was ended before renaming its "<cache>.part" (removed here, its own unfinished file); the earlier

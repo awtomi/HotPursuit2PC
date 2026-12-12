@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
@@ -221,6 +222,20 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
   return Use::Image;
 }
 
+std::uint64_t GeneratedProfile(const fs::path& texRoot) {
+  std::FILE* f = _wfopen((texRoot / L"replace" / L"disc" / L"generated.ini").c_str(), L"rb");
+  if (!f) return 0;
+  char line[256];
+  u64 v = 0;
+  while (std::fgets(line, sizeof line, f))
+    if (std::strncmp(line, "profile=", 8) == 0) {
+      v = std::strtoull(line + 8, nullptr, 16);
+      break;
+    }
+  std::fclose(f);
+  return v;
+}
+
 Status Check(const fs::path& texRoot) {
   Status s;
   const std::vector<Source> sources = ScanReplace(texRoot / L"replace");
@@ -239,7 +254,7 @@ Status Check(const fs::path& texRoot) {
       if (e.scale == (1 << i)) ++s.byScale[i];
   for (const Source& src : sources)
     if (const IndexEntry* e = r.Find(src.hash); e && e->stamp == src.stamp) ++s.current;
-  s.upToDate = r.header().fingerprint == Fingerprint(sources) && s.current == s.sources;
+  s.upToDate = r.header().fingerprint == Fingerprint(sources) && s.current == s.sources && r.header().reserved[0] == GeneratedProfile(texRoot);
   return s;
 }
 

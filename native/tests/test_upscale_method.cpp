@@ -129,4 +129,86 @@ TEST(model_changed_for_retry) {
   CHECK(!texup::ModelChanged("photo", "lanczos-fallback", Model::Nomos));
 }
 
+TEST(pair_args_parse_and_report_errors) {  // ADR 0037
+  texup::MethodOptions o;
+  std::wstring err;
+  CHECK(!o.PairMode());
+  const std::wstring x4 = L"realesrgan-x4plus", nomos = L"nomos8ksc", bi = L"builtin", au = L"auto", bad = L"nomos", ui = L"ui", world = L"world", up = L"UI";
+  CHECK_EQ(texup::ConsumeMethodArg(L"--ui-upscaler", &bi, o, err), 2);
+  CHECK(o.uiUpscaler == "builtin" && o.PairMode());
+  CHECK_EQ(texup::ConsumeMethodArg(L"--world-upscaler", &au, o, err), 2);
+  CHECK(o.worldUpscaler == "auto");
+  CHECK_EQ(texup::ConsumeMethodArg(L"--ui-upscaler", &nomos, o, err), 2);
+  CHECK(o.uiUpscaler == "nomos8ksc");
+  CHECK_EQ(texup::ConsumeMethodArg(L"--world-upscaler", &x4, o, err), 2);
+  CHECK(o.worldUpscaler == "realesrgan-x4plus");
+  CHECK_EQ(texup::ConsumeMethodArg(L"--ui-upscaler", &bad, o, err), -1);  // a --method word is not a slot id
+  CHECK(!err.empty() && o.uiUpscaler == "nomos8ksc");
+  CHECK_EQ(texup::ConsumeMethodArg(L"--world-upscaler", nullptr, o, err), -1);
+  CHECK_EQ(texup::ConsumeMethodArg(L"--only-category", &ui, o, err), 2);
+  CHECK(o.onlyCategory && *o.onlyCategory == texup::Category::UI);
+  CHECK_EQ(texup::ConsumeMethodArg(L"--only-category", &world, o, err), 2);
+  CHECK(*o.onlyCategory == texup::Category::World);
+  CHECK_EQ(texup::ConsumeMethodArg(L"--only-category", &up, o, err), -1);
+  CHECK_EQ(texup::ConsumeMethodArg(L"--only-category", nullptr, o, err), -1);
+  CHECK(*o.onlyCategory == texup::Category::World);  // unchanged after an error
+}
+
+TEST(method_is_an_alias_of_a_slot_pair) {
+  using texup::SlotPair;
+  CHECK(texup::PairOfMethod(Method::Standard) == SlotPair({"realesrgan-x4plus", "realesrgan-x4plus"}));
+  CHECK(texup::PairOfMethod(Method::Balanced) == SlotPair({"realesrgan-x4plus", "auto"}));
+  CHECK(texup::PairOfMethod(Method::Nomos) == SlotPair({"nomos8ksc", "nomos8ksc"}));
+  CHECK(texup::PairOfMethod(Method::Lanczos) == SlotPair({"builtin", "builtin"}));
+  texup::MethodOptions o;
+  CHECK(texup::SlotsOf(o) == SlotPair());  // no arguments: standard
+  o.method = Method::Nomos;
+  CHECK(texup::SlotsOf(o) == SlotPair({"nomos8ksc", "nomos8ksc"}));
+  o.uiUpscaler = "builtin";  // explicit slots win; the missing side is the default upscaler
+  CHECK(texup::SlotsOf(o) == SlotPair({"builtin", "realesrgan-x4plus"}));
+  o.worldUpscaler = "auto";
+  CHECK(texup::SlotsOf(o) == SlotPair({"builtin", "auto"}));
+  // the slots reproduce the --method resolution for a classifier choice (the alias is exact where the model is decided)
+  texup::Choice c;
+  c.model = Model::Nomos;
+  c.rule = "vegetation";
+  const texup::SlotPair bal = texup::PairOfMethod(Method::Balanced);
+  CHECK(texup::ResolveModelFor(texup::Category::World, bal, &c, std::nullopt, true) == texup::ResolveModel(Method::Balanced, &c, std::nullopt, true));
+  CHECK(texup::ResolveModelFor(texup::Category::World, bal, &c, std::nullopt, false) == Model::Std);
+}
+
+TEST(per_category_model_resolution_and_the_classifier_need) {
+  using texup::Category;
+  using texup::SlotPair;
+  texup::Choice veg;
+  veg.model = Model::Nomos;
+  veg.rule = "vegetation";
+  // ui-only AI: the World goes to the built-in filter
+  const SlotPair uiOnly({"realesrgan-x4plus", "builtin"});
+  CHECK(texup::ResolveModelFor(Category::UI, uiOnly, &veg, std::nullopt, true) == Model::Std);
+  CHECK(texup::ResolveModelFor(Category::World, uiOnly, &veg, std::nullopt, true) == Model::Lanczos);
+  // world-only AI
+  const SlotPair worldOnly({"builtin", "nomos8ksc"});
+  CHECK(texup::ResolveModelFor(Category::UI, worldOnly, nullptr, std::nullopt, true) == Model::Lanczos);
+  CHECK(texup::ResolveModelFor(Category::World, worldOnly, nullptr, std::nullopt, true) == Model::Nomos);
+  CHECK(texup::ResolveModelFor(Category::World, worldOnly, nullptr, std::nullopt, false) == Model::Std);  // Nomos missing: demotes to Std
+  // custom: independent upscalers; auto uses the classifier and honours an override
+  const SlotPair custom({"realesrgan-x4plus", "auto"});
+  CHECK(texup::ResolveModelFor(Category::World, custom, &veg, std::nullopt, true) == Model::Nomos);
+  CHECK(texup::ResolveModelFor(Category::UI, custom, &veg, std::nullopt, true) == Model::Std);  // (the UI slot is not "auto")
+  CHECK(texup::ResolveModelFor(Category::World, custom, &veg, Model::Lanczos, true) == Model::Lanczos);
+  // off
+  const SlotPair off({"builtin", "builtin"});
+  CHECK(texup::ResolveModelFor(Category::UI, off, nullptr, std::nullopt, true) == Model::Lanczos);
+  CHECK(texup::ResolveModelFor(Category::World, off, nullptr, std::nullopt, true) == Model::Lanczos);
+  // the classifier is needed only when the answer depends on the texture
+  CHECK(!texup::NeedsClassifier(SlotPair()));
+  CHECK(!texup::NeedsClassifier(off));
+  CHECK(texup::NeedsClassifier(uiOnly) && texup::NeedsClassifier(worldOnly) && texup::NeedsClassifier(custom));
+  CHECK(texup::NeedsClassifier(SlotPair({"auto", "auto"})));
+  // nomos is needed for the lookup when a slot asks for it, directly or through auto
+  CHECK(texup::PairUsesNomos(worldOnly) && texup::PairUsesNomos(custom) && !texup::PairUsesNomos(uiOnly) && !texup::PairUsesNomos(off));
+  CHECK(texup::IsSlotId("builtin") && texup::IsSlotId("auto") && !texup::IsSlotId("balanced") && !texup::IsSlotId(""));
+}
+
 MINITEST_MAIN()
