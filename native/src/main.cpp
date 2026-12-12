@@ -433,7 +433,7 @@ FILE* g_stutter = nullptr;
 // The pad poll stores the pad context (ctl::PadContext) here; StutterTick derives the phase from it. Per phase the frame and Present
 // times are kept in memory (capped) and summarised as a stutter.log line on each phase change and at exit. HP2_FRAMETIMES=1 also
 // writes every frame to <data root>\frametimes.csv (HP2_FRAMETIMES=<path> keeps the old meaning: that file).
-std::atomic<int> g_phaseCtx{ctl::kFrontendMenu};
+std::atomic<int> g_phaseCtx{ctl::kMovie};  // (no pad poll yet: matches no phase rule, so Boot)
 struct PhaseStats {
   std::vector<float> frame, present;
   std::uint64_t ticksLost = 0, stateCreates = 0;
