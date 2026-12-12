@@ -2467,7 +2467,8 @@ void PadPoll() {
   }
   const bool racing = RaceInputActive();
   const int padContext = CurrentPadContext(racing);
-  g_phaseCtx.store(padContext, std::memory_order_relaxed);
+  // (the context defaults to the front-end menu before any screen name was read: that is not a menu seen, so it stays "unknown" for the phases)
+  g_phaseCtx.store(padContext == ctl::kFrontendMenu && g_padScreenKind == 0 ? ctl::kMovie : padContext, std::memory_order_relaxed);
   {
     static int lastRacing = -1, racingLogs = 0;
     if (static_cast<int>(racing) != lastRacing) {  // (the Modern layout's A depends on it)
