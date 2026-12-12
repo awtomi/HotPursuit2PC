@@ -8,6 +8,10 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Upscalers: sources and .pth import
+- **Clear sources:** the upscaler section is split into three labelled cards: Built-in (bundled), Downloadable (ncnn, ready to use: Real-ESRGAN from github.com/xinntao/Real-ESRGAN, Nomos8kSC on OpenModelDB) and Import your own. New **Import .pth model...** button (with a `.pth` badge) next to **Import ncnn model folder...**. Six languages.
+- **Portable conversion runtime (mechanism only):** the .pth import can use a pinned portable Python + torch + spandrel + pnnx in `<data>\tmp\pth-runtime`, downloaded only after a dialog that lists every file, host, size (about 170 MB download, 450 MB on disk) and folder, and only on an explicit Yes. Every file is checked by size and SHA-256; the folder is offered for deletion afterwards (also after a failure or a cancel) and only that exact folder can be removed. Not enabled yet: part of the lockfile is still unpinned (see `docs/research/pth-portable-runtime.md`), so the button path stays hidden and your own Python / pnnx (`python_path`, `pnnx_path`, PATH) is used as before.
+
 ### First-run setup (OOBE)
 - **Guided first run:** Language, Disc (skipped when your disc is already valid), Quick Setup (Recommended, Balanced, Quality, Low-end), Effects, Controls and a Summary where every line takes you back to its step. Skip Setup is on every step and applies the recommended picture profile and the right controls for your device. Existing installs are never asked; "Run Setup Again" is on Home. 120 FPS is never chosen for you (see ADR 0039).
 - **Controls step:** pick Classic (PS2), Modern (triggers), Keyboard (default) or Custom (opens the Controls page); each card shows a schematic with accelerate, brake, handbrake, nitro, camera and pause. Press a button or key to light its label. A controller is detected through XInput; with none found the keyboard is preselected. A checkbox sets "Controls card at start". Six languages.

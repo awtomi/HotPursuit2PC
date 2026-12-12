@@ -764,15 +764,48 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
   return true;
 }
 
-bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done) {
+bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done, bool setupPortable,
+                     const hp2pth::DownloadFn& download) {
   if (!Begin(pr, Job::ModelImport)) return false;
-  g_worker = std::thread([&pr, p, pth, window, done, py = fs::path(cfg.pythonPath), pn = fs::path(cfg.pnnxPath)] {
+  g_worker = std::thread([&pr, p, pth, window, done, py = fs::path(cfg.pythonPath), pn = fs::path(cfg.pnnxPath), setupPortable, download] {
+    if (setupPortable && !hp2pth::RuntimeReady(p.data)) {  // the temporary Python tools (the player said Yes): download, verify, install
+      hp2pth::Options po;
+      po.dataRoot = p.data;
+      po.download = download;
+      po.cancel = &pr.cancel;
+      po.progress = [&pr](double f, const std::wstring& what, const std::wstring& item) {
+        pr.fraction = f * 0.7;  // (the conversion has the rest of the bar)
+        pr.SetStatus(what == L"Downloading" ? i18n::F(L"Downloading {0}...", {item}) : what == L"Verifying" ? std::wstring(i18n::T(L"Verifying...")) : std::wstring(i18n::T(L"Setting up the temporary Python tools...")));
+      };
+      po.bytes = [&pr](std::uint64_t d, std::uint64_t t) {
+        pr.bytes = d;
+        pr.total = t;
+      };
+      const hp2pth::Result pr2 = hp2pth::Prepare(po);
+      using PS = hp2pth::Status;
+      const std::wstring pd = pr2.detail;
+      std::wstring perr;
+      switch (pr2.status) {
+        case PS::Ok: break;
+        case PS::Cancelled: perr = i18n::T(L"Import cancelled. Nothing was changed."); break;
+        case PS::NotPinned: perr = i18n::T(L"The temporary Python tools are not pinned yet in this version, so they cannot be downloaded."); break;
+        case PS::NetworkFailed: perr = i18n::F(L"Download failed: {0}. Try again.", {pd}); break;
+        case PS::Mismatch: perr = i18n::F(L"{0} is not the expected file (damaged, incomplete or another version). Nothing was installed.", {pd}); break;
+        case PS::WriteFailed: perr = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {pd}); break;
+        case PS::ExtractFailed: case PS::PipFailed: case PS::LaunchFailed: perr = i18n::F(L"The temporary Python tools could not be set up ({0}).", {pd}); break;
+      }
+      if (!perr.empty()) {
+        Finish(pr, perr, window, done, static_cast<int>(pr2.status));
+        return;
+      }
+    }
+    const hp2pth::Tools tools = hp2pth::ResolveTools(p.data, py, pn);  // configured paths win, then the portable runtime, else PATH
     hp2models::PthOptions o;
     o.pth = pth;
     o.dataRoot = p.data;
     o.script = p.dir / L"tools" / L"convert-pth-to-ncnn.ps1";
-    o.python = py;
-    o.pnnx = pn;
+    o.python = tools.python;
+    o.pnnx = tools.pnnx;
     o.cancel = &pr.cancel;
     o.progress = [&pr](double f, const std::wstring& what) {
       pr.fraction = f;

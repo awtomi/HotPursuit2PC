@@ -131,6 +131,7 @@ enum : int {
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
+  kTexImportPth, kTexOmdb,                                                                                  // Import .pth model..., OpenModelDB page
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
@@ -1535,17 +1536,17 @@ void ImportEsrgan() {
 
 // "Add upscale model...": the system's file chooser for the model download (.zip) or one of its files (.param / .bin: the folder they are
 // in is the source). Only the allowlisted models are installed (upscale_models.h); an unknown file is refused with a message.
-fs::path PickModelSource() {
+fs::path PickModelSource(bool pthOnly = false) {
   fs::path result;
   IFileOpenDialog* dlg = nullptr;
   if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
   DWORD opts = 0;
   dlg->GetOptions(&opts);
   dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
-  const std::wstring models = T(L"Upscale model (.zip, .param, .bin, .pth)"), all = T(L"All files");
-  const COMDLG_FILTERSPEC types[] = {{models.c_str(), L"*.zip;*.param;*.bin;*.pth"}, {all.c_str(), L"*.*"}};
+  const std::wstring models = T(pthOnly ? L"PyTorch model (.pth)" : L"Upscale model (.zip, .param, .bin, .pth)"), all = T(L"All files");
+  const COMDLG_FILTERSPEC types[] = {{models.c_str(), pthOnly ? L"*.pth" : L"*.zip;*.param;*.bin;*.pth"}, {all.c_str(), L"*.*"}};
   dlg->SetFileTypes(2, types);
-  dlg->SetTitle(T(L"Choose the upscale model file or folder"));
+  dlg->SetTitle(T(pthOnly ? L"Choose the PyTorch .pth model" : L"Choose the upscale model file or folder"));
   {  // opens in Downloads (only the path is asked for here)
     const fs::path dl = hp2esrgan::DownloadsFolder();
     IShellItem* folder = nullptr;
@@ -1655,8 +1656,66 @@ void AddUpscaleModel() {
   else StartModelImport(g.job, g.paths, src, g.wnd, kJobDone);
 }
 
+// ---- "Import .pth model...": the PyTorch weights are converted on this PC. The Python tools come from the player (python_path / pnnx_path, PATH) or,
+// after an explicit Yes in the dialog below, from a pinned portable runtime in <data>\tmp\pth-runtime that is only used for this conversion. ----
+std::wstring PortableRuntimeQuestion() {
+  std::wstring list;
+  for (const hp2pth::Component& c : hp2pth::kManifest) {
+    const std::string host = hp2pth::HostOf(c.url);
+    list += F(L"- {0}  ({1}, {2})", {Widen(c.name), Widen(host), FormatBytes(c.size)}) + L"\n";
+  }
+  return F(L"To convert this .pth model the launcher needs Python, PyTorch and pnnx. They are not part of the game. If you press Yes, these files are "
+           L"downloaded:\n\n{0}\nDownload: about {1} MB. On disk: about {2} MB.\nFolder: {3}\n\nThey are only needed for the conversion and can be deleted "
+           L"afterwards (the launcher will offer it). Nothing is downloaded if you press No.",
+           {list, std::to_wstring(hp2pth::kApproxDownloadMb), std::to_wstring(hp2pth::kApproxDiskMb), hp2pth::RuntimeDir(g.paths.data).wstring()});
+}
+void ImportPth() {
+  if (g.job.running || g.game) return;
+  const fs::path src = PickModelSource(true);
+  if (src.empty()) return;
+  g.texResult.clear();
+  g.texBad = true;
+  // Only an allowlisted .pth is ever converted: judged BEFORE anything is downloaded.
+  std::error_code ec;
+  std::string hex;
+  const std::uintmax_t sz = fs::is_regular_file(src, ec) ? fs::file_size(src, ec) : 0;
+  if (ec || sz == 0 || !hp2esrgan::Sha256Hex(src, hex)) return Toast(g.texResult = T(L"That .pth file could not be read."));
+  if (!hp2models::MatchPth(hex, sz)) return Toast(g.texResult = T(L"This .pth is not one of the models the launcher can convert. Only the listed models can be added."));
+  g.texBad = false;
+  const hp2pth::Tools own = hp2pth::ResolveTools(g.paths.data, fs::path(g.cfg.pythonPath), fs::path(g.cfg.pnnxPath));
+  const bool haveTools = (!own.python.empty() || !hp2models::FindOnPath(L"python").empty()) && (!own.pnnx.empty() || !hp2models::FindOnPath(L"pnnx").empty());
+  if (haveTools) {
+    StartPthConvert(g.job, g.paths, g.cfg, src, g.wnd, kJobDone);
+    return;
+  }
+  if (hp2pth::EntryGate(hp2pth::kManifest, false) != hp2pth::Gate::AskConfirm) {  // not every file is pinned: no download is offered
+    g.texBad = true;
+    return Toast(g.texResult = T(L"The temporary Python tools are not pinned yet in this version. Set python_path / pnnx_path in launcher.ini or add Python and pnnx to PATH."));
+  }
+  if (MessageBoxW(g.wnd, PortableRuntimeQuestion().c_str(), T(L"Download the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+  const hp2pth::DownloadFn dl = [](const std::string& url, const fs::path& dest, const std::atomic<bool>& cancel,
+                                  const std::function<void(std::uint64_t, std::uint64_t)>& progress, std::string& err) {
+    return update::Download(url, dest, progress, cancel, err);
+  };
+  StartPthConvert(g.job, g.paths, g.cfg, src, g.wnd, kJobDone, true, dl);
+}
+// After a conversion (done, failed or cancelled): the temporary runtime folder is offered for deletion (Yes is the default). Only the exact folder
+// <data>\tmp\pth-runtime is ever removed (hp2pth::RemoveRuntime).
+void OfferRuntimeCleanup() {
+  const fs::path dir = hp2pth::RuntimeDir(g.paths.data);
+  std::error_code ec;
+  if (hp2pth::PlanCleanup(fs::exists(dir, ec), hp2pth::CleanupMode::Ask) != hp2pth::CleanupAction::Ask) return;
+  const std::wstring q = F(L"The temporary Python tools ({0}) are no longer needed. Delete them now to free the space?\nFolder: {1}", {FormatBytes(hp2pth::FolderBytes(dir)), dir.wstring()});
+  if (MessageBoxW(g.wnd, q.c_str(), T(L"Delete the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1) != IDYES) return;
+  const hp2pth::Removal r = hp2pth::RemoveRuntime(g.paths.data, dir);
+  if (r == hp2pth::Removal::Removed || r == hp2pth::Removal::NotThere) Toast(T(L"Temporary Python tools deleted."));
+  else Toast(F(L"The temporary folder could not be deleted: {0}", {dir.wstring()}));
+}
+
 // "Open GitHub page": the official Real-ESRGAN releases page in the default browser, only when the player presses it.
 void OpenEsrganGithub() { ShellExecuteW(g.wnd, L"open", L"https://github.com/xinntao/Real-ESRGAN/releases", nullptr, nullptr, SW_SHOWNORMAL); }
+// The model's page on OpenModelDB (the url THIRD_PARTY_NOTICES.md already lists), only when the player presses it.
+void OpenNomosPage() { ShellExecuteW(g.wnd, L"open", L"https://openmodeldb.info/models/4x-Nomos8kSC", nullptr, nullptr, SW_SHOWNORMAL); }
 
 void ToggleRecycleImport() {
   g.cfg.recycleImport = !g.cfg.recycleImport;
@@ -3235,9 +3294,23 @@ void PaintTextures(Graphics& gr) {
         st::Plain(gr, hint, RectF(x + 16, ay, noteW, hintH), 15, pal.orangeHi, Align::Left, true);
         ay += hintH + gap;
       }
-      Button(gr, kTexAddModel, RectF(x, ay, std::min(availW, 520.0f), 38), L"Add upscale model...", nr++, 0, 19, !busy && !g.game, Align::Left);
-      ay += 38.0f + gap;
     }
+    // Where each kind of upscaler comes from: three labelled cards (built-in, downloadable ncnn, the player's own .pth / ncnn folder).
+    const float cardW = std::min(availW, 600.0f), cardTextW = std::min(availW - 16.0f, 800.0f);
+    const auto card = [&](const wchar_t* title, const wchar_t* text) {
+      Section(gr, T(title), x, ay, cardW);
+      ay += 32.0f;
+      const std::wstring body = T(text);
+      const float bh = st::PlainHeight(gr, body, cardTextW, 15) + 4.0f;
+      Body(gr, body, RectF(x + 8, ay, cardTextW, bh), pal.dim, 15);
+      ay += bh + gap;
+    };
+    card(L"Built-in (bundled)",
+         L"Built-in filter (Lanczos): part of the launcher, nothing to download and no graphics card needed. Fast, but softer than an AI upscaler.");
+    card(L"Downloadable (ncnn, ready to use)",
+         L"Real-ESRGAN x4plus (ncnn-vulkan build, .zip, BSD-3-Clause): get it from github.com/xinntao/Real-ESRGAN (Releases, "
+         L"realesrgan-ncnn-vulkan-20220424-windows.zip), then import it below. Nomos8kSC 4x (ncnn pair, about 33 MB, CC BY 4.0): see openmodeldb.info "
+         L"(4xNomos8kSC), then import it with the buttons at the end.");
     row(kTexFolder, nr++, ay, L"Real-ESRGAN Folder", g.cfg.esrganFolder.empty() ? L"(not set)" : ShortPath(g.cfg.esrganFolder), false);
     ay += rh + gap - 3.0f;  // (the row band is rh - 3 high)
     {  // Installed / Not installed: the upscaler the launcher uses (tools\realesrgan, complete) or the one in the folder chosen above
@@ -3251,10 +3324,32 @@ void PaintTextures(Graphics& gr) {
     ay += 38.0f + gap;
     Button(gr, kTexGithub, RectF(x, ay, std::min(availW, 520.0f), 38), L"Open GitHub page", nr++, 0, 19, !g.game, Align::Left);
     ay += 38.0f + gap;
+    Button(gr, kTexOmdb, RectF(x, ay, std::min(availW, 520.0f), 38), L"Open OpenModelDB page (Nomos8kSC)", nr++, 0, 19, !g.game, Align::Left);
+    ay += 38.0f + gap;
     Button(gr, kTexRecycle, RectF(x, ay, std::min(availW, 520.0f), 38),
            g.cfg.recycleImport ? L"Recycle the downloaded file after import: On" : L"Recycle the downloaded file after import: Off", nr++, 0, 19,
            !busy && !g.game, Align::Left);
     ay += 38.0f + gap;
+    card(L"Import your own (.pth / ncnn folder)",
+         L".pth: PyTorch weights, converted to ncnn on this PC (needs Python and pnnx: yours, or temporary ones the launcher downloads only after you "
+         L"confirm). ncnn folder or .zip: a ready .param + .bin pair. Only the models the launcher lists are accepted.");
+    {
+      const float bw = std::min(availW, 520.0f), badgeW = 58.0f;
+      Button(gr, kTexImportPth, RectF(x, ay, bw - badgeW - 8.0f, 38), L"Import .pth model...", nr++, 0, 19, !busy && !g.game, Align::Left);
+      const RectF badge(x + bw - badgeW, ay + 4.0f, badgeW, 30.0f);  // the format this button takes
+      Pen bp(Ca(pal.orange, 200), 1.5f);
+      gr.DrawRectangle(&bp, badge.X + 0.5f, badge.Y + 0.5f, badge.Width - 1.0f, badge.Height - 1.0f);
+      st::Outlined(gr, L".pth", badge, st::ItemFamily(), FontStyleBold, 16, pal.orange, Align::Center, 0.0f, 0.0f);
+      ay += 38.0f + gap;
+      Button(gr, kTexAddModel, RectF(x, ay, bw, 38), L"Import ncnn model folder...", nr++, 0, 19, !busy && !g.game, Align::Left);
+      ay += 38.0f + gap;
+      if (hp2pth::Evaluate(hp2pth::kManifest) != hp2pth::Availability::Ready) {  // the download of the temporary tools stays hidden until every file is pinned
+        const std::wstring hint = T(L"Temporary Python tools: not available yet in this version. Use your own Python and pnnx (python_path / pnnx_path in launcher.ini).");
+        const float hh = std::max(22.0f, st::PlainHeight(gr, hint, cardTextW, 14));
+        st::Plain(gr, hint, RectF(x + 8, ay, cardTextW, hh), 14, pal.faint, Align::Left, true);
+        ay += hh + gap;
+      }
+    }
     // Retry Low-Quality Textures: only for a pack with a quality record at the scale chosen (a legacy pack has none: nothing is offered),
     // needs the upscaler (the retry is for the model's textures). Zero weak textures: a line saying so instead of the button.
     if (!busy && method != 1 && !hdOff && g.hd.generated && !ScaleChanged() && !g.esrgan.empty()) {
@@ -5999,6 +6094,8 @@ void Activate(int id) {
     case kTexMvUi: return UpscalerMigrate(1);
     case kTexMvWorld: return UpscalerMigrate(2);
     case kTexAddModel: return AddUpscaleModel();
+    case kTexImportPth: return ImportPth();
+    case kTexOmdb: return OpenNomosPage();
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
     case kOldMove: case kOldKeep: return OlderAnswer(id);
@@ -6546,7 +6643,9 @@ void JobDone(Job job) {
       return Toast(g.texResult);
     case Job::ModelImport:
       RefreshTextures();  // (g.nomos: the Nomos upscaler becomes usable)
-      return Toast(error.empty() ? g.job.Status() : error);
+      Toast(error.empty() ? g.job.Status() : error);
+      OfferRuntimeCleanup();  // (the temporary Python tools, if a .pth conversion made them: also after a failure or a cancel)
+      return;
     case Job::UpscalerInstall:
       RefreshTextures();  // (g.esrgan / g.nomos: the installed upscaler is used from now on)
       hdEst.valid = false;

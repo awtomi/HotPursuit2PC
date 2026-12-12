@@ -12,6 +12,7 @@
 #include "hd_eta.h"
 #include "oobe_profile.h"
 #include "profile.h"
+#include "pth_runtime.h"
 #include "recycle.h"
 #include "upscaler_install.h"
 #include "upscaler_registry.h"
@@ -141,7 +142,10 @@ fs::path FindUpscaleModel(const Paths& p, std::string_view id);
 bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void* window, unsigned done);
 // Direct .pth import: an allowlisted .pth (SHA-256) is converted with the player's python (torch + spandrel) and pnnx by tools\convert-pth-to-ncnn.ps1
 // (hidden, 15 min cap, staging under <data>\tmp) and the pair installed into <data>\upscale-models with a provenance note. Job::ModelImport.
-bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done);
+// Tools: python_path / pnnx_path win, then the portable runtime in <data>\tmp\pth-runtime (hp2pth, when ready), then PATH. `setupPortable` (only after the
+// player's explicit Yes) first downloads + verifies + installs that runtime with `download`; the temp folder is left for the caller to offer deleting.
+bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::path& pth, void* window, unsigned done, bool setupPortable = false,
+                     const hp2pth::DownloadFn& download = hp2pth::DownloadFn());
 // The HD upscaling method (hd_upscaler.h). `HdUpscalerSetting`: the choice in launcher.ini; `NomosInstalled`: the Nomos model is installed;
 // `HdMethodChanged`: textures\replace\disc\generated.ini was made with another effective method than the one the next Generate would use
 // (an old file without the keys is Standard). `texturesFolder` empty: the default folder.

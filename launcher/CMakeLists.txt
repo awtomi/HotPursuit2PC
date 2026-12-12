@@ -25,7 +25,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HP2_APP_ICON}"
 configure_file(res/hp2-launcher.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
 add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
-               src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/upscale_models.cpp src/upscale_models.h src/upscaler_install.cpp src/upscaler_install.h src/upscaler_registry.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
+               src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/upscale_models.cpp src/upscale_models.h src/upscaler_install.cpp src/upscaler_install.h src/upscaler_registry.h src/pth_runtime.cpp src/pth_runtime.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"  # the settings table and hp2native.ini, shared with the game
@@ -74,6 +74,9 @@ if(BUILD_TESTING)
   # Direct .pth import: allowlist, plausibility, quoting, exit codes via a fake converter, staging -> install with provenance.
   hp2_add_test(test_pth_import SOURCES tests/test_pth_import.cpp src/upscale_models.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
   target_include_directories(test_pth_import PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Portable .pth runtime: pinned / unpinned manifest, SHA-256 verification (in memory + file), deletion path guard, dialog logic, fake download flow. No network.
+  hp2_add_test(test_pth_runtime SOURCES tests/test_pth_runtime.cpp src/pth_runtime.cpp src/upscale_models.cpp src/esrgan_import.cpp src/recycle.cpp LIBS shell32 ole32 bcrypt cabinet)
+  target_include_directories(test_pth_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # HD upscaling method: setting parse, effective method, generation cache key (Standard unchanged), texup arguments, estimate factors.
   hp2_add_test(test_hd_upscaler SOURCES tests/test_hd_upscaler.cpp)
   target_include_directories(test_hd_upscaler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -117,7 +120,7 @@ if(BUILD_TESTING)
   hp2_add_test(test_feedback SOURCES tests/test_feedback.cpp LIBS user32)
   target_include_directories(test_feedback PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # launcher.ini -> hp2-texup's arguments (Hardware Usage chain); links the launcher's task code without its GUI.
-  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp src/upscaler_install.cpp
+  hp2_add_test(test_usage_chain SOURCES tests/test_usage_chain.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp src/upscaler_install.cpp src/pth_runtime.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"
@@ -126,7 +129,7 @@ if(BUILD_TESTING)
   target_include_directories(test_usage_chain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_usage_chain PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/usage-chain")
   # OOBE part 1: quick-profile cards from hw::Recommend, ini state + migration, resume step, installer language seed (no GUI).
-  hp2_add_test(test_oobe_profile SOURCES tests/test_oobe_profile.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp src/upscaler_install.cpp
+  hp2_add_test(test_oobe_profile SOURCES tests/test_oobe_profile.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp src/upscaler_install.cpp src/pth_runtime.cpp
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"
