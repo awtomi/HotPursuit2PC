@@ -4,7 +4,7 @@
 //
 // Pinned manifest: every file has an https url, a size and a SHA-256. A component with an empty hash (or url) is "unpinned": while any
 // component is unpinned the whole feature reports NotPinned and the Download path is hidden (the same rule as upscalers::Downloadable).
-// No hash is ever invented: see docs/research/pth-portable-runtime.md for how the lockfile is completed.
+// The shipped manifest is fully pinned; no hash is ever invented: see docs/research/pth-portable-runtime.md for how the lockfile is updated.
 // No UI and no i18n here: statuses carry a detail for the caller to word. The download is injected (tests never touch the network).
 #pragma once
 #include <atomic>
@@ -29,11 +29,13 @@ struct Component {
   Kind kind;
 };
 
-// Windows amd64, CPython 3.12. Verified pins only; the rest stays empty on purpose (STILL UNPINNED).
+// Windows amd64, CPython 3.12. Every entry is pinned from the PyPI JSON "urls" entry (digests.sha256) of the exact file. The Python embed
+// SHA-256 was computed locally from the download (its MD5 matched python.org's fe8ef205f2e9c3ba44d0cf9954e1abd3).
 inline constexpr Component kManifest[] = {
     {"Python 3.12.10 (embeddable)", "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip", 11133606,
-     "" /* python.org publishes MD5 fe8ef205f2e9c3ba44d0cf9954e1abd3 only: SHA-256 not known */, Kind::PythonEmbed},
-    {"pip (wheel)", "", 0, "", Kind::PipWheel},
+     "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3", Kind::PythonEmbed},
+    {"pip 26.3.1 (wheel)", "https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl",
+     1951159, "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb", Kind::PipWheel},
     {"torch 2.15.0", "https://files.pythonhosted.org/packages/74/0b/a57c0b58a64b7a197dc40fc464bb96c0de867f95a2b1cbb3ec9e54414fde/torch-2.15.0-cp312-cp312-win_amd64.whl",
      126738207, "f2bd0a3709a7493a6ef2ac5a654111242a854439f7558f910b6b653b56f7504d", Kind::Wheel},
     {"torchvision 0.29.2", "https://files.pythonhosted.org/packages/cf/9a/a728c3af061bff5e0c8a8389b6dfe99646f8290a2f6a5f8fb624a0c15b92/torchvision-0.29.2-py3-none-win_amd64.whl",
@@ -44,24 +46,36 @@ inline constexpr Component kManifest[] = {
      320811, "6c93e3ecbeb0e548fd2df45a605472b34c1614287c56b51bb33cdef7ae5235b5", Kind::Wheel},
     {"einops 0.8.2", "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl",
      65638, "54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193", Kind::Wheel},
-    // ---- STILL UNPINNED (no wheel / hash yet) ----
-    {"numpy", "", 0, "", Kind::Wheel},
-    {"safetensors", "", 0, "", Kind::Wheel},
-    {"Pillow", "", 0, "", Kind::Wheel},
-    {"typing_extensions", "", 0, "", Kind::Wheel},
-    {"sympy", "", 0, "", Kind::Wheel},
-    {"mpmath", "", 0, "", Kind::Wheel},
-    {"networkx", "", 0, "", Kind::Wheel},
-    {"jinja2", "", 0, "", Kind::Wheel},
-    {"MarkupSafe", "", 0, "", Kind::Wheel},
-    {"fsspec", "", 0, "", Kind::Wheel},
-    {"filelock", "", 0, "", Kind::Wheel},
-    {"setuptools", "", 0, "", Kind::Wheel},
+    // Dependency closure (requires_dist, no extras). mpmath is held at 1.3.0 because sympy 1.14.0 requires mpmath<1.4.
+    {"numpy 2.5.5", "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     12580189, "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", Kind::Wheel},
+    {"safetensors 0.8.0", "https://files.pythonhosted.org/packages/1b/6d/3fba214c1e5e0f69991677ec3bc17023f0421776975e1de0c682dca475e2/safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+     355540, "096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f", Kind::Wheel},
+    {"Pillow 13.0.0", "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl",
+     7272166, "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b", Kind::Wheel},
+    {"typing_extensions 4.16.0", "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+     45571, "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", Kind::Wheel},
+    {"sympy 1.14.0", "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+     6299353, "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", Kind::Wheel},
+    {"mpmath 1.3.0", "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+     536198, "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c", Kind::Wheel},
+    {"networkx 3.7", "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+     2142205, "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0", Kind::Wheel},
+    {"jinja2 3.1.6", "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+     134899, "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67", Kind::Wheel},
+    {"MarkupSafe 3.0.4", "https://files.pythonhosted.org/packages/3f/bf/62495e180b7000aaf30000fff849e933f74264638057176cf46852500adc/markupsafe-3.0.4-cp312-cp312-win_amd64.whl",
+     14303, "11935df9bf455ed0c04eb87bcd720f02b1fe5e02128a9430f23aed6f93336fc7", Kind::Wheel},
+    {"fsspec 2026.9.0", "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+     221738, "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f", Kind::Wheel},
+    {"filelock 4.5.1", "https://files.pythonhosted.org/packages/44/5d/bbfbb4081910aea682908901ccceb34158e6bc97f575c75e9841b4037946/filelock-4.5.1-py3-none-any.whl",
+     249241, "45cc800b5371a30a688357e39462584ea36dfacc1409aa6e9fc384de395922aa", Kind::Wheel},
+    {"setuptools 84.2.1", "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+     876263, "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2", Kind::Wheel},
 };
 
 // What the confirmation dialog says (approximate totals).
-inline constexpr unsigned kApproxDownloadMb = 170;
-inline constexpr unsigned kApproxDiskMb = 450;
+inline constexpr unsigned kApproxDownloadMb = 195;  // manifest total is about 191 MB
+inline constexpr unsigned kApproxDiskMb = 800;     // wheels kept in dl + installed copy (estimate)
 
 // ---- manifest logic (pure) ----
 bool IsHex64(std::string_view s);  // 64 lower-case hex digits

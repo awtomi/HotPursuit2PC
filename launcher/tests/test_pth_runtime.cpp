@@ -49,17 +49,44 @@ struct Fake {
 };
 }  // namespace
 
-TEST(real_manifest_is_not_fully_pinned_and_says_which_parts) {
-  CHECK(Evaluate(kManifest) == Availability::NotPinned);
-  CHECK(!AllPinned(kManifest));
-  const std::vector<std::string> un = UnpinnedNames(kManifest);
-  const auto has = [&](const char* n) { return std::find(un.begin(), un.end(), std::string(n)) != un.end(); };
-  CHECK(has("numpy") && has("safetensors") && has("Pillow") && has("setuptools") && has("pip (wheel)"));
-  CHECK(has("Python 3.12.10 (embeddable)"));  // python.org gives MD5 only: never an invented SHA-256
-  CHECK(!has("torch 2.15.0") && !has("pnnx 20261020") && !has("spandrel 0.4.2") && !has("einops 0.8.2") && !has("torchvision 0.29.2"));
+TEST(real_manifest_is_fully_pinned) {
+  CHECK(Evaluate(kManifest) == Availability::Ready);
+  CHECK(AllPinned(kManifest));
+  CHECK(UnpinnedNames(kManifest).empty());
   CHECK(ManifestSane(kManifest));
-  CHECK(EntryGate(kManifest, false) == Gate::NotPinned);
+  CHECK(EntryGate(kManifest, false) == Gate::AskConfirm);
   CHECK(EntryGate(kManifest, true) == Gate::UseExisting);
+  // exactly one python embed and one pip wheel; unique file names and hashes
+  int py = 0, pip = 0;
+  std::vector<std::string> names, hashes;
+  for (const Component& c : kManifest) {
+    py += c.kind == Kind::PythonEmbed;
+    pip += c.kind == Kind::PipWheel;
+    names.push_back(FileNameOf(c));
+    hashes.push_back(c.sha256);
+  }
+  CHECK(py == 1 && pip == 1);
+  std::sort(names.begin(), names.end());
+  std::sort(hashes.begin(), hashes.end());
+  CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+  CHECK(std::adjacent_find(hashes.begin(), hashes.end()) == hashes.end());
+  // the approximate totals shown in the dialog track the manifest (MB = 10^6 bytes, 5 % slack)
+  const double mb = static_cast<double>(KnownBytes(kManifest)) / 1e6;
+  CHECK(mb < kApproxDownloadMb && mb > kApproxDownloadMb * 0.9);
+}
+
+TEST(unpinned_manifest_logic_with_synthetic_entries) {
+  Fake f;
+  std::vector<Component> m = f.m;
+  m.push_back({"numpy", "", 0, "", Kind::Wheel});
+  m.push_back({"Python (embeddable)", "https://www.python.org/ftp/python/x/py-embed.zip", 10, "", Kind::PythonEmbed});
+  CHECK(Evaluate(m) == Availability::NotPinned && !AllPinned(m));
+  const std::vector<std::string> un = UnpinnedNames(m);
+  CHECK(un.size() == 2 && un[0] == "numpy" && un[1] == "Python (embeddable)");
+  CHECK(ManifestSane(m));
+  CHECK(EntryGate(m, false) == Gate::NotPinned);
+  CHECK(EntryGate(m, true) == Gate::UseExisting);
+  CHECK(VerifyBytes(Span(f.dataA), m[2]) == Verify::NotPinned);
 }
 
 TEST(manifest_pins_are_well_formed_and_hosts_allowed) {
@@ -75,7 +102,10 @@ TEST(manifest_pins_are_well_formed_and_hosts_allowed) {
   CHECK(HostOf("http://files.pythonhosted.org/x").empty());
   CHECK_EQ(HostOf("https://www.python.org/ftp/a.zip"), std::string("www.python.org"));
   CHECK_EQ(FileNameOf(kManifest[2]), std::string("torch-2.15.0-cp312-cp312-win_amd64.whl"));
-  CHECK_EQ(KnownBytes(kManifest), 11133606ull + 126738207ull + 1379121ull + 18662314ull + 320811ull + 65638ull);
+  CHECK_EQ(std::string(kManifest[0].sha256), std::string("4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"));
+  std::uint64_t sum = 0;
+  for (const Component& c : kManifest) sum += c.size;
+  CHECK_EQ(KnownBytes(kManifest), sum);
 }
 
 TEST(pinned_logic_needs_https_size_and_lowercase_hex) {
@@ -114,7 +144,8 @@ TEST(sha256_of_in_memory_data_and_verification) {
   std::string flipped = f.dataA;
   flipped[0] = 'X';
   CHECK(VerifyBytes(Span(flipped), f.m[0]) == Verify::HashMismatch);  // same size, other content
-  CHECK(VerifyBytes(Span(f.dataA), kManifest[0]) == Verify::NotPinned);
+  const Component unpinned{"u", "", 0, "", Kind::Wheel};
+  CHECK(VerifyBytes(Span(f.dataA), unpinned) == Verify::NotPinned);
 }
 
 TEST(file_verification_size_hash_and_missing) {
@@ -204,7 +235,7 @@ TEST(cleanup_and_gate_dialog_logic) {
   Fake f;
   CHECK(EntryGate(f.m, false) == Gate::AskConfirm);  // pinned, not installed: ask first (no download without a Yes)
   CHECK(EntryGate(f.m, true) == Gate::UseExisting);
-  static_assert(kApproxDownloadMb == 170 && kApproxDiskMb == 450);
+  static_assert(kApproxDownloadMb == 195 && kApproxDiskMb == 800);
 }
 
 TEST(fetch_downloads_verifies_reuses_and_drops_only_the_bad_file) {
@@ -230,7 +261,9 @@ TEST(fetch_downloads_verifies_reuses_and_drops_only_the_bad_file) {
   // Not pinned: nothing is downloaded at all
   {
     Options u = o;
-    u.manifest = kManifest;
+    std::vector<Component> unp = f.m;
+    unp.push_back({"later", "", 0, "", Kind::Wheel});
+    u.manifest = unp;
     const Result r = Fetch(u);
     CHECK(r.status == Status::NotPinned && calls == 0);
   }
