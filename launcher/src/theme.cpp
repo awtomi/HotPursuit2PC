@@ -67,7 +67,7 @@ Theme MakeGame() {
   t.echo = true;
   t.dark = true;
   t.pal.flash = 0xAAFFD66E;  // (alpha: the strongest the press flash gets)
-  // What Performance Mode draws instead of the gradients: the average of each gradient over the backdrop, opaque.
+  // What Reduce animations and effects draws instead of the gradients: the average of each gradient over the backdrop, opaque.
   t.look.rowFill = 0xFF12151A;
   t.look.rowSel = 0xFF3E4146;
   t.look.cellFill = 0xFF181B1F;

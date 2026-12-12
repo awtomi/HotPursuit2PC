@@ -2,7 +2,7 @@
 //   Game UI Inspired  the default: Hot Pursuit 2's own front end (angled translucent panels, steel strips, the red echo).
 //   Simple Game UI    the same colours and accents, flat and clean (no angled translucency).
 //   System UI         a Windows 11 Fluent-like look: neutral surfaces, rounded corners, the system accent, light or dark.
-// Performance Mode turns any of them into plain opaque surfaces (no translucency, vignette, shadow or shine) and, in the launcher,
+// Reduce animations and effects turns any of them into plain opaque surfaces (no translucency, vignette, shadow or shine) and, in the launcher,
 // stops every animation (echo, flash, slideshow, fades). A theme is data: Apply() writes it into hp2style::pal / hp2style::look,
 // which the drawing functions (hp2_style.cpp) and the launcher read.
 #pragma once
@@ -19,7 +19,7 @@ enum class SystemMode { Auto = 0, Light = 1, Dark = 2 };
 inline constexpr int kThemeCount = 3;
 inline constexpr int kModeCount = 3;
 
-// Colours of the three button weights (Primary: the one main action, Secondary: everything else, Danger: destructive). Opaque in Performance Mode.
+// Colours of the three button weights (Primary: the one main action, Secondary: everything else, Danger: destructive). Opaque in Reduce animations and effects.
 struct ButtonColors {
   std::uint32_t primaryFill = 0, primaryEdge = 0, primaryText = 0;
   std::uint32_t secondaryFill = 0, secondaryEdge = 0;
@@ -30,7 +30,7 @@ struct Theme {
   ThemeKind kind = ThemeKind::Game;
   const wchar_t* key = L"game";               // launcher.ini [launcher] theme=
   const wchar_t* name = L"Game UI Inspired";  // what Settings shows (English; translated by i18n)
-  bool echo = true;                           // the red focus echo and the gold press flash (Performance Mode turns them off in the launcher)
+  bool echo = true;                           // the red focus echo and the gold press flash (Reduce animations and effects turns them off in the launcher)
   bool dark = true;
   hp2style::Palette pal;
   hp2style::Look look;
@@ -55,9 +55,9 @@ inline constexpr double kMinTextContrast = 4.5;  // WCAG AA for normal text (F1)
 
 // The three instances (System UI as its dark variant with the default accent).
 const Theme& ThemeAt(ThemeKind kind);
-// The theme in force: the chosen kind, the system light/dark choice resolved (Auto: env.systemLight), the accent, Performance Mode.
+// The theme in force: the chosen kind, the system light/dark choice resolved (Auto: env.systemLight), the accent, Reduce animations and effects.
 Theme Resolve(ThemeKind kind, SystemMode mode, const Env& env, bool performance);
-// The same theme as plain opaque surfaces (what Resolve does for Performance Mode).
+// The same theme as plain opaque surfaces (what Resolve does for Reduce animations and effects).
 Theme MakePerformance(Theme t);
 // Writes the theme into hp2style::pal and hp2style::look.
 void Apply(const Theme& t);

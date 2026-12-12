@@ -36,6 +36,7 @@ struct Settings {
   int deadzone = deadzone::kDefault;  // [controls] deadzone: percent of the pad sticks' travel ignored around the centre (0..40; launcher Settings; HP2_DEADZONE wins)
   int rumble = rumble::kDefault;  // [controls] rumble: strength of the controller vibration in percent (0 = off, 100 default; launcher Settings; HP2_RUMBLE wins)
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
+  int reduceMotion = 0;  // [overlay] reduce_motion: instant card / tab underline, and the 120 FPS mode falls back to 60 (F1 System tab; the launcher no longer writes it)
   int controlsCard = 1;  // [overlay] startup_controls: the controls card shown once at the start of the game (F1 System tab; overlay_ini.h)
 };
 

@@ -139,7 +139,7 @@ std::wstring FamilyNames() { MakeFonts(); return g_names; }
 void Grid(Graphics& g, RectF area, float cell, float alpha) {
   SolidBrush bg(With(pal.ink, alpha));
   g.FillRectangle(&bg, area);
-  if (look.kind == LookKind::System) {  // Mica-like: the surface tinted by the accent, corner to corner; solid in Performance Mode
+  if (look.kind == LookKind::System) {  // Mica-like: the surface tinted by the accent, corner to corner; solid in Reduce animations and effects
     if (!look.performance) {
       LinearGradientBrush tint(PointF(area.X, area.Y), PointF(area.GetRight(), area.GetBottom()), With(look.tintA, alpha), With(look.tintB, alpha));
       g.FillRectangle(&tint, area);
@@ -151,7 +151,7 @@ void Grid(Graphics& g, RectF area, float cell, float alpha) {
   for (float x = area.X + cell * 0.5f; x < area.GetRight(); x += cell, ++i) g.DrawLine(i % 4 == 0 ? &hi : &line, x, area.Y, x, area.GetBottom());
   i = 0;
   for (float y = area.Y + cell * 0.5f; y < area.GetBottom(); y += cell, ++i) g.DrawLine(i % 4 == 0 ? &hi : &line, area.X, y, area.GetRight(), y);
-  if (look.kind != LookKind::Game || look.performance) return;  // (flat looks and Performance Mode: no vignette)
+  if (look.kind != LookKind::Game || look.performance) return;  // (flat looks and Reduce animations and effects: no vignette)
   // the vignette of the game's backdrop: darker towards the edges
   GraphicsPath p;
   p.AddEllipse(area.X - area.Width * 0.25f, area.Y - area.Height * 0.35f, area.Width * 1.5f, area.Height * 1.7f);
@@ -164,7 +164,7 @@ void Grid(Graphics& g, RectF area, float cell, float alpha) {
 }
 
 void SteelStrip(Graphics& g, RectF r, float alpha) {
-  if (look.flat) {  // Simple and System: a flat band with thin edges (the Game look's Performance Mode too)
+  if (look.flat) {  // Simple and System: a flat band with thin edges (the Game look's Reduce animations and effects too)
     FillBox(g, look.strip, r, 0, alpha);
     if (look.kind == LookKind::System) {
       Pen edge(With(look.edge, alpha), 1.0f);

@@ -64,9 +64,13 @@ constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
 const Item kHdItem = {L"hd_textures", L"HD Textures", &Settings::hdTextures, hdopt::kCount, {L"Original (1x / Off)", L"2x", L"4x", L"8x"}};
 // The Controls card at start row ([overlay] startup_controls, overlay_ini.h) is the last list entry, after kItems.
 const Item kCardItem = {L"startup_controls", L"Controls card at start", &Settings::controlsCard, 2, {L"Off", L"On"}};
+// The Reduce in-game animations row ([overlay] reduce_motion): the card and tab underline snap; it also keeps the 120 FPS mode at 60. Last entry.
+const Item kReduceItem = {L"reduce_motion", L"Reduce in-game animations", &Settings::reduceMotion, 2, {L"Off", L"On"}};
 constexpr int kHdSlot = 11;
-constexpr int kListCount = kItemCount + 2;  // the pending settings: kItems, the HD row and the card row
-const Item& Row(int p) { return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : p <= kItemCount ? kItems[p - 1] : kCardItem; }
+constexpr int kListCount = kItemCount + 3;  // the pending settings: kItems, the HD row, the card row and the reduce-motion row
+const Item& Row(int p) {
+  return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : p <= kItemCount ? kItems[p - 1] : p == kItemCount + 1 ? kCardItem : kReduceItem;
+}
 std::atomic<bool> g_hdLive{true};  // turning HD textures on takes effect at once (else after a restart: the pack was not read)
 
 // The tabs (ADR 0037 A). A tab's body is a list of rows; the footer (Apply changes, Back) follows on every tab.
@@ -77,13 +81,14 @@ struct TabRow {
   RowKind kind;
   int a;
 };
-constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18;  // list entries (see Row)
+constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18, kPReduceMotion = 19;  // list entries (see Row)
 constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 0}, {RowKind::Setting, 1}, {RowKind::Setting, 2}, {RowKind::Setting, 3}, {RowKind::Setting, 4},
                                    {RowKind::Setting, 5}, {RowKind::Setting, 6}, {RowKind::Setting, 7}, {RowKind::Setting, 8}, {RowKind::Setting, 9},
                                    {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, 12}, {RowKind::Setting, 13}, {RowKind::Setting, 14}};
 constexpr TabRow kAudioRows[] = {{RowKind::Slider, 0}, {RowKind::Slider, 1}, {RowKind::Slider, 2}, {RowKind::Slider, 3}};
 constexpr TabRow kControlsRows[] = {{RowKind::Setting, kPControllerLayout}, {RowKind::Setting, kPMouseMenus}, {RowKind::Slider, 4}, {RowKind::Slider, 5}};
-constexpr TabRow kSystemRows[] = {{RowKind::Setting, kPLanguage}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart}, {RowKind::Quit, 0}};
+constexpr TabRow kSystemRows[] = {{RowKind::Setting, kPLanguage}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart},
+                                    {RowKind::Setting, kPReduceMotion}, {RowKind::Quit, 0}};
 constexpr int kMaxBody = static_cast<int>(sizeof kDisplayRows / sizeof kDisplayRows[0]);  // the tallest tab: the card keeps one height
 const wchar_t* const kTabNames[kTabCount] = {L"Display", L"Audio", L"Controls", L"System"};
 int BodyCountOf(int tab) {
@@ -182,6 +187,7 @@ Settings Load() {
   s.deadzone = deadzone::Load(ini);  // [controls] deadzone (HP2_DEADZONE wins)
   s.rumble = rumble::Load(ini);  // [controls] rumble (HP2_RUMBLE wins)
   s.controlsCard = overlayini::LoadStartupCard(ini);  // [overlay] startup_controls (HP2_STARTUP_CARD wins)
+  s.reduceMotion = overlayini::LoadReduceMotion(ini);  // [overlay] reduce_motion (the game's own; the launcher no longer writes it)
   s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
@@ -216,6 +222,7 @@ void Save(const Settings& s) {
   deadzone::Save(ini, s.deadzone);
   rumble::Save(ini, s.rumble);
   overlayini::SaveStartupCard(ini, s.controlsCard);
+  overlayini::SaveReduceMotion(ini, s.reduceMotion);
 }
 
 void SaveHd(int option) {
@@ -746,6 +753,9 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
     if (const TabRow* sr = CurrentRow(g_selected);
         !dim && sr && sr->kind == RowKind::Setting && Row(sr->a).field == &Settings::hdTextures && g_pend.hdTextures == 0)  // what 1x means, above the footer
       st::Plain(g, i18n::T(L"Original PS2 textures active (1x). Your generated HD pack is kept on disk."), RectF(x0 + 28, kBodyEnd + 2, x1 - x0 - 56, 18), 14,
+                hp2style::col::faint, st::Align::Left, false);
+    else if (const TabRow* rr = CurrentRow(g_selected); !dim && rr && rr->kind == RowKind::Setting && Row(rr->a).field == &Settings::reduceMotion)
+      st::Plain(g, i18n::T(L"Also makes the experimental 120 FPS mode run at 60."), RectF(x0 + 28, kBodyEnd + 2, x1 - x0 - 56, 18), 14,
                 hp2style::col::faint, st::Align::Left, false);
     st::SteelStrip(g, RectF(x0, footY, x1 - x0, 30));
     {  // the controls legend: the buttons of the device in use (a controller if one is connected, else the keyboard)

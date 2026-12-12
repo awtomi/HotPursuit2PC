@@ -328,3 +328,7 @@ fixed average-advance measure and fails when any would be ellipsized.
 - Audit fixes in 8d712eb (gs.cpp, test_nav_repeat). Dev build: 88/88 tests, 0 C4xxx; release build 0 C4xxx; launcher `--selftest` ok.
 - Per-upscaler Download stays hidden: no URL or SHA-256 is pinned yet. Enabling it needs both pinned in the registry first.
 - Open: sliding tab underline (overlay redraws only on Signature change), `reduce_motion` has no overlay reader yet.
+
+## Addendum (2026-12-12, launcher and game reduce-motion split)
+- Supersedes A9 (mirroring): the launcher's setting, renamed "Reduce animations and effects" (ini key `[launcher] performance` unchanged), is launcher-only and `SaveConfig` no longer writes `[overlay] reduce_motion`. The game owns that key: F1 > System > "Reduce in-game animations" (default 0; also keeps the experimental 120 FPS mode at 60).
+- Earlier builds mirrored launcher performance=on into the game ini as `reduce_motion=1`; existing values are neither migrated nor overridden. Test: `launcher_reduce_animations_is_not_mirrored_into_the_games_reduce_motion`.

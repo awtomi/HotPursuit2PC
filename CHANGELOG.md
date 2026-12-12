@@ -8,6 +8,10 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Launcher animations vs game animations
+- **Renamed:** the launcher's "Performance Mode" is now "Reduce animations and effects" (6 languages), and it applies to the launcher only.
+- **Split:** the launcher no longer writes `[overlay] reduce_motion` into `hp2native.ini`. The game has its own F1 > System row, "Reduce in-game animations" (default off; it also makes the experimental 120 FPS mode run at 60). Existing `reduce_motion` values are left untouched: players who had the launcher setting on were given `reduce_motion=1` in the game ini by earlier builds and may want to review that row.
+
 ### Edition probe and patch guards
 - **`hp2-disc-probe`:** read-only CLI that reports names, sizes, hashes and the runtime patch words of an ISO or extracted disc against a hash-only edition registry (`docs/disc-probe.md`). The runtime now verifies each patched word and disables its patches, 16:9 and screen-aware features on an unknown executable.
 

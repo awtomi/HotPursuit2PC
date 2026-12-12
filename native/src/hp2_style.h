@@ -68,7 +68,7 @@ inline Palette pal;  // (one per program)
 
 // The shape language the drawing functions follow. Game is the game's own look (angled translucent panels, gradients: the default, and what
 // the in-game menu always uses); Simple is flat with the same colours; System is a Windows 11 Fluent-like look. `flat` replaces gradients and
-// translucency with the plain colours below (Simple, System, and Performance Mode of the Game look).
+// translucency with the plain colours below (Simple, System, and Reduce animations and effects of the Game look).
 enum class LookKind { Game, Simple, System };
 struct Look {
   LookKind kind = LookKind::Game;

@@ -1,5 +1,5 @@
 // hp2native.ini [overlay]: startup_controls (the controls card at start, default 1; HP2_STARTUP_CARD=0|1 wins) and reduce_motion
-// (the launcher's Performance Mode, mirrored for the game; default 0). Written only when the value changed. Shared by the game
+// (the game's own F1 > System row; the launcher no longer writes it; default 0). Written only when the value changed. Shared by the game
 // (overlay.cpp, gs.cpp) and the launcher (ADR 0037 A / C); Windows only.
 #pragma once
 #include <windows.h>

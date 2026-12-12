@@ -129,7 +129,7 @@ enum : int {
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
-  kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
+  kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
@@ -224,12 +224,12 @@ struct App {
     double since = 0;
   } ren;                                 // the rename box
   bool controller = false;
-  bool perf = false;       // Performance Mode in force: no animation, no translucency or other effects (theme.h)
+  bool perf = false;       // Reduce animations and effects in force: no animation, no translucency or other effects (theme.h)
   ui::Env env;             // what Windows says about light / dark and the accent (read when the launcher starts)
   ui::Theme theme;         // the look in force (ui::Apply wrote it into hp2style::pal / look)
-  bool prompt = false;     // the first-start Performance Mode prompt is up
+  bool prompt = false;     // the first-start Reduce animations and effects prompt is up
   int promptFocus = -1;    // the focus to give back when it closes
-  int promptKind = 0;      // 0 Performance Mode, 1 an update is available, 2 older versions are installed, 3 the feedback modal
+  int promptKind = 0;      // 0 Reduce animations and effects, 1 an update is available, 2 older versions are installed, 3 the feedback modal
   // the feedback modal (feedback.h): both boxes start unchecked; the texts are read when it opens
   bool fbSystem = false, fbLog = false, fbMissing = false;
   int fbScroll = 0;
@@ -362,7 +362,7 @@ struct FxState {
   bool still = false;  // the self-test pictures: no echo, no flash
 } fx;
 
-// The effects the theme in force runs: the red echo (Game UI looks only) and the press flash (every look); Performance Mode runs none.
+// The effects the theme in force runs: the red echo (Game UI looks only) and the press flash (every look); Reduce animations and effects runs none.
 bool EchoOn() { return !fx.still && !g.perf && g.theme.echo; }
 bool FlashOn() { return !fx.still && !g.perf; }
 // A colour with another alpha.
@@ -511,7 +511,7 @@ bool Add(int id, RectF r, int row, int c, bool option = false, RectF value = Rec
 
 // A button in the game's menu style: a band with the label, orange and underlined when it has the focus.
 // Visual weight: Primary = the page's one main action (accent fill), Secondary = everything else, Danger = destructive (red outline).
-// The colours come from the theme (ui::ButtonColors); Performance Mode makes them opaque and none of this animates.
+// The colours come from the theme (ui::ButtonColors); Reduce animations and effects makes them opaque and none of this animates.
 enum class Weight { Primary, Secondary, Danger };
 void WeightBand(Graphics& gr, const RectF& band, Weight w, bool focused) {
   if (focused || w == Weight::Secondary) return;
@@ -522,7 +522,7 @@ RectF ToRectF(const hp2layout::Rect& r) { return RectF(r.x, r.y, r.w, r.h); }
 void Button(Graphics& gr, int id, RectF r, const std::wstring& label, int row, int c, float size = 22, bool enabled = true,
             Align a = Align::Center, Weight weight = Weight::Secondary) {
   const bool f = enabled && Add(id, r, row, c);  // a disabled button takes no focus
-  // Hover / focus: the band grows by up to 2 px in 120 ms (the text is never scaled, so it stays sharp); Performance Mode: no zoom.
+  // Hover / focus: the band grows by up to 2 px in 120 ms (the text is never scaled, so it stays sharp); Reduce animations and effects: no zoom.
   float zoom = 0.0f;
   if (f && EchoOn()) {
     const auto it = fx.items.find(id);
@@ -563,7 +563,7 @@ void CloseDrop() {
   g.drop.closing = false;
   g.drop.dd.Close();
 }
-// The theme and Performance Mode from the launcher.ini choices: resolved, written into the live palette and look, every cache of the
+// The theme and Reduce animations and effects from the launcher.ini choices: resolved, written into the live palette and look, every cache of the
 // old look dropped.
 void ApplyTheme() {
   g.perf = g.cfg.performance == 1;
@@ -1746,7 +1746,7 @@ void PaintHints(Graphics& gr) {
 void PaintToast(Graphics& gr) {
   const double age = Clock() - g.toastAt;
   if (g.toast.empty() || age > 3.5) return;
-  const float a = g.perf ? 1.0f : static_cast<float>(age > 3.0 ? (3.5 - age) / 0.5 : 1.0);  // (Performance Mode: no fade)
+  const float a = g.perf ? 1.0f : static_cast<float>(age > 3.0 ? (3.5 - age) / 0.5 : 1.0);  // (Reduce animations and effects: no fade)
   const float w = std::min(940.0f, st::PlainWidth(gr, g.toast, 16) + 48), h = 40, x = kPanelR - w - 16, y = kPanelB - h - 14;
   SolidBrush b(Ca(pal.toast, static_cast<int>(static_cast<float>(pal.toast >> 24) * a)));
   gr.FillRectangle(&b, x, y, w, h);
@@ -1898,7 +1898,7 @@ void DiscLogo(Graphics& gr, const RectF& box) {
 }
 
 void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the panel, like the game's video panel
-  if (g.overSlides || g.perf) return;  // (the slideshow behind the window already shows the screenshots; Performance Mode draws none)
+  if (g.overSlides || g.perf) return;  // (the slideshow behind the window already shows the screenshots; Reduce animations and effects draws none)
   std::lock_guard l(g.thumbs.m);
   const RectF r(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY);
   if (!g.thumbs.hero) {
@@ -2142,7 +2142,7 @@ const SettingRow kRows[] = {
      L"smaller values fit more options on screen."},
     {-9, L"", 3,
      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off "
-     L"keeps the picture still. Not used while Launcher Performance Mode is on."},
+     L"keeps the picture still. Not used while Reduce animations and effects is on."},
     {-14, L"", 3,
      L"How far a controller stick must move from the centre before the game notices it (0% to 40%). Raise it if the car drifts or the menu "
      L"moves by itself; lower it for a very precise stick. Past the dead zone the stick still reaches its full range."},
@@ -2155,8 +2155,8 @@ const SettingRow kRows[] = {
     {-12, L"", 4, L"The loudness of engines, tyres, crashes and the other sound effects."},
     {-13, L"", 4, L"The loudness of the police radio and the other spoken voices."},
     {-6, L"", 5,
-     L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for "
-     L"snappier menus on slow PCs."},
+     L"Turns off the launcher's background motion, zoom effects and translucency for snappier menus on slow PCs. Applies to the "
+     L"launcher only. Game animations and the 120 FPS mode are set separately in F1 (System)."},
     {-15, L"", 5,
      L"Artwork is read from your own disc and kept only on this PC. Off: the launcher uses only its own drawn art."},
 };
@@ -2220,7 +2220,7 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = hw::kPresetCount + 1;
     return CurrentPreset();
   }
-  if (kRows[row].setting == -6) {  // Performance Mode: on / off (the ini holds a third state, "not asked yet", which shows as off)
+  if (kRows[row].setting == -6) {  // Reduce animations and effects: on / off (the ini holds a third state, "not asked yet", which shows as off)
     if (field) *field = nullptr;
     if (count) *count = 2;
     return g.perf ? 1 : 0;
@@ -2259,7 +2259,7 @@ int RowValue(int row, int** field, int* count) {
 
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
-         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Launcher Performance Mode"
+         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Reduce animations and effects"
          : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background" : kRows[r].setting == -15 ? L"Disc Artwork"
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
          : IsDeadzoneRow(kRows[r].setting) ? L"Stick Deadzone"
@@ -2358,7 +2358,7 @@ void PaintSettings(Graphics& gr) {
   const wchar_t* const ps2Note = L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.";
   const float ps2NoteH = Ps2On() ? std::max(48.0f, st::PlainHeight(gr, ps2Note, w, 14) + 2.0f) : 0.0f;  // (a language may need a third line)
   prm.leadingRight = Ps2On() ? ps2NoteH + 12.0f : rowH + hp2layout::kGapM;  // the Reset button (or its note) tops the right column
-  const std::wstring sub = T(L"Reduces animations and blur inside this launcher window only (does not affect in-game FPS).");
+  const std::wstring sub = T(L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).");
   const float subH = st::PlainHeight(gr, sub, w - 4, 14);
   prm.subtitleH[hp2groups::kLauncher] = subH + 6;  // (shown under the Launcher header while it is open)
   const hp2groups::Plan plan = hp2groups::Compute(rowGroup, kRowCount, prm);
@@ -3689,7 +3689,7 @@ void PaintFeedback(Graphics& gr) {
   Button(gr, kFbClose, RectF(b.X + 720, by, 192, 44), L"Close", 2, 2, 21);
 }
 
-// The first-start prompt (Performance Mode): a small themed box over the dimmed page.
+// The first-start prompt (Reduce animations and effects): a small themed box over the dimmed page.
 void PaintPrompt(Graphics& gr) {
   if (!g.prompt) return;
   SolidBrush scrim{Color(pal.scrim)};
@@ -3702,8 +3702,8 @@ void PaintPrompt(Graphics& gr) {
     SolidBrush top{Color(pal.orange)};
     gr.FillRectangle(&top, b.X, b.Y, b.Width, 3.0f);
   }
-  Section(gr, L"Performance Mode", b.X + 28, b.Y + 20, b.Width - 56);
-  Body(gr, L"Performance Mode: smoother on slow PCs — turns off animations and effects", RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
+  Section(gr, L"Reduce animations and effects", b.X + 28, b.Y + 20, b.Width - 56);
+  Body(gr, L"Smoother on slow PCs — turns off the launcher's animations and effects", RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
   st::Plain(gr, L"You can change this any time in Settings.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 22), 14, pal.dim);
   Button(gr, kPromptOn, RectF(b.X + 28, b.Y + 158, 250, 44), L"Turn on", 0, 0, 22);
   Button(gr, kPromptKeep, RectF(b.X + 300, b.Y + 158, 292, 44), L"Keep effects", 0, 1, 22);
@@ -3901,13 +3901,13 @@ void StopSlides() {
 bool SlidesOn() { return !g.cfg.classicBackground && !g.perf && sl.cur != nullptr && !sl.dead; }
 // Cinematic Background (Settings, default on): the slow looping camera drift, zoom and mouse parallax over the pictures. Off (or Performance
 // Mode, which shows no slideshow at all): the first picture stays still.
-bool Cinematic() { return g.cfg.cinematic != 0 && !g.perf; }  // (Performance Mode: no slideshow motion)
+bool Cinematic() { return g.cfg.cinematic != 0 && !g.perf; }  // (Reduce animations and effects: no slideshow motion)
 
 // Window timer: follows the screenshot list, takes finished images, starts a crossfade when it is time. True when the look changed
 // in a way the interface layer must be rebuilt for (the slideshow appeared or went away).
 bool SlideStep(double now) {
   const bool wasOn = SlidesOn();
-  if (g.cfg.classicBackground || g.perf || g.shots.empty()) {  // switched off (Performance Mode too), or nothing to show: back to the classic look
+  if (g.cfg.classicBackground || g.perf || g.shots.empty()) {  // switched off (Reduce animations and effects too), or nothing to show: back to the classic look
     if (sl.cur || sl.pending || sl.askedId || !sl.list.empty() || sl.dead) {
       sl.cur.reset();
       sl.prev.reset();
@@ -6265,7 +6265,7 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
 }
 
 // Home, Settings (closed, a dropdown open below its row, one open above its row, the Picture Quality list with the resolutions) and the
-// first-start prompt, in every theme and in Normal and Performance Mode: pictures plus checks that nothing sticks out of the page.
+// first-start prompt, in every theme and in Normal and Reduce animations and effects: pictures plus checks that nothing sticks out of the page.
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
@@ -6922,7 +6922,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   } else {
     StartWizard(Step::Welcome);
   }
-  if (g.cfg.performance < 0) OpenPrompt();  // the first start: Performance Mode is asked once
+  if (g.cfg.performance < 0) OpenPrompt();  // the first start: Reduce animations and effects is asked once
   CheckVersionChange();                     // a different version than the last run: older ones are offered for archiving
   const wchar_t* noCheck = _wgetenv(L"HP2_NO_UPDATE_CHECK");
   if (g.cfg.checkUpdates && !g.wizard && !(noCheck && *noCheck == L'1')) StartUpdateCheck(false);

@@ -182,10 +182,13 @@ TEST(every_new_launcher_string_has_all_six_languages_and_plurals_differ) {
   const wchar_t* const keys[] = {
       L"Interface Scale",
       L"Scales the launcher's text, buttons and spacing inside the window (75% to 150%). Larger values render sharper, bigger text; smaller values fit more options on screen.",
-      L"Launcher Performance Mode",
-      L"Launcher only (does not affect in-game graphics or FPS): turns off background race motion, zoom effects and translucency for snappier menus on slow PCs.",
+      L"Reduce animations and effects",
+      L"Turns off the launcher's background motion, zoom effects and translucency for snappier menus on slow PCs. Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).",
+      L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).",
+      L"Reduce in-game animations",
+      L"Also makes the experimental 120 FPS mode run at 60.",
       L"Cinematic Background",
-      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off keeps the picture still. Not used while Launcher Performance Mode is on.",
+      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off keeps the picture still. Not used while Reduce animations and effects is on.",
       L"Estimated time: {0}",
       L"About {0} min",
       L"Less than 1 min",
@@ -332,6 +335,28 @@ TEST(install_state_probe_reaches_the_launcher_through_the_config) {
   CHECK(launcher::ProbeUpscaler(p, c, "no-such-upscaler") == upscalers::InstallState::NotInstalled);
   const upscalers::Pair eff = launcher::EffectiveUpscalers(p, c, false);  // no tool: every slot is built in
   CHECK(eff.ui == "builtin" && eff.world == "builtin");
+}
+
+TEST(launcher_reduce_animations_is_not_mirrored_into_the_games_reduce_motion) {
+  const launcher::Paths p = TestPaths();
+  const std::wstring game = (p.data / L"hp2native.ini").wstring();
+  // a fresh game ini: saving the launcher setting (on or off) never creates reduce_motion
+  launcher::Config c;
+  c.performance = 1;
+  launcher::SaveConfig(p, c);
+  CHECK_EQ(launcher::LoadConfig(p).performance, 1);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"overlay", L"reduce_motion", 99, game.c_str())), 99);
+  c.performance = 0;
+  launcher::SaveConfig(p, c);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"overlay", L"reduce_motion", 99, game.c_str())), 99);
+  // an existing value (old launcher mirror, or the player's own F1 choice) is left exactly as it is, either way
+  WritePrivateProfileStringW(L"overlay", L"reduce_motion", L"1", game.c_str());
+  launcher::SaveConfig(p, c);  // performance off
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"overlay", L"reduce_motion", 99, game.c_str())), 1);
+  WritePrivateProfileStringW(L"overlay", L"reduce_motion", L"0", game.c_str());
+  c.performance = 1;
+  launcher::SaveConfig(p, c);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"overlay", L"reduce_motion", 99, game.c_str())), 0);
 }
 
 MINITEST_MAIN()
