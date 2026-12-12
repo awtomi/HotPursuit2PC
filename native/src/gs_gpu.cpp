@@ -822,13 +822,22 @@ void NotePso(u32 src, u32 dst, u32 op, u32 mask, bool on, u32 func, bool zw) {
 }
 std::wstring PsoSeenPath() { return (userdata::Root() / L"cache" / L"pso_seen.bin").wstring(); }
 constexpr u32 kPsoMagic = 0x314F5350;  // "PSO1"
+constexpr u32 kPsoMaxKeys = 4096;      // (also D3D11's limit of unique state objects per kind)
+// A key PsoKey can make: no stray bits, D3D11_BLEND 0..19 (0 = default), D3D11_BLEND_OP 0..5, D3D11_COMPARISON_FUNC 0..8.
+bool PsoKeyValid(u64 key) {
+  if (key & ~(((1ull << 29) - 1) | (0x1FFull << 32))) return false;
+  const u64 src = key & 0xFF, dst = (key >> 8) & 0xFF, op = (key >> 16) & 0xFF, func = (key >> 32) & 0xFF;
+  return src <= D3D11_BLEND_INV_SRC1_ALPHA && dst <= D3D11_BLEND_INV_SRC1_ALPHA && op <= D3D11_BLEND_OP_MAX && func <= D3D11_COMPARISON_ALWAYS;
+}
 void PsoSeenLoad() {
   std::FILE* f = _wfopen(PsoSeenPath().c_str(), L"rb");
   if (!f) return;
   u32 head[2] = {};
-  if (std::fread(head, sizeof head, 1, f) == 1 && head[0] == kPsoMagic && head[1] <= 4096) {
+  if (std::fread(head, sizeof head, 1, f) == 1 && head[0] == kPsoMagic && head[1] <= kPsoMaxKeys) {
     std::vector<u64> v(head[1]);
-    if (v.empty() || std::fread(v.data(), sizeof(u64), v.size(), f) == v.size()) g_psoSeen.insert(v.begin(), v.end());
+    if (v.empty() || std::fread(v.data(), sizeof(u64), v.size(), f) == v.size())
+      for (const u64 key : v)
+        if (PsoKeyValid(key)) g_psoSeen.insert(key);  // (a damaged file must not create bogus D3D11 states)
   }
   std::fclose(f);
 }
@@ -843,7 +852,8 @@ void PsoSeenFlush() {
   CreateDirectoryW((userdata::Root() / L"cache").wstring().c_str(), nullptr);
   std::FILE* f = _wfopen(tmp.c_str(), L"wb");
   if (!f) return;
-  const std::vector<u64> v(g_psoSeen.begin(), g_psoSeen.end());
+  std::vector<u64> v(g_psoSeen.begin(), g_psoSeen.end());
+  if (v.size() > kPsoMaxKeys) v.resize(kPsoMaxKeys);  // (a longer file would be refused whole by PsoSeenLoad)
   const u32 head[2] = {kPsoMagic, static_cast<u32>(v.size())};
   const bool ok = std::fwrite(head, sizeof head, 1, f) == 1 && (v.empty() || std::fwrite(v.data(), sizeof(u64), v.size(), f) == v.size());
   std::fclose(f);
