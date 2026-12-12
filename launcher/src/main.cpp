@@ -112,7 +112,9 @@ constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
 constexpr int kShotCols = 5, kShotRows = 3, kThumbCap = 120;  // the Screenshots grid, and how many decoded thumbnails stay in memory
 
 enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, Storage, About, Count };
-enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready };
+// Welcome..Ready: the setup wizard of a PC with no disc. The OOBE (oobe_profile.h) adds Language first and Profile, Look, [Controls],
+// Summary after the disc steps (Ready is the wizard without the OOBE).
+enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready, Language, Profile, Look, Controls, Summary };
 enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 
 // Control ids (unique per screen).
@@ -134,6 +136,11 @@ enum : int {
   kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
+  // the OOBE steps (clear of kShot's range 1000..101000)
+  kOobeLang = 150000,  // + language (0..5)
+  kOobeCard = 150010,  // + profile (0..3)
+  kOobe120 = 150020, kOobeBack, kOobeSkip, kOobeNext, kOobeLookYes, kOobeLookNo, kOobeSumLang, kOobeSumProfile, kOobeSumLook, kOobePlay, kOobeLauncher,
+  kHomeSetupAgain,
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
@@ -186,6 +193,11 @@ struct App {
   int speedUnits = 0;          // [game] speed_units in hp2native.ini: 0 auto, 1 kph, 2 mph
   bool firstSettings = false;  // there was no hp2native.ini: the recommended picture quality is applied after setup
   bool wizard = false;
+  bool oobeOn = false;         // the wizard is the first-run experience (Language first, quick profile, effects, summary)
+  int oobeCard = 0;            // the quick profile chosen (oobe::Profile index; Recommended preselected)
+  bool oobe120 = false;        // "120 FPS (Experimental)" ticked (never preselected; only offered on a display that can show it)
+  bool oobeApplied = false;    // a quick profile was applied in this run (Skip applies Recommended only when none was)
+  double refreshHz = 60.0;     // the display's refresh rate (EnumDisplaySettings; HP2_LAUNCHER_REFRESH_HZ overrides it for tests)
   Step step = Step::Welcome;
   Page page = Page::Home;
   int focus = -1;
@@ -931,11 +943,16 @@ void ReadVideoMemory() {
 
 void ReadScreen() {
   HMONITOR mon = MonitorFromWindow(g.wnd, MONITOR_DEFAULTTOPRIMARY);
-  MONITORINFO mi{sizeof mi};
+  MONITORINFOEXW mi{};
+  mi.cbSize = sizeof mi;
   if (GetMonitorInfoW(mon, &mi)) {
     g.screenW = mi.rcMonitor.right - mi.rcMonitor.left;
     g.screenH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    DEVMODEW dm{};  // the monitor's current refresh rate (the OOBE offers 120 FPS only where it can be shown)
+    dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) g.refreshHz = static_cast<double>(dm.dmDisplayFrequency);
   }
+  if (const long long hz = EnvInt(L"HP2_LAUNCHER_REFRESH_HZ", 0); hz > 0) g.refreshHz = static_cast<double>(hz);  // (tests pretend)
   // The guide's table: 1080p 4x, 1440p 6x, 4K 8x (the picture is rendered above the screen's size and averaged); the
   // performance presets lower it for a weak GPU, CPU or little memory (hw_budget.h).
   UpdateRecommendation();
@@ -1143,6 +1160,111 @@ void StartWizard(Step s) {
   g.focus = -1;
   g.focusRail = false;
   g.dirty = true;
+}
+
+// ---- the first-run experience (oobe_profile.h): the wizard's Language, Profile, Look (effects) and Summary steps ----
+bool OobeDiscValid() { return g.disc.state == DiscState::Ok; }
+// The OOBE stage a wizard screen belongs to (the disc screens are all the Disc stage), and back.
+oobe::Step OobeStageOf(Step s) {
+  switch (s) {
+    case Step::Language: return oobe::kLanguage;
+    case Step::Profile: return oobe::kProfile;
+    case Step::Look: return oobe::kLook;
+    case Step::Controls: return oobe::kControls;
+    case Step::Summary: return oobe::kSummary;
+    default: return oobe::kDisc;
+  }
+}
+Step OobeScreenOf(oobe::Step s) {
+  switch (s) {
+    case oobe::kLanguage: return Step::Language;
+    case oobe::kProfile: return Step::Profile;
+    case oobe::kLook: return Step::Look;
+    case oobe::kControls: return Step::Controls;
+    case oobe::kSummary: return Step::Summary;
+    default: return Step::Disc;
+  }
+}
+// Goes to a stage: the screen, the focus on what is chosen there, and the step remembered ([oobe] step) for a restart.
+void OobeGo(oobe::Step s) {
+  g.step = OobeScreenOf(s);
+  g.drivesAt = -10;  // (the Disc screen looks for drives again)
+  g.focusRail = false;
+  g.armed = -1;
+  g.dirty = true;
+  g.focus = s == oobe::kLanguage ? kOobeLang + std::clamp(g.set.language, 0, i18n::kLangCount - 1)
+            : s == oobe::kProfile ? kOobeCard + g.oobeCard
+            : s == oobe::kLook    ? (g.perf ? kOobeLookYes : kOobeLookNo)
+            : s == oobe::kSummary ? kOobePlay
+                                  : -1;
+  if (g.cfg.oobe.version != oobe::kOobeVersion || g.cfg.oobe.step != static_cast<int>(s)) {
+    g.cfg.oobe.version = oobe::kOobeVersion;
+    g.cfg.oobe.step = static_cast<int>(s);
+    SaveConfig(g.paths, g.cfg);
+  }
+}
+void StartOobe(oobe::Step at) {
+  g.oobeOn = true;
+  g.oobeCard = 0;
+  g.oobe120 = false;
+  g.oobeApplied = false;
+  g.wizard = true;
+  OobeGo(at);
+}
+// The chosen language, at once (the whole launcher is drawn again in it) and saved with the game's settings.
+void OobeSetLanguage(int lang) {
+  g.set.language = std::clamp(lang, 0, i18n::kLangCount - 1);
+  i18n::Set(g.set.language);
+  ui::Save(g.set);
+  IniDirty();
+  g.dirty = true;
+}
+// The chosen quick profile written as the settings it stands for: the preset (resolution, frame rate, effects, texture keys) through
+// ApplyPreset, then the card's aspect and V-Sync, and 120 FPS only when it was ticked and the display can show it.
+void OobeApplyProfile() {
+  const oobe::ProfileCard c = oobe::Select(static_cast<oobe::Profile>(std::clamp(g.oobeCard, 0, oobe::kProfileCount - 1)), g.profile, g.refreshHz);
+  ApplyPreset(c.preset);
+  g.set.aspect = c.aspect;
+  g.set.vsync = c.vsync ? 1 : 0;
+  if (g.oobe120 && oobe::Allow120(g.refreshHz)) g.set.frameRate = 2;
+  ui::Save(g.set);
+  IniDirty();
+  g.oobeApplied = true;
+}
+// Done (Play Now, Open the Launcher, Skip): completed for good, the old first-start question never asked afterwards.
+void OobeFinish() {
+  oobe::MarkCompleted(g.cfg.oobe);
+  if (g.cfg.performance < 0) g.cfg.performance = 0;  // (not answered in the Effects step: the effects stay)
+  SaveConfig(g.paths, g.cfg);
+  g.oobeOn = false;
+  g.wizard = false;
+  g.armed = -1;
+  GoPage(Page::Home, false);
+}
+// Skip Setup on any step: the recommended profile unless one was chosen, a running disc job stopped, then the launcher.
+void OobeSkip() {
+  if (g.job.running && g.job.job != Job::CheckPackage) g.job.cancel = true;
+  if (!g.oobeApplied) {
+    ApplyRecommended();  // (saves the settings, language included)
+    g.oobeApplied = true;
+  }
+  ui::Save(g.set);
+  IniDirty();
+  OobeFinish();
+}
+bool IsOobeScreen(Step s) { return s == Step::Language || s == Step::Profile || s == Step::Look || s == Step::Controls || s == Step::Summary; }
+void OobeNext() {
+  const oobe::Step now = OobeStageOf(g.step);
+  if (!IsOobeScreen(g.step) || g.step == Step::Summary) return;  // (the disc screens and the Summary go on by themselves)
+  if (g.step == Step::Language) OobeSetLanguage(g.set.language);
+  else if (g.step == Step::Profile) OobeApplyProfile();
+  else if (g.step == Step::Look && g.cfg.performance < 0) SetPerformance(false);
+  OobeGo(oobe::NextStep(now, OobeDiscValid()));
+}
+bool OobeCanBack() { return g.step == Step::Disc || g.step == Step::Profile || g.step == Step::Look || g.step == Step::Controls || g.step == Step::Summary; }
+void OobeBack() {
+  if (!OobeCanBack()) return;
+  OobeGo(g.step == Step::Disc ? oobe::kLanguage : oobe::PrevStep(OobeStageOf(g.step), OobeDiscValid()));
 }
 
 void UseDiscFolder(const fs::path& folder) {
@@ -1738,6 +1860,7 @@ void PaintHints(Graphics& gr) {
   const glyphs::Device dev = g.controller ? glyphs::Device::Pad : glyphs::Device::Keyboard;
   std::vector<st::LegendItem> items = {{glyphs::ForRole(dev, Role::Accept), L"Choose"}, {glyphs::ForRole(dev, Role::Back), L"Go back"}};
   if (!g.controller) items.push_back({glyphs::ForRole(dev, Role::Change), L"Change"});
+  if (g.wizard && g.oobeOn && IsOobeScreen(g.step)) items.push_back({glyphs::ForRole(dev, Role::Tabs), L"Steps"});  // (LB / RB, Q / E: Back / Next, ADR 0037 A)
   if (!g.wizard) items.push_back({glyphs::ForRole(dev, Role::Pages), L"Pages"});
   if (!g.wizard) items.push_back({glyphs::ForRole(dev, Role::Play), L"Play"});
   st::Legend(gr, 640, 684, 26, items, 15, false);
@@ -1963,12 +2086,13 @@ void PaintHome(Graphics& gr) {
     Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : g.theme.btn.primaryText, 3, 0.3f);
   }
   PaintProfileSwitch(gr, RectF(kIn0 + 620, 166, 304, 96));
-  {  // the secondary row: Settings, Game Folder, Send Feedback (equal, kGapM apart), kGapL under the Play band
-    const auto row = hp2layout::HStack({kIn0, 262.0f + hp2layout::kGapM, 910.0f, static_cast<float>(hp2layout::kBtnH)}, 3,
+  {  // the secondary row: Settings, Game Folder, Run Setup Again, Send Feedback (equal, kGapM apart), kGapL under the Play band
+    const auto row = hp2layout::HStack({kIn0, 262.0f + hp2layout::kGapM, 910.0f, static_cast<float>(hp2layout::kBtnH)}, 4,
                                        static_cast<float>(hp2layout::kGapM));
-    Button(gr, kHomeSettings, ToRectF(row[0]), L"Settings", 1, 0, 23, true, Align::Left);
-    Button(gr, kHomeFolder, ToRectF(row[1]), L"Game Folder", 1, 1, 23, true, Align::Left);
-    Button(gr, kHomeFeedback, ToRectF(row[2]), L"Send Feedback", 1, 2, 23, true, Align::Left);
+    Button(gr, kHomeSettings, ToRectF(row[0]), L"Settings", 1, 0, 21, true, Align::Left);
+    Button(gr, kHomeFolder, ToRectF(row[1]), L"Game Folder", 1, 1, 21, true, Align::Left);
+    Button(gr, kHomeSetupAgain, ToRectF(row[2]), L"Run Setup Again", 1, 2, 21, true, Align::Left);
+    Button(gr, kHomeFeedback, ToRectF(row[3]), L"Send Feedback", 1, 3, 21, true, Align::Left);
   }
   const std::wstring stats = g.cfg.sessions ? F(L"Last played {0}  ·  {1} behind the wheel",
                                                 {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
@@ -3444,22 +3568,69 @@ void PaintAbout(Graphics& gr) {
 }
 
 // --------------------------------------------------------------------------------------------------- the wizard ----
+// The OOBE's strip of steps: Language, Disc, Profile, Effects, [Controls], Summary (Controls only once part 3 makes it ready).
+void PaintOobeSteps(Graphics& gr, float x0) {
+  struct StepCell { oobe::Step stage; const wchar_t* name; };
+  std::vector<StepCell> cells = {{oobe::kLanguage, L"Language"}, {oobe::kDisc, L"Disc"}, {oobe::kProfile, L"Profile"}, {oobe::kLook, L"Effects"}};
+  if constexpr (oobe::kOobeControlsStepReady) cells.push_back({oobe::kControls, L"Controls"});
+  cells.push_back({oobe::kSummary, L"Summary"});
+  const float pitch = 980.0f / static_cast<float>(cells.size()), w = pitch - 10;
+  const oobe::Step cur = OobeStageOf(g.step);
+  for (std::size_t i = 0; i < cells.size(); ++i) {
+    const RectF r(x0 + static_cast<float>(i) * pitch, kPanelY, w, 36);
+    const bool on = cells[i].stage == cur, done = cells[i].stage < cur;
+    st::Cell(gr, r, on);
+    const st::FitResult fit = st::FitOutlined(gr, std::to_wstring(i + 1) + L"  " + T(cells[i].name), r.Width - 24, 19);
+    st::Outlined(gr, fit.text, RectF(r.X + 14, r.Y, r.Width - 20, r.Height), st::HeaderFamily(), FontStyleBold, fit.size,
+                 on ? pal.orange : done ? pal.text : pal.faint, Align::Left, 0.0f, 2.0f);
+  }
+}
+// Back / Skip Setup / Next along the bottom of a step (first = no Back; the last step has its own buttons). `row` follows the content's rows.
+void PaintOobeBar(Graphics& gr, float x0, float x1, int row, bool back) {
+  const float y = 574, h = 42;
+  Button(gr, kOobeBack, RectF(x0, y, 200, h), L"Back", row, 0, 22, back);
+  Button(gr, kOobeSkip, RectF((x0 + x1) / 2 - 130, y, 260, h), L"Skip Setup", row, 1, 20);
+  Button(gr, kOobeNext, RectF(x1 - 240, y, 240, h), L"Next", row, 2, 24, true, Align::Center, Weight::Primary);
+}
+// The disc screens' buttons (their content fills the width): Back (Disc screen only) and Skip Setup, on the title's line at the right.
+void PaintOobeSide(Graphics& gr, float x1) {
+  const float y = 204, h = 40;
+  if (g.step == Step::Disc) Button(gr, kOobeBack, RectF(x1 - 340, y, 164, h), L"Back", -1, 1, 20);
+  Button(gr, kOobeSkip, RectF(x1 - 164, y, 164, h), L"Skip Setup", -1, 2, 20);
+}
+// A card-like selectable band: the focus band, an orange frame when chosen, and a tick.
+void OobeChoice(Graphics& gr, int id, const RectF& r, bool f, bool chosen) {
+  FxRow(gr, id, r, f);
+  if (chosen) {
+    Pen frame(Ca(pal.orange, 235), 2.0f);
+    gr.DrawRectangle(&frame, r.X + 1.0f, r.Y + 1.0f, r.Width - 2.0f, r.Height - 2.0f);
+  }
+}
+
 void PaintWizard(Graphics& gr) {
   const float x0 = 150, x1 = 1130;
   const wchar_t* steps[] = {L"Disc", L"Check", L"Prepare", L"Ready"};
   const int cur = g.step == Step::Welcome ? -1 : g.step == Step::Disc || g.step == Step::Copy ? 0 : g.step == Step::Check ? 1
                   : g.step == Step::Prepare ? 2 : 3;
-  for (int i = 0; i < 4; ++i) {
-    const RectF r(x0 + i * 248.0f, kPanelY, 236, 36);
-    st::Cell(gr, r, i == cur);
-    st::Outlined(gr, std::to_wstring(i + 1) + L"  " + T(steps[i]), RectF(r.X + 16, r.Y, r.Width - 20, r.Height), st::HeaderFamily(),
-                 FontStyleBold, 20, i == cur ? pal.orange : i < cur ? pal.text : pal.faint, Align::Left, 0.0f, 2.0f);
+  if (g.oobeOn) {
+    PaintOobeSteps(gr, x0);
+  } else {
+    for (int i = 0; i < 4; ++i) {
+      const RectF r(x0 + i * 248.0f, kPanelY, 236, 36);
+      st::Cell(gr, r, i == cur);
+      st::Outlined(gr, std::to_wstring(i + 1) + L"  " + T(steps[i]), RectF(r.X + 16, r.Y, r.Width - 20, r.Height), st::HeaderFamily(),
+                   FontStyleBold, 20, i == cur ? pal.orange : i < cur ? pal.text : pal.faint, Align::Left, 0.0f, 2.0f);
+    }
   }
   st::Panel(gr, RectF(x0 - 20, 190, x1 - x0 + 40, kPanelB - 190));
   const float ty = 210;
   auto heading = [&](const std::wstring& t, const std::wstring& sub) {
     st::Outlined(gr, t, RectF(x0, ty, x1 - x0, 50), st::HeaderFamily(), FontStyleBold, 40, pal.text, Align::Left, 0.12f);
     Body(gr, sub, RectF(x0 + 2, ty + 56, x1 - x0 - 120, 60), pal.dim, 16.5f);
+  };
+  auto oheading = [&](const std::wstring& t, const std::wstring& sub) {  // the OOBE steps' compact heading (the content needs the room)
+    st::Outlined(gr, t, RectF(x0, 198, x1 - x0, 44), st::HeaderFamily(), FontStyleBold, 34, pal.text, Align::Left, 0.12f);
+    Body(gr, sub, RectF(x0 + 2, 244, x1 - x0 - 4, 44), pal.dim, 16);
   };
   switch (g.step) {
     case Step::Welcome:
@@ -3541,7 +3712,112 @@ void PaintWizard(Graphics& gr) {
       Button(gr, kWizLauncher, RectF(x0 + 300 + hp2layout::kGapM, 460, 300, 46), L"Open the Launcher", 0, 1, 22, true, Align::Left);
       break;
     }
+    case Step::Language: {
+      oheading(L"Choose Your Language", L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc.");
+      for (int i = 0; i < i18n::kLangCount; ++i) {  // two columns in reading order: EN ES / PT FR / DE IT
+        const RectF r(x0 + static_cast<float>(i % 2) * 500.0f, 306 + static_cast<float>(i / 2) * 66.0f, 480, 56);
+        const bool f = Add(kOobeLang + i, r, i / 2, i % 2);
+        OobeChoice(gr, kOobeLang + i, r, f, g.set.language == i);
+        if (g.set.language == i) st::Mark(gr, r.X + 18, r.Y + 18, 20, true);
+        MenuItem(gr, kOobeLang + i, i18n::LangName(i), RectF(r.X + 56, r.Y, r.Width - 76, r.Height), 26, f);
+      }
+      PaintOobeBar(gr, x0, x1, 3, false);
+      break;
+    }
+    case Step::Profile: {
+      oheading(L"Quick Setup", L"Pick how the game should look and run on this PC. You can change every option later in Settings.");
+      const wchar_t* const names[oobe::kProfileCount] = {L"Recommended", L"Balanced", L"Quality", L"Low-end"};
+      for (int i = 0; i < oobe::kProfileCount; ++i) {  // 2 x 2 cards; each lists six values
+        const oobe::ProfileCard c = oobe::Select(static_cast<oobe::Profile>(i), g.profile, g.refreshHz);
+        const RectF r(x0 + static_cast<float>(i % 2) * 500.0f, 290 + static_cast<float>(i / 2) * 104.0f, 480, 96);
+        const bool f = Add(kOobeCard + i, r, i / 2, i % 2);
+        OobeChoice(gr, kOobeCard + i, r, f, g.oobeCard == i);
+        MenuItem(gr, kOobeCard + i, T(names[i]), RectF(r.X + 14, r.Y + 2, r.Width - 56, 32), 24, f);
+        if (g.oobeCard == i) st::Mark(gr, r.GetRight() - 36, r.Y + 8, 20, true);
+        const int level = oobe::EffectsLevel(c);
+        const std::wstring values[6] = {
+            F(L"{0}: {1}", {T(L"Internal resolution"), std::to_wstring(gpuscale::kScales[std::clamp(c.resolution, 0, gpuscale::kScaleCount - 1)]) + L"x"}),
+            F(L"{0}: {1}", {L"FPS", framerate::FpsText(c.fps)}),
+            F(L"{0}: {1}", {T(L"Aspect ratio"), T(ui::Setting(6).names[std::clamp(c.aspect, 0, 3)])}),
+            F(L"{0}: {1}", {T(L"V-Sync"), T(c.vsync ? L"On" : L"Off")}),
+            F(L"{0}: {1}", {T(L"HD textures"), T(c.textures ? L"On" : L"Off")}),
+            F(L"{0}: {1}", {T(L"Effects"), T(level >= 3 ? L"Full" : level == 2 ? L"Medium" : level == 1 ? L"Light" : L"Off")})};
+        for (int k = 0; k < 6; ++k)
+          st::Plain(gr, values[k], RectF(r.X + 14 + static_cast<float>(k % 2) * 232.0f, r.Y + 36 + static_cast<float>(k / 2) * 19.0f, 228, 19), 13, pal.text);
+      }
+      Body(gr, F(L"Recommended for this PC: {0}", {PresetRecommendation()}), RectF(x0 + 2, 502, x1 - x0 - 4, 22), pal.dim, 15, false);
+      int row = 2;
+      if (oobe::Allow120(g.refreshHz)) {  // never preselected; only where the display can show it
+        const RectF r(x0, 530, 520, 34);
+        const bool f = Add(kOobe120, r, row++, 0);
+        FxRow(gr, kOobe120, r, f);
+        const RectF box(r.X + 10, r.Y + 7, 20, 20);
+        Pen edge(Ca(f ? pal.orange : pal.silver, 255), 1.5f);
+        gr.DrawRectangle(&edge, box);
+        if (g.oobe120) {
+          SolidBrush on(Color(pal.orange));
+          gr.FillRectangle(&on, box.X + 4, box.Y + 4, 12.0f, 12.0f);
+        }
+        MenuItem(gr, kOobe120, T(L"120 FPS (Experimental)"), RectF(r.X + 42, r.Y, r.Width - 48, r.Height), 20, f);
+        st::Plain(gr, F(L"Experimental: your display runs at {0} Hz.", {std::to_wstring(static_cast<int>(g.refreshHz + 0.5))}), RectF(x0 + 536, r.Y, x1 - x0 - 536, r.Height), 14, pal.dim);
+      }
+      PaintOobeBar(gr, x0, x1, row, true);
+      break;
+    }
+    case Step::Look: {
+      oheading(L"Reduce animations and effects", L"Smoother on slow PCs — turns off the launcher's animations and effects");
+      Body(gr, L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).", RectF(x0 + 2, 296, x1 - x0 - 4, 44), pal.dim, 15);
+      const RectF yes(x0, 360, 640, 60), no(x0, 432, 640, 60);
+      const bool fy = Add(kOobeLookYes, yes, 0, 0), fn = Add(kOobeLookNo, no, 1, 0);
+      OobeChoice(gr, kOobeLookYes, yes, fy, g.perf);
+      OobeChoice(gr, kOobeLookNo, no, fn, !g.perf);
+      if (g.perf) st::Mark(gr, yes.X + 18, yes.Y + 20, 20, true);
+      else st::Mark(gr, no.X + 18, no.Y + 20, 20, true);
+      MenuItem(gr, kOobeLookYes, T(L"Yes, reduce them"), RectF(yes.X + 56, yes.Y, yes.Width - 76, yes.Height), 26, fy);
+      MenuItem(gr, kOobeLookNo, T(L"No, keep them"), RectF(no.X + 56, no.Y, no.Width - 76, no.Height), 26, fn);
+      PaintOobeBar(gr, x0, x1, 2, true);
+      break;
+    }
+    case Step::Controls: {  // OOBE part 3's step: never reached while oobe::kOobeControlsStepReady is false (its content goes here)
+      oheading(L"Controls", L"");
+      PaintOobeBar(gr, x0, x1, 0, true);
+      break;
+    }
+    case Step::Summary: {
+      oheading(L"Ready to Race!", L"Everything is in place. You can change any of this later in the launcher.");
+      Section(gr, T(L"Change something"), x0, 290, 760);
+      float y = 324;
+      int row = 0;
+      auto line = [&](const std::wstring& s, bool ok) {  // a fact (not selectable)
+        st::Cell(gr, RectF(x0, y, 760, 32), false);
+        st::Mark(gr, x0 + 10, y + 6, 20, ok);
+        st::Plain(gr, s, RectF(x0 + 42, y, 700, 32), 16, pal.text);
+        y += 35;
+      };
+      auto choice = [&](int id, const std::wstring& s) {  // a line that jumps back to its step
+        const RectF r(x0, y, 760, 32);
+        const bool f = Add(id, r, row++, 0);
+        FxRow(gr, id, r, f);
+        MenuItem(gr, id, s, RectF(x0 + 14, y, 600, 32), 19, f);
+        st::Plain(gr, T(L"Change"), RectF(r.GetRight() - 140, y, 126, 32), 15, f ? pal.orange : pal.dim, Align::Right);
+        y += 35;
+      };
+      const wchar_t* const names[oobe::kProfileCount] = {L"Recommended", L"Balanced", L"Quality", L"Low-end"};
+      choice(kOobeSumLang, F(L"{0}: {1}", {T(L"Language"), i18n::LangName(g.set.language)}));
+      choice(kOobeSumProfile, F(L"{0}: {1}", {T(L"Profile"), T(names[std::clamp(g.oobeCard, 0, oobe::kProfileCount - 1)])}));
+      choice(kOobeSumLook, T(g.perf ? L"Reduce animations and effects: On" : L"Reduce animations and effects: Off"));
+      line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), framerate::FpsText(g.set.frameRate),
+                                                           T(ui::Setting(6).names[g.set.aspect]), T(g.set.fullscreen ? L"full screen" : L"in a window")}),
+           true);
+      if (OobeDiscValid()) line(L"Disc checked: North America, SLUS-20362", true);
+      if (OobeDiscValid()) line(L"Game prepared for your processor", g.pkg == Pkg::Ok);
+      Button(gr, kOobePlay, RectF(x0, 548, 300, 60), L"Play Now", row, 0, 34, true, Align::Left, Weight::Primary);
+      Button(gr, kOobeLauncher, RectF(x0 + 300 + hp2layout::kGapM, 555, 300, 46), L"Open the Launcher", row, 1, 22, true, Align::Left);
+      Button(gr, kOobeBack, RectF(x1 - 160, 555, 160, 46), L"Back", row, 2, 22);
+      break;
+    }
   }
+  if (g.oobeOn && (g.step == Step::Disc || g.step == Step::Copy || g.step == Step::Check || g.step == Step::Prepare)) PaintOobeSide(gr, x1);
 }
 
 // ---------------------------------------------------------------------------------------------------- dropdowns ----
@@ -5230,6 +5506,11 @@ void Activate(int id) {
     }
     return;
   }
+  if (id >= kOobeLang && id < kOobeLang + static_cast<int>(i18n::kLangCount)) return OobeSetLanguage(id - kOobeLang);
+  if (id >= kOobeCard && id < kOobeCard + oobe::kProfileCount) {  // choosing a card applies it
+    g.oobeCard = id - kOobeCard;
+    return OobeApplyProfile();
+  }
   if (id >= kCtlCell && id < kCtlCell + ctl::kActionCount * 4) {  // wait for a key / button for this binding
     const int a = (id - kCtlCell) / 4, c = (id - kCtlCell) % 4;
     g.capture.action = a;
@@ -5418,6 +5699,26 @@ void Activate(int id) {
     case kWizLauncher:
       g.wizard = false;
       return GoPage(Page::Home, false);
+    case kOobe120:
+      g.oobe120 = !g.oobe120;
+      return OobeApplyProfile();
+    case kOobeBack: return OobeBack();
+    case kOobeSkip: return OobeSkip();
+    case kOobeNext: return OobeNext();
+    case kOobeLookYes: return SetPerformance(true);
+    case kOobeLookNo: return SetPerformance(false);
+    case kOobeSumLang: return OobeGo(oobe::kLanguage);
+    case kOobeSumProfile: return OobeGo(oobe::kProfile);
+    case kOobeSumLook: return OobeGo(oobe::kLook);
+    case kOobePlay:
+      OobeFinish();
+      return Play();
+    case kOobeLauncher: return OobeFinish();
+    case kHomeSetupAgain:  // Home: run the first-run setup again (the disc steps are skipped when the disc is fine)
+      oobe::Restart(g.cfg.oobe);
+      SaveConfig(g.paths, g.cfg);
+      RefreshDisc();
+      return StartOobe(oobe::kLanguage);
     default: return;
   }
 }
@@ -5453,6 +5754,11 @@ void Move(int dRow, int dCol) {
 void Input(In in) {
   g.dirty = true;
   if (in == In::PrevTab || in == In::NextTab) {  // tabs: ignored (not queued) under a modal (ADR 0037 A); otherwise the page cycle
+    if (g.wizard && g.oobeOn && IsOobeScreen(g.step) && !g.prompt && g.drop.id < 0) {  // the OOBE's steps: LB / Q back, RB / E next
+      if (in == In::PrevTab) OobeBack();
+      else OobeNext();
+      return;
+    }
     if (g.wizard || g.prompt || g.ren.active || g.viewer >= 0 || g.drop.id >= 0 || g.capture.action >= 0) return;
     in = in == In::NextTab ? In::NextPage : In::PrevPage;
   }
@@ -5577,6 +5883,7 @@ void Input(In in) {
       return;
     case In::Back:
       if (g.wizard) {
+        if (g.oobeOn) return OobeBack();  // (the steps with a Back button; Language and the running disc steps stay)
         if (g.step == Step::Disc) g.step = Step::Welcome;
         return;
       }
@@ -5868,7 +6175,8 @@ void JobDone(Job job) {
           ApplyRecommended();  // (saves the settings)
           g.firstSettings = false;
         }
-        g.step = Step::Ready;
+        if (g.oobeOn) OobeGo(oobe::NextStep(oobe::kDisc, true));  // the quick profile, effects and summary follow
+        else g.step = Step::Ready;
       } else if (g.playAfter) {
         Launch();
       } else {
@@ -6269,8 +6577,8 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kOobeLangShot, kOobeProfileShot, kOobeLookShot, kOobeSummaryShot, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded", L"oobe-language", L"oobe-profile", L"oobe-look", L"oobe-summary"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
@@ -6287,6 +6595,8 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   g.job.running = false;
   g.controller = false;
   g.wizard = false;
+  const DiscState disc0 = g.disc.state;
+  const double refresh0 = g.refreshHz;
   for (const Variant& v : variants) {
     for (int perf = 0; perf < 2; ++perf) {
       g.cfg.theme = v.theme;
@@ -6299,6 +6609,12 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         g.viewer = -1;
         g.guide = false;
         const bool ps2 = shot == kHomePs2Shot || shot == kSettingsPs2;
+        const bool oobeShot = shot >= kOobeLangShot;  // the first-run flow: a valid disc, a 120 Hz display (the extra box is drawn)
+        g.wizard = g.oobeOn = oobeShot;
+        g.step = shot == kOobeLangShot ? Step::Language : shot == kOobeProfileShot ? Step::Profile : shot == kOobeLookShot ? Step::Look : Step::Summary;
+        g.disc.state = oobeShot ? DiscState::Ok : disc0;
+        g.refreshHz = oobeShot ? 120.0 : refresh0;
+        g.oobeCard = 0;
         g.cfg.profile = ps2 ? 1 : 0;  // (the pictures of the profile that is not the player's: values and the lock, nothing is saved)
         g.set = ps2 ? profiles::Ps2(profiles::Values{set0, 1, 1}).set : set0;
         const bool texShot = shot == kTexShot || shot == kTexOpenShot;
@@ -6323,6 +6639,10 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
                   : shot == kSettingsOpenEnd            ? kSetRow + rowOf(-6)
                   : shot == kSetupShot || shot == kSetupOpenShot ? kSetupCheck
                   : texShot                             ? kTexGenerate
+                  : shot == kOobeLangShot               ? kOobeLang
+                  : shot == kOobeProfileShot            ? kOobeCard
+                  : shot == kOobeLookShot               ? kOobeLookNo
+                  : shot == kOobeSummaryShot            ? kOobePlay
                   : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
         for (int pass = 0; pass < 2; ++pass) {
           if (pass == 1 && ((shot >= kDropBelow && shot <= kResolution) || shot == kSpeed)) OpenDrop(g.focus);
@@ -6360,6 +6680,9 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   }
   CloseDrop();
   g.prompt = false;
+  g.wizard = g.oobeOn = false;
+  g.disc.state = disc0;
+  g.refreshHz = refresh0;
   g.cfg.theme = theme0;
   g.cfg.systemMode = mode0;
   g.cfg.performance = perf0;
@@ -6490,7 +6813,7 @@ int DrawScreens(const fs::path* outDir) {
   if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
   else if (const wchar_t* lg = _wgetenv(L"HP2_LAUNCHER_LANG"); lg && *lg) i18n::Set(_wtoi(lg));  // 0 EN, 1 ES, 2 PT-BR, 3 FR, 4 DE, 5 IT (layout checks)
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
-  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; };  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
+  struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; int oobe = 0; };  // oobe: 1 the first-run flow (a valid disc), 2 the same on a 120 Hz display  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
       {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
@@ -6518,6 +6841,12 @@ int DrawScreens(const fs::path* outDir) {
       {L"wizard-ready", true, Step::Ready, Page::Home},
       {L"home-pad", false, Step::Welcome, Page::Home, 0, 8, 1}, {L"controls-pad", false, Step::Welcome, Page::Controls, 0, 8, 1},
       {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
+      // the first-run experience (OOBE part 2): language, quick profile (normal / 120 Hz display / a weak PC), effects, summary, the disc screens' Back / Skip
+      {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
+      {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
+      {L"oobe-look", true, Step::Look, Page::Home, 0, 8, -1, 0, 1},       {L"oobe-summary", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1},
+      {L"oobe-summary-pad", true, Step::Summary, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-disc", true, Step::Disc, Page::Home, 0, 8, -1, 0, 1},
+      {L"oobe-copy", true, Step::Copy, Page::Home, 0, 8, -1, 0, 1},        {L"oobe-prepare", true, Step::Prepare, Page::Home, 0, 8, -1, 0, 1},
   };
   const char* padEnv = std::getenv("HP2_LAUNCHER_PAD");
   const bool defaultPad = padEnv && std::atoi(padEnv) != 0;
@@ -6532,6 +6861,12 @@ int DrawScreens(const fs::path* outDir) {
     g.wizard = s.wizard;
     g.step = s.step;
     g.page = s.page;
+    g.oobeOn = s.oobe != 0;
+    g.refreshHz = s.oobe == 2 ? 120.0 : 60.0;
+    g.oobeCard = 0;
+    g.oobe120 = s.oobe == 2;  // (the 120 Hz picture shows the box ticked)
+    const DiscState disc0 = g.disc.state;
+    if (s.oobe) g.disc.state = DiscState::Ok;  // (the first-run flow runs with a disc: the summary lists it)
     g.focusRail = false;
     g.focus = -1;
     g.viewer = -1;
@@ -6631,6 +6966,9 @@ int DrawScreens(const fs::path* outDir) {
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
     g.guide = false;
+    g.oobeOn = false;
+    g.oobe120 = false;
+    g.disc.state = disc0;
     g.set.resolution = savedRes;
     g.profile = savedProfile;
     g.rec = savedRec;
@@ -6912,9 +7250,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
   }
   RefreshDisc();
+  // The first-run experience: an existing install (a prepared disc, or the old first-start question answered) is migrated silently;
+  // otherwise it starts with the language (Windows' / the installer's / the saved one), or continues where it was left.
+  if (oobe::MigrateExisting(g.cfg.oobe, g.disc.state == DiscState::Ok, g.cfg.performance)) SaveConfig(g.paths, g.cfg);
+  const bool oobeDue = oobe::NeedsOobe(g.cfg.oobe, g.disc.state == DiscState::Ok, g.cfg.performance);
+  if (oobeDue) {
+    const int lang = oobe::ResolveLanguage(IniInt(L"graphics", L"language", -1), g.cfg.oobe.languageSeed, i18n::Detect());
+    g.set.language = std::clamp(lang, 0, i18n::kLangCount - 1);
+    i18n::Set(g.set.language);
+  }
   if (argc >= 3 && std::wstring(argv[1]) == L"--setup-from") {
     StartWizard(Step::Copy);
+    g.oobeOn = oobeDue;
     StartCopy(g.job, argv[2], g.paths.copiedDisc, g.wnd, kJobDone);
+  } else if (oobeDue) {
+    StartOobe(oobe::ResumeTarget(g.cfg.oobe, g.disc.state == DiscState::Ok));
+    if (g.disc.state == DiscState::Ok) CheckPackage();
   } else if (g.disc.state == DiscState::Ok) {
     GoPage(Page::Home, false);
     RefreshLists();
@@ -6922,7 +7273,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   } else {
     StartWizard(Step::Welcome);
   }
-  if (g.cfg.performance < 0) OpenPrompt();  // the first start: Reduce animations and effects is asked once
+  if (g.cfg.performance < 0 && !g.oobeOn) OpenPrompt();  // the first start: Reduce animations and effects is asked once (the OOBE asks it itself)
   CheckVersionChange();                     // a different version than the last run: older ones are offered for archiving
   const wchar_t* noCheck = _wgetenv(L"HP2_NO_UPDATE_CHECK");
   if (g.cfg.checkUpdates && !g.wizard && !(noCheck && *noCheck == L'1')) StartUpdateCheck(false);

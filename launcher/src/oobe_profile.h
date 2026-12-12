@@ -23,20 +23,58 @@ struct OobeState {
 
 // Existing installs (a disc already prepared, or the old first-start prompt answered) are never nagged: they count as completed.
 inline bool IsExistingInstall(bool hasValidDisc, int performanceSetting) { return hasValidDisc || performanceSetting != -1; }
+// (An OOBE already under way, version != 0, is never migrated: its own progress -- a prepared disc, an answered effects question --
+// would otherwise make it look like an existing install after a restart.)
 inline bool NeedsOobe(const OobeState& s, bool hasValidDisc, int performanceSetting) {
   if (s.completed >= kOobeVersion) return false;           // done (a newer OOBE shows only when kOobeVersion > completed)
-  if (s.completed == 0 && IsExistingInstall(hasValidDisc, performanceSetting)) return false;  // migrated silently
+  if (s.completed == 0 && s.version == 0 && IsExistingInstall(hasValidDisc, performanceSetting)) return false;  // migrated silently
   return true;
 }
 // Applies the silent migration: returns true when `s` changed (the caller saves it).
 inline bool MigrateExisting(OobeState& s, bool hasValidDisc, int performanceSetting) {
-  if (s.completed == 0 && IsExistingInstall(hasValidDisc, performanceSetting)) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; return true; }
+  if (s.completed == 0 && s.version == 0 && IsExistingInstall(hasValidDisc, performanceSetting)) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; return true; }
   return false;
 }
 inline void MarkCompleted(OobeState& s) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; }
 inline void Restart(OobeState& s) { s.version = kOobeVersion; s.step = 0; }  // "run again" from Settings (completed stays)
 // Where to resume: step 0 when nothing (or another OOBE version's step) was saved, else the saved step clamped to the range.
 inline int ResumeStep(const OobeState& s) { return s.version != kOobeVersion ? 0 : std::clamp(s.step, 0, static_cast<int>(kStepCount) - 1); }
+
+// ---- step sequencing (pure; the launcher maps its wizard screens onto these) ----
+// The Controls step belongs to OOBE part 3: it sits in the sequence but is skipped while this is false. Part 3 sets it true and
+// paints the step (main.cpp, PaintWizard, Step::Controls); nothing else in the sequence changes.
+constexpr bool kOobeControlsStepReady = false;
+
+// The step after `s`. The Disc step (copy, check, prepare) is skipped when the disc is already valid.
+inline Step NextStep(Step s, bool discValid, bool controlsReady = kOobeControlsStepReady) {
+  switch (s) {
+    case kLanguage: return discValid ? kProfile : kDisc;
+    case kDisc: return kProfile;
+    case kProfile: return kLook;
+    case kLook: return controlsReady ? kControls : kSummary;
+    case kControls: return kSummary;
+    default: return kSummary;  // the last step stays
+  }
+}
+// The step before `s` (the first stays).
+inline Step PrevStep(Step s, bool discValid, bool controlsReady = kOobeControlsStepReady) {
+  switch (s) {
+    case kSummary: return controlsReady ? kControls : kLook;
+    case kControls: return kLook;
+    case kLook: return kProfile;
+    case kProfile: return discValid ? kLanguage : kDisc;
+    default: return kLanguage;
+  }
+}
+// Where a restarted OOBE continues: the saved step, but the disc steps only while the disc is not valid, and never past the disc
+// without one; a saved Controls step with Controls not ready goes to the Summary.
+inline Step ResumeTarget(const OobeState& s, bool discValid, bool controlsReady = kOobeControlsStepReady) {
+  Step st = static_cast<Step>(ResumeStep(s));
+  if (st == kControls && !controlsReady) st = kSummary;
+  if (st == kDisc && discValid) st = kProfile;
+  if (st > kDisc && !discValid) st = kDisc;
+  return st;
+}
 
 // ---- installer language seed (Inno language code -> i18n index: English, Espanol, Portugues (Brasil), Francais, Deutsch, Italiano) ----
 inline int LanguageFromInnoCode(const std::string& code) {
@@ -81,6 +119,9 @@ struct ProfileCard {
   bool textures = true; // texture pack replacements / upscaler on
   int fxaa = 0, aniso = 0, sharpen = 0;
 };
+
+// How many of the three picture effects (edge smoothing, anisotropic filtering, sharpening) a card turns on: 0 none .. 3 all.
+inline int EffectsLevel(const ProfileCard& c) { return (c.fxaa > 0 ? 1 : 0) + (c.aniso > 0 ? 1 : 0) + (c.sharpen > 0 ? 1 : 0); }
 
 // 120 fps (experimental) only on a display whose refresh is an integer multiple of 119.88 Hz (pacing::SyncIntervalFor). Never auto-selected.
 inline bool Allow120(double refreshHz) { return pacing::SyncIntervalFor(refreshHz, 119.88) != 0; }

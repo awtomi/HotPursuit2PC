@@ -183,4 +183,64 @@ TEST(language_seed_precedence_and_sources) {
   CHECK_EQ(launcher::LoadConfig(p).oobe.languageSeed, 5);
 }
 
+TEST(step_sequence_forward_and_back) {
+  using namespace oobe;
+  CHECK(!kOobeControlsStepReady);                                   // part 3 flips it
+  CHECK_EQ(NextStep(kLanguage, false, false), kDisc);               // no disc yet: the disc steps come next
+  CHECK_EQ(NextStep(kLanguage, true, false), kProfile);             // a valid disc skips them
+  CHECK_EQ(NextStep(kDisc, true, false), kProfile);
+  CHECK_EQ(NextStep(kProfile, true, false), kLook);
+  CHECK_EQ(NextStep(kLook, true, false), kSummary);                 // Controls skipped while not ready
+  CHECK_EQ(NextStep(kLook, true, true), kControls);                 // ... and present once ready
+  CHECK_EQ(NextStep(kControls, true, true), kSummary);
+  CHECK_EQ(NextStep(kSummary, true, true), kSummary);               // the end stays
+  CHECK_EQ(PrevStep(kSummary, true, false), kLook);
+  CHECK_EQ(PrevStep(kSummary, true, true), kControls);
+  CHECK_EQ(PrevStep(kControls, true, true), kLook);
+  CHECK_EQ(PrevStep(kLook, true, false), kProfile);
+  CHECK_EQ(PrevStep(kProfile, true, false), kLanguage);             // the disc steps are skipped going back too
+  CHECK_EQ(PrevStep(kProfile, false, false), kDisc);
+  CHECK_EQ(PrevStep(kDisc, false, false), kLanguage);
+  CHECK_EQ(PrevStep(kLanguage, true, false), kLanguage);            // the start stays
+  for (const bool disc : {false, true})                             // walking forward then back from any step never leaves the sequence
+    for (const bool ctl : {false, true})
+      for (int k = 0; k < kStepCount; ++k) {
+        const Step n = NextStep(static_cast<Step>(k), disc, ctl);
+        CHECK(n >= kLanguage && n < kStepCount);
+        if (n != static_cast<Step>(k) && n != kControls) CHECK(PrevStep(n, disc, ctl) >= kLanguage);
+      }
+}
+
+TEST(resume_target_follows_disc_and_controls) {
+  using namespace oobe;
+  OobeState s;
+  CHECK_EQ(ResumeTarget(s, true, false), kLanguage);                // nothing saved
+  s.version = kOobeVersion;
+  s.step = kProfile;
+  CHECK_EQ(ResumeTarget(s, true, false), kProfile);
+  CHECK_EQ(ResumeTarget(s, false, false), kDisc);                   // the disc went missing: back to the disc steps
+  s.step = kDisc;
+  CHECK_EQ(ResumeTarget(s, true, false), kProfile);                 // the disc is there now: skip them
+  CHECK_EQ(ResumeTarget(s, false, false), kDisc);
+  s.step = kControls;
+  CHECK_EQ(ResumeTarget(s, true, false), kSummary);                 // Controls not ready
+  CHECK_EQ(ResumeTarget(s, true, true), kControls);
+  s.step = kLanguage;
+  CHECK_EQ(ResumeTarget(s, true, false), kLanguage);
+}
+
+TEST(oobe_under_way_is_never_migrated_and_effects_level_counts) {
+  using namespace oobe;
+  OobeState s;
+  s.version = kOobeVersion;  // started, not finished
+  CHECK(NeedsOobe(s, true, 0));                                     // a prepared disc or an answered question does not end it
+  CHECK(!MigrateExisting(s, true, 0));
+  CHECK_EQ(s.completed, 0);
+  ProfileCard c;
+  c.fxaa = 0; c.aniso = 0; c.sharpen = 0;
+  CHECK_EQ(EffectsLevel(c), 0);
+  c.fxaa = 1; CHECK_EQ(EffectsLevel(c), 1);
+  c.aniso = 3; c.sharpen = 2; CHECK_EQ(EffectsLevel(c), 3);
+}
+
 MINITEST_MAIN()
