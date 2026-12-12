@@ -272,7 +272,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     // installed build: the player's data goes to %LOCALAPPDATA%\HotPursuit2PC, never next to the program (userdata.h)
-    SaveStringToFile(ExpandConstant('{app}\installed.flag'), 'installed' + #13#10, False);
+    // line 2: the Inno language the player chose; the launcher uses it only while no language is saved (oobe_profile.h)
+    SaveStringToFile(ExpandConstant('{app}\installed.flag'), 'installed' + #13#10 + 'language=' + ActiveLanguage + #13#10, False);
 end;
 
 // "0.5.5 (build ...)" -> 0.5.5 ; dotted numeric compare: -1, 0, 1

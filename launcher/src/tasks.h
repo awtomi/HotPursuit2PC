@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "hd_eta.h"
+#include "oobe_profile.h"
 #include "profile.h"
 #include "recycle.h"
 #include "upscaler_install.h"
@@ -60,6 +61,7 @@ struct Config {
   int checkUpdates = 1;         // [updates] check: 1 on (default), 0 off: the launcher looks for a newer release at start (GitHub, nothing about the player is sent)
   std::wstring skippedUpdate;   // [updates] skipped_tag: the release tag the player chose "Skip and don't remind me again" for
   std::wstring lastVersion;     // [updates] last_version: the version that last ran (a change triggers the older-versions prompt)
+  oobe::OobeState oobe;         // [oobe] version / step / completed (+ language_seed or installed.flag's language=, read only; oobe_profile.h)
 };
 // The upscaler settings of launcher.ini ([textures] upscale_target, upscaler_all, upscaler_ui, upscaler_world; absent upscale_target = migrated from the old hd_upscaler word, which is never deleted).
 upscalers::Setting LoadUpscalerSetting(const Paths& p);

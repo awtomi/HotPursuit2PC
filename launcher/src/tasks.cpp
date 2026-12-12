@@ -297,6 +297,18 @@ Config LoadConfig(const Paths& p) {
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
+  c.oobe.version = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"version"), 0, 1000));
+  c.oobe.step = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"step"), 0, 1000));
+  c.oobe.completed = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"completed"), 0, 1000));
+  {
+    const std::wstring seed = ReadIni(p, L"oobe", L"language_seed");  // an Inno language code or an index
+    c.oobe.languageSeed = oobe::LanguageFromInnoCode(LowerAscii(seed));
+    if (c.oobe.languageSeed < 0 && !p.dir.empty()) {  // the installer's installed.flag: "installed" then "language=<code>"
+      std::ifstream f(p.dir / L"installed.flag", std::ios::binary);
+      std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      c.oobe.languageSeed = oobe::ParseLanguageSeed(text);
+    }
+  }
   return c;
 }
 
@@ -316,6 +328,9 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"launcher", L"performance", c.performance == 1 ? L"on" : c.performance == 0 ? L"off" : L"unset");
   // launcher-only: the game's own [overlay] reduce_motion in hp2native.ini is no longer written from here (ADR 0037 addendum)
   WriteIni(p, L"launcher", L"profile", c.profile == 1 ? L"ps2" : L"enhanced");
+  WriteIni(p, L"oobe", L"version", std::to_wstring(c.oobe.version));
+  WriteIni(p, L"oobe", L"step", std::to_wstring(c.oobe.step));
+  WriteIni(p, L"oobe", L"completed", std::to_wstring(c.oobe.completed));
   WriteIni(p, L"stats", L"played_seconds", std::to_wstring(c.playedSeconds));
   WriteIni(p, L"stats", L"last_played", std::to_wstring(c.lastPlayed));
   WriteIni(p, L"stats", L"sessions", std::to_wstring(c.sessions));

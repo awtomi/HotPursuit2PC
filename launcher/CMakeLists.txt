@@ -125,6 +125,15 @@ if(BUILD_TESTING)
                LIBS hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
   target_include_directories(test_usage_chain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_usage_chain PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/usage-chain")
+  # OOBE part 1: quick-profile cards from hw::Recommend, ini state + migration, resume step, installer language seed (no GUI).
+  hp2_add_test(test_oobe_profile SOURCES tests/test_oobe_profile.cpp src/branding.cpp src/ico_writer.cpp src/tasks.cpp src/iso_disc.cpp src/recycle.cpp src/shots.cpp src/esrgan_import.cpp src/upscale_models.cpp src/upscaler_install.cpp
+               "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp" "${PROJECT_SOURCE_DIR}/native/src/overlay.cpp"
+               "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
+               "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" "${PROJECT_SOURCE_DIR}/native/src/units.cpp" "${PROJECT_SOURCE_DIR}/native/src/tex_cache.cpp"
+               "${PROJECT_SOURCE_DIR}/native/src/texture_pack.cpp" "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp"
+               LIBS hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
+  target_include_directories(test_oobe_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_compile_definitions(test_oobe_profile PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/oobe-profile")
   # Both executables carry the embedded app icon (RT_GROUP_ICON); the taskbar and shortcuts read it from the exe.
   add_executable(test_icon_resource "${PROJECT_SOURCE_DIR}/tests/test_icon_resource.cpp")
   target_link_libraries(test_icon_resource PRIVATE hp2_build_flags)

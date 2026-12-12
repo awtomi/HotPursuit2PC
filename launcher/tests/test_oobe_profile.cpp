@@ -1,0 +1,186 @@
+// OOBE part 1: quick-profile selection, ini state and migration, resume step, installer language seed (no GUI).
+#include "i18n.h"
+#include "oobe_profile.h"
+#include "tasks.h"
+#include "minitest.h"
+
+#include <windows.h>
+
+#include <process.h>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+struct DataRoot {
+  std::filesystem::path dir = std::filesystem::path(HP2_TEST_DATA_DIR) / std::to_string(_getpid());
+  ~DataRoot() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+};
+const DataRoot g_dataRoot;
+launcher::Paths TestPaths() {
+  launcher::Paths p;
+  p.data = g_dataRoot.dir;
+  p.dir = g_dataRoot.dir / "app";
+  std::error_code ec;
+  std::filesystem::create_directories(p.data, ec);
+  std::filesystem::create_directories(p.dir, ec);
+  return p;
+}
+
+std::vector<hw::HwProfile> Profiles() {
+  using hw::kGiB;
+  std::vector<hw::HwProfile> v;
+  for (const int h : {768, 1080, 1440, 2160}) {
+    hw::HwProfile a; a.screenH = h; v.push_back(a);                                       // nothing known
+    hw::HwProfile g = a; g.vramDedicated = 8 * kGiB; g.physicalCores = 8; g.ramBytes = 16 * kGiB; v.push_back(g);  // strong
+    hw::HwProfile i = a; i.vramDedicated = 512 * hw::kMiB; i.integrated = true; v.push_back(i);                  // GPU limit
+    hw::HwProfile c = a; c.physicalCores = 2; v.push_back(c);                              // CPU limit
+    hw::HwProfile r = a; r.ramBytes = 4 * kGiB; v.push_back(r);                            // RAM limit
+    hw::HwProfile f = a; f.featureLevel = 100; v.push_back(f);                             // feature level
+    hw::HwProfile w = a; w.softwareAdapter = true; v.push_back(w);
+    hw::HwProfile m = a; m.vramDedicated = 3 * kGiB; m.physicalCores = 4; v.push_back(m);
+  }
+  return v;
+}
+}  // namespace
+
+TEST(recommended_equals_hw_recommend_for_every_preset_and_limit) {
+  bool seen[hw::kPresetCount] = {}, limits[5] = {};
+  for (const hw::HwProfile& h : Profiles()) {
+    const hw::Recommendation r = hw::Recommend(h);
+    const oobe::ProfileCard c = oobe::Select(oobe::Profile::Recommended, h, 60.0);
+    CHECK(c.preset == r.preset);
+    const hw::PresetValues pv = hw::PresetFor(r.preset, h.screenH);
+    CHECK_EQ(c.resolution, pv.resolution);
+    CHECK_EQ(c.fps, pv.frameRate);
+    CHECK_EQ(c.fxaa, pv.antialias);
+    CHECK_EQ(c.aniso, pv.aniso);
+    CHECK_EQ(c.sharpen, pv.sharpen);
+    CHECK(c.textures == pv.pack);
+    CHECK_EQ(c.aspect, 0);
+    CHECK(c.vsync);
+    seen[static_cast<int>(r.preset)] = true;
+    limits[static_cast<int>(r.limit)] = true;
+  }
+  for (const bool s : seen) CHECK(s);
+  for (const bool l : limits) CHECK(l);
+}
+
+TEST(other_profiles_never_exceed_the_hardware) {
+  for (const hw::HwProfile& h : Profiles()) {
+    const hw::Recommendation r = hw::Recommend(h);
+    const hw::Preset ceiling = oobe::HardwareCeiling(h);
+    for (const oobe::Profile p : {oobe::Profile::Balanced, oobe::Profile::Quality, oobe::Profile::LowEnd}) {
+      const oobe::ProfileCard c = oobe::Select(p, h);
+      CHECK(c.preset <= ceiling);
+      CHECK(c.fps == 0 || c.fps == 1);
+    }
+    CHECK(oobe::Select(oobe::Profile::Balanced, h).preset <= r.preset);
+    CHECK(oobe::Select(oobe::Profile::LowEnd, h).preset <= hw::Preset::Low || r.preset == hw::Preset::Minimum);
+    CHECK(oobe::Select(oobe::Profile::LowEnd, h).preset <= r.preset);
+    const hw::Preset q = oobe::Select(oobe::Profile::Quality, h).preset;
+    CHECK(static_cast<int>(q) <= static_cast<int>(r.preset) + 1);
+    CHECK(q >= r.preset);
+    if (r.limit != hw::Limit::Screen) CHECK(q == r.preset);
+  }
+}
+
+TEST(a_large_screen_with_a_strong_pc_reaches_one_level_up_only_when_the_screen_limited_it) {
+  hw::HwProfile h; h.screenH = 768; h.vramDedicated = 8 * hw::kGiB; h.physicalCores = 8; h.ramBytes = 16 * hw::kGiB;
+  CHECK(hw::Recommend(h).preset == hw::Preset::Medium);
+  CHECK(oobe::Select(oobe::Profile::Quality, h).preset == hw::Preset::High);
+  CHECK(oobe::Select(oobe::Profile::Balanced, h).preset == hw::Preset::Low);
+  CHECK(oobe::Select(oobe::Profile::LowEnd, h).preset == hw::Preset::Low);
+  h.screenH = 2160;
+  CHECK(oobe::Select(oobe::Profile::Quality, h).preset == hw::Preset::Ultra);  // Ultra stays Ultra
+}
+
+TEST(120_fps_is_never_selected_and_allow120_follows_the_refresh) {
+  for (const hw::HwProfile& h : Profiles())
+    for (int p = 0; p < oobe::kProfileCount; ++p) CHECK(oobe::Select(static_cast<oobe::Profile>(p), h, 119.88).fps <= 1);
+  CHECK(oobe::Allow120(119.88));
+  CHECK(oobe::Allow120(239.76));
+  CHECK(oobe::Allow120(119.9));
+  CHECK(!oobe::Allow120(60.0));
+  CHECK(!oobe::Allow120(144.0));
+  CHECK(!oobe::Allow120(75.0));
+  CHECK(!oobe::Allow120(0.0));
+}
+
+TEST(oobe_ini_round_trips_and_defaults) {
+  const launcher::Paths p = TestPaths();
+  launcher::Config d = launcher::LoadConfig(p);
+  CHECK_EQ(d.oobe.version, 0);
+  CHECK_EQ(d.oobe.completed, 0);
+  CHECK_EQ(d.oobe.step, 0);
+  launcher::Config c;
+  c.oobe.version = 1; c.oobe.step = 3; c.oobe.completed = 0;
+  launcher::SaveConfig(p, c);
+  launcher::Config r = launcher::LoadConfig(p);
+  CHECK_EQ(r.oobe.version, 1);
+  CHECK_EQ(r.oobe.step, 3);
+  CHECK_EQ(r.oobe.completed, 0);
+  c.oobe.completed = oobe::kOobeVersion;
+  launcher::SaveConfig(p, c);
+  CHECK_EQ(launcher::LoadConfig(p).oobe.completed, oobe::kOobeVersion);
+}
+
+TEST(needs_oobe_matrix) {
+  using oobe::NeedsOobe; using oobe::OobeState;
+  OobeState fresh;
+  CHECK(NeedsOobe(fresh, false, -1));                 // new install
+  CHECK(!NeedsOobe(fresh, true, -1));                 // existing: valid disc
+  CHECK(!NeedsOobe(fresh, false, 1));                 // existing: performance answered
+  CHECK(!NeedsOobe(fresh, false, 0));
+  OobeState m = fresh;
+  CHECK(oobe::MigrateExisting(m, true, -1));
+  CHECK_EQ(m.completed, oobe::kOobeVersion);
+  CHECK(!oobe::MigrateExisting(m, true, -1));         // already migrated: unchanged
+  OobeState fr = fresh;
+  CHECK(!oobe::MigrateExisting(fr, false, -1));
+  OobeState done; done.completed = oobe::kOobeVersion;
+  CHECK(!NeedsOobe(done, false, -1));
+  OobeState older; older.completed = oobe::kOobeVersion - 1;  // a bumped kOobeVersion re-shows only when completed is lower and non-zero
+  if (older.completed > 0) CHECK(NeedsOobe(older, true, 1));
+  OobeState newer; newer.completed = oobe::kOobeVersion + 1;  // a downgrade never re-shows
+  CHECK(!NeedsOobe(newer, false, -1));
+  OobeState mc = fresh; oobe::MarkCompleted(mc);
+  CHECK(!NeedsOobe(mc, false, -1));
+}
+
+TEST(resume_step_is_clamped_and_version_scoped) {
+  oobe::OobeState s;
+  CHECK_EQ(oobe::ResumeStep(s), 0);                   // nothing saved
+  s.version = oobe::kOobeVersion;
+  for (int k = 0; k < oobe::kStepCount; ++k) { s.step = k; CHECK_EQ(oobe::ResumeStep(s), k); }
+  s.step = 99; CHECK_EQ(oobe::ResumeStep(s), oobe::kStepCount - 1);
+  s.step = -4; CHECK_EQ(oobe::ResumeStep(s), 0);
+  s.version = oobe::kOobeVersion + 1; s.step = 3; CHECK_EQ(oobe::ResumeStep(s), 0);  // another version's step
+}
+
+TEST(language_seed_precedence_and_sources) {
+  CHECK_EQ(oobe::LanguageFromInnoCode("spanish"), 1);
+  CHECK_EQ(oobe::LanguageFromInnoCode("BrazilianPortuguese\r"), 2);
+  CHECK_EQ(oobe::LanguageFromInnoCode("italian"), 5);
+  CHECK_EQ(oobe::LanguageFromInnoCode("klingon"), -1);
+  CHECK_EQ(oobe::ParseLanguageSeed("installed\r\nlanguage=german\r\n"), 4);
+  CHECK_EQ(oobe::ParseLanguageSeed("installed\r\n"), -1);
+  CHECK_EQ(oobe::ParseLanguageSeed(""), -1);
+  CHECK_EQ(oobe::ResolveLanguage(3, 1, 0), 3);        // saved wins
+  CHECK_EQ(oobe::ResolveLanguage(-1, 1, 0), 1);       // then the seed
+  CHECK_EQ(oobe::ResolveLanguage(-1, -1, 4), 4);      // then Windows
+  CHECK_EQ(oobe::ResolveLanguage(0, 2, 4), 0);        // English saved is still saved
+
+  const launcher::Paths p = TestPaths();
+  {
+    std::ofstream f(p.dir / L"installed.flag", std::ios::binary);
+    f << "installed\r\nlanguage=french\r\n";
+  }
+  CHECK_EQ(launcher::LoadConfig(p).oobe.languageSeed, 3);
+  WritePrivateProfileStringW(L"oobe", L"language_seed", L"italian", (p.data / L"launcher.ini").wstring().c_str());  // the ini overrides the flag
+  CHECK_EQ(launcher::LoadConfig(p).oobe.languageSeed, 5);
+}
+
+MINITEST_MAIN()
