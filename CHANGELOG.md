@@ -8,6 +8,12 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Interface wave
+- **No clipped text:** launcher labels are measured and shortened or wrapped at every language and interface scale, with a test that fails if any label would be cut.
+- **Upscaler manager (Textures page):** choose what the upscaler applies to (UI, World or Custom targets) and manage each upscaler on its own (install state, import, remove). Each upscaler has its own cache identity, so switching never reuses another one's results. Honest note: the per-upscaler "Download" button stays hidden until a real URL and SHA-256 are pinned; today you import the files yourself.
+- **LB/RB tabs:** the F1 in-game menu is now split into tabs and the launcher pages switch the same way, with LB/RB on a pad (Q/E on the keyboard). One shared repeat controller (40 ms start step, 240 ms first delay, 95 ms repeat) is used by both.
+- **Startup controls card:** a short card showing the controls appears after the intro movies. It can be switched off (Settings > General, "Controls card at start") or shown again from F1; Esc or F1 dismisses it.
+
 ### Branding
 - **Legible icon:** the shortcut/launcher icon is no longer the wide logo squeezed into a square: per-size art on a steel-blue badge with a thick amber border, a big bold "2" glyph at 16-32 px (taskbar sizes) and logo + chevrons + "2" from 40 px, sharpened; the fallback icon is bolder too. Disc-art icons are rebuilt on the next start.
 

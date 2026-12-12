@@ -1,6 +1,6 @@
 # ADR 0037 - Tabbed LB/RB navigation, upscaler manager, startup controls card
 
-Status: proposed (2026-12-11). Pkg2 (B, upscaler manager) implemented 2026-12-11 (see "Pkg2 implementation notes"); Pkg3 and Pkg4 are design only. Builds on ADR 0013 (F1 overlay), 0016 (launcher), 0017 (controls, i18n),
+Status: accepted (2026-12-11). Pkg2, Pkg3 and Pkg4 implemented and audited (commits 1febc3c, 6c02c89, bed5c2e, 8d712eb); see the implementation notes. Builds on ADR 0013 (F1 overlay), 0016 (launcher), 0017 (controls, i18n),
 0024 (prepared texture cache), 0026 (HD methods), 0027 (glyph list), 0031 (themes, Performance Mode), 0036 (upscale method).
 Packages: **Pkg2 = B (upscaler manager)**, **Pkg3 = A (tabbed navigation)**, **Pkg4 = C (startup controls card)**.
 
@@ -323,3 +323,8 @@ fixed average-advance measure and fails when any would be ellipsized.
 - Not done: dismissing on any pad button (it would close the card while navigating the game's menus; the pad's Back + Start chord opens F1, which dismisses it); the controller press is therefore never swallowed.
 - Development hooks: `HP2_CARD_SHOW=1` shows the card at the first picture (over movies too), `=pad` draws the controller legend.
 - Launcher: Settings > General row "Controls card at start" (id -17, `[overlay] startup_controls` through `overlay_ini.h`); i18n block "---- controls card ----" and the budget test in `test_label_fit`.
+
+## Addendum (2026-12-11, acceptance)
+- Audit fixes in 8d712eb (gs.cpp, test_nav_repeat). Dev build: 88/88 tests, 0 C4xxx; release build 0 C4xxx; launcher `--selftest` ok.
+- Per-upscaler Download stays hidden: no URL or SHA-256 is pinned yet. Enabling it needs both pinned in the registry first.
+- Open: sliding tab underline (overlay redraws only on Signature change), `reduce_motion` has no overlay reader yet.
