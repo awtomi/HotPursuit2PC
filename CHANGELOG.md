@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Experimental 120 FPS no longer falls back to 60 for the whole session
+- The pacing guard demanded the GPU cost of a whole frame to fit half a tick (7.5 ms), so 120 FPS latched back to 60 on healthy menus. It now compares the GPU work per tick with the tick (85 %), counts lost ticks as real misses, and retries 120 after 60 s (doubling up to 10 min) instead of staying at 60 until restart. ADR 0038 addendum. Not judged visually; race phase not tested.
+
 ## [0.5.9] — 2026-12-12
 
 ### DPI awareness of the game

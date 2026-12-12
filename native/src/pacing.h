@@ -134,25 +134,47 @@ inline std::uint64_t SubDeadline(std::uint64_t tickStart, std::uint64_t period, 
   return n == 0 ? tickStart : tickStart + period * i / n;
 }
 
-// Latches true when 5 of the last 10 ticks were bad; stays latched for the session.
+// Fallback guard for the 120 plan, fed once per second. Invariant (ADR 0038): the GS frame is drawn ONCE per 59.94 Hz tick and only the
+// presenter pass is repeated, so the GPU work per tick is gsMs + presentsPerTick * prMs and must fit the TICK (16.68 ms) with margin
+// (kGpuTickShare); it is NOT required to fit half a tick. A second is bad when a real miss is seen: presents/s below 90 % of the
+// target, a slow Present call, GPU work above the tick share, or >= 2 ticks lost by the pacing grid. Latches when 5 of the last 10
+// seconds were bad. A latch is lifted after `retryAfterSec` calm seconds at 60 (doubled at every new latch, up to 600 s), so a GPU
+// that truly cannot keep up is retried rarely and a one-off hiccup does not cost the whole session.
+constexpr double kGpuTickShare = 0.85;
+constexpr double kTickMs = 1001.0 / 60.0;
 class FallbackGuard {
  public:
-  bool Tick(double presentsPerSec, double expected, double swapMs, double gpuFrameMs) {
-    const bool bad = presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuFrameMs >= 7.5;
+  bool Tick(double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost = 0) {
+    const bool bad = presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuTickMs >= kGpuTickShare * kTickMs || ticksLost >= 2;
     m_ring[m_pos] = bad;
     m_pos = (m_pos + 1) % 10;
     if (m_filled < 10) ++m_filled;
     int n = 0;
     for (int i = 0; i < m_filled; ++i) n += m_ring[i] ? 1 : 0;
-    if (n >= 5) m_latched = true;
+    if (n >= 5 && !m_latched) {
+      m_latched = true;
+      m_waited = 0;
+    }
     return m_latched;
   }
+  // Call once per second while the plan is at 60 because of the latch; true when the latch was just lifted (history cleared).
+  bool Wait() {
+    if (!m_latched) return false;
+    if (++m_waited < m_retry) return false;
+    m_latched = false;
+    for (bool& b : m_ring) b = false;
+    m_pos = m_filled = 0;
+    m_retry = std::min(m_retry * 2, 600);
+    return true;
+  }
   bool Latched() const { return m_latched; }
+  int RetryAfter() const { return m_retry; }
 
  private:
   bool m_ring[10] = {};
   int m_pos = 0, m_filled = 0;
   bool m_latched = false;
+  int m_waited = 0, m_retry = 60;
 };
 
 enum class Phase { Boot, Menu, PreRace, RaceStart, MidRace };

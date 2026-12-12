@@ -174,8 +174,40 @@ int main() {
     for (int i = 0; i < 30; ++i) l = h.Tick(120, 120, 1, 3);
     CHECK(l);  // stays latched
     FallbackGuard q;
-    for (int i = 0; i < 40; ++i) q.Tick(120, 120, 1, i % 3 == 0 ? 8.0 : 3.0);
+    for (int i = 0; i < 40; ++i) q.Tick(120, 120, 1, i % 3 == 0 ? 15.0 : 3.0);
     CHECK(!q.Latched());
+    // healthy menu at 8x measured on the dev PC: gpu 11.07 ms per tick, swap 0.16 ms, 120 presents/s: never latches
+    FallbackGuard m;
+    for (int i = 0; i < 100; ++i) CHECK(!m.Tick(120.0, 119.88, 0.16, 11.07, 0));
+    // GPU work above 85 % of the tick (14.2 ms) is a real miss
+    FallbackGuard s;
+    bool ls = false;
+    for (int i = 0; i < 5; ++i) ls = s.Tick(119.9, 119.88, 0.2, 15.0, 0);
+    CHECK(ls);
+    // lost ticks: 1 per second is tolerated, 2 are bad
+    FallbackGuard t1, t2;
+    for (int i = 0; i < 40; ++i) t1.Tick(119.9, 119.88, 0.2, 5.0, 1);
+    CHECK(!t1.Latched());
+    for (int i = 0; i < 5; ++i) t2.Tick(119.9, 119.88, 0.2, 5.0, 2);
+    CHECK(t2.Latched());
+    // latch release: after 60 calm seconds, then 120 s after the next latch (doubling, cap 600)
+    FallbackGuard r;
+    for (int i = 0; i < 5; ++i) r.Tick(50, 120, 1, 3);
+    CHECK(r.Latched() && r.RetryAfter() == 60);
+    bool lifted = false;
+    for (int i = 0; i < 59; ++i) lifted = lifted || r.Wait();
+    CHECK(!lifted && r.Latched());
+    CHECK(r.Wait() && !r.Latched() && r.RetryAfter() == 120);
+    for (int i = 0; i < 4; ++i) CHECK(!r.Tick(50, 120, 1, 3));  // history was cleared: 4 bad seconds are not enough
+    CHECK(r.Tick(50, 120, 1, 3));
+    for (int i = 0; i < 119; ++i) CHECK(!r.Wait());
+    CHECK(r.Wait() && r.RetryAfter() == 240);
+    FallbackGuard cap;
+    for (int k = 0; k < 8; ++k) {
+      for (int i = 0; i < 5; ++i) cap.Tick(50, 120, 1, 3);
+      for (int i = 0; i < 700 && cap.Latched(); ++i) cap.Wait();
+    }
+    CHECK(cap.RetryAfter() == 600);
   }
 
   // Percentiles (nearest-rank)

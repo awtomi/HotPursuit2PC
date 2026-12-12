@@ -1556,6 +1556,7 @@ void DeliverInterrupts() {
       const pacing::Next nx = pacing::NextDeadline(g_tickStart, g_tickN, static_cast<std::uint64_t>(now.QuadPart),
                                                     static_cast<std::uint64_t>(g_qpf.QuadPart), 4);
       g_ticksLostTotal += nx.ticksLost;
+      if (nx.ticksLost) perf::Add(perf::g.ticksLost, nx.ticksLost);
       g_nextVblank.QuadPart = static_cast<LONGLONG>(pacing::TickDeadline(g_tickStart, g_tickN, static_cast<std::uint64_t>(g_qpf.QuadPart)));
     } else {
       g_tickGridOn = false;

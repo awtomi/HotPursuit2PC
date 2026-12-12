@@ -1124,7 +1124,7 @@ void WindowThread() {
   std::string lastReason, lastDisplayLine;
   bool latchNoted = false;
   std::uint64_t subDue = 0, planAt = 0, framesSec = 0, guardWarm = 0;
-  std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0;
+  std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0, lastLost = 0;
   const bool uploadEnvSet = std::getenv("HP2_UPLOAD_BUDGET_MB") != nullptr;  // (the environment wins over the phase budget)
   int budgetPhase = -2;
   for (;;) {
@@ -1190,20 +1190,30 @@ void WindowThread() {
         const std::uint64_t gsUs = perf::Get(perf::g.gpuMicros), gsN = perf::Get(perf::g.gpuFrames);
         const std::uint64_t prUs = perf::Get(perf::g.presentGpuMicros), prN = perf::Get(perf::g.presentGpuFrames);
         if (planAt != 0 && plan.presentsPerTick == 2 && presentable && shownMovie == 0 && perf::phase.load(std::memory_order_relaxed) >= 1 &&
-            static_cast<double>(framesSec) >= 54.0 * dt) {  // (only seconds in which the game produced frames count)
+            (static_cast<double>(framesSec) >= 54.0 * dt || perf::Get(perf::g.ticksLost) - lastLost >= 2)) {  // (seconds with frames count; so do seconds that lost ticks: an overloaded GPU produces fewer frames)
           const double pps = static_cast<double>(presents - lastPresents) / dt;
           const double swapMs = presents > lastPresents && tsc > lastTsc
                                     ? static_cast<double>(swapCyc - lastSwapCyc) / static_cast<double>(tsc - lastTsc) * dt * 1000.0 / static_cast<double>(presents - lastPresents)
                                     : 0.0;
           const double gsMs = gsN > lastGsN ? static_cast<double>(gsUs - lastGsUs) / 1000.0 / static_cast<double>(gsN - lastGsN) : 0.0;
           const double prMs = prN > lastPrN ? static_cast<double>(prUs - lastPrUs) / 1000.0 / static_cast<double>(prN - lastPrN) : 0.0;
-          if (++guardWarm > 3 && guard.Tick(pps, 120000.0 / 1001.0, swapMs, gsMs + 2.0 * prMs) && !latchNoted) {
-            char note[200];
-            std::snprintf(note, sizeof note, "120->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms)", pps, swapMs, gsMs + 2.0 * prMs);
+          const std::uint64_t lostNow = perf::Get(perf::g.ticksLost);
+          const std::uint64_t lostSec = lostNow - lastLost;
+          lastLost = lostNow;
+          // GPU work per tick: one GS frame + the presenter pass of each of the two presents (must fit the tick, not half of it)
+          if (++guardWarm > 3 && guard.Tick(pps, 120000.0 / 1001.0, swapMs, gsMs + 2.0 * prMs, lostSec) && !latchNoted) {
+            char note[240];
+            std::snprintf(note, sizeof note, "120->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms per tick, ticks lost %llu); retry in %d s",
+                          pps, swapMs, gsMs + 2.0 * prMs, static_cast<unsigned long long>(lostSec), guard.RetryAfter());
             present::Note(note);
             latchNoted = true;
           }
+        } else if (planAt != 0 && guard.Latched() && g_want120 && guard.Wait()) {
+          present::Note("60->120: retrying after the pacing latch");
+          latchNoted = false;
+          guardWarm = 0;
         }
+        lastLost = perf::Get(perf::g.ticksLost);
         lastPresents = presents; lastSwapCyc = swapCyc; lastTsc = tsc; lastGsUs = gsUs; lastGsN = gsN; lastPrUs = prUs; lastPrN = prN;
         framesSec = 0;
         planAt = t;
