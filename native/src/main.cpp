@@ -64,6 +64,7 @@
 #include "hp2/native_state.h"
 #include "hp2/r5900.h"
 #include "controls.h"
+#include "pacing.h"
 #include "rumble_ini.h"
 
 using namespace hp2;
@@ -428,6 +429,38 @@ std::uint64_t g_codeTicks = 0, g_vu1Ticks = 0;  // time in translated EE code (e
 // VU1 microprograms, waiting for the GS thread) and what the GS thread did (set-up, texture decodes, transfers), so a
 // spike seen in an overlay can be matched to its cause afterwards.
 FILE* g_stutter = nullptr;
+// ---- frame-time phases (instrumentation only): Boot / Menu / PreRace / RaceStart / MidRace (pacing::Classify) ------------------
+// The pad poll stores the pad context (ctl::PadContext) here; StutterTick derives the phase from it. Per phase the frame and Present
+// times are kept in memory (capped) and summarised as a stutter.log line on each phase change and at exit. HP2_FRAMETIMES=1 also
+// writes every frame to <data root>\frametimes.csv (HP2_FRAMETIMES=<path> keeps the old meaning: that file).
+std::atomic<int> g_phaseCtx{ctl::kFrontendMenu};
+struct PhaseStats {
+  std::vector<float> frame, present;
+  std::uint64_t ticksLost = 0, stateCreates = 0;
+};
+PhaseStats g_phaseStats[5];
+int g_phase = -1;
+FILE* g_frameCsv = nullptr;
+constexpr std::size_t kPhaseSampleCap = 200000;
+const char* const kPhaseNames[5] = {"Boot", "Menu", "PreRace", "RaceStart", "MidRace"};
+void PhaseLine(int idx) {
+  if (!g_stutter || idx < 0) return;
+  PhaseStats& ps = g_phaseStats[idx];
+  const std::size_t n = ps.frame.size();
+  const pacing::Pct f = pacing::Percentiles(ps.frame), p = pacing::Percentiles(ps.present);
+  fprintf(g_stutter, "%8.2fs PHASE %s n=%zu frame_ms p50 %.2f p95 %.2f p99 %.2f max %.2f | present_ms p50 %.2f p95 %.2f p99 %.2f max %.2f | ticksLost %llu stateCreates %llu\n",
+          static_cast<double>(g_vblanks) * 1001.0 / 60000.0, kPhaseNames[idx], n, f.p50, f.p95, f.p99, f.max, p.p50, p.p95, p.p99, p.max,
+          static_cast<unsigned long long>(ps.ticksLost), static_cast<unsigned long long>(ps.stateCreates));
+  fflush(g_stutter);
+}
+void FrameStatsFinish() {  // at exit
+  PhaseLine(g_phase);
+  if (g_frameCsv) {
+    fclose(g_frameCsv);
+    g_frameCsv = nullptr;
+  }
+  if (g_stutter) fflush(g_stutter);
+}
 void ResolutionGuard(dynres::Second sec);
 void StutterTick() {
   if (!g_stutter) return;
@@ -492,14 +525,69 @@ void StutterTick() {
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
   if (now.flips != prev.flips) {
-    {  // HP2_FRAMETIMES=<file>: one line per finished frame, "<vblank> <ms since the previous frame>" (pacing measurements)
-      static FILE* ft = std::getenv("HP2_FRAMETIMES") ? fopen(std::getenv("HP2_FRAMETIMES"), "w") : nullptr;
-      static std::uint64_t lastQpc = 0;
-      if (ft) {
-        if (lastQpc) fprintf(ft, "%llu %.3f\n", static_cast<unsigned long long>(g_vblanks), static_cast<double>(now.qpc - lastQpc) * 1000.0 / static_cast<double>(qpf.QuadPart));
-        lastQpc = now.qpc;
-        if ((g_vblanks & 63) == 0) fflush(ft);
+    {  // per finished frame: phase, frame / Present times, optional CSV row (HP2_FRAMETIMES)
+      static bool menuSeen = false, raceStarted = false, csvInit = false;
+      static std::uint64_t raceStartVbl = 0, lastQpc = 0, lastTsc = 0, lastSwap = 0, lastStates = 0, firstQpc = 0, ringTail = 0;
+      static double driftBase = 0.0;
+      const int ctx = g_phaseCtx.load(std::memory_order_relaxed);
+      if (ctx == ctl::kFrontendMenu || ctx == ctl::kCarSelect) {
+        menuSeen = true;
+        raceStarted = false;
+      } else if (ctx == ctl::kRace && !raceStarted) {
+        raceStarted = true;
+        raceStartVbl = g_vblanks;
       }
+      const bool inRace = raceStarted || (ctx == ctl::kPreRace && menuSeen);
+      const double secsInRace = raceStarted ? static_cast<double>(g_vblanks - raceStartVbl) * 1001.0 / 60000.0 : -1.0;
+      const int phase = static_cast<int>(pacing::Classify(menuSeen, inRace, secsInRace));
+      if (!firstQpc) firstQpc = now.qpc;
+      const double wallS = static_cast<double>(now.qpc - firstQpc) / static_cast<double>(qpf.QuadPart);
+      const double gameS = static_cast<double>(g_vblanks) * 1001.0 / 60000.0;
+      if (phase != g_phase) {
+        PhaseLine(g_phase);
+        if (phase == static_cast<int>(pacing::Phase::RaceStart)) driftBase = wallS - gameS;
+        g_phase = phase;
+      }
+      if (!csvInit) {
+        csvInit = true;
+        if (const char* e = std::getenv("HP2_FRAMETIMES"); e && *e) {
+          const std::filesystem::path path = std::strcmp(e, "1") == 0 ? userdata::Root() / L"frametimes.csv" : std::filesystem::path(e);
+          g_frameCsv = _wfopen(path.c_str(), L"w");
+          if (g_frameCsv) {
+            setvbuf(g_frameCsv, nullptr, _IOFBF, 1 << 16);
+            fprintf(g_frameCsv, "vblank,wall_s,game_s,drift_ms,phase,frame_ms,present_ms,ticks_lost,state_creates,hd_upload_ms,swap_ms\n");
+          }
+        }
+      }
+      const std::uint64_t states = perf::Get(perf::g.stateCreates), swap = perf::Get(perf::g.swapPresent);
+      if (lastQpc) {
+        const double secsQ = static_cast<double>(now.qpc - lastQpc) / static_cast<double>(qpf.QuadPart);
+        const double frameMs = secsQ * 1000.0;
+        double presentMs = 0.0;  // Present time of the calls since the previous frame
+        const std::uint64_t head = perf::presentRing.head.load(std::memory_order_acquire);
+        if (head - ringTail > 256) ringTail = head - 256;
+        for (; ringTail < head; ++ringTail)
+          presentMs += static_cast<double>(perf::presentRing.qpc[ringTail & 255].load(std::memory_order_relaxed)) * 1000.0 / static_cast<double>(qpf.QuadPart);
+        const std::uint64_t stateD = states - lastStates;
+        const std::uint64_t gapV = g_vblanks - lastFlipVblank;
+        const std::uint64_t lost = gapV >= 2 ? gapV - 1 : 0;  // refreshes without a frame (stands in for pacing::Next::ticksLost until the loop uses it)
+        const double swapMs = now.tsc > lastTsc ? static_cast<double>(swap - lastSwap) * secsQ * 1000.0 / static_cast<double>(now.tsc - lastTsc) : 0.0;
+        PhaseStats& ps = g_phaseStats[phase];
+        if (ps.frame.size() < kPhaseSampleCap) {
+          ps.frame.push_back(static_cast<float>(frameMs));
+          ps.present.push_back(static_cast<float>(presentMs));
+        }
+        ps.ticksLost += lost;
+        ps.stateCreates += stateD;
+        if (g_frameCsv)
+          fprintf(g_frameCsv, "%llu,%.4f,%.4f,%.3f,%s,%.3f,%.3f,%llu,%llu,0,%.3f\n", static_cast<unsigned long long>(g_vblanks), wallS, gameS,
+                  (wallS - gameS - driftBase) * 1000.0, kPhaseNames[phase], frameMs, presentMs, static_cast<unsigned long long>(lost),
+                  static_cast<unsigned long long>(stateD), swapMs);
+      }
+      lastQpc = now.qpc;
+      lastTsc = now.tsc;
+      lastSwap = swap;
+      lastStates = states;
     }
     const std::uint64_t gap = g_vblanks - lastFlipVblank;
     if (gap >= 2) ++drops;
@@ -2378,6 +2466,8 @@ void PadPoll() {
     if (pressed & 0x0080) axes[2] = 0x00;
   }
   const bool racing = RaceInputActive();
+  const int padContext = CurrentPadContext(racing);
+  g_phaseCtx.store(padContext, std::memory_order_relaxed);
   {
     static int lastRacing = -1, racingLogs = 0;
     if (static_cast<int>(racing) != lastRacing) {  // (the Modern layout's A depends on it)
@@ -2397,7 +2487,7 @@ void PadPoll() {
       frame.pressed = pressed;
       std::memcpy(frame.pressure, pressure, sizeof pressure);
       std::memcpy(frame.axes, axes, sizeof axes);
-      ctl::TranslatePad(c, ps, CurrentPadContext(racing), translator, frame);
+      ctl::TranslatePad(c, ps, padContext, translator, frame);
       pressed = frame.pressed;
       std::memcpy(pressure, frame.pressure, sizeof pressure);
       std::memcpy(axes, frame.axes, sizeof axes);
@@ -3291,6 +3381,7 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
     }
+    FrameStatsFinish();
     gs::Shutdown();
     if (g_log) fclose(g_log);
     return 0;

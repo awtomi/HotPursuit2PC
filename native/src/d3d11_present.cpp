@@ -1471,6 +1471,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     gfxLock.unlock();
   }
   const std::uint64_t swapT0 = __rdtsc();
+  LARGE_INTEGER presentQ0 = {}, presentQ1 = {};
+  QueryPerformanceCounter(&presentQ0);
   const HRESULT presentHr = s.vsync ? g_swap->Present(1, 0) : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
   if (FAILED(presentHr)) {
     static bool failedLogged = false, removedLogged = false;
@@ -1486,6 +1488,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       AddNote(note);
     }
   }
+  QueryPerformanceCounter(&presentQ1);
+  perf::presentRing.Push(static_cast<std::uint64_t>(presentQ1.QuadPart - presentQ0.QuadPart));
   perf::Add(perf::g.swapPresent, __rdtsc() - swapT0);
 }
 

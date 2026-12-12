@@ -35,6 +35,18 @@ struct Counters {
   std::atomic<std::uint64_t> hdUploadBytes{0}; // bytes of HD texture data uploaded to the GPU
 };
 inline Counters g;
+// Time spent inside IDXGISwapChain::Present, one QPC delta per call (single producer: the presenter; single consumer: the stutter
+// recorder). Lock-free ring; a consumer that falls more than 256 calls behind skips the old ones.
+struct PresentRing {
+  std::atomic<std::uint64_t> head{0};
+  std::atomic<std::uint64_t> qpc[256];
+  void Push(std::uint64_t v) {
+    const std::uint64_t h = head.load(std::memory_order_relaxed);
+    qpc[h & 255].store(v, std::memory_order_relaxed);
+    head.store(h + 1, std::memory_order_release);
+  }
+};
+inline PresentRing presentRing;
 inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
 inline std::uint64_t Get(const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); }
 
