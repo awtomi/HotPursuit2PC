@@ -30,6 +30,10 @@ void Note(const char* text);     // adds a note for native.log (any thread)
 // pacing::SyncIntervalFor. Any thread.
 void SetSyncInterval(int interval);
 bool TearingSupported();         // the swap chain has ALLOW_TEARING
+// With V-Sync on, present with Present(0, ALLOW_TEARING) (pacing::UseTearingPresent); ignored without tearing support. Any thread.
+void SetTearingPresent(bool on);
+// An overlay hook on Present was seen (present_hooks.h). Detected inside Draw; any thread.
+bool PresentHookSeen();
 bool DeviceLost();               // a Present reported device removed / reset
 // frame: BGRA (alpha ignored), overlay: premultiplied BGRA of the client size (nullptr when hidden).
 // Development: the next Draw also writes the back buffer (before it is presented) as a BMP file.

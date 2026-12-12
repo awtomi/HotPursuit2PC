@@ -8,6 +8,11 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Pacing on 240 Hz+ displays
+- With V-Sync on and a refresh of 240 Hz or more (tearing-capable swap chain), frames are presented with ALLOW_TEARING and paced by the exact tick grid instead of `Present(1)`, avoiding the periodic slot slip at 360 Hz. Unchanged below 240 Hz. `HP2_PRESENT_MODE=vsync|tearing|auto` forces a mode.
+- 120 FPS (experimental) now falls back to 60 when an overlay Present hook is seen (reason "present hook"); `HP2_ALLOW_HOOK_120=1` overrides.
+- native.log always records `display: ...` (refresh, vsync, sync interval, tearing, hook, framerate mode, plan, reason) at startup and on changes. ADR 0038 addendum. Untested on real 360 Hz hardware.
+
 ### F1 menu: Apply shortcut
 - Apply changes works from any tab and row: X on a controller (shown as Square under the PlayStation glyph style; Start still works) and F5 on the keyboard. The footer legend shows it; off while a confirmation is open. ADR 0037 addendum.
 

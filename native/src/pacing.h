@@ -49,6 +49,19 @@ inline int SyncIntervalFor(double refreshHz, double presentHz) {
   return 0;
 }
 
+// Present mode override (HP2_PRESENT_MODE): auto decides by refresh rate, vsync / tearing force one for diagnosis.
+enum class PresentMode { Auto, Vsync, Tearing };
+
+// Vsync on: use Present(0, ALLOW_TEARING) paced by the deadline grid instead of Present(n, 0)? Only on very fast displays
+// (>= 240 Hz; EnumDisplaySettings reports the refresh as an integer, so 239.76 reads as 239), where a vsync interval of the
+// 59.94 / 119.88 Hz grid slips a slot every few seconds. Never without swap chain support; vsync off already presents with tearing.
+inline bool UseTearingPresent(double refreshHz, bool tearingSupported, bool vsync, PresentMode mode = PresentMode::Auto) {
+  if (!tearingSupported || !vsync) return false;
+  if (mode == PresentMode::Vsync) return false;
+  if (mode == PresentMode::Tearing) return true;
+  return refreshHz >= 239.0;
+}
+
 struct Inputs {
   int fpsMode = 1;  // 0 = 30, 1 = 60, 2 = 120 (experimental)
   bool vsync = true;
@@ -57,6 +70,7 @@ struct Inputs {
   bool movie = false;
   bool turbo = false;
   bool reduceMotion = false;
+  bool hook = false;  // a Present hook (overlay) was seen: 120 falls back to 60 (ADR 0038)
   bool latchedFallback = false;
 };
 
@@ -77,6 +91,7 @@ inline Plan Decide(const Inputs& in) {
                       : in.movie         ? "movie playing"
                       : in.turbo         ? "turbo"
                       : in.reduceMotion  ? "reduce motion"
+                      : in.hook          ? "present hook"
                       : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0) ? "refresh rate is not a multiple of 119.88 Hz"
                       : (!in.vsync && !in.tearing) ? "vsync off without tearing support"
                                                    : nullptr;

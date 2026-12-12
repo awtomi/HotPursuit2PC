@@ -1043,7 +1043,7 @@ void WindowThread() {
   const auto qpcNow = [] { LARGE_INTEGER q; QueryPerformanceCounter(&q); return static_cast<std::uint64_t>(q.QuadPart); };
   pacing::Plan plan;
   pacing::FallbackGuard guard;
-  std::string lastReason;
+  std::string lastReason, lastDisplayLine;
   bool latchNoted = false;
   std::uint64_t subDue = 0, planAt = 0, framesSec = 0, guardWarm = 0;
   std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0;
@@ -1138,8 +1138,28 @@ void WindowThread() {
         in.turbo = perf::turbo.load(std::memory_order_relaxed);
         in.reduceMotion = overlayini::LoadReduceMotion(ui::IniPath()) != 0;
         in.latchedFallback = guard.Latched();
+        static const bool allowHook120 = [] { const char* e = std::getenv("HP2_ALLOW_HOOK_120"); return e && std::atoi(e) != 0; }();
+        in.hook = present::PresentHookSeen() && !allowHook120;
         plan = pacing::Decide(in);
+        static const pacing::PresentMode presentMode = [] {  // HP2_PRESENT_MODE=vsync|tearing|auto (diagnosis)
+          const char* e = std::getenv("HP2_PRESENT_MODE");
+          return e && !_stricmp(e, "vsync") ? pacing::PresentMode::Vsync : e && !_stricmp(e, "tearing") ? pacing::PresentMode::Tearing : pacing::PresentMode::Auto;
+        }();
+        const bool tearingPresent = pacing::UseTearingPresent(in.refreshHz, in.tearing, in.vsync, presentMode);
+        present::SetTearingPresent(tearingPresent);
         present::SetSyncInterval(plan.presentsPerTick == 2 && in.vsync ? plan.syncInterval : 0);
+        {  // always-on display line (startup and on any change)
+          const int shownSync = tearingPresent || !in.vsync ? 0 : plan.presentsPerTick == 2 ? plan.syncInterval : 1;
+          char line[300];
+          std::snprintf(line, sizeof line, "display: %.0f Hz, vsync %d, syncInterval %d, tearing %d, present hook %d, framerate mode %d, plan %d, reason %s",
+                        in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
+                        present::PresentHookSeen() ? 1 : 0, in.fpsMode == 2 ? 120 : in.fpsMode == 1 ? 60 : 30, plan.presentsPerTick == 2 ? 120 : 60,
+                        guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : "none");
+          if (lastDisplayLine != line) {
+            present::Note(line);
+            lastDisplayLine = line;
+          }
+        }
         const std::string reason = in.fpsMode == 2 && !guard.Latched() ? plan.reason : "";  // (a latch was noted with its numbers)
         if (reason != lastReason) {
           if (!reason.empty()) present::Note(("120->60: " + reason).c_str());

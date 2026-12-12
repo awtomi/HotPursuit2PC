@@ -2,6 +2,7 @@
 #include "pacing.h"
 
 #include <cstdio>
+#include <string>
 #include <vector>
 
 static int g_fail = 0;
@@ -69,10 +70,17 @@ int main() {
     in.tearing = true;
     p = Decide(in);
     CHECK(p.presentsPerTick == 2 && p.syncInterval == 0 && p.allowTearing);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
       Inputs j = in;
-      (i == 0 ? j.movie : i == 1 ? j.turbo : i == 2 ? j.reduceMotion : j.latchedFallback) = true;
+      (i == 0 ? j.movie : i == 1 ? j.turbo : i == 2 ? j.reduceMotion : i == 3 ? j.hook : j.latchedFallback) = true;
       CHECK(Decide(j).presentsPerTick == 1 && *Decide(j).reason != 0);
+    }
+    {
+      Inputs h = in;
+      h.hook = true;
+      CHECK(std::string(Decide(h).reason) == "present hook");
+      h.fpsMode = 1;  // 60 mode with a hook: unchanged
+      CHECK(Decide(h).presentsPerTick == 1 && *Decide(h).reason == 0);
     }
     Inputs s;  // 60 mode: no fallback reason ever
     s.fpsMode = 1, s.movie = true;
@@ -80,6 +88,15 @@ int main() {
     s.fpsMode = 0;
     CHECK(Decide(s).presentsPerTick == 1);
   }
+
+  // UseTearingPresent
+  CHECK(UseTearingPresent(360, true, true) && UseTearingPresent(359.64, true, true) && UseTearingPresent(240, true, true));
+  CHECK(UseTearingPresent(239.76, true, true));
+  CHECK(!UseTearingPresent(165, true, true) && !UseTearingPresent(144, true, true));
+  CHECK(!UseTearingPresent(360, false, true));  // no tearing support
+  CHECK(!UseTearingPresent(360, true, false));  // vsync off: the vsync-off path presents with tearing by itself
+  CHECK(!UseTearingPresent(360, true, true, PresentMode::Vsync));
+  CHECK(UseTearingPresent(60, true, true, PresentMode::Tearing) && !UseTearingPresent(60, false, true, PresentMode::Tearing));
 
   // SubDeadline
   CHECK(SubDeadline(1000, 100, 0, 2) == 1000 && SubDeadline(1000, 100, 1, 2) == 1050);

@@ -81,6 +81,7 @@ int g_barsNext = 0;
 sidebars::State g_bars;  // which columns are the content (side_bars.h)
 constexpr UINT kEdgeAccCount = 32 + 2 * 1024 * 4 + 2 * 1024, kEdgeResCount = 16 + 2 * 1024 * 3;
 bool g_tearing = false;
+std::atomic<bool> g_tearingPresent{false};  // SetTearingPresent: vsync on, but present with ALLOW_TEARING (>= 240 Hz)
 std::atomic<int> g_syncOverride{0};  // SetSyncInterval: Present interval used with vsync on (0 = 1, the default)
 std::atomic<bool> g_deviceLost{false};
 bool g_waitableWanted = false;
@@ -1057,6 +1058,7 @@ std::string TakeNotes() {
 }
 void Note(const char* text) { AddNote(text); }
 void SetSyncInterval(int interval) { g_syncOverride.store(interval, std::memory_order_relaxed); }
+void SetTearingPresent(bool on) { g_tearingPresent.store(on, std::memory_order_relaxed); }
 bool TearingSupported() { return g_tearing; }
 bool DeviceLost() { return g_deviceLost.load(); }
 
@@ -1163,7 +1165,8 @@ std::atomic<float> g_pictureRect[4];  // PictureRect: x, y, w, h of the picture 
 // present and every 120 after (overlays hook late): a known overlay module, IDXGISwapChain::Present (vtable slot 8) living
 // outside the system's dxgi.dll (a vtable hook or a proxy dxgi.dll), or its first instruction patched to jump elsewhere. Once
 // seen it stays seen; noted once in the log.
-bool PresentHookSeen() {
+std::atomic<bool> g_hookSeenShared{false};  // mirror of the detector's latch, read by PresentHookSeen() (the detector runs in Draw)
+bool DetectPresentHook() {
   static bool seen = false;
   static unsigned calls = 0;
   if (seen || (calls++ % 120) != 0 || !g_swap) return seen;
@@ -1192,9 +1195,11 @@ bool PresentHookSeen() {
     std::snprintf(note, sizeof note, "a Present hook (%s): the swap chain presents inside the graphics lock", why);
     AddNote(note);
   }
+  g_hookSeenShared = seen;
   return seen;
 }
 }
+bool PresentHookSeen() { return g_hookSeenShared.load(std::memory_order_relaxed); }
 bool PictureRect(float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = g_pictureRect[i].load();
   return out[2] > 0.f && out[3] > 0.f;
@@ -1509,7 +1514,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   // (an overlay drawing on the immediate context from inside Present, present_hooks.h): the lock is then kept across Present.
   // HP2_PRESENT_IN_LOCK=1 always inside, =0 always outside (development: the race the hook check prevents).
   static const int forced = [] { const char* e = std::getenv("HP2_PRESENT_IN_LOCK"); return e ? (std::atoi(e) != 0 ? 1 : 0) : -1; }();
-  const bool inLock = presenthook::KeepLock(forced, PresentHookSeen());
+  const bool inLock = presenthook::KeepLock(forced, DetectPresentHook());
   if (!inLock) {
     g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
     heldTimer.Stop();
@@ -1519,9 +1524,16 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   LARGE_INTEGER presentQ0 = {}, presentQ1 = {};
   QueryPerformanceCounter(&presentQ0);
   const int syncOverride = g_syncOverride.load(std::memory_order_relaxed);
-  const HRESULT presentHr = s.vsync ? g_swap->Present(syncOverride > 0 ? static_cast<UINT>(syncOverride) : 1u, 0)
-                                    : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
-  if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) g_deviceLost = true;
+  // Vsync on at >= 240 Hz (pacing::UseTearingPresent, decided once per second by the window thread): Present(0, ALLOW_TEARING) paced
+  // by the deadline grid; the swap chain already has ALLOW_TEARING whenever the system supports it (SwapFlags), so no recreation.
+  const bool tearingPresent = s.vsync && g_tearing && g_tearingPresent.load(std::memory_order_relaxed);
+  const HRESULT presentHr = tearingPresent ? g_swap->Present(0, DXGI_PRESENT_ALLOW_TEARING)
+                            : s.vsync     ? g_swap->Present(syncOverride > 0 ? static_cast<UINT>(syncOverride) : 1u, 0)
+                                          : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) {
+    g_deviceLost = true;
+    InvalidateRefreshHz();  // the display mode may have changed with the reset
+  }
   if (FAILED(presentHr)) {
     static bool failedLogged = false, removedLogged = false;
     char note[160];
