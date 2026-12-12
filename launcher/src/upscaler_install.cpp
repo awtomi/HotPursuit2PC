@@ -340,4 +340,64 @@ Result Install(const Options& o) {
   return r;
 }
 
+fs::path LegacySource(const Places& pl, const Upscaler& u) {
+  if (u.builtin) return {};
+  if (std::string_view(u.id) == kX4plus) {
+    for (const fs::path& d : {pl.esrganFolder, pl.launcherDir / L"tools" / L"realesrgan"})
+      if (!d.empty() && hp2esrgan::ValidateInstall(d)) return d;
+  } else if (!u.files.empty()) {
+    const fs::path d = hp2models::ModelsDir(pl.dataRoot);
+    if (FilesOk(d, u)) return d;
+  }
+  return {};
+}
+
+Result MigrateLegacy(const Places& pl, const Options& o) {
+  const Upscaler* u = Find(o.id, o.table);
+  if (!u || u->builtin) {
+    Result r;
+    r.status = Status::UnknownId;
+    r.detail = Wide(o.id);
+    return r;
+  }
+  const fs::path src = LegacySource(pl, *u);
+  if (src.empty()) {
+    Result r;
+    r.status = Status::Incomplete;
+    r.detail = L"legacy";
+    return r;
+  }
+  Options o2 = o;
+  o2.download = nullptr;
+  o2.localSource = src;
+  fs::path stage;
+  std::error_code ec;
+  if (!u->files.empty()) {  // a model: only its pinned files are staged (the legacy folder may hold much more)
+    stage = ToolsRoot(o.dataRoot) / L".staging" / (Wide(o.id) + L"-legacy");
+    RemoveOwn(o.dataRoot, stage);
+    fs::create_directories(stage, ec);
+    for (const hp2models::FileSpec& f : u->files) fs::copy_file(src / Wide(f.name), stage / Wide(f.name), fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      RemoveOwn(o.dataRoot, stage);
+      Result r;
+      r.status = Status::WriteFailed;
+      r.detail = Wide(o.id);
+      return r;
+    }
+    o2.localSource = stage;
+  }
+  Result r = Install(o2);
+  if (!stage.empty()) RemoveOwn(o.dataRoot, stage);
+  if (r.status == Status::Ok) {  // mark it; the original stays where it was
+    std::ofstream f(r.installDir / L"install.ini", std::ios::binary | std::ios::app);
+    if (f) {
+      const std::u8string s = src.u8string();
+      f << "migrated_from=";
+      f.write(reinterpret_cast<const char*>(s.data()), static_cast<std::streamsize>(s.size()));
+      f << "\n";
+    }
+  }
+  return r;
+}
+
 }  // namespace hp2upscalers

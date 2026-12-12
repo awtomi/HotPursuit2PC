@@ -64,6 +64,7 @@
 #include "hd_upscaler.h"
 #include "upscaler_install.h"
 #include "upscaler_registry.h"
+#include "upscaler_sources.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
 #include "layout.h"
@@ -122,6 +123,7 @@ enum : int {
   kSetupCheck = 70, kSetupPrepare, kSetupDisc, kSetupFolder, kSetupShortcut, kJobCancel,
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
+  kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Performance Mode prompt
@@ -1382,6 +1384,14 @@ fs::path PickModelSource() {
   const COMDLG_FILTERSPEC types[] = {{models.c_str(), L"*.zip;*.param;*.bin"}, {all.c_str(), L"*.*"}};
   dlg->SetFileTypes(2, types);
   dlg->SetTitle(T(L"Choose the upscale model file or folder"));
+  {  // opens in Downloads (only the path is asked for here)
+    const fs::path dl = hp2esrgan::DownloadsFolder();
+    IShellItem* folder = nullptr;
+    if (!dl.empty() && SUCCEEDED(SHCreateItemFromParsingName(dl.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+      dlg->SetDefaultFolder(folder);
+      folder->Release();
+    }
+  }
   if (SUCCEEDED(dlg->Show(g.wnd))) {
     IShellItem* item = nullptr;
     if (SUCCEEDED(dlg->GetResult(&item))) {
@@ -1423,6 +1433,53 @@ void UpscalerAction(int slot) {
   Toast(T(L"This upscaler can only be imported."));
   if (fetch == upscalers::kNomos) AddUpscaleModel();
   else ImportEsrgan();
+}
+
+// The registry entry whose official GitHub releases page the slot's card links to (the one that would be fetched; auto: the tool); null: none.
+const upscalers::Upscaler* SlotGithubEntry(int slot) {
+  const std::string id = SlotId(slot);
+  const std::string fetch = UpscalerToFetch(id);
+  const upscalers::Upscaler* u = upscalers::Find(!fetch.empty() ? fetch : id == upscalers::kAuto ? std::string(upscalers::kX4plus) : id);
+  return u && hp2sources::HasReleasesPage(*u) ? u : nullptr;
+}
+// The id the probe reports as Legacy for a slot (auto: the tool, else the model); "" when nothing is in a legacy place.
+std::string LegacyOfSlot(const std::string& id) {
+  if (id == upscalers::kAuto) {
+    for (const char* k : {upscalers::kX4plus, upscalers::kNomos})
+      if (UpscalerState(k) == upscalers::InstallState::Legacy) return k;
+    return std::string();
+  }
+  return UpscalerState(id) == upscalers::InstallState::Legacy ? id : std::string();
+}
+
+// "Import from Downloads...": the one matching zip / complete folder in the Downloads folder is installed into tools\<id>; with none or several the
+// system's file chooser opens in Downloads. The source is only read.
+void UpscalerImportDownloads(int slot) {
+  if (g.job.running || g.game) return;
+  const std::string fetch = UpscalerToFetch(SlotId(slot));
+  if (fetch.empty()) return;
+  g.texResult.clear();
+  const std::vector<fs::path> found = hp2sources::FindCandidates(fetch, hp2esrgan::DownloadsFolder(), hp2sources::DiskLister());
+  const fs::path src = found.size() == 1 ? found[0] : fetch == upscalers::kNomos ? PickModelSource() : PickEsrganZip();
+  if (src.empty()) return;
+  StartUpscalerInstall(g.job, g.paths, fetch, src, g.wnd, kJobDone, hp2upscalers::DownloadFn());
+}
+
+// "GitHub / Releases": the official page in the default browser, only on press and only for a github.com releases url.
+void UpscalerOpenGithub(int slot) {
+  const upscalers::Upscaler* u = SlotGithubEntry(slot);
+  if (!u) return;
+  const std::string url = u->releasesUrl;
+  ShellExecuteW(g.wnd, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// "Move to tools folder": copies the legacy install into tools\<id> (background job); the original stays where it was.
+void UpscalerMigrate(int slot) {
+  if (g.job.running || g.game) return;
+  const std::string id = LegacyOfSlot(SlotId(slot));
+  if (id.empty()) return;
+  g.texResult.clear();
+  StartUpscalerInstall(g.job, g.paths, id, fs::path(), g.wnd, kJobDone, hp2upscalers::DownloadFn(), true, fs::path(g.cfg.esrganFolder));
 }
 
 void AddUpscaleModel() {
@@ -2978,13 +3035,20 @@ void PaintTextures(Graphics& gr) {
         st::Plain(gr, line, RectF(x + 16, ay, noteW, lh), 15, upscalers::Usable(st) ? pal.dim : pal.orangeHi, Align::Left, true);
         ay += lh + gap;
         const std::string fetch = UpscalerToFetch(id);
+        const float bw = std::min(availW, 520.0f);
+        const auto btn = [&](int bid, const wchar_t* lab) {
+          Button(gr, bid, RectF(x, ay, bw, 38), lab, nr++, 0, 19, !busy && !g.game, Align::Left);
+          ay += 38.0f + gap;
+        };
         if (!fetch.empty()) {
           const upscalers::Upscaler* fu = upscalers::Find(fetch);
           const upscalers::InstallState fstate = UpscalerState(fetch);
-          const wchar_t* lab = fu && upscalers::Downloadable(*fu) ? (fstate == upscalers::InstallState::Damaged ? L"Repair" : L"Download") : L"Import...";
-          Button(gr, actId, RectF(x, ay, std::min(availW, 320.0f), 38), lab, nr++, 0, 19, !busy && !g.game, Align::Left);
-          ay += 38.0f + gap;
+          if (fu && upscalers::Downloadable(*fu)) btn(actId, fstate == upscalers::InstallState::Damaged ? L"Repair" : L"Download");
+          btn(kTexImpAll + slot, L"Import from Downloads...");
         }
+        const upscalers::Upscaler* gh = SlotGithubEntry(slot);
+        if (gh) btn(kTexGhAll + slot, L"GitHub / Releases");
+        if (!LegacyOfSlot(id).empty()) btn(kTexMvAll + slot, L"Move to tools folder");
       };
       if (upscalers::ShowsAll(tg)) slotRow(0, kTexUpAll, kTexActAll, L"Upscaler");
       if (upscalers::ShowsUi(tg)) slotRow(1, kTexUpUi, kTexActUi, L"UI upscaler");
@@ -5252,6 +5316,15 @@ void Activate(int id) {
     case kTexActAll: return UpscalerAction(0);
     case kTexActUi: return UpscalerAction(1);
     case kTexActWorld: return UpscalerAction(2);
+    case kTexImpAll: return UpscalerImportDownloads(0);
+    case kTexImpUi: return UpscalerImportDownloads(1);
+    case kTexImpWorld: return UpscalerImportDownloads(2);
+    case kTexGhAll: return UpscalerOpenGithub(0);
+    case kTexGhUi: return UpscalerOpenGithub(1);
+    case kTexGhWorld: return UpscalerOpenGithub(2);
+    case kTexMvAll: return UpscalerMigrate(0);
+    case kTexMvUi: return UpscalerMigrate(1);
+    case kTexMvWorld: return UpscalerMigrate(2);
     case kTexAddModel: return AddUpscaleModel();
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);

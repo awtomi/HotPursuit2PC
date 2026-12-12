@@ -83,4 +83,12 @@ struct Result {
 };
 Result Install(const Options& o);
 
+// The legacy copy of `u` the probe reports as Legacy: the Real-ESRGAN tool folder (the user's chosen one, else <launcher>\tools\realesrgan) or
+// the folder with the pinned model files (<data>\upscale-models). Empty: none.
+fs::path LegacySource(const Places& pl, const Upscaler& u);
+// "Move to tools folder": COPIES the legacy install into <data>\tools\<id>\ through Install (staging, verification, install.ini last, which also gets a
+// `migrated_from=` line). The original is never moved, changed or deleted; the new install then wins over it. o.id / dataRoot / table / cancel /
+// progress are used; Status::Incomplete (detail "legacy") when there is no legacy copy.
+Result MigrateLegacy(const Places& pl, const Options& o);
+
 }  // namespace hp2upscalers

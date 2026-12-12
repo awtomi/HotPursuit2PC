@@ -747,9 +747,9 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
 }
 
 bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, const fs::path& localSource, void* window, unsigned done,
-                          const hp2upscalers::DownloadFn& download) {
+                          const hp2upscalers::DownloadFn& download, bool migrate, const fs::path& esrganFolder) {
   if (!Begin(pr, Job::UpscalerInstall)) return false;
-  g_worker = std::thread([&pr, p, id = std::string(id), localSource, window, done, download] {
+  g_worker = std::thread([&pr, p, id = std::string(id), localSource, window, done, download, migrate, esrganFolder] {
     hp2upscalers::Options o;
     o.dataRoot = p.data;
     o.id = id;
@@ -768,7 +768,7 @@ bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, con
       pr.bytes = d;
       pr.total = t;
     };
-    const hp2upscalers::Result r = hp2upscalers::Install(o);
+    const hp2upscalers::Result r = migrate ? hp2upscalers::MigrateLegacy(hp2upscalers::Places{p.data, p.dir, esrganFolder}, o) : hp2upscalers::Install(o);
     using S = hp2upscalers::Status;
     const std::wstring d = r.detail;
     std::wstring err;

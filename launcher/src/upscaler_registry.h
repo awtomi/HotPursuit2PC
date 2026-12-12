@@ -30,15 +30,18 @@ struct Upscaler {
   const char* zipSha256;    // lower-case hex of that zip; "" = not pinned
   std::span<const hp2models::FileSpec> files;  // pinned files of a model-only entry (empty: a tool, judged by hp2esrgan::ValidateInstall)
   bool builtin;
+  const char* releasesUrl = "";  // official GitHub Releases page (https://github.com/<owner>/<repo>/releases); "" = none (no button)
 };
 
 // The pinned Nomos pair (the same table entry the model import allowlists).
 inline constexpr hp2models::FileSpec kNomosFiles[] = {hp2models::kKnownModels[0].param, hp2models::kKnownModels[0].bin};
 
-// url and zipSha256 are EMPTY on purpose until the official release assets are pinned by hand (ADR 0037 risks).
+// url and zipSha256 are EMPTY on purpose: the GitHub API (2026-12) gives no "digest" for the Real-ESRGAN-ncnn-vulkan v0.2.0 windows zip
+// (xinntao/Real-ESRGAN-ncnn-vulkan, realesrgan-ncnn-vulkan-v0.2.0-windows.zip, 2159606 bytes), and a hash is never invented.
+// Nomos8kSC: the pinned files are a local ncnn conversion, so there is no official GitHub release of that exact pair: no releases page.
 inline constexpr Upscaler kRegistry[] = {
     {kBuiltin, "Built-in filter", "1", "soft", "built in", "", "", "", {}, true},
-    {kX4plus, "Real-ESRGAN x4plus", "0.2.5.0", "general", "BSD-3-Clause", "", "", "", {}, false},
+    {kX4plus, "Real-ESRGAN x4plus", "0.2.5.0", "general", "BSD-3-Clause", "", "", "", {}, false, "https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases"},
     {kNomos, "Nomos8kSC 4x", "1", "world", "CC BY 4.0 (Helaman)", kX4plus, "", "", kNomosFiles, false},
     {kAuto, "Automatic (by texture)", "1", "general", "", kX4plus, "", "", {}, false},
 };

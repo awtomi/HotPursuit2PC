@@ -149,7 +149,7 @@ upscalers::Pair EffectiveUpscalers(const Paths& p, const Config& c, bool haveToo
 // `download` streams a url to a file (the launcher passes update::Download; tests a fake). Cancel works until the swap. On success Status() holds the
 // message; on failure the error. `result` is hp2upscalers::Status.
 bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, const fs::path& localSource, void* window, unsigned done,
-                          const hp2upscalers::DownloadFn& download);
+                          const hp2upscalers::DownloadFn& download, bool migrate = false, const fs::path& esrganFolder = {});
 bool HdMethodChanged(const Paths& p, bool haveTool, const fs::path& texturesFolder = {});
 // Generate HD Textures (ADR 0026): one job, one progress bar, three steps of hp2-texup: `--extract` the textures of the disc
 // (textures\disc, 1x), make the HD ones (textures\replace\disc; Real-ESRGAN with `esrgan` for photographic textures, else the
