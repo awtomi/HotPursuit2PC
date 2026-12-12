@@ -1550,6 +1550,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   }
   QueryPerformanceCounter(&presentQ1);
   perf::presentRing.Push(static_cast<std::uint64_t>(presentQ1.QuadPart - presentQ0.QuadPart));
+  perf::swaps.Push(static_cast<std::uint64_t>(presentQ0.QuadPart));
   perf::Add(perf::g.swapPresent, __rdtsc() - swapT0);
   perf::Add(perf::g.presents, 1);
 }

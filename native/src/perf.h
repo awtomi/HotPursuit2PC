@@ -48,6 +48,18 @@ struct PresentRing {
   }
 };
 inline PresentRing presentRing;
+// Real IDXGISwapChain::Present calls: head = total `swaps`, qpc = the QPC stamp at the start of each call (ring of the last 256), so
+// the log can show swaps per second and the spacing of the two presents of a 120 fps tick. Single producer (the presenter).
+struct SwapRing {
+  std::atomic<std::uint64_t> head{0};
+  std::atomic<std::uint64_t> qpc[256];
+  void Push(std::uint64_t stamp) {
+    const std::uint64_t h = head.load(std::memory_order_relaxed);
+    qpc[h & 255].store(stamp, std::memory_order_relaxed);
+    head.store(h + 1, std::memory_order_release);
+  }
+};
+inline SwapRing swaps;
 // Shared run state published by main.cpp for other threads: the pacing::Phase of the frame just finished (-1 before the first) and
 // whether refreshes run faster than real time (turbo).
 inline std::atomic<int> phase{-1};

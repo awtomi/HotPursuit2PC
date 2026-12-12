@@ -3833,7 +3833,7 @@ std::string StatsText() {
   const Counters& r = g_reported;
   char line[320];
   std::snprintf(line, sizeof line,
-                "%llu primitives in %llu batches, %llu presents; %llu texture uploads, %zu cached; %zu targets, %zu depth buffers; "
+                "%llu primitives in %llu batches, %llu game frames (ticks, not swap-chain presents: see 'swaps'); %llu texture uploads, %zu cached; %zu targets, %zu depth buffers; "
                 "%llu self-sampling copies, %llu uploads into targets, %llu approximated blends, %llu targets dropped by uploads",
                 static_cast<unsigned long long>(c.prims - r.prims), static_cast<unsigned long long>(c.batches - r.batches),
                 static_cast<unsigned long long>(c.presents - r.presents), static_cast<unsigned long long>(c.textureUploads - r.textureUploads),

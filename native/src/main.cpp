@@ -585,7 +585,7 @@ void StutterTick() {
           g_frameCsv = _wfopen(path.c_str(), L"w");
           if (g_frameCsv) {
             setvbuf(g_frameCsv, nullptr, _IOFBF, 1 << 16);
-            fprintf(g_frameCsv, "vblank,wall_s,game_s,drift_ms,phase,frame_ms,present_ms,ticks_lost,state_creates,hd_upload_ms,swap_ms\n");
+            fprintf(g_frameCsv, "vblank,wall_s,game_s,drift_ms,phase,frame_ms,present_ms,ticks_lost,state_creates,hd_upload_ms,swap_ms,swaps\n");
           }
         }
       }
@@ -617,9 +617,10 @@ void StutterTick() {
         ps.ticksLost += lost;
         ps.stateCreates += stateD;
         if (g_frameCsv)
-          fprintf(g_frameCsv, "%llu,%.4f,%.4f,%.3f,%s,%.3f,%.3f,%llu,%llu,%.3f,%.3f\n", static_cast<unsigned long long>(g_vblanks), wallS, gameS,
+          fprintf(g_frameCsv, "%llu,%.4f,%.4f,%.3f,%s,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%llu\n", static_cast<unsigned long long>(g_vblanks), wallS, gameS,
                   (wallS - gameS - driftBase) * 1000.0, kPhaseNames[phase], frameMs, presentMs, static_cast<unsigned long long>(lost),
-                  static_cast<unsigned long long>(stateD), hdUploadMs, swapMs);
+                  static_cast<unsigned long long>(stateD), hdUploadMs, swapMs,
+                  static_cast<unsigned long long>(perf::swaps.head.load(std::memory_order_relaxed)));  // swaps: cumulative real Present calls
       }
       lastQpc = now.qpc;
       lastTsc = now.tsc;
@@ -2792,6 +2793,27 @@ void PadPoll() {
     {  // GIF vertices vs vertices that draw (XYZ2/XYZF2), XGKICKs, VU1 runs per refresh
       static std::uint64_t pv = 0, pk = 0, px = 0, pr = 0;
       Log("perf:   gpu: %s", gpu::StatsText().c_str());
+      {  // real IDXGISwapChain::Present calls in this window and the spacing of consecutive ones (the two presents of a 120 fps tick)
+        static std::uint64_t prevSwaps = 0;
+        const std::uint64_t head = perf::swaps.head.load(std::memory_order_acquire);
+        const std::uint64_t n = std::min<std::uint64_t>(head, 256);
+        LARGE_INTEGER qpf = {};
+        QueryPerformanceFrequency(&qpf);
+        double evenMs = 0, oddMs = 0, maxMs = 0;
+        std::uint64_t evenN = 0, oddN = 0;
+        for (std::uint64_t i = 1; i < n; ++i) {
+          const std::uint64_t a = perf::swaps.qpc[(head - n + i - 1) & 255].load(std::memory_order_relaxed);
+          const std::uint64_t b = perf::swaps.qpc[(head - n + i) & 255].load(std::memory_order_relaxed);
+          const double gapMs = static_cast<double>(b - a) * 1000.0 / static_cast<double>(qpf.QuadPart);
+          (i & 1 ? oddMs : evenMs) += gapMs;
+          (i & 1 ? oddN : evenN) += 1;
+          maxMs = std::max(maxMs, gapMs);
+        }
+        Log("perf:   swaps: %llu real Present calls in this window (%.1f per 59.94 Hz tick); last-%llu gaps alternate %.2f / %.2f ms, longest %.2f ms",
+            static_cast<unsigned long long>(head - prevSwaps), static_cast<double>(head - prevSwaps) / 600.0, static_cast<unsigned long long>(n),
+            oddN ? oddMs / static_cast<double>(oddN) : 0.0, evenN ? evenMs / static_cast<double>(evenN) : 0.0, maxMs);
+        prevSwaps = head;
+      }
       if (const std::string pack = texpack::StatsText(); !pack.empty()) Log("perf:   %s", pack.c_str());  // (ADR 0018)
       Log("perf:   per refresh: %llu GIF vertices, %llu drawing kicks, %llu XGKICKs, %llu VU1 runs", static_cast<unsigned long long>((g_gsVertices - pv) / 600),
           static_cast<unsigned long long>((g_gsKicks - pk) / 600), static_cast<unsigned long long>((g_xgkicks - px) / 600),
