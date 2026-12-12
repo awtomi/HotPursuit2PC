@@ -7,6 +7,7 @@
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
+#include "monitor_enum.h"
 #include "mouse_nav.h"
 #include "overlay.h"
 #include "overlay_ini.h"
@@ -561,6 +562,97 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
                  g_windowedRect.bottom - g_windowedRect.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | g_swpActivate);
   }
 }
+// ---- monitor choice (ADR 0040). Window thread only.
+char g_displayLine[160] = {};  // HP2_DISPLAY test runs: the "display: monitor ..." log line, once (main.cpp logs it through TakeDisplayLine)
+std::atomic<bool> g_displayReady{false};
+char g_monitorDesc[200] = "monitor default";  // the chosen monitor, for the always-on "display:" line
+bool g_missingNoted = false;                   // the "saved monitor not found" note was written for the current state
+int g_placedMonitor = 0;                       // the Settings::monitor the window was last placed for
+struct MonitorChoice {
+  monenum::Monitor mon;
+  bool valid = false;     // false: no monitor could be listed (Windows' default placement stays)
+  bool explicitly = false;  // the player (or HP2_DISPLAY) chose one: the window is centred on it; Auto keeps Windows' default placement
+};
+// The monitor the window belongs on. HP2_DISPLAY=<n|auto> (test runs, kept for tools/native-test.ps1: n = EnumDisplayMonitors order, auto = the
+// non-primary monitor with the largest area, else the primary) wins over the player's choice (Settings::monitor, by identity).
+MonitorChoice ChooseWindowMonitor(const ui::Settings& s) {
+  MonitorChoice c;
+  const char* env = std::getenv("HP2_DISPLAY");
+  const bool testRun = env && *env;
+  if (testRun) {  // physical coordinates: placement on a monitor with another scale than the primary needs the per-monitor awareness
+    using SetCtxFn = BOOL(WINAPI*)(HANDLE);
+    if (auto fn = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
+      fn(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+  }
+  const std::vector<monenum::Monitor> mons = monenum::Enumerate();
+  if (mons.empty()) return c;
+  std::size_t pick = 0;
+  if (testRun) {
+    if (std::strcmp(env, "auto") == 0) {
+      long long best = -1;
+      for (std::size_t i = 0; i < mons.size(); ++i) {
+        const long long area = static_cast<long long>(mons[i].rcMonitor.right - mons[i].rcMonitor.left) * (mons[i].rcMonitor.bottom - mons[i].rcMonitor.top);
+        if (!mons[i].info.primary && area > best) { best = area; pick = i; }
+      }
+      if (best < 0)
+        for (std::size_t i = 0; i < mons.size(); ++i) if (mons[i].info.primary) pick = i;
+    } else {
+      pick = std::min<std::size_t>(std::strtoull(env, nullptr, 10), mons.size() - 1);
+    }
+    const RECT& rc = mons[pick].rcMonitor;
+    snprintf(g_displayLine, sizeof g_displayLine, "display: monitor %zu %ld,%ld,%ld,%ld (%s)", pick, rc.left, rc.top, rc.right, rc.bottom,
+             mons[pick].info.primary ? "primary" : "secondary");
+    g_displayReady = true;
+  } else {
+    const monpick::Saved sv = ui::MonitorSavedFor(s.monitor);
+    const int idx = monpick::ChooseMonitor(monenum::Infos(mons), sv.id, sv.device, sv.w, sv.h);
+    pick = idx < 0 ? 0 : static_cast<std::size_t>(idx);
+  }
+  c.mon = mons[pick];
+  c.valid = true;
+  c.explicitly = testRun || s.monitor != 0;
+  snprintf(g_monitorDesc, sizeof g_monitorDesc, "%s%s", monpick::FormatLabel(static_cast<int>(pick), c.mon.info).c_str(),
+           testRun ? " (HP2_DISPLAY)" : s.monitor != 0 ? " (chosen)" : " (auto)");
+  return c;
+}
+RECT CentredIn(const RECT& r, const RECT& area) {  // the same size (cut to the area), in the middle of the area
+  const LONG w = std::min(r.right - r.left, area.right - area.left), h = std::min(r.bottom - r.top, area.bottom - area.top);
+  const LONG x = area.left + (area.right - area.left - w) / 2, y = area.top + (area.bottom - area.top - h) / 2;
+  return RECT{x, y, x + w, y + h};
+}
+// Puts the window on the chosen monitor: full screen covers its rcMonitor; a window that is not on it moves, centred in its work area.
+// A window already on it stays where the player put it. (The remembered window of a full-screen session follows too.)
+void PlaceOnChosenMonitor(HWND h) {
+  if (!h) return;
+  const MonitorChoice c = ChooseWindowMonitor(g_settings);
+  if (!c.valid) return;
+  const RECT& mon = c.mon.rcMonitor;
+  const RECT& work = c.mon.rcWork;
+  RECT wr = {};
+  GetWindowRect(h, &wr);
+  if (!(GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW)) {  // borderless full screen
+    const POINT mid = {(g_windowedRect.left + g_windowedRect.right) / 2, (g_windowedRect.top + g_windowedRect.bottom) / 2};
+    if (g_windowedRect.right <= g_windowedRect.left || !PtInRect(&mon, mid)) g_windowedRect = CentredIn(g_windowedRect.right > g_windowedRect.left ? g_windowedRect : RECT{0, 0, 1280, 720}, work);
+    if (!EqualRect(&wr, &mon))
+      SetWindowPos(h, HWND_TOP, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, SWP_NOOWNERZORDER | g_swpActivate);
+  } else {
+    const POINT mid = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+    if (!PtInRect(&mon, mid)) {
+      const RECT r = CentredIn(wr, work);
+      SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOOWNERZORDER | g_swpActivate);
+    }
+  }
+  g_placedMonitor = g_settings.monitor;
+}
+// A saved monitor that is not connected: the primary one is used and the ini keeps the choice; said once per state in native.log.
+void NoteMonitorState() {
+  const bool missing = ui::SavedMonitorMissing();
+  if (missing && !g_missingNoted) {
+    const monpick::Saved sv = monenum::LoadSaved(ui::IniPath());
+    present::Note(("display: saved monitor " + (sv.device.empty() ? sv.id : sv.device) + " not found, using the primary monitor (the choice stays in hp2native.ini)").c_str());
+  }
+  g_missingNoted = missing;
+}
 // The renderer settings, handed from the window thread to the GS thread (applied there between frames: DoPresent).
 std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1};
 std::atomic<bool> g_want120{false};  // Settings::frameRate == 2 (experimental 120 Hz present cadence; FrameRate60 stays true)
@@ -617,6 +709,7 @@ void SettingsChanged(HWND h) {
   audio::SetVolumes(g_settings.vol);
   PublishRendererSettings(g_settings);
   ApplyHdTextures();
+  if (g_settings.monitor != g_placedMonitor) PlaceOnChosenMonitor(h);  // Monitor row: the window moves at once, no restart
   ApplyDisplayMode(h);
   g_overlayDirty = g_redraw = true;
 }
@@ -773,10 +866,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE: g_closed = true; DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_DISPLAYCHANGE:
+    case WM_DISPLAYCHANGE:  // a monitor was plugged / unplugged or changed mode: the list is read again and the window is put back on the chosen monitor
+      if (g_d3dActive) present::InvalidateRefreshHz();
+      ui::RefreshMonitors(g_settings);
+      PlaceOnChosenMonitor(h);
+      NoteMonitorState();
+      g_overlayDirty = g_redraw = true;
+      return DefWindowProcW(h, m, w, l);
     case WM_MOVE:
       if (g_d3dActive) present::InvalidateRefreshHz();
-      return m == WM_MOVE ? 0 : DefWindowProcW(h, m, w, l);
+      return 0;
     case WM_SIZE:
       if (g_d3dActive) present::Resize();
       g_overlayDirty = g_redraw = true;
@@ -908,47 +1007,6 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   return DefWindowProcW(h, m, w, l);
 }
 
-char g_displayLine[160] = {};
-std::atomic<bool> g_displayReady{false};
-// HP2_DISPLAY=<n|auto> (test runs): the monitor the window opens on. n = EnumDisplayMonitors order; auto = the non-primary monitor with
-// the largest pixel area, else the primary. nullptr when the variable is not set (the player's behaviour is unchanged).
-HMONITOR PickTestMonitor() {
-  const char* env = std::getenv("HP2_DISPLAY");
-  if (!env || !*env) return nullptr;
-  // physical coordinates: placement on a monitor with another scale than the primary needs the per-monitor awareness
-  using SetCtxFn = BOOL(WINAPI*)(HANDLE);
-  if (auto fn = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
-    fn(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-  struct Mon { HMONITOR h; RECT rc; bool primary; };
-  std::vector<Mon> mons;
-  EnumDisplayMonitors(nullptr, nullptr,
-      [](HMONITOR h, HDC, LPRECT, LPARAM p) -> BOOL {
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof mi;
-        GetMonitorInfoW(h, &mi);
-        reinterpret_cast<std::vector<Mon>*>(p)->push_back({h, mi.rcMonitor, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0});
-        return TRUE;
-      }, reinterpret_cast<LPARAM>(&mons));
-  if (mons.empty()) return nullptr;
-  std::size_t pick = 0;
-  if (std::strcmp(env, "auto") == 0) {
-    long long best = -1;
-    for (std::size_t i = 0; i < mons.size(); ++i) {
-      const long long area = static_cast<long long>(mons[i].rc.right - mons[i].rc.left) * (mons[i].rc.bottom - mons[i].rc.top);
-      if (!mons[i].primary && area > best) { best = area; pick = i; }
-    }
-    if (best < 0)
-      for (std::size_t i = 0; i < mons.size(); ++i) if (mons[i].primary) pick = i;
-  } else {
-    pick = std::min<std::size_t>(std::strtoull(env, nullptr, 10), mons.size() - 1);
-  }
-  const Mon& m = mons[pick];
-  snprintf(g_displayLine, sizeof g_displayLine, "display: monitor %zu %ld,%ld,%ld,%ld (%s)", pick, m.rc.left, m.rc.top, m.rc.right, m.rc.bottom,
-           m.primary ? "primary" : "secondary");
-  g_displayReady = true;
-  return m.h;
-}
-
 // L11: no Direct3D 11 device (a GPU of feature level 10.x or older, or none): the game runs on the software renderer (GDI window,
 // original resolution, no in-game menu), and says so once: in native.log and in a message that does not stop the game.
 // HP2_NO_GPU_MESSAGE=1 (and HP2_NO_ACTIVATE test runs) keep the log line and skip the message.
@@ -982,7 +1040,9 @@ void WindowThread() {
   PublishRendererSettings(g_settings);
   g_hdApplied = g_settings.hdTextures;
   ui::SetHdLive(g_settings.hdTextures > 0);  // started with replacements off: their folders were not read, turning them on needs a restart
-  const HMONITOR testMonitor = PickTestMonitor();
+  const MonitorChoice chosen = ChooseWindowMonitor(g_settings);  // HP2_DISPLAY (test runs) or Settings::monitor; Auto keeps Windows' placement
+  g_placedMonitor = g_settings.monitor;
+  NoteMonitorState();
   const bool wide = g_settings.aspect == 0;  // the window starts in the picture's shape: 16:9 or 4:3
   RECT r = {0, 0, (wide ? 854 : 640) * g_scalePercent / 100, 480 * g_scalePercent / 100};
   if (g_scalePercent == 100) {  // default: 80% of the primary monitor's work area height (and at most 90% of its width)
@@ -997,17 +1057,17 @@ void WindowThread() {
     }
   }
   int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT;
-  if (testMonitor) {  // test runs (HP2_DISPLAY): the window is centred on the chosen monitor, 80% of its work area high
-    MONITORINFO mi = {};
-    mi.cbSize = sizeof mi;
-    GetMonitorInfoW(testMonitor, &mi);
+  if (chosen.valid && chosen.explicitly) {  // a chosen monitor (Monitor row, HP2_DISPLAY): the window is centred on it, 80% of its work area high
+    const MONITORINFO mi = {sizeof(MONITORINFO), chosen.mon.rcMonitor, chosen.mon.rcWork, 0};
     const int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
-    r.bottom = wh * 8 / 10;
-    if (const char* e = std::getenv("HP2_WINDOW_H"); e && std::atoi(e) >= 240) r.bottom = std::min(std::atoi(e), wh);  // (captures at a fixed size, e.g. 1080)
-    r.right = r.bottom * (wide ? 16 : 4) / (wide ? 9 : 3);
-    if (r.right > ww * 9 / 10) {
-      r.right = ww * 9 / 10;
-      r.bottom = r.right * (wide ? 9 : 3) / (wide ? 16 : 4);
+    if (g_scalePercent == 100 || std::getenv("HP2_DISPLAY")) {  // (an explicit window scale keeps its size)
+      r.bottom = wh * 8 / 10;
+      if (const char* e = std::getenv("HP2_WINDOW_H"); e && std::atoi(e) >= 240) r.bottom = std::min(std::atoi(e), wh);  // (captures at a fixed size, e.g. 1080)
+      r.right = r.bottom * (wide ? 16 : 4) / (wide ? 9 : 3);
+      if (r.right > ww * 9 / 10) {
+        r.right = ww * 9 / 10;
+        r.bottom = r.right * (wide ? 9 : 3) / (wide ? 16 : 4);
+      }
     }
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     winX = mi.rcWork.left + (ww - (r.right - r.left)) / 2;
@@ -1150,9 +1210,9 @@ void WindowThread() {
         present::SetSyncInterval(plan.presentsPerTick == 2 && in.vsync ? plan.syncInterval : 0);
         {  // always-on display line (startup and on any change)
           const int shownSync = tearingPresent || !in.vsync ? 0 : plan.presentsPerTick == 2 ? plan.syncInterval : 1;
-          char line[300];
-          std::snprintf(line, sizeof line, "display: %.0f Hz, vsync %d, syncInterval %d, tearing %d, present hook %d, framerate mode %d, plan %d, reason %s",
-                        in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
+          char line[520];
+          std::snprintf(line, sizeof line, "display: %s, %.0f Hz, vsync %d, syncInterval %d, tearing %d, present hook %d, framerate mode %d, plan %d, reason %s",
+                        g_monitorDesc, in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
                         present::PresentHookSeen() ? 1 : 0, in.fpsMode == 2 ? 120 : in.fpsMode == 1 ? 60 : 30, plan.presentsPerTick == 2 ? 120 : 60,
                         guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : "none");
           if (lastDisplayLine != line) {

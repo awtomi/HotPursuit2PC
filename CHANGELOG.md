@@ -8,6 +8,11 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Monitor selection
+- New **Monitor** setting (launcher Display page, F1 Display tab): Auto (main monitor) or any connected monitor, listed as `Monitor N: name WxH @Hz`. In the game the window moves to the chosen monitor at once (full screen covers it); at start the window opens on it.
+- Saved in `hp2native.ini [display]` by the monitor's identity, so re-ordering monitors does not change it. A monitor that is unplugged falls back to the main one (noted in native.log) and the choice is kept for when it returns. Plugging / unplugging while playing re-places the window.
+- native.log's `display:` line now names the monitor in use. Not tested on a real multi-monitor setup. ADR 0040.
+
 ### Pacing on 240 Hz+ displays
 - With V-Sync on and a refresh of 240 Hz or more (tearing-capable swap chain), frames are presented with ALLOW_TEARING and paced by the exact tick grid instead of `Present(1)`, avoiding the periodic slot slip at 360 Hz. Unchanged below 240 Hz. `HP2_PRESENT_MODE=vsync|tearing|auto` forces a mode.
 - 120 FPS (experimental) now falls back to 60 when an overlay Present hook is seen (reason "present hook"); `HP2_ALLOW_HOOK_120=1` overrides.

@@ -2382,6 +2382,9 @@ const SettingRow kRows[] = {
      L"16:9 shows a wider view in races and keeps the menus' shape. Changing between 16:9 and 4:3 takes effect the next "
      L"time the game starts."},
     {3, L"fullscreen", Page::Display, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
+    {-19, L"", Page::Display,
+     L"Which monitor the game opens on. Auto uses your main monitor. If the chosen monitor is unplugged, the main one is used and your "
+     L"choice is kept for when it returns. In the game, F1 changes it at once."},
     {4, L"vsync", Page::Performance, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
     {-7, L"", Page::Display,
      L"Km/h or mph on the speedometer and in the menus. Auto follows your PC's region (the United Kingdom and the United States "
@@ -2528,6 +2531,13 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = 2;
     return g.cfg.cinematic ? 1 : 0;
   }
+  if (kRows[row].setting == -19) {  // Monitor: Auto + the connected monitors; saved by identity in [display] (ui::Save)
+    const int n = ui::MonitorOptionCount();
+    g.set.monitor = std::clamp(g.set.monitor, 0, n - 1);
+    if (field) *field = &g.set.monitor;
+    if (count) *count = n;
+    return g.set.monitor;
+  }
   if (kRows[row].setting == -7) {  // speed units: [game] speed_units in hp2native.ini
     if (field) *field = &g.speedUnits;
     if (count) *count = 3;
@@ -2547,7 +2557,7 @@ int RowValue(int row, int** field, int* count) {
 
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
-         : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Reduce animations and effects"
+         : kRows[r].setting == -19 ? L"Monitor" : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Reduce animations and effects"
          : kRows[r].setting == -18 ? L"Page Transitions"
          : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background" : kRows[r].setting == -15 ? L"Disc Artwork"
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
@@ -2643,6 +2653,7 @@ bool PaintSettingRow(Graphics& gr, int r, const RectF& row, int nav, bool dim169
                        : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
                        : setting == -9 ? (v ? L"On" : L"Off")
                        : setting == -15 ? (v ? L"On" : L"Off")
+                       : setting == -19 ? ui::MonitorOptionLabel(v)
                        : setting == -7 ? kSpeedNames[v]
                        : setting == -18 ? kTransitionNames[v]
                        : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
@@ -5348,6 +5359,8 @@ void ChangeOption(int id, int delta) {
     *field = (*field + delta + count) % count;
   if (kRows[row].setting == -7) {
     WriteSpeedUnits();
+  } else if (kRows[row].setting == -19) {
+    ui::Save(g.set); IniDirty();
   } else if (kRows[row].setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
@@ -5797,6 +5810,10 @@ bool DropFill(int id, Drop& d) {
       for (int k = 0; k < uiscale::kStepCount; ++k) add(std::to_wstring(uiscale::kSteps[k]) + L"%", true, L"", uiscale::kSteps[k] == uiscale::kDefault);
     } else if (setting == -18) {
       for (int k = 0; k < pagetrans::kStyleCount; ++k) add(kTransitionNames[k]);
+    } else if (setting == -19) {  // Monitor: read again when the list opens (a monitor may have been plugged in meanwhile)
+      ui::RefreshMonitors(g.set);
+      for (int k = 0, n = ui::MonitorOptionCount(); k < n; ++k) add(ui::MonitorOptionLabel(k));
+      cur = g.set.monitor;
     } else if (setting == -7) {  // speed units: Auto shows what this PC's region makes of it
       add(kSpeedNames[0], true, units::Label(units::Resolve(units::SpeedUnits::Auto)));
       add(kSpeedNames[1]);
@@ -5884,6 +5901,8 @@ void DropApply(int id, int idx) {
   *field = std::clamp(idx, 0, count - 1);
   if (setting == -7) {
     WriteSpeedUnits();
+  } else if (setting == -19) {
+    ui::Save(g.set); IniDirty();
   } else if (setting < 0) {
     SaveConfig(g.paths, g.cfg);
     if (setting == -4 || setting == -5) ApplyTheme();

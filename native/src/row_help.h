@@ -18,6 +18,7 @@ inline constexpr Entry kEntries[] = {
     {L"resolution", L"Internal render size: higher is sharper but needs a stronger graphics card."},
     {L"framerate", L"Game speed shown; 120 FPS (Experimental) falls back to 60 when your screen or setup cannot do it."},
     {L"fullscreen", L"Run in a window or fill the whole screen."},
+    {L"monitor", L"Shows the game on this monitor. Auto uses the main one; a missing monitor falls back to it."},
     {L"vsync", L"Waits for the screen refresh to avoid tearing; may add a little input delay."},
     {L"filter", L"How the picture is scaled to your screen: sharp bilinear, smooth bilinear or hard pixels."},
     {L"aspect_ratio", L"Picture shape: widescreen 16:9, original 4:3, 4:3 in whole pixels, or stretched to fill."},

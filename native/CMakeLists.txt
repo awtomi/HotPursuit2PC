@@ -96,6 +96,8 @@ if(BUILD_TESTING)
   target_include_directories(test_quarantine_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_startup_card SOURCES tests/test_startup_card.cpp LIBS user32)  # controls card: timing / animation state, trigger, placement, [overlay] settings
   target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_monitor_pick SOURCES tests/test_monitor_pick.cpp)  # monitor choice by identity (id, device + size, primary), labels, [display] ini text (header only)
+  target_include_directories(test_monitor_pick PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_row_help SOURCES tests/test_row_help.cpp src/i18n.cpp LIBS user32)  # F1 row descriptions: all ids, 6 languages, <= 110 chars
   target_include_directories(test_row_help PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_apply_shortcut SOURCES tests/test_apply_shortcut.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # F1 Apply shortcut: X / Square, F5, glyph names

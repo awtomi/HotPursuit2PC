@@ -3,6 +3,7 @@
 #pragma once
 #include "audio_gain.h"
 #include "deadzone.h"
+#include "monitor_pick.h"
 #include "rumble.h"
 
 #include <cstdint>
@@ -38,7 +39,18 @@ struct Settings {
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
   int reduceMotion = 0;  // [overlay] reduce_motion: instant card / tab underline, and the 120 FPS mode falls back to 60 (F1 System tab; the launcher no longer writes it)
   int controlsCard = 1;  // [overlay] startup_controls: the controls card shown once at the start of the game (F1 Controls tab; overlay_ini.h)
+  int monitor = 0;       // [display] monitor (ADR 0040): 0 Auto (primary), n = entry n of the monitor list (MonitorOptionLabel); saved by identity, not by n
 };
+
+// The Monitor row (ADR 0040). Option 0 is "Auto (primary)", options 1.. are the connected monitors in Windows' order (cached; the
+// caller re-reads them with RefreshMonitors on WM_DISPLAYCHANGE / when a list opens).
+int MonitorOptionCount();
+std::wstring MonitorOptionLabel(int option);        // "Auto (primary)" / "Monitor 2: name 2560x1440 @240Hz", translated
+monpick::Saved MonitorSavedFor(int option);         // what [display] holds for that option (empty for Auto or out of range)
+// True when hp2native.ini names a monitor that is not connected (the player uses the primary one; the ini keeps its value).
+bool SavedMonitorMissing();
+// Re-enumerates the monitors; `s` (and the menu's pending values) keep pointing at the same monitor (by identity), or at Auto if it is gone.
+void RefreshMonitors(Settings& s);
 
 // The settings in menu order, with their ini keys (section [graphics]) and value names; shared with the launcher.
 struct SettingInfo {

@@ -10,6 +10,7 @@
 #include "hp2_style.h"
 #include "i18n.h"
 #include "nav_repeat.h"
+#include "monitor_enum.h"
 #include "overlay_ini.h"
 #include "tab_slide.h"
 #include "row_help.h"
@@ -68,9 +69,12 @@ const Item kCardItem = {L"startup_controls", L"Controls card at start", &Setting
 // The Reduce in-game animations row ([overlay] reduce_motion): the card and tab underline snap; it also keeps the 120 FPS mode at 60. Last entry.
 const Item kReduceItem = {L"reduce_motion", L"Reduce in-game animations", &Settings::reduceMotion, 2, {L"Off", L"On"}};
 constexpr int kHdSlot = 11;
-constexpr int kListCount = kItemCount + 3;  // the pending settings: kItems, the HD row, the card row and the reduce-motion row
+// The Monitor row ([display] monitor, ADR 0040): its options are the connected monitors, so the count and the names are dynamic
+// (MonitorOptionCount / MonitorOptionLabel); the saved value is the monitor's identity, written by Save.
+const Item kMonitorItem = {L"monitor", L"Monitor", &Settings::monitor, 1, {L"Auto (primary)"}};
+constexpr int kListCount = kItemCount + 4;  // the pending settings: kItems, the HD row, the card row, the reduce-motion row and the Monitor row
 const Item& Row(int p) {
-  return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : p <= kItemCount ? kItems[p - 1] : p == kItemCount + 1 ? kCardItem : kReduceItem;
+  return p < kHdSlot ? kItems[p] : p == kHdSlot ? kHdItem : p <= kItemCount ? kItems[p - 1] : p == kItemCount + 1 ? kCardItem : p == kItemCount + 2 ? kReduceItem : kMonitorItem;
 }
 std::atomic<bool> g_hdLive{true};  // turning HD textures on takes effect at once (else after a restart: the pack was not read)
 
@@ -82,9 +86,9 @@ struct TabRow {
   RowKind kind;
   int a;
 };
-constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18, kPReduceMotion = 19;  // list entries (see Row)
+constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18, kPReduceMotion = 19, kPMonitor = 20;  // list entries (see Row)
 // Tabs by task (ADR 0037 addendum "F1 tabs by task"), as in the launcher: Display | Performance | Audio | Controls | System.
-constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 6}, {RowKind::Setting, 3}, {RowKind::Setting, 5}, {RowKind::Setting, 12},
+constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 6}, {RowKind::Setting, 3}, {RowKind::Setting, kPMonitor},{RowKind::Setting, 5}, {RowKind::Setting, 12},
                                    {RowKind::Setting, 13}, {RowKind::Setting, 7}, {RowKind::Setting, 8}, {RowKind::Setting, 9}};
 constexpr TabRow kPerfRows[] = {{RowKind::Setting, 2}, {RowKind::Setting, 4}, {RowKind::Setting, 1}, {RowKind::Setting, 14},
                                 {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, 0}};
@@ -92,7 +96,7 @@ constexpr TabRow kAudioRows[] = {{RowKind::Slider, 0}, {RowKind::Slider, 1}, {Ro
 constexpr TabRow kControlsRows[] = {{RowKind::Setting, kPControllerLayout}, {RowKind::Setting, kPMouseMenus}, {RowKind::Slider, 4},
                                     {RowKind::Slider, 5}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart}};
 constexpr TabRow kSystemRows[] = {{RowKind::Setting, kPLanguage}, {RowKind::Setting, kPReduceMotion}, {RowKind::Quit, 0}};
-constexpr int kMaxBody = 8;  // the tallest tab (Display): the card keeps one height
+constexpr int kMaxBody = 9;  // the tallest tab (Display): the card keeps one height
 const wchar_t* const kTabNames[kTabCount] = {L"Display", L"Performance", L"Audio", L"Controls", L"System"};
 // A tab label that does not fit its tab at the smallest text size falls back to this one (translated in i18n.cpp)
 const wchar_t* const kTabShort[kTabCount] = {nullptr, L"Perf.", nullptr, L"Ctrl.", nullptr};
@@ -185,7 +189,48 @@ int g_splitRow = -1;
 
 const wchar_t* Key(int i) { return kItems[i].key; }
 
+// The monitor list (ADR 0040): cached between enumerations. g_iniMon is what hp2native.ini [display] holds (as loaded / last written);
+// Settings::monitor is an index into the list, so it is always translated through the identity before it is saved or compared.
+std::vector<monenum::Monitor> g_mons;
+bool g_monsReady = false;
+monpick::Saved g_iniMon;
+void EnsureMons() {
+  if (g_monsReady) return;
+  g_mons = monenum::Enumerate();
+  g_monsReady = true;
+}
+int OptionOf(const monpick::Saved& sv) {  // the option naming that identity (0: Auto, or the monitor is not connected)
+  if (sv.Empty()) return 0;
+  EnsureMons();
+  const int i = monpick::FindSaved(monenum::Infos(g_mons), sv.id, sv.device, sv.w, sv.h);
+  return i < 0 ? 0 : i + 1;
+}
+
 }  // namespace
+
+int MonitorOptionCount() {
+  EnsureMons();
+  return 1 + static_cast<int>(g_mons.size());
+}
+std::wstring MonitorOptionLabel(int option) {
+  EnsureMons();
+  if (option <= 0 || option > static_cast<int>(g_mons.size())) return i18n::T(L"Auto (primary)");
+  const std::string full = monpick::FormatLabel(option - 1, g_mons[static_cast<std::size_t>(option - 1)].info);
+  const std::size_t colon = full.find(": ");
+  return i18n::F(L"Monitor {0}: {1}", {std::to_wstring(option), monenum::Widen(colon == std::string::npos ? full : full.substr(colon + 2))});
+}
+monpick::Saved MonitorSavedFor(int option) {
+  EnsureMons();
+  if (option <= 0 || option > static_cast<int>(g_mons.size())) return monpick::Saved{};
+  return monpick::SavedOf(g_mons[static_cast<std::size_t>(option - 1)].info);
+}
+bool SavedMonitorMissing() { return !g_iniMon.Empty() && OptionOf(g_iniMon) == 0; }
+void RefreshMonitors(Settings& s) {
+  const monpick::Saved cur = MonitorSavedFor(s.monitor), pend = MonitorSavedFor(g_pend.monitor);
+  g_monsReady = false;
+  s.monitor = OptionOf(cur);
+  g_pend.monitor = OptionOf(pend);
+}
 
 std::wstring IniPath() { return userdata::IniPath().wstring(); }  // the player's data root (userdata.h)
 
@@ -212,6 +257,9 @@ Settings Load() {
   s.rumble = rumble::Load(ini);  // [controls] rumble (HP2_RUMBLE wins)
   s.controlsCard = overlayini::LoadStartupCard(ini);  // [overlay] startup_controls (HP2_STARTUP_CARD wins)
   s.reduceMotion = overlayini::LoadReduceMotion(ini);  // [overlay] reduce_motion (the game's own; the launcher no longer writes it)
+  g_iniMon = monenum::LoadSaved(ini);  // [display] monitor: the list is read again (the monitors may have changed since the last Load)
+  g_monsReady = false;
+  s.monitor = OptionOf(g_iniMon);      // a monitor that is not connected shows as Auto and the ini keeps its value (see Save)
   s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
@@ -247,6 +295,10 @@ void Save(const Settings& s) {
   rumble::Save(ini, s.rumble);
   overlayini::SaveStartupCard(ini, s.controlsCard);
   overlayini::SaveReduceMotion(ini, s.reduceMotion);
+  if (s.monitor != OptionOf(g_iniMon)) {  // only a change of the choice writes [display]: a saved monitor that is unplugged is never overwritten
+    g_iniMon = MonitorSavedFor(s.monitor);
+    monenum::SaveSaved(ini, g_iniMon);
+  }
 }
 
 void SaveHd(int option) {
@@ -409,7 +461,7 @@ bool Navigate(Input in, Settings& s) {
     }
     case RowKind::Setting: {
       int& v = g_pend.*Row(row->a).field;
-      const int n = Row(row->a).count;
+      const int n = Row(row->a).field == &Settings::monitor ? MonitorOptionCount() : Row(row->a).count;
       if (in == Input::Left) v = (v + n - 1) % n;
       else if (in == Input::Right || in == Input::Accept) v = (v + 1) % n;
       return false;
@@ -760,11 +812,18 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
         g.FillPolygon(&amber, mk, 4);
       }
       st::Item(g, Row(p).label, label, 21, sel);
-      std::wstring name = i18n::T(Row(p).names[g_pend.*Row(p).field]);
+      const bool isMonitor = Row(p).field == &Settings::monitor;  // (its names are the connected monitors)
+      std::wstring name = isMonitor ? MonitorOptionLabel(g_pend.monitor) : i18n::T(Row(p).names[g_pend.*Row(p).field]);
       if (Row(p).field == &Settings::hdTextures && g_pend.hdTextures > 0 && !g_hdLive) name += std::wstring(L" ") + i18n::T(L"(restart)");
       if (Row(p).field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
       const std::wstring shown = sel ? L"‹  " + name + L"  ›" : name;
-      st::Item(g, shown, value, 19, sel || changed, st::Align::Right);
+      if (isMonitor) {  // a long monitor name gets the room the short label leaves it, then shrinks / is cut (never clipped)
+        const RectF wide(row.X + 150, y, row.Width - 166, row.Height);
+        const st::FitResult fit = st::FitOutlined(g, shown, wide.Width, 19);
+        st::Item(g, fit.text, wide, fit.size, sel || changed, st::Align::Right);
+      } else {
+        st::Item(g, shown, value, 19, sel || changed, st::Align::Right);
+      }
       if (sel) {  // where the value's text sits: a click left of its middle goes to the previous value, right of it to the next
         Font f(st::ItemFamily(), 19, FontStyleBold, UnitPixel);
         RectF b;
