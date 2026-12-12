@@ -185,7 +185,9 @@ TEST(language_seed_precedence_and_sources) {
 
 TEST(step_sequence_forward_and_back) {
   using namespace oobe;
-  CHECK(!kOobeControlsStepReady);                                   // part 3 flips it
+  CHECK(kOobeControlsStepReady);                                    // part 3 flipped it: the defaults include Controls
+  CHECK_EQ(NextStep(kLook, true), kControls);
+  CHECK_EQ(PrevStep(kSummary, true), kControls);
   CHECK_EQ(NextStep(kLanguage, false, false), kDisc);               // no disc yet: the disc steps come next
   CHECK_EQ(NextStep(kLanguage, true, false), kProfile);             // a valid disc skips them
   CHECK_EQ(NextStep(kDisc, true, false), kProfile);
@@ -241,6 +243,77 @@ TEST(oobe_under_way_is_never_migrated_and_effects_level_counts) {
   CHECK_EQ(EffectsLevel(c), 0);
   c.fxaa = 1; CHECK_EQ(EffectsLevel(c), 1);
   c.aniso = 3; c.sharpen = 2; CHECK_EQ(EffectsLevel(c), 3);
+}
+
+TEST(controls_default_preset_follows_the_device) {
+  using namespace oobe;
+  CHECK(DefaultControlsPreset(true) == ControlsPreset::Classic);    // a controller found: the PS2 layout
+  CHECK(DefaultControlsPreset(false) == ControlsPreset::Keyboard);  // none: the keyboard's Default
+  CHECK_EQ(kControlsPresetCount, 4);
+}
+
+TEST(controls_preset_maps_to_config_keys) {
+  using namespace oobe;
+  ctl::Config c;
+  c.padLayout = ctl::kPadCustom;
+  c.keyLayout = ctl::kKeyCustom;
+  ApplyControlsPreset(c, ControlsPreset::Classic);
+  CHECK_EQ(c.padLayout, ctl::kClassic);
+  CHECK_EQ(c.keyLayout, ctl::kKeyCustom);                           // the keyboard is not touched by a controller card
+  ApplyControlsPreset(c, ControlsPreset::Modern);
+  CHECK_EQ(c.padLayout, ctl::kModern);
+  CHECK_EQ(c.modernContextSwitch, 1);
+  ApplyControlsPreset(c, ControlsPreset::Keyboard);
+  CHECK_EQ(c.keyLayout, ctl::kKeyDefault);
+  CHECK_EQ(c.padLayout, ctl::kClassic);                             // a pad plugged in later starts from the PS2 layout
+  c.padLayout = ctl::kModern;
+  c.keyLayout = ctl::kKeyCustom;
+  ApplyControlsPreset(c, ControlsPreset::Custom);                   // Custom changes nothing: the Controls page edits the bindings
+  CHECK_EQ(c.padLayout, ctl::kModern);
+  CHECK_EQ(c.keyLayout, ctl::kKeyCustom);
+  CHECK(LayoutOf(ControlsPreset::Custom) == nullptr);
+  CHECK(LayoutOf(ControlsPreset::Modern) == &ctl::ModernPad());
+}
+
+TEST(controls_preset_round_trips_through_the_controls_save_path) {
+  using namespace oobe;
+  const launcher::Paths p = TestPaths();
+  const std::wstring ini = (p.data / L"hp2native-controls.ini").wstring();  // (ctl::Save is the call the Controls page and the step make)
+  const ControlsPreset all[] = {ControlsPreset::Classic, ControlsPreset::Modern, ControlsPreset::Keyboard, ControlsPreset::Custom};
+  const int pad[] = {ctl::kClassic, ctl::kModern, ctl::kClassic, ctl::kClassic};  // (Custom keeps what the previous card left)
+  const int key[] = {ctl::kKeyDefault, ctl::kKeyDefault, ctl::kKeyDefault, ctl::kKeyDefault};
+  ctl::Config c;
+  for (int i = 0; i < kControlsPresetCount; ++i) {
+    ApplyControlsPreset(c, all[i]);
+    ctl::Save(ini, c);
+    const ctl::Config back = ctl::Load(ini);
+    CHECK_EQ(back.padLayout, pad[i]);
+    CHECK_EQ(back.keyLayout, key[i]);
+    CHECK_EQ(back.modernContextSwitch, c.modernContextSwitch);
+    CHECK_EQ(back.modernMenuConfirm, c.modernMenuConfirm);
+  }
+}
+
+TEST(controls_skip_applies_the_device_default_unless_one_was_picked) {
+  using namespace oobe;
+  CHECK(ControlsOnSkip(false, ControlsPreset::Modern, true) == ControlsPreset::Classic);    // nothing picked: the default for a pad
+  CHECK(ControlsOnSkip(false, ControlsPreset::Modern, false) == ControlsPreset::Keyboard);  // ... and for none
+  CHECK(ControlsOnSkip(true, ControlsPreset::Modern, true) == ControlsPreset::Modern);      // a pick stays
+  CHECK(ControlsOnSkip(true, ControlsPreset::Custom, false) == ControlsPreset::Custom);
+}
+
+TEST(controls_test_press_lights_the_actions_bound_to_it) {
+  using namespace oobe;
+  const std::uint32_t rt = 1u << ctl::kRT, a = 1u << ctl::kA;
+  CHECK_EQ(ActionsForSources(ctl::ModernPad(), rt), 1u << ctl::kAccelerate);                // Modern: RT accelerates
+  CHECK_EQ(ActionsForSources(ctl::ModernPad(), a), 1u << ctl::kAccelerate);                 // ... and so does A (its second binding)
+  CHECK_EQ(ActionsForSources(ctl::ClassicPad(), rt), 1u << ctl::kShiftUp);                  // Classic: RT is R2 (shift up), not a labelled action
+  CHECK_EQ(ActionsForSources(ctl::ClassicPad(), a), 1u << ctl::kAccelerate);
+  CHECK_EQ(ActionsForSources(ctl::ClassicPad(), 0u), 0u);                                   // nothing held: nothing lit
+  CHECK_EQ(ActionsForKey(ctl::DefaultKeys(), 'Z'), 1u << ctl::kAccelerate);
+  CHECK_EQ(ActionsForKey(ctl::DefaultKeys(), VK_RETURN), 1u << ctl::kPause);
+  CHECK_EQ(ActionsForKey(ctl::DefaultKeys(), 0), 0u);
+  for (const int act : kDiagramActions) CHECK(ctl::ModernPad().pad[act][0] != ctl::kNone);  // every labelled action has a button on the cards
 }
 
 MINITEST_MAIN()

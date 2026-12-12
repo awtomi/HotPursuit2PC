@@ -121,7 +121,10 @@ launcher opens by itself.
 
 ## Step 5 — Set up the game in the launcher (once)
 
-The first time, the launcher walks you through four short steps:
+The first time, the launcher walks you through a short setup: **Language**, then the disc steps below (skipped when your disc is
+already valid), then **Quick Setup** (a picture profile for your PC), **Effects** (reduce launcher animations or not), **Controls**
+(Classic, Modern, Keyboard or Custom; press a button to test it) and a **Summary**. **Skip Setup** is on every step and picks the
+recommended profile and the controls for your device; everything can be changed later in the launcher. The disc steps:
 
 1. **Disc** — your DVD drive (or the mounted `.iso`) appears by itself; select **Copy from …** to copy it into the game
    folder (about 3 GB, a few minutes). Or choose **a folder with the disc's files**. If the disc is another region or

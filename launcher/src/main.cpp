@@ -139,8 +139,9 @@ enum : int {
   // the OOBE steps (clear of kShot's range 1000..101000)
   kOobeLang = 150000,  // + language (0..5)
   kOobeCard = 150010,  // + profile (0..3)
-  kOobe120 = 150020, kOobeBack, kOobeSkip, kOobeNext, kOobeLookYes, kOobeLookNo, kOobeSumLang, kOobeSumProfile, kOobeSumLook, kOobePlay, kOobeLauncher,
+  kOobe120 = 150020, kOobeBack, kOobeSkip, kOobeNext, kOobeLookYes, kOobeLookNo, kOobeSumLang, kOobeSumProfile, kOobeSumLook, kOobePlay, kOobeLauncher, kOobeSumCtl, kOobeStartCard,
   kHomeSetupAgain,
+  kOobeCtl = 150040,  // + controls preset (0..3: Classic, Modern, Keyboard, Custom)
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
 };
 
@@ -197,6 +198,11 @@ struct App {
   int oobeCard = 0;            // the quick profile chosen (oobe::Profile index; Recommended preselected)
   bool oobe120 = false;        // "120 FPS (Experimental)" ticked (never preselected; only offered on a display that can show it)
   bool oobeApplied = false;    // a quick profile was applied in this run (Skip applies Recommended only when none was)
+  int oobeCtl = 0;             // the Controls step's card (oobe::ControlsPreset); only meaningful once oobeCtlChosen (else the device's default shows)
+  bool oobeCtlChosen = false;  // a card was picked in this run (Skip applies the device's default only when none was)
+  bool oobeCtlCustom = false;  // "Custom..." picked: the Controls page opens when the setup ends
+  std::uint32_t oobePadMask = 0;  // the Controls step's live test: bit n = ctl::Source n held now
+  unsigned oobeKey = 0;        // ... and the last key pressed there (virtual-key code)
   double refreshHz = 60.0;     // the display's refresh rate (EnumDisplaySettings; HP2_LAUNCHER_REFRESH_HZ overrides it for tests)
   Step step = Step::Welcome;
   Page page = Page::Home;
@@ -1185,6 +1191,12 @@ Step OobeScreenOf(oobe::Step s) {
     default: return Step::Disc;
   }
 }
+void SaveControls();  // (the Controls page's save: g.ctl to hp2native.ini, the in-game menu's copy of the layout)
+// The Controls step's card in effect: the one picked in this run, else the device's default (a controller found -> Classic, else Keyboard).
+oobe::ControlsPreset OobeCtlSel() {
+  return g.oobeCtlChosen ? static_cast<oobe::ControlsPreset>(std::clamp(g.oobeCtl, 0, oobe::kControlsPresetCount - 1))
+                         : oobe::DefaultControlsPreset(g.controller);
+}
 // Goes to a stage: the screen, the focus on what is chosen there, and the step remembered ([oobe] step) for a restart.
 void OobeGo(oobe::Step s) {
   g.step = OobeScreenOf(s);
@@ -1195,6 +1207,7 @@ void OobeGo(oobe::Step s) {
   g.focus = s == oobe::kLanguage ? kOobeLang + std::clamp(g.set.language, 0, i18n::kLangCount - 1)
             : s == oobe::kProfile ? kOobeCard + g.oobeCard
             : s == oobe::kLook    ? (g.perf ? kOobeLookYes : kOobeLookNo)
+            : s == oobe::kControls ? kOobeCtl + static_cast<int>(OobeCtlSel())
             : s == oobe::kSummary ? kOobePlay
                                   : -1;
   if (g.cfg.oobe.version != oobe::kOobeVersion || g.cfg.oobe.step != static_cast<int>(s)) {
@@ -1208,6 +1221,8 @@ void StartOobe(oobe::Step at) {
   g.oobeCard = 0;
   g.oobe120 = false;
   g.oobeApplied = false;
+  g.oobeCtlChosen = g.oobeCtlCustom = false;
+  g.oobeCtl = 0;
   g.wizard = true;
   OobeGo(at);
 }
@@ -1231,7 +1246,16 @@ void OobeApplyProfile() {
   IniDirty();
   g.oobeApplied = true;
 }
+// A controls card picked (or the default one confirmed): written as the keys the Controls page saves (same save path), applied at once.
+void OobeApplyControls(oobe::ControlsPreset p) {
+  oobe::ApplyControlsPreset(g.ctl, p);
+  SaveControls();
+  g.oobeCtl = static_cast<int>(p);
+  g.oobeCtlChosen = true;
+  g.oobeCtlCustom = p == oobe::ControlsPreset::Custom;
+}
 // Done (Play Now, Open the Launcher, Skip): completed for good, the old first-start question never asked afterwards.
+// "Custom..." in the Controls step opens the Controls page instead of Home.
 void OobeFinish() {
   oobe::MarkCompleted(g.cfg.oobe);
   if (g.cfg.performance < 0) g.cfg.performance = 0;  // (not answered in the Effects step: the effects stay)
@@ -1239,15 +1263,21 @@ void OobeFinish() {
   g.oobeOn = false;
   g.wizard = false;
   g.armed = -1;
-  GoPage(Page::Home, false);
+  const bool custom = g.oobeCtlCustom;
+  g.oobeCtlCustom = false;
+  GoPage(custom ? Page::Controls : Page::Home, false);
 }
-// Skip Setup on any step: the recommended profile unless one was chosen, a running disc job stopped, then the launcher.
+// Skip Setup on any step: the recommended profile unless one was chosen, the controls card of the device unless one was chosen,
+// a running disc job stopped, then the launcher.
 void OobeSkip() {
   if (g.job.running && g.job.job != Job::CheckPackage) g.job.cancel = true;
   if (!g.oobeApplied) {
     ApplyRecommended();  // (saves the settings, language included)
     g.oobeApplied = true;
   }
+  const oobe::ControlsPreset c = oobe::ControlsOnSkip(g.oobeCtlChosen, static_cast<oobe::ControlsPreset>(std::clamp(g.oobeCtl, 0, oobe::kControlsPresetCount - 1)), g.controller);
+  OobeApplyControls(c);
+  g.oobeCtlCustom = false;  // (Skip never opens a page)
   ui::Save(g.set);
   IniDirty();
   OobeFinish();
@@ -1259,6 +1289,7 @@ void OobeNext() {
   if (g.step == Step::Language) OobeSetLanguage(g.set.language);
   else if (g.step == Step::Profile) OobeApplyProfile();
   else if (g.step == Step::Look && g.cfg.performance < 0) SetPerformance(false);
+  else if (g.step == Step::Controls && !g.oobeCtlChosen) OobeApplyControls(OobeCtlSel());  // (Next on the preselected card confirms it)
   OobeGo(oobe::NextStep(now, OobeDiscValid()));
 }
 bool OobeCanBack() { return g.step == Step::Disc || g.step == Step::Profile || g.step == Step::Look || g.step == Step::Controls || g.step == Step::Summary; }
@@ -3607,6 +3638,136 @@ void OobeChoice(Graphics& gr, int id, const RectF& r, bool f, bool chosen) {
   }
 }
 
+// ---- the Controls step's cards: a schematic of the pad or the keys, and the six actions with the button each one is on ----
+// Where a controller input sits on the 180 x 62 schematic pad: top-left corner and size (a circle when round).
+struct PadSpot { float x, y, w, h; bool round; };
+bool PadSpotOf(int src, PadSpot& s) {
+  switch (src) {
+    case ctl::kLT: s = {12, 0, 36, 9, false}; return true;
+    case ctl::kRT: s = {132, 0, 36, 9, false}; return true;
+    case ctl::kLB: s = {10, 10, 42, 8, false}; return true;
+    case ctl::kRB: s = {128, 10, 42, 8, false}; return true;
+    case ctl::kLS: s = {30, 24, 16, 16, true}; return true;
+    case ctl::kRS: s = {108, 38, 16, 16, true}; return true;
+    case ctl::kBack: s = {78, 26, 10, 8, true}; return true;
+    case ctl::kStart: s = {94, 26, 10, 8, true}; return true;
+    case ctl::kDUp: s = {60, 36, 8, 8, false}; return true;
+    case ctl::kDDown: s = {60, 52, 8, 8, false}; return true;
+    case ctl::kDLeft: s = {52, 44, 8, 8, false}; return true;
+    case ctl::kDRight: s = {68, 44, 8, 8, false}; return true;
+    case ctl::kY: s = {138, 22, 12, 12, true}; return true;
+    case ctl::kA: s = {138, 46, 12, 12, true}; return true;
+    case ctl::kX: s = {126, 34, 12, 12, true}; return true;
+    case ctl::kB: s = {150, 34, 12, 12, true}; return true;
+    default: return false;
+  }
+}
+// The input a held stick direction counts as on the schematic (the stick itself), else the input.
+int PadBaseSource(int s) { return s >= ctl::kLStickLeft && s <= ctl::kLStickDown ? ctl::kLS : s >= ctl::kRStickLeft && s <= ctl::kRStickDown ? ctl::kRS : s; }
+
+// A schematic of the controller: every input as a small shape; the ones the six actions use outlined in orange, the ones held now (the
+// test) filled. (ox, oy) is its top-left corner.
+void DrawPadSchematic(Graphics& gr, float ox, float oy, const ctl::Layout& lay, std::uint32_t held) {
+  {
+    GraphicsPath body;
+    const float rx = ox + 4, ry = oy + 17, rw = 172, rh = 44, d = 24;
+    body.AddArc(rx, ry, d, d, 180, 90);
+    body.AddArc(rx + rw - d, ry, d, d, 270, 90);
+    body.AddArc(rx + rw - d, ry + rh - d, d, d, 0, 90);
+    body.AddArc(rx, ry + rh - d, d, d, 90, 90);
+    body.CloseFigure();
+    SolidBrush fill(Ca(pal.steel, 150));
+    gr.FillPath(&fill, &body);
+    Pen edge(Ca(pal.silverLo, 170), 1.2f);
+    gr.DrawPath(&edge, &body);
+  }
+  std::uint32_t bound = 0;  // inputs used by the six labelled actions
+  for (const int a : oobe::kDiagramActions)
+    for (int k = 0; k < ctl::kBindings; ++k) bound |= 1u << PadBaseSource(lay.pad[a][k]);
+  std::uint32_t heldBase = 0;
+  for (int s = 1; s < ctl::kSourceCount; ++s)
+    if (held >> s & 1u) heldBase |= 1u << PadBaseSource(s);
+  const int order[] = {ctl::kLT, ctl::kRT, ctl::kLB, ctl::kRB, ctl::kLS, ctl::kRS, ctl::kBack, ctl::kStart, ctl::kDUp, ctl::kDDown, ctl::kDLeft,
+                       ctl::kDRight, ctl::kY, ctl::kA, ctl::kX, ctl::kB};
+  const wchar_t* const face[] = {L"Y", L"A", L"X", L"B"};
+  for (const int s : order) {
+    PadSpot p;
+    if (!PadSpotOf(s, p)) continue;
+    const bool on = (heldBase >> s & 1u) != 0, use = (bound >> s & 1u) != 0;
+    SolidBrush fill(on ? Color(pal.orangeHi) : use ? Ca(pal.orange, 90) : Ca(pal.ink, 200));
+    Pen edge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 190), use || on ? 1.6f : 1.0f);
+    const RectF r(ox + p.x, oy + p.y, p.w, p.h);
+    if (p.round) {
+      gr.FillEllipse(&fill, r);
+      gr.DrawEllipse(&edge, r);
+    } else {
+      gr.FillRectangle(&fill, r);
+      gr.DrawRectangle(&edge, r.X, r.Y, r.Width, r.Height);
+    }
+    if (s == ctl::kY || s == ctl::kA || s == ctl::kX || s == ctl::kB) {
+      const wchar_t* const letter = s == ctl::kY ? face[0] : s == ctl::kA ? face[1] : s == ctl::kX ? face[2] : face[3];
+      st::Plain(gr, letter, RectF(r.X - 2, r.Y + 0.5f, r.Width + 4, r.Height), 11, on ? pal.ink : use ? pal.orangeHi : pal.silverLo, Align::Center, false, true);
+    }
+  }
+}
+
+// A schematic of the keyboard's default keys (only what the six actions and the steering use).
+void DrawKeysSchematic(Graphics& gr, float ox, float oy, const ctl::Layout& lay, unsigned held) {
+  struct Key { unsigned vk; float x, y, w; const wchar_t* label; };
+  const Key keys[] = {{'Q', 0, 0, 17, L"Q"}, {'W', 19, 0, 17, L"W"}, {'E', 38, 0, 17, L"E"}, {'A', 6, 19, 17, L"A"}, {'S', 25, 19, 17, L"S"},
+                      {'Z', 12, 38, 17, L"Z"}, {VK_RETURN, 96, 0, 52, L"Enter"}, {VK_UP, 128, 19, 17, L"↑"}, {VK_LEFT, 109, 38, 17, L"←"},
+                      {VK_DOWN, 128, 38, 17, L"↓"}, {VK_RIGHT, 147, 38, 17, L"→"}};
+  for (const Key& k : keys) {
+    bool use = false;
+    for (const int a : oobe::kDiagramActions)
+      for (int b = 0; b < ctl::kBindings; ++b) use = use || lay.keys[a][b] == k.vk;
+    const bool on = held == k.vk;
+    const RectF r(ox + k.x, oy + k.y, k.w, 17);
+    SolidBrush fill(on ? Color(pal.orangeHi) : use ? Ca(pal.orange, 90) : Ca(pal.ink, 200));
+    Pen edge(on ? Color(pal.white) : use ? Color(pal.orange) : Ca(pal.silverLo, 190), use || on ? 1.6f : 1.0f);
+    gr.FillRectangle(&fill, r);
+    gr.DrawRectangle(&edge, r.X, r.Y, r.Width, r.Height);
+    st::Plain(gr, k.label, RectF(r.X, r.Y + 0.5f, r.Width, r.Height), 11, on ? pal.ink : use ? pal.orangeHi : pal.silverLo, Align::Center, false, true);
+  }
+}
+
+// One card of the Controls step: title, the schematic, the six actions with the input each one is on; the ones the test is pressing light up.
+void PaintControlsCard(Graphics& gr, int id, const RectF& r, oobe::ControlsPreset p, bool f, bool chosen) {
+  OobeChoice(gr, id, r, f, chosen);
+  const wchar_t* const names[oobe::kControlsPresetCount] = {L"Classic (PS2)", L"Modern (triggers)", L"Keyboard (default)", L"Custom..."};
+  MenuItem(gr, id, T(names[static_cast<int>(p)]), RectF(r.X + 14, r.Y + 2, r.Width - 56, 30), 22, f);
+  if (chosen) st::Mark(gr, r.GetRight() - 36, r.Y + 6, 20, true);
+  const ctl::Layout* lay = oobe::LayoutOf(p);
+  if (!lay) {
+    Body(gr, L"Set every button yourself on the Controls page, which opens when the setup ends.", RectF(r.X + 14, r.Y + 36, r.Width - 28, 58), pal.dim, 15);
+    return;
+  }
+  const bool keys = p == oobe::ControlsPreset::Keyboard;
+  {  // (the schematics are drawn 180 wide and shown at 85 %: the legend needs the room)
+    const GraphicsState gs = gr.Save();
+    gr.TranslateTransform(r.X + 12, r.Y + 34, MatrixOrderPrepend);
+    gr.ScaleTransform(0.85f, 0.85f, MatrixOrderPrepend);
+    if (keys) DrawKeysSchematic(gr, 0, 0, *lay, g.oobeKey);
+    else DrawPadSchematic(gr, 0, 0, *lay, g.oobePadMask);
+    gr.Restore(gs);
+  }
+  const std::uint32_t hit = keys ? oobe::ActionsForKey(*lay, g.oobeKey) : oobe::ActionsForSources(*lay, g.oobePadMask);
+  const wchar_t* const labels[oobe::kDiagramActionCount] = {L"Accelerate", L"Brake", L"Handbrake", L"Nitro", L"Camera", L"Pause"};
+  for (int i = 0; i < oobe::kDiagramActionCount; ++i) {  // two columns of three
+    const int a = oobe::kDiagramActions[i];
+    const float lx = r.X + 172 + static_cast<float>(i / 3) * 150.0f, ly = r.Y + 36 + static_cast<float>(i % 3) * 20.0f;
+    const bool on = (hit >> a & 1u) != 0;
+    const std::wstring mark = keys ? ctl::KeyName(lay->keys[a][0]) : ctl::SourceName(lay->pad[a][0]);
+    const RectF pill(lx, ly, 40, 18);
+    SolidBrush fill(on ? Color(pal.orangeHi) : Ca(pal.ink, 190));
+    Pen edge(on ? Color(pal.white) : Ca(pal.orange, 200), 1.2f);
+    gr.FillRectangle(&fill, pill);
+    gr.DrawRectangle(&edge, pill.X, pill.Y, pill.Width, pill.Height);
+    st::Plain(gr, mark, pill, 12, on ? pal.ink : pal.orangeHi, Align::Center, false, true);
+    st::Plain(gr, T(labels[i]), RectF(lx + 42, ly, 108, 18), 13, on ? pal.orangeHi : pal.text, Align::Left, false, on);
+  }
+}
+
 void PaintWizard(Graphics& gr) {
   const float x0 = 150, x1 = 1130;
   const wchar_t* steps[] = {L"Disc", L"Check", L"Prepare", L"Ready"};
@@ -3778,9 +3939,34 @@ void PaintWizard(Graphics& gr) {
       PaintOobeBar(gr, x0, x1, 2, true);
       break;
     }
-    case Step::Controls: {  // OOBE part 3's step: never reached while oobe::kOobeControlsStepReady is false (its content goes here)
-      oheading(L"Controls", L"");
-      PaintOobeBar(gr, x0, x1, 0, true);
+    case Step::Controls: {
+      oheading(L"Controls", L"Pick a layout for your keyboard or controller. You can change every button later on the Controls page.");
+      const oobe::ControlsPreset sel = OobeCtlSel();
+      for (int i = 0; i < oobe::kControlsPresetCount; ++i) {  // 2 x 2 cards
+        const RectF r(x0 + static_cast<float>(i % 2) * 500.0f, 292 + static_cast<float>(i / 2) * 104.0f, 480, 98);
+        const bool f = Add(kOobeCtl + i, r, i / 2, i % 2);
+        PaintControlsCard(gr, kOobeCtl + i, r, static_cast<oobe::ControlsPreset>(i), f, static_cast<int>(sel) == i);
+      }
+      st::Plain(gr, g.controller ? F(L"Detected: {0}", {T(L"Xbox-style controller (A B X Y)")}) : T(L"No controller found"),
+                RectF(x0 + 2, 498, 480, 22), 15, pal.text, Align::Left, false, true);
+      st::Plain(gr, g.controller ? T(L"Press a button on your controller to test it.") : T(L"Press a key to test it."),
+                RectF(x0 + 500, 498, x1 - x0 - 500, 22), 15, pal.dim);
+      if (!g.controller)
+        st::Plain(gr, T(L"Connect a controller any time; you can change this in Settings."), RectF(x0 + 2, 520, x1 - x0 - 4, 22), 15, pal.dim);
+      {
+        const RectF r(x0, 542, 520, 30);
+        const bool f = Add(kOobeStartCard, r, 2, 0);
+        FxRow(gr, kOobeStartCard, r, f);
+        const RectF box(r.X + 10, r.Y + 5, 20, 20);
+        Pen edge(Ca(f ? pal.orange : pal.silver, 255), 1.5f);
+        gr.DrawRectangle(&edge, box);
+        if (StartupCardOn()) {
+          SolidBrush on(Color(pal.orange));
+          gr.FillRectangle(&on, box.X + 4, box.Y + 4, 12.0f, 12.0f);
+        }
+        MenuItem(gr, kOobeStartCard, T(L"Controls card at start"), RectF(r.X + 42, r.Y, r.Width - 48, r.Height), 19, f);
+      }
+      PaintOobeBar(gr, x0, x1, 3, true);
       break;
     }
     case Step::Summary: {
@@ -3789,23 +3975,27 @@ void PaintWizard(Graphics& gr) {
       float y = 324;
       int row = 0;
       auto line = [&](const std::wstring& s, bool ok) {  // a fact (not selectable)
-        st::Cell(gr, RectF(x0, y, 760, 32), false);
-        st::Mark(gr, x0 + 10, y + 6, 20, ok);
-        st::Plain(gr, s, RectF(x0 + 42, y, 700, 32), 16, pal.text);
-        y += 35;
+        st::Cell(gr, RectF(x0, y, 760, 28), false);
+        st::Mark(gr, x0 + 10, y + 4, 20, ok);
+        st::Plain(gr, s, RectF(x0 + 42, y, 700, 28), 16, pal.text);
+        y += 31;
       };
       auto choice = [&](int id, const std::wstring& s) {  // a line that jumps back to its step
-        const RectF r(x0, y, 760, 32);
+        const RectF r(x0, y, 760, 28);
         const bool f = Add(id, r, row++, 0);
         FxRow(gr, id, r, f);
-        MenuItem(gr, id, s, RectF(x0 + 14, y, 600, 32), 19, f);
-        st::Plain(gr, T(L"Change"), RectF(r.GetRight() - 140, y, 126, 32), 15, f ? pal.orange : pal.dim, Align::Right);
-        y += 35;
+        MenuItem(gr, id, s, RectF(x0 + 14, y, 600, 28), 19, f);
+        st::Plain(gr, T(L"Change"), RectF(r.GetRight() - 140, y, 126, 28), 15, f ? pal.orange : pal.dim, Align::Right);
+        y += 31;
       };
       const wchar_t* const names[oobe::kProfileCount] = {L"Recommended", L"Balanced", L"Quality", L"Low-end"};
       choice(kOobeSumLang, F(L"{0}: {1}", {T(L"Language"), i18n::LangName(g.set.language)}));
       choice(kOobeSumProfile, F(L"{0}: {1}", {T(L"Profile"), T(names[std::clamp(g.oobeCard, 0, oobe::kProfileCount - 1)])}));
       choice(kOobeSumLook, T(g.perf ? L"Reduce animations and effects: On" : L"Reduce animations and effects: Off"));
+      if constexpr (oobe::kOobeControlsStepReady) {
+        const wchar_t* const ctlNames[oobe::kControlsPresetCount] = {L"Classic (PS2)", L"Modern (triggers)", L"Keyboard (default)", L"Custom"};
+        choice(kOobeSumCtl, F(L"{0}: {1}", {T(L"Controls"), T(ctlNames[static_cast<int>(OobeCtlSel())])}));
+      }
       line(F(L"Picture quality: {0}, {1} fps, {2}, {3}", {QualityLabel(g.set.resolution, false), framerate::FpsText(g.set.frameRate),
                                                            T(ui::Setting(6).names[g.set.aspect]), T(g.set.fullscreen ? L"full screen" : L"in a window")}),
            true);
@@ -5511,6 +5701,11 @@ void Activate(int id) {
     g.oobeCard = id - kOobeCard;
     return OobeApplyProfile();
   }
+  if (id >= kOobeCtl && id < kOobeCtl + oobe::kControlsPresetCount) {  // choosing a controls card applies it
+    OobeApplyControls(static_cast<oobe::ControlsPreset>(id - kOobeCtl));
+    g.dirty = true;
+    return;
+  }
   if (id >= kCtlCell && id < kCtlCell + ctl::kActionCount * 4) {  // wait for a key / button for this binding
     const int a = (id - kCtlCell) / 4, c = (id - kCtlCell) % 4;
     g.capture.action = a;
@@ -5710,6 +5905,11 @@ void Activate(int id) {
     case kOobeSumLang: return OobeGo(oobe::kLanguage);
     case kOobeSumProfile: return OobeGo(oobe::kProfile);
     case kOobeSumLook: return OobeGo(oobe::kLook);
+    case kOobeSumCtl: return OobeGo(oobe::kControls);
+    case kOobeStartCard:
+      SetStartupCard(!StartupCardOn());
+      g.dirty = true;
+      return;
     case kOobePlay:
       OobeFinish();
       return Play();
@@ -5950,6 +6150,10 @@ void PollController() {
     g.dirty = true;
   }
   if (!connected || GetForegroundWindow() != g.wnd) {
+    if (g.oobePadMask) {
+      g.oobePadMask = 0;
+      g.dirty = true;
+    }
     prev = 0;
     for (auto& r : dirRep) r.Reset();
     for (auto& r : tabRep) r.Reset();
@@ -5959,6 +6163,17 @@ void PollController() {
     static ctl::PadState before;
     const ctl::PadState now{st.Gamepad.wButtons, st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger, st.Gamepad.sThumbLX,
                             st.Gamepad.sThumbLY, st.Gamepad.sThumbRX, st.Gamepad.sThumbRY};
+    if (g.wizard && g.step == Step::Controls) {  // the first-run test: which inputs are held now lights their labels (no write, no file)
+      std::uint32_t mask = 0;
+      for (int s = 1; s < ctl::kSourceCount; ++s)
+        if (ctl::Pressed(now, s)) mask |= 1u << s;
+      if (mask != g.oobePadMask) {
+        g.oobePadMask = mask;
+        g.dirty = true;
+      }
+    } else if (g.oobePadMask) {
+      g.oobePadMask = 0;
+    }
     if (g.capture.action >= 0 && g.capture.pad) {
       const int s = ctl::NewlyPressed(now, before);
       before = now;
@@ -5995,7 +6210,7 @@ void PollController() {
   if (stepDir[2]) Input(In::Left);
   if (stepDir[3]) Input(In::Right);
   if (fire & XINPUT_GAMEPAD_A) Input(In::Accept);
-  if (fire & XINPUT_GAMEPAD_B) Input(In::Back);
+  if ((fire & XINPUT_GAMEPAD_B) && !(g.wizard && g.step == Step::Controls)) Input(In::Back);  // (on the Controls step B is a button to test; LB / RB go back)
   if (stepLB) Input(In::PrevTab);
   if (stepRB) Input(In::NextTab);
   if (fire & XINPUT_GAMEPAD_START) Input(In::Start);
@@ -6403,6 +6618,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (w == VK_SHIFT || w == VK_CONTROL) break;
+      if (g.wizard && g.step == Step::Controls && g.oobeKey != static_cast<unsigned>(w)) {  // the first-run test: the last key pressed lights its label
+        g.oobeKey = static_cast<unsigned>(w);
+        g.dirty = true;
+      }
       switch (w) {
         case VK_UP: Input(In::Up); break;
         case VK_DOWN: Input(In::Down); break;
@@ -6577,8 +6796,8 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kOobeLangShot, kOobeProfileShot, kOobeLookShot, kOobeSummaryShot, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded", L"oobe-language", L"oobe-profile", L"oobe-look", L"oobe-summary"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kOobeLangShot, kOobeProfileShot, kOobeLookShot, kOobeControlsShot, kOobeControlsTestShot, kOobeSummaryShot, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded", L"oobe-language", L"oobe-profile", L"oobe-look", L"oobe-controls", L"oobe-controls-test", L"oobe-summary"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
@@ -6611,7 +6830,13 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         const bool ps2 = shot == kHomePs2Shot || shot == kSettingsPs2;
         const bool oobeShot = shot >= kOobeLangShot;  // the first-run flow: a valid disc, a 120 Hz display (the extra box is drawn)
         g.wizard = g.oobeOn = oobeShot;
-        g.step = shot == kOobeLangShot ? Step::Language : shot == kOobeProfileShot ? Step::Profile : shot == kOobeLookShot ? Step::Look : Step::Summary;
+        g.step = shot == kOobeLangShot ? Step::Language : shot == kOobeProfileShot ? Step::Profile : shot == kOobeLookShot ? Step::Look
+                 : shot == kOobeControlsShot || shot == kOobeControlsTestShot ? Step::Controls : Step::Summary;
+        g.controller = shot == kOobeControlsTestShot;  // (a controller found, RT + A held and Modern chosen / none found)
+        g.oobeCtlChosen = shot == kOobeControlsTestShot;
+        g.oobeCtl = static_cast<int>(oobe::ControlsPreset::Modern);
+        g.oobePadMask = shot == kOobeControlsTestShot ? (1u << ctl::kRT) | (1u << ctl::kA) : 0u;
+        g.oobeKey = shot == kOobeControlsShot ? static_cast<unsigned>('Z') : 0u;
         g.disc.state = oobeShot ? DiscState::Ok : disc0;
         g.refreshHz = oobeShot ? 120.0 : refresh0;
         g.oobeCard = 0;
@@ -6642,6 +6867,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
                   : shot == kOobeLangShot               ? kOobeLang
                   : shot == kOobeProfileShot            ? kOobeCard
                   : shot == kOobeLookShot               ? kOobeLookNo
+                  : shot == kOobeControlsShot || shot == kOobeControlsTestShot ? kOobeCtl
                   : shot == kOobeSummaryShot            ? kOobePlay
                   : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
         for (int pass = 0; pass < 2; ++pass) {
@@ -6681,6 +6907,10 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   CloseDrop();
   g.prompt = false;
   g.wizard = g.oobeOn = false;
+  g.controller = false;
+  g.oobeCtlChosen = false;
+  g.oobePadMask = 0;
+  g.oobeKey = 0;
   g.disc.state = disc0;
   g.refreshHz = refresh0;
   g.cfg.theme = theme0;
@@ -6845,6 +7075,9 @@ int DrawScreens(const fs::path* outDir) {
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
       {L"oobe-look", true, Step::Look, Page::Home, 0, 8, -1, 0, 1},       {L"oobe-summary", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1},
+      // the Controls step (part 3): no controller found, a controller found, a controller with RT + A held (Modern chosen), a key held (keyboard)
+      {L"oobe-controls", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1}, {L"oobe-controls-pad", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1},
+      {L"oobe-controls-test", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-controls-keytest", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1},
       {L"oobe-summary-pad", true, Step::Summary, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-disc", true, Step::Disc, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-copy", true, Step::Copy, Page::Home, 0, 8, -1, 0, 1},        {L"oobe-prepare", true, Step::Prepare, Page::Home, 0, 8, -1, 0, 1},
   };
@@ -6865,6 +7098,13 @@ int DrawScreens(const fs::path* outDir) {
     g.refreshHz = s.oobe == 2 ? 120.0 : 60.0;
     g.oobeCard = 0;
     g.oobe120 = s.oobe == 2;  // (the 120 Hz picture shows the box ticked)
+    {  // the Controls step's test pictures: Modern chosen with RT + A held / the Z key held
+      const std::wstring nm = s.name;
+      g.oobeCtlChosen = nm == L"oobe-controls-test";
+      g.oobeCtl = static_cast<int>(oobe::ControlsPreset::Modern);
+      g.oobePadMask = nm == L"oobe-controls-test" ? (1u << ctl::kRT) | (1u << ctl::kA) : 0u;
+      g.oobeKey = nm == L"oobe-controls-keytest" ? static_cast<unsigned>('Z') : 0u;
+    }
     const DiscState disc0 = g.disc.state;
     if (s.oobe) g.disc.state = DiscState::Ok;  // (the first-run flow runs with a disc: the summary lists it)
     g.focusRail = false;
@@ -6968,6 +7208,9 @@ int DrawScreens(const fs::path* outDir) {
     g.guide = false;
     g.oobeOn = false;
     g.oobe120 = false;
+    g.oobeCtlChosen = false;
+    g.oobePadMask = 0;
+    g.oobeKey = 0;
     g.disc.state = disc0;
     g.set.resolution = savedRes;
     g.profile = savedProfile;

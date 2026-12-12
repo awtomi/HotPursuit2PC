@@ -8,6 +8,10 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### First-run setup (OOBE)
+- **Guided first run:** Language, Disc (skipped when your disc is already valid), Quick Setup (Recommended, Balanced, Quality, Low-end), Effects, Controls and a Summary where every line takes you back to its step. Skip Setup is on every step and applies the recommended picture profile and the right controls for your device. Existing installs are never asked; "Run Setup Again" is on Home. 120 FPS is never chosen for you (see ADR 0039).
+- **Controls step:** pick Classic (PS2), Modern (triggers), Keyboard (default) or Custom (opens the Controls page); each card shows a schematic with accelerate, brake, handbrake, nitro, camera and pause. Press a button or key to light its label. A controller is detected through XInput; with none found the keyboard is preselected. A checkbox sets "Controls card at start". Six languages.
+
 ### Launcher animations vs game animations
 - **Renamed:** the launcher's "Performance Mode" is now "Reduce animations and effects" (6 languages), and it applies to the launcher only.
 - **Split:** the launcher no longer writes `[overlay] reduce_motion` into `hp2native.ini`. The game has its own F1 > System row, "Reduce in-game animations" (default off; it also makes the experimental 120 FPS mode run at 60). Existing `reduce_motion` values are left untouched: players who had the launcher setting on were given `reduce_motion=1` in the game ini by earlier builds and may want to review that row.

@@ -3,8 +3,10 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 
+#include "controls.h"
 #include "hw_budget.h"
 #include "pacing.h"
 
@@ -41,9 +43,9 @@ inline void Restart(OobeState& s) { s.version = kOobeVersion; s.step = 0; }  // 
 inline int ResumeStep(const OobeState& s) { return s.version != kOobeVersion ? 0 : std::clamp(s.step, 0, static_cast<int>(kStepCount) - 1); }
 
 // ---- step sequencing (pure; the launcher maps its wizard screens onto these) ----
-// The Controls step belongs to OOBE part 3: it sits in the sequence but is skipped while this is false. Part 3 sets it true and
-// paints the step (main.cpp, PaintWizard, Step::Controls); nothing else in the sequence changes.
-constexpr bool kOobeControlsStepReady = false;
+// The Controls step (OOBE part 3) sits in the sequence after Effects; it is skipped only while this is false. It is painted in
+// main.cpp (PaintWizard, Step::Controls).
+constexpr bool kOobeControlsStepReady = true;
 
 // The step after `s`. The Disc step (copy, check, prepare) is skipped when the disc is already valid.
 inline Step NextStep(Step s, bool discValid, bool controlsReady = kOobeControlsStepReady) {
@@ -164,6 +166,57 @@ inline ProfileCard Select(Profile p, const hw::HwProfile& h, double refreshHz = 
   c.aniso = c.values.aniso;
   c.sharpen = c.values.sharpen;
   return c;
+}
+
+// ---- the Controls step (OOBE part 3): four cards, each a preset of controls.h ----
+enum class ControlsPreset { Classic, Modern, Keyboard, Custom };
+constexpr int kControlsPresetCount = 4;
+
+// The card preselected: a controller (XInput) was found -> Classic (PS2), else the keyboard's Default.
+inline ControlsPreset DefaultControlsPreset(bool padPresent) { return padPresent ? ControlsPreset::Classic : ControlsPreset::Keyboard; }
+// Skip Setup: what the player picked in this run stays, else the default for the device.
+inline ControlsPreset ControlsOnSkip(bool chosen, ControlsPreset choice, bool padPresent) { return chosen ? choice : DefaultControlsPreset(padPresent); }
+
+// A preset written as the config keys the Controls page saves (ctl::Save: [graphics] controller_layout, [controls] keyboard_layout /
+// modern_context_switch). Classic and Modern set the controller layout; Keyboard the keyboard's Default (and Classic on the controller, so
+// a pad plugged in later starts from the PS2 layout); Custom changes nothing: the Controls page edits the bindings.
+inline void ApplyControlsPreset(ctl::Config& c, ControlsPreset p) {
+  switch (p) {
+    case ControlsPreset::Classic: c.padLayout = ctl::kClassic; break;
+    case ControlsPreset::Modern: c.padLayout = ctl::kModern; c.modernContextSwitch = 1; break;
+    case ControlsPreset::Keyboard: c.keyLayout = ctl::kKeyDefault; c.padLayout = ctl::kClassic; break;
+    case ControlsPreset::Custom: break;
+  }
+}
+// The layout a card shows (null for Custom); the keyboard card's keys are the Layout::keys, the controller cards' the Layout::pad.
+inline const ctl::Layout* LayoutOf(ControlsPreset p) {
+  switch (p) {
+    case ControlsPreset::Classic: return &ctl::ClassicPad();
+    case ControlsPreset::Modern: return &ctl::ModernPad();
+    case ControlsPreset::Keyboard: return &ctl::DefaultKeys();
+    case ControlsPreset::Custom: break;
+  }
+  return nullptr;
+}
+// The six actions a card's diagram labels, in reading order.
+constexpr int kDiagramActionCount = 6;
+constexpr int kDiagramActions[kDiagramActionCount] = {ctl::kAccelerate, ctl::kBrake, ctl::kHandbrake, ctl::kBoost, ctl::kView, ctl::kPause};
+// The "press a button to test" highlight: the actions (bit = ctl::Action) bound to any controller input in `sourceMask` (bit = ctl::Source)
+// / to the key `vk`, under a layout.
+inline std::uint32_t ActionsForSources(const ctl::Layout& l, std::uint32_t sourceMask) {
+  std::uint32_t out = 0;
+  for (int a = 0; a < ctl::kActionCount; ++a)
+    for (int k = 0; k < ctl::kBindings; ++k)
+      if (l.pad[a][k] != ctl::kNone && (sourceMask >> l.pad[a][k] & 1u)) out |= 1u << a;
+  return out;
+}
+inline std::uint32_t ActionsForKey(const ctl::Layout& l, unsigned vk) {
+  std::uint32_t out = 0;
+  if (vk == 0) return 0;
+  for (int a = 0; a < ctl::kActionCount; ++a)
+    for (int k = 0; k < ctl::kBindings; ++k)
+      if (l.keys[a][k] == vk) out |= 1u << a;
+  return out;
 }
 
 }  // namespace oobe

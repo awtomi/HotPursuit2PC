@@ -78,6 +78,7 @@ What's new in each version: [CHANGELOG.md](CHANGELOG.md).
 - Start **`HotPursuit2Launcher.exe`**.
 - Insert your disc or select your `.iso`.
 - The launcher copies and checks your disc, gets the game ready and remembers everything after that.
+- The first time, a short setup also asks for your language, a picture profile, whether to reduce launcher animations and your controls (it detects an Xbox-style controller and lets you test the buttons). You can skip it at any point and change everything later.
 - Hit **Play**.
 - Use the launcher for settings with a recommendation for your screen, memory card backups and the screenshot gallery (**F12**).
 - It works with mouse, keyboard or controller.
