@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Launcher: Nomos status fix
+- An imported Nomos8kSC whose Real-ESRGAN x4plus runtime is missing now shows "Needs Real-ESRGAN" (not "Not installed") with a matching hint; model import results and a cancelled .pth runtime download stay visible on the Upscaler page. 6 languages.
+
 ### Launcher: page transitions
 - **Page Transitions (Settings > Launcher):** subtle animation when you change page. Slide (default, 28 px with a short fade, direction follows the page order), Game (inspired by the game's own menus: the page leaves to the right and the new one enters from the right, clipped at the panel edge, with the rows landing one after another), Fade Rise, Wipe (slanted) or Off. Stored in `launcher.ini` (`[launcher] page_transition`). "Reduce animations and effects" turns every transition off; navigating again mid-transition snaps it, so input is never held up. 6 languages. `--screenshot` also writes one mid-transition picture per style.
 

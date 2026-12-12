@@ -238,4 +238,12 @@ TEST(install_state_classification_table) {
   CHECK(!Usable(InstallState::NotInstalled) && !Usable(InstallState::Damaged) && !Usable(InstallState::MissingRuntime));
 }
 
+TEST(state_chip_missing_runtime_is_not_not_installed) {
+  using std::wstring_view;
+  CHECK(wstring_view(StateChipText(InstallState::MissingRuntime)) == L"Needs Real-ESRGAN");
+  CHECK(wstring_view(StateChipText(InstallState::NotInstalled)) == L"Not installed");
+  CHECK(wstring_view(StateChipText(InstallState::Installed)) == L"Installed");
+  CHECK(wstring_view(StateChipText(InstallState::Damaged)) == L"Damaged");
+}
+
 MINITEST_MAIN()

@@ -248,6 +248,17 @@ struct StateInput {
   bool runtimeOk = true;    // the runtime upscaler is usable (only judged when the entry has a runtime)
 };
 inline bool Usable(InstallState s) { return s == InstallState::Builtin || s == InstallState::Installed || s == InstallState::Outdated || s == InstallState::Legacy; }
+// The English chip text of a state (the launcher translates it). MissingRuntime: the upscaler's own files exist but the runtime (Real-ESRGAN) does not.
+inline const wchar_t* StateChipText(InstallState s) {
+  switch (s) {
+    case InstallState::Builtin: return L"Built-in";
+    case InstallState::Installed: case InstallState::Legacy: return L"Installed";
+    case InstallState::Outdated: return L"New version";
+    case InstallState::Damaged: return L"Damaged";
+    case InstallState::MissingRuntime: return L"Needs Real-ESRGAN";
+    default: return L"Not installed";
+  }
+}
 inline InstallState ClassifyState(const Upscaler& u, const StateInput& in) {
   if (u.builtin) return InstallState::Builtin;
   InstallState s;

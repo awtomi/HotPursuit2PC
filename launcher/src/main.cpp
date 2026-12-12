@@ -802,16 +802,7 @@ const wchar_t* UpscalerName(std::string_view id) {
   return L"Real-ESRGAN x4plus";
 }
 upscalers::InstallState UpscalerState(std::string_view id) { return ProbeUpscaler(g.paths, g.cfg, id); }
-const wchar_t* StateChip(upscalers::InstallState s) {
-  using S = upscalers::InstallState;
-  switch (s) {
-    case S::Builtin: return L"Built-in";
-    case S::Installed: case S::Legacy: return L"Installed";
-    case S::Outdated: return L"New version";
-    case S::Damaged: return L"Damaged";
-    default: return L"Not installed";
-  }
-}
+const wchar_t* StateChip(upscalers::InstallState s) { return upscalers::StateChipText(s); }
 // The specialty tag shown for `u` in a slot (0 all, 1 UI, 2 World): the tag of the side the upscaler is good at.
 const wchar_t* SpecialtyTag(const upscalers::Upscaler& u, int slot) {
   const std::string_view sp = u.specialty;
@@ -1708,7 +1699,11 @@ void ImportPth() {
     g.texBad = true;
     return Toast(g.texResult = T(L"The temporary Python tools are not pinned yet in this version. Set python_path / pnnx_path in launcher.ini or add Python and pnnx to PATH."));
   }
-  if (MessageBoxW(g.wnd, PortableRuntimeQuestion().c_str(), T(L"Download the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+  if (MessageBoxW(g.wnd, PortableRuntimeQuestion().c_str(), T(L"Download the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+    g.texBad = true;
+    g.texResult = T(L"Import cancelled: the temporary Python tools were not downloaded, nothing was installed.");
+    return;
+  }
   const hp2pth::DownloadFn dl = [](const std::string& url, const fs::path& dest, const std::atomic<bool>& cancel,
                                   const std::function<void(std::uint64_t, std::uint64_t)>& progress, std::string& err) {
     return update::Download(url, dest, progress, cancel, err);
@@ -3315,7 +3310,9 @@ void PaintTextures(Graphics& gr) {
       if (upscalers::ShowsUi(tg)) slotRow(1, kTexUpUi, kTexActUi, L"UI upscaler");
       if (upscalers::ShowsWorld(tg)) slotRow(2, kTexUpWorld, kTexActWorld, L"World upscaler");
       if (upscalers::UsesTool(UpscalerChosen()) && UpscalerEffective() != UpscalerChosen()) {  // (a part is missing: the run would use another, said once)
-        const std::wstring hint = T(g.esrgan.empty() ? L"Real-ESRGAN is needed for this method." : L"Nomos8kSC is not installed: add it below to use this method.");
+        const std::wstring hint = T(g.nomos && g.esrgan.empty() ? L"Nomos8kSC is installed but needs Real-ESRGAN: install it first."
+                                    : g.esrgan.empty()          ? L"Real-ESRGAN is needed for this method."
+                                                                : L"Nomos8kSC is not installed: add it below to use this method.");
         const float hintH = std::max(22.0f, st::PlainHeight(gr, hint, noteW, 15));
         st::Plain(gr, hint, RectF(x + 16, ay, noteW, hintH), 15, pal.orangeHi, Align::Left, true);
         ay += hintH + gap;
@@ -6785,7 +6782,10 @@ void JobDone(Job job) {
       return Toast(g.texResult);
     case Job::ModelImport:
       RefreshTextures();  // (g.nomos: the Nomos upscaler becomes usable)
-      Toast(error.empty() ? g.job.Status() : error);
+      g.texBad = !error.empty();
+      g.texResult = error.empty() ? g.job.Status() : error;
+      if (error.empty() && g.nomos && !upscalers::Usable(UpscalerState(upscalers::kX4plus))) g.texResult += T(L" Real-ESRGAN x4plus is also needed to use it.");
+      Toast(g.texResult);
       OfferRuntimeCleanup();  // (the temporary Python tools, if a .pth conversion made them: also after a failure or a cancel)
       return;
     case Job::UpscalerInstall:
