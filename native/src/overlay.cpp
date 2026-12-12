@@ -28,7 +28,7 @@ namespace {
 std::atomic<bool> g_visible{false};
 int g_selected = 0;
 enum class Mode { List, ConfirmApply, ConfirmQuit };
-navrep::TabBar g_tabs{kTabCount, 0, true};  // Display, Audio, Controls, System (wraps)
+navrep::TabBar g_tabs{kTabCount, 0, true};  // Display, Performance, Audio, Controls, System (wraps)
 tabslide::Underline g_underline;            // the sliding underline of the tab strip (snaps with reduce_motion)
 std::atomic<bool> g_showCard{false};        // "Show controls card" chosen (TakeShowCard)
 Mode g_mode = Mode::List;
@@ -83,29 +83,39 @@ struct TabRow {
   int a;
 };
 constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18, kPReduceMotion = 19;  // list entries (see Row)
-constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 0}, {RowKind::Setting, 1}, {RowKind::Setting, 2}, {RowKind::Setting, 3}, {RowKind::Setting, 4},
-                                   {RowKind::Setting, 5}, {RowKind::Setting, 6}, {RowKind::Setting, 7}, {RowKind::Setting, 8}, {RowKind::Setting, 9},
-                                   {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, 12}, {RowKind::Setting, 13}, {RowKind::Setting, 14}};
+// Tabs by task (ADR 0037 addendum "F1 tabs by task"), as in the launcher: Display | Performance | Audio | Controls | System.
+constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 6}, {RowKind::Setting, 3}, {RowKind::Setting, 5}, {RowKind::Setting, 12},
+                                   {RowKind::Setting, 13}, {RowKind::Setting, 7}, {RowKind::Setting, 8}, {RowKind::Setting, 9}};
+constexpr TabRow kPerfRows[] = {{RowKind::Setting, 2}, {RowKind::Setting, 4}, {RowKind::Setting, 1}, {RowKind::Setting, 14},
+                                {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, 0}};
 constexpr TabRow kAudioRows[] = {{RowKind::Slider, 0}, {RowKind::Slider, 1}, {RowKind::Slider, 2}, {RowKind::Slider, 3}};
-constexpr TabRow kControlsRows[] = {{RowKind::Setting, kPControllerLayout}, {RowKind::Setting, kPMouseMenus}, {RowKind::Slider, 4}, {RowKind::Slider, 5}};
-constexpr TabRow kSystemRows[] = {{RowKind::Setting, kPLanguage}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart},
-                                    {RowKind::Setting, kPReduceMotion}, {RowKind::Quit, 0}};
-constexpr int kMaxBody = static_cast<int>(sizeof kDisplayRows / sizeof kDisplayRows[0]);  // the tallest tab: the card keeps one height
-const wchar_t* const kTabNames[kTabCount] = {L"Display", L"Audio", L"Controls", L"System"};
+constexpr TabRow kControlsRows[] = {{RowKind::Setting, kPControllerLayout}, {RowKind::Setting, kPMouseMenus}, {RowKind::Slider, 4},
+                                    {RowKind::Slider, 5}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart}};
+constexpr TabRow kSystemRows[] = {{RowKind::Setting, kPLanguage}, {RowKind::Setting, kPReduceMotion}, {RowKind::Quit, 0}};
+constexpr int kMaxBody = 8;  // the tallest tab (Display): the card keeps one height
+const wchar_t* const kTabNames[kTabCount] = {L"Display", L"Performance", L"Audio", L"Controls", L"System"};
+// A tab label that does not fit its tab at the smallest text size falls back to this one (translated in i18n.cpp)
+const wchar_t* const kTabShort[kTabCount] = {nullptr, L"Perf.", nullptr, L"Ctrl.", nullptr};
+template <std::size_t N>
+constexpr int Len(const TabRow (&)[N]) { return static_cast<int>(N); }
+static_assert(Len(kDisplayRows) <= kMaxBody && Len(kPerfRows) <= kMaxBody && Len(kAudioRows) <= kMaxBody &&
+              Len(kControlsRows) <= kMaxBody && Len(kSystemRows) <= kMaxBody, "kMaxBody is the tallest tab");
 int BodyCountOf(int tab) {
   switch (tab) {
-    case 0: return static_cast<int>(sizeof kDisplayRows / sizeof kDisplayRows[0]);
-    case 1: return static_cast<int>(sizeof kAudioRows / sizeof kAudioRows[0]);
-    case 2: return static_cast<int>(sizeof kControlsRows / sizeof kControlsRows[0]);
-    default: return static_cast<int>(sizeof kSystemRows / sizeof kSystemRows[0]);
+    case 0: return Len(kDisplayRows);
+    case 1: return Len(kPerfRows);
+    case 2: return Len(kAudioRows);
+    case 3: return Len(kControlsRows);
+    default: return Len(kSystemRows);
   }
 }
 int BodyCount() { return BodyCountOf(g_tabs.index); }
 const TabRow& BodyRow(int tab, int i) {
   switch (tab) {
     case 0: return kDisplayRows[i];
-    case 1: return kAudioRows[i];
-    case 2: return kControlsRows[i];
+    case 1: return kPerfRows[i];
+    case 2: return kAudioRows[i];
+    case 3: return kControlsRows[i];
     default: return kSystemRows[i];
   }
 }
@@ -162,7 +172,7 @@ Gdiplus::RectF DialogButton(int count, int i) {
   const float bw = (kDlgW - 56 - gap * (count - 1)) / count;
   return Gdiplus::RectF(x + 28 + i * (bw + gap), y + kDlgH - 56, bw, 36);
 }
-// The tab strip: the two key badges at its ends and the four angled tabs between them (design space; Render and the mouse share it)
+// The tab strip: the two key badges at its ends and the five angled tabs between them (design space; Render and the mouse share it)
 constexpr float kBadgeW = 64;
 Gdiplus::RectF TabRect(int i) {
   const float x0 = kX0 + 16 + kBadgeW + 6, x1 = kX1 - 16 - kBadgeW - 6, w = (x1 - x0) / kTabCount;
@@ -637,7 +647,10 @@ void DrawTabStrip(Gdiplus::Graphics& g, const Settings& cur) {
     g.FillPath(&fill, &path);
     Pen edge(on ? Color(kAmber) : Color(0xA0, 0x6A, 0x78, 0x84), on ? 1.6f : 1.2f);
     g.DrawPath(&edge, &path);
-    const st::FitResult fit = st::FitOutlined(g, kTabNames[i], r.Width - 2 * cut, 19);
+    // (a label longer than 8 letters in this language, e.g. Performance / Rendimiento, uses its short key: it would not fit)
+    const wchar_t* label = kTabNames[i];
+    if (kTabShort[i] && std::wcslen(i18n::T(label)) > 8) label = kTabShort[i];
+    const st::FitResult fit = st::FitOutlined(g, label, r.Width - 2 * cut, 19);
     st::Outlined(g, fit.text, RectF(r.X + 4, r.Y, r.Width - 8, r.Height), st::ItemFamily(), FontStyleBold, fit.size,
                  on ? kAmber : hp2style::col::text, st::Align::Center, 0.0f);
     if (TabPending(cur, i)) {

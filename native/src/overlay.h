@@ -37,7 +37,7 @@ struct Settings {
   int rumble = rumble::kDefault;  // [controls] rumble: strength of the controller vibration in percent (0 = off, 100 default; launcher Settings; HP2_RUMBLE wins)
   int mouseMenus = 1;  // 1 the mouse drives the game's own menus (hover selects, click accepts, right click goes back, wheel changes values), 0 off
   int reduceMotion = 0;  // [overlay] reduce_motion: instant card / tab underline, and the 120 FPS mode falls back to 60 (F1 System tab; the launcher no longer writes it)
-  int controlsCard = 1;  // [overlay] startup_controls: the controls card shown once at the start of the game (F1 System tab; overlay_ini.h)
+  int controlsCard = 1;  // [overlay] startup_controls: the controls card shown once at the start of the game (F1 Controls tab; overlay_ini.h)
 };
 
 // The settings in menu order, with their ini keys (section [graphics]) and value names; shared with the launcher.
@@ -69,14 +69,14 @@ void Toggle();
 // The menu was opened from the game's Options > Display entry: "Back to game" reads "Back to Display menu".
 void SetOpenedFromGame(bool fromGame);
 // Menu navigation. Changes are pending until Apply; returns true when they were applied to `s` (the caller applies and saves them).
-// PrevTab / NextTab (LB / RB, Q / E) switch the tab strip Display / Audio / Controls / System (wrapping); ignored while a popup is open.
+// PrevTab / NextTab (LB / RB, Q / E) switch the tab strip Display / Performance / Audio / Controls / System (wrapping); ignored while a popup is open.
 enum class Input { Up, Down, Left, Right, Accept, Back, Apply, PrevTab, NextTab };
 bool Navigate(Input in, Settings& s);
-// The tab shown (0 Display, 1 Audio, 2 Controls, 3 System) and the tab strip's size; tests / screenshots can pick one.
+// The tab shown (0 Display, 1 Performance, 2 Audio, 3 Controls, 4 System) and the tab strip's size; tests / screenshots can pick one.
 int CurrentTab();
 void SetTab(int tab);
-constexpr int kTabCount = 4;
-// True once after "Show controls card" was chosen in the System tab (the menu closed; the game then shows the card).
+constexpr int kTabCount = 5;
+// True once after "Show controls card" was chosen in the Controls tab (the menu closed; the game then shows the card).
 bool TakeShowCard();
 // True once after "Quit to Windows" was confirmed in the menu (the caller closes the window: the game ends as on Alt+F4).
 bool TakeQuit();

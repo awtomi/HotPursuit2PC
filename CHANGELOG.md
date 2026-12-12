@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### F1 menu: tabs by task
+- The in-game F1 menu now has 5 tabs like the launcher: Display, Performance, Audio, Controls, System. Frame rate, V-Sync, resolution, anti-aliasing, anisotropic, HD textures and renderer moved to Performance; "Show controls card" and "Controls card at start" moved to Controls; System keeps Language, Reduce animations and Quit. ADR 0037 addendum.
+
 ### Launcher: settings organized by task
 - The Settings page is split by task: new page rail Home, Display, Performance, Controls, Audio, HD Textures, Launcher, Saves, Screenshots, Setup, About. Display (picture and 16:9 layout), Performance (preset, quality, frame rate, vsync, antialiasing, anisotropic, renderer, Reset), Audio (volumes), Launcher (language, theme, scale, background, transitions, artwork) and Controls (the pickers and key table, plus "Game controls": mouse in menus, deadzone, vibration, controls card). No collapsed "General" group any more; ini keys unchanged.
 - Storage is no longer a page: its folder, usage table, Refresh and deletes are a "Storage" group on Setup (closed by default). Controls and Setup scroll when needed. Home > Settings opens Display. ADR 0037 addendum.

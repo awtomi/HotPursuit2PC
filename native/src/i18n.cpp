@@ -1668,6 +1668,8 @@ const Row kRows[] = {
     // ---- tabs (ADR 0037 A; budgets: tab label 12 characters, row labels 32, "Show controls card" 28) ----
     {L"Display", L"Pantalla", L"Tela", L"Affichage", L"Anzeige", L"Schermo"},
     {L"System", L"Sistema", L"Sistema", L"Système", L"System", L"Sistema"},
+    {L"Perf.", L"Rend.", L"Desemp.", L"Perf.", L"Leist.", L"Prest."},  // short Performance tab label (F1 tab strip, 5 tabs)
+    {L"Ctrl.", L"Ctrl.", L"Ctrl.", L"Cmd.", L"Strg.", L"Cmd."},  // short Controls tab label
     {L"Dead zone", L"Zona muerta", L"Zona morta", L"Zone morte", L"Totzone", L"Zona morta"},
     {L"Rumble", L"Vibración", L"Vibração", L"Vibrations", L"Vibration", L"Vibrazione"},
     {L"Show controls card", L"Mostrar controles", L"Mostrar controles", L"Afficher les commandes", L"Steuerung anzeigen", L"Mostra comandi"},
@@ -1682,12 +1684,12 @@ const Row kRows[] = {
     {L"Switch tabs", L"Cambiar pestaña", L"Trocar aba", L"Changer d'onglet", L"Tab wechseln", L"Cambia scheda"},
     {L"Shown at every start - change in System", L"Se muestra al iniciar; cámbialo en Sistema", L"Exibido ao iniciar; altere em Sistema",
      L"Affiché au démarrage ; modifiable dans Système", L"Bei jedem Start; änderbar unter System", L"Mostrato all'avvio; modificabile in Sistema"},
-    {L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, System tab.",
-     L"Muestra los controles del juego (de tu teclado o mando) unos segundos cada vez que se inicia el juego. En el juego: F1, pestaña Sistema.",
-     L"Mostra os controles do jogo (do teclado ou do controle) por alguns segundos sempre que o jogo inicia. No jogo: F1, aba Sistema.",
-     L"Affiche les commandes du jeu (clavier ou manette) quelques secondes à chaque démarrage. Dans le jeu : F1, onglet Système.",
-     L"Zeigt bei jedem Spielstart einige Sekunden lang die Steuerung (für Tastatur oder Controller). Im Spiel: F1, Tab System.",
-     L"Mostra per qualche secondo i comandi del gioco (tastiera o controller) a ogni avvio. Nel gioco: F1, scheda Sistema."},
+    {L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, Controls tab.",
+     L"Muestra los controles del juego (de tu teclado o mando) unos segundos cada vez que se inicia el juego. En el juego: F1, pestaña Controles.",
+     L"Mostra os controles do jogo (do teclado ou do controle) por alguns segundos sempre que o jogo inicia. No jogo: F1, aba Controles.",
+     L"Affiche les commandes du jeu (clavier ou manette) quelques secondes à chaque démarrage. Dans le jeu : F1, onglet Commandes.",
+     L"Zeigt bei jedem Spielstart einige Sekunden lang die Steuerung (für Tastatur oder Controller). Im Spiel: F1, Tab Steuerung.",
+     L"Mostra per qualche secondo i comandi del gioco (tastiera o controller) a ogni avvio. Nel gioco: F1, scheda Comandi."},
     // ---- first-run setup (OOBE): language, quick profile, effects, summary ----
     {L"Skip Setup", L"Omitir", L"Pular", L"Passer", L"Überspringen", L"Salta"},
     {L"Next", L"Siguiente", L"Avançar", L"Suivant", L"Weiter", L"Avanti"},

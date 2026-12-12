@@ -2429,7 +2429,7 @@ const SettingRow kRows[] = {
     {-16, L"", Page::Controls,
      L"How strongly the controller vibrates when the game asks for it, in crashes and on rough ground. Off turns the vibration off here; the game's own Vibration option must be on as well."},
     {-17, L"", Page::Controls,
-     L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, System tab."},
+     L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, Controls tab."},
     {-10, L"", Page::Audio, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
     {-11, L"", Page::Audio, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
     {-12, L"", Page::Audio, L"The loudness of engines, tyres, crashes and the other sound effects."},
