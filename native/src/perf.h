@@ -33,6 +33,7 @@ struct Counters {
   std::atomic<std::uint64_t> stateCreates{0};  // D3D11 state objects created (blend / depth / rasterizer cache misses)
   std::atomic<std::uint64_t> presents{0};      // IDXGISwapChain::Present calls
   std::atomic<std::uint64_t> hdUploadBytes{0}; // bytes of HD texture data uploaded to the GPU
+  std::atomic<std::uint64_t> hdUploadNs{0};    // GS thread nanoseconds spent creating HD textures
 };
 inline Counters g;
 // Time spent inside IDXGISwapChain::Present, one QPC delta per call (single producer: the presenter; single consumer: the stutter

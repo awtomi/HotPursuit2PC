@@ -95,6 +95,13 @@ bool HdLoaded();  // [textures] replace was on at start (the replacement folders
 // Full-screen movies: their frames are textures that change every frame (not dumped, not replaced).
 void SetSuspended(bool suspended);
 bool Suspended();
+// Per-refresh byte budget for the replacements handed to the GPU (all kinds): over it, Find answers Pending (the game draws the
+// original meanwhile; the image stays loaded and is taken in a later refresh). 0 = unlimited. HP2_UPLOAD_BUDGET_MB sets the
+// start value; SetUploadBudget overrides it. The first image of a refresh always passes (one bigger than the budget still arrives).
+void SetUploadBudget(std::uint64_t bytes);
+inline bool UploadBudgetAllows(std::uint64_t takenThisFrame, std::uint64_t bytes, std::uint64_t budget) {
+  return budget == 0 || takenThisFrame == 0 || takenThisFrame + bytes <= budget;
+}
 // A refresh ended (the per-refresh maximum of the hashing time).
 void FrameEnd();
 // "texture pack: ..." since the last call; empty when inactive.

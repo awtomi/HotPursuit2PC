@@ -7,6 +7,7 @@
 #include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
+#include "perf.h"
 #include "quarantine_file.h"
 #include "tex_cache.h"
 #include "upscale.h"
@@ -64,6 +65,12 @@ std::mutex g_autoMutex;
 std::condition_variable g_autoWake;
 std::atomic<int> g_autoTaken{0};  // real-time images handed to the GPU in this refresh
 constexpr int kAutoUploadsPerFrame = 2;
+std::atomic<std::uint64_t> g_uploadBudget{[] {  // bytes per refresh, 0 = unlimited
+  const char* e = std::getenv("HP2_UPLOAD_BUDGET_MB");
+  const long long mb = e ? std::atoll(e) : 0;
+  return mb > 0 ? static_cast<std::uint64_t>(mb) << 20 : std::uint64_t{0};
+}()};
+std::atomic<std::uint64_t> g_frameBytes{0};  // replacement bytes handed to the GPU in this refresh
 constexpr std::size_t kMaxAuto = 30000;  // (a safety net, like kMaxDumps)
 std::size_t g_autoCount = 0;
 std::wstring g_dumpDir;
@@ -569,7 +576,10 @@ std::uint64_t HashCounted(const std::uint32_t* rgba, std::uint32_t w, std::uint3
   return hash;
 }
 
+void SetUploadBudget(std::uint64_t bytes) { g_uploadBudget = bytes; }
+
 void FrameEnd() {
+  g_frameBytes = 0;
   if (!g_active) return;
   g_autoTaken = 0;
   std::lock_guard<std::mutex> lock(g_countMutex);
@@ -749,8 +759,14 @@ Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shar
       case Entry::Loaded:
         if (e.autoMade) {  // (real-time images reach the GPU a couple per refresh: the uploads of a burst are spread)
           if (g_autoTaken.load() >= kAutoUploadsPerFrame) return Found::Pending;
-          ++g_autoTaken;
         }
+        {
+          const std::uint64_t bytes = e.image ? static_cast<std::uint64_t>(e.image->texels.size()) * 4u : 0u;
+          if (!UploadBudgetAllows(g_frameBytes.load(), bytes, g_uploadBudget.load())) return Found::Pending;  // (over this refresh's budget: later)
+          g_frameBytes += bytes;
+          perf::Add(perf::g.hdUploadBytes, bytes);
+        }
+        if (e.autoMade) ++g_autoTaken;
         out = std::move(e.image);
         e.state = Entry::Taken;
         {

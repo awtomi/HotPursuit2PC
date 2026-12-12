@@ -1093,6 +1093,7 @@ void Replace(GpuTexture& e) {
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
     const u64 uploadNs = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - upload0).count());
     ++g_hdUploads;
+    perf::Add(perf::g.hdUploadNs, uploadNs);
     g_hdUploadNs += uploadNs;
     g_hdUploadMaxNs = std::max(g_hdUploadMaxNs, uploadNs);
     hd.hd[0] = static_cast<float>(img->scale);

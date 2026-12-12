@@ -21,6 +21,15 @@ std::vector<std::uint32_t> Pattern(std::uint32_t w, std::uint32_t h) {
 }
 }  // namespace
 
+TEST(upload_budget_logic) {
+  CHECK(texpack::UploadBudgetAllows(0, 100, 0));         // unlimited
+  CHECK(texpack::UploadBudgetAllows(1u << 30, 100, 0));
+  CHECK(texpack::UploadBudgetAllows(0, 5000, 1000));     // the first image of a refresh always passes
+  CHECK(texpack::UploadBudgetAllows(600, 400, 1000));    // exactly at the budget
+  CHECK(!texpack::UploadBudgetAllows(600, 401, 1000));   // over: Pending
+  CHECK(!texpack::UploadBudgetAllows(1000, 1, 1000));
+}
+
 TEST(hash_is_frozen) {
   // These values name every pack file made so far: a change here breaks the players' packs.
   const auto a = Pattern(64, 32);

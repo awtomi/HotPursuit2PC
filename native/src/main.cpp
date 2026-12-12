@@ -605,12 +605,16 @@ void StutterTick() {
           ps.frame.push_back(static_cast<float>(frameMs));
           ps.present.push_back(static_cast<float>(presentMs));
         }
+        static std::uint64_t lastHdNs = 0;
+        const std::uint64_t hdNs = perf::Get(perf::g.hdUploadNs);
+        const double hdUploadMs = static_cast<double>(hdNs - lastHdNs) / 1e6;
+        lastHdNs = hdNs;
         ps.ticksLost += lost;
         ps.stateCreates += stateD;
         if (g_frameCsv)
-          fprintf(g_frameCsv, "%llu,%.4f,%.4f,%.3f,%s,%.3f,%.3f,%llu,%llu,0,%.3f\n", static_cast<unsigned long long>(g_vblanks), wallS, gameS,
+          fprintf(g_frameCsv, "%llu,%.4f,%.4f,%.3f,%s,%.3f,%.3f,%llu,%llu,%.3f,%.3f\n", static_cast<unsigned long long>(g_vblanks), wallS, gameS,
                   (wallS - gameS - driftBase) * 1000.0, kPhaseNames[phase], frameMs, presentMs, static_cast<unsigned long long>(lost),
-                  static_cast<unsigned long long>(stateD), swapMs);
+                  static_cast<unsigned long long>(stateD), hdUploadMs, swapMs);
       }
       lastQpc = now.qpc;
       lastTsc = now.tsc;
