@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 
 #include "gfx_device.h"
+#include "gs_blend.h"
 #include "gs_scale.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
@@ -1717,41 +1718,16 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   }
   // blending: ((A - B) * C >> 7) + D, A/B/D 0 Cs, 1 Cd, 2 zero; C 0 As, 1 Ad, 2 FIX
   const bool abe = ((st.prim >> 6) & 1) != 0;
-  k.srcBlend = D3D11_BLEND_ONE;
-  k.destBlend = D3D11_BLEND_ZERO;
-  k.op = D3D11_BLEND_OP_ADD;
-  if (abe) {
-    const u32 A = static_cast<u32>(st.alpha & 3), B = static_cast<u32>((st.alpha >> 2) & 3), Cs = static_cast<u32>((st.alpha >> 4) & 3),
-              D = static_cast<u32>((st.alpha >> 6) & 3);
-    const int scC = (A == 0 ? 1 : 0) - (B == 0 ? 1 : 0), sc0 = D == 0 ? 1 : 0;
-    const int dcC = (A == 1 ? 1 : 0) - (B == 1 ? 1 : 0), dc0 = D == 1 ? 1 : 0;
-    c.blend[0] = 1;
-    c.blend[1] = scC;
-    c.blend[2] = sc0;
-    c.blend[3] = static_cast<std::int32_t>(Cs > 2 ? 2 : Cs);
-    c.blendf[0] = static_cast<float>((st.alpha >> 32) & 255) / 128.0f;
-    const bool ad = Cs == 1;  // C = Ad: DEST_ALPHA factors (targets store alpha / 128), on the source side as well
-    const u32 f = ad ? D3D11_BLEND_DEST_ALPHA : D3D11_BLEND_SRC1_ALPHA, invf = ad ? D3D11_BLEND_INV_DEST_ALPHA : D3D11_BLEND_INV_SRC1_ALPHA;
-    if (ad) {  // the shader passes Cs as it is; the source factor comes from the table
-      c.blend[1] = 0;
-      c.blend[2] = 1;
-      k.srcBlend = scC == 0 ? (sc0 ? D3D11_BLEND_ONE : D3D11_BLEND_ZERO)
-                   : scC == 1 ? (sc0 ? D3D11_BLEND_ONE : D3D11_BLEND_DEST_ALPHA)
-                              : (sc0 ? D3D11_BLEND_INV_DEST_ALPHA : D3D11_BLEND_DEST_ALPHA);
-      if (scC == 1 && sc0) { ++g_count.approximations; ++g_approxAlpha[st.alpha]; }  // 1 + Ad
-    }
-    if (scC == -1 && sc0 == 0) {  // Cd*dc - Cs*C
-      c.misc[2] = ad ? 0 : 1;
-      k.op = D3D11_BLEND_OP_REV_SUBTRACT;
-      k.destBlend = dcC == 1 ? f : dc0 ? (dcC == -1 ? invf : D3D11_BLEND_ONE) : D3D11_BLEND_ZERO;
-    } else if (dcC == -1 && dc0 == 0) {  // Cs*sc - Cd*C
-      k.op = D3D11_BLEND_OP_SUBTRACT;
-      k.destBlend = f;
-    } else {
-      if (dcC == 0) k.destBlend = dc0 ? D3D11_BLEND_ONE : D3D11_BLEND_ZERO;
-      else if (dcC == 1 && dc0 == 0) k.destBlend = f;
-      else if (dcC == -1) k.destBlend = invf;
-      else { k.destBlend = D3D11_BLEND_ONE; ++g_count.approximations; ++g_approxAlpha[st.alpha]; }  // 1 + C
+  {
+    const gsblend::BlendKey bk = gsblend::MapAlpha(abe, st.alpha);
+    k.srcBlend = bk.srcBlend;
+    k.destBlend = bk.destBlend;
+    k.op = bk.op;
+    if (abe) {
+      for (int i = 0; i < 4; ++i) c.blend[i] = bk.blend[i];
+      c.blendf[0] = bk.fix;
+      if (bk.misc2 >= 0) c.misc[2] = static_cast<u32>(bk.misc2);
+      for (int i = 0; i < bk.approximations; ++i) { ++g_count.approximations; ++g_approxAlpha[st.alpha]; }
     }
   }
   if ((test >> 14) & 1) Note("DATE");

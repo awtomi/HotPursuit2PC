@@ -30,6 +30,9 @@ struct Counters {
   std::atomic<std::uint64_t> verifyChecks{0};      // HP2_VERIFY_CACHES=1: cache answers checked against a fresh decode / palette read
   std::atomic<std::uint64_t> verifyMismatches{0};  // ... and how many differed (must stay 0)
   std::atomic<std::uint64_t> blockRows{0};     // block rows of image uploads written by the block path (P4)
+  std::atomic<std::uint64_t> stateCreates{0};  // D3D11 state objects created (blend / depth / rasterizer cache misses)
+  std::atomic<std::uint64_t> presents{0};      // IDXGISwapChain::Present calls
+  std::atomic<std::uint64_t> hdUploadBytes{0}; // bytes of HD texture data uploaded to the GPU
 };
 inline Counters g;
 inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }

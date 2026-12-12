@@ -97,6 +97,7 @@ ProcessHygiene::ProcessHygiene() {
   state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
   state.StateMask = 0;
   SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof state);
+  if (const char* r = std::getenv("HP2_TIMER_RES"); r && *r == '0' && !r[1]) return;  // HP2_TIMER_RES=0: keep the default timer resolution
   if (const TimePeriodFn begin = WinmmFunction("timeBeginPeriod")) m_timer = begin(1) == 0;
 }
 

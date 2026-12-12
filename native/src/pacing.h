@@ -1,0 +1,164 @@
+// Frame pacing core (pure, header only, no windows.h): exact NTSC tick deadlines, present plan, fallback guard, percentiles.
+// One game tick = 1001/60000 s (59.94 Hz). Deadlines are computed from the start stamp and the tick index, never accumulated,
+// so they cannot drift.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace pacing {
+
+// start + floor(n * qpf * 1001 / 60000), exact: n = q * 60000 + r, so the quotient part is an integer product.
+inline std::uint64_t TickDeadline(std::uint64_t start, std::uint64_t n, std::uint64_t qpf) {
+  const std::uint64_t q = n / 60000u, r = n % 60000u;
+  return start + q * qpf * 1001u + r * qpf * 1001u / 60000u;
+}
+
+struct Next {
+  std::uint64_t deadline = 0;   // stamp to wait for (<= now when the loop is behind)
+  std::uint64_t ticksLost = 0;  // whole ticks skipped by a resync (0 when within the allowed debt)
+};
+
+// Returns the deadline of tick n, then advances n by one. When now is more than maxDebtTicks past that deadline the grid
+// is kept (same start) but n jumps over the late ticks: n += ticksLost, the returned deadline is the one of the resynced tick
+// (at most one tick before now), and the following call continues from there.
+inline Next NextDeadline(std::uint64_t start, std::uint64_t& n, std::uint64_t now, std::uint64_t qpf, std::uint64_t maxDebtTicks = 4) {
+  Next out;
+  out.deadline = TickDeadline(start, n, qpf);
+  const std::uint64_t tick = std::max<std::uint64_t>(qpf * 1001u / 60000u, 1u);
+  if (now > out.deadline && (now - out.deadline) > maxDebtTicks * tick) {
+    out.ticksLost = (now - out.deadline) / tick;
+    n += out.ticksLost;
+    out.deadline = TickDeadline(start, n, qpf);
+    while (out.deadline > now && n > 0) {  // rounding guard: never return a deadline in the future after a resync
+      --n;
+      --out.ticksLost;
+      out.deadline = TickDeadline(start, n, qpf);
+    }
+  }
+  ++n;
+  return out;
+}
+
+// Integer k >= 1 with refresh = k * presentHz within 0.5 %, else 0.
+inline int SyncIntervalFor(double refreshHz, double presentHz) {
+  if (refreshHz <= 0.0 || presentHz <= 0.0) return 0;
+  for (int k = 1; k <= 8; ++k)
+    if (std::fabs(refreshHz / (static_cast<double>(k) * presentHz) - 1.0) <= 0.005) return k;
+  return 0;
+}
+
+struct Inputs {
+  int fpsMode = 1;  // 0 = 30, 1 = 60, 2 = 120 (experimental)
+  bool vsync = true;
+  double refreshHz = 60.0;
+  bool tearing = false;  // the swap chain supports ALLOW_TEARING
+  bool movie = false;
+  bool turbo = false;
+  bool reduceMotion = false;
+  bool latchedFallback = false;
+};
+
+struct Plan {
+  int presentsPerTick = 1;  // presents per 59.94 Hz game tick (2 = 120 Hz mode); 30 mode: the caller runs every second tick
+  int syncInterval = 0;     // IDXGISwapChain::Present interval (0 = no vsync)
+  bool allowTearing = false;
+  const char* reason = "";  // why 120 fell back to 60, or "" when nothing changed
+};
+
+inline Plan Decide(const Inputs& in) {
+  Plan p;
+  const double presentHz = in.fpsMode == 0 ? 30000.0 / 1001.0 : in.fpsMode >= 2 ? 120000.0 / 1001.0 : 60000.0 / 1001.0;
+  int mode = in.fpsMode < 0 ? 1 : in.fpsMode > 2 ? 2 : in.fpsMode;
+  double hz = presentHz;
+  if (mode == 2) {
+    const char* why = in.latchedFallback ? "fallback latched (frame pacing was bad)"
+                      : in.movie         ? "movie playing"
+                      : in.turbo         ? "turbo"
+                      : in.reduceMotion  ? "reduce motion"
+                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0) ? "refresh rate is not a multiple of 119.88 Hz"
+                      : (!in.vsync && !in.tearing) ? "vsync off without tearing support"
+                                                   : nullptr;
+    if (why) {
+      mode = 1;
+      hz = 60000.0 / 1001.0;
+      p.reason = why;
+    }
+  }
+  p.presentsPerTick = mode == 2 ? 2 : 1;
+  if (in.vsync) {
+    const int k = SyncIntervalFor(in.refreshHz, hz);
+    p.syncInterval = k > 0 ? k : 1;
+    p.allowTearing = false;
+  } else {
+    p.syncInterval = 0;
+    p.allowTearing = in.tearing;
+  }
+  return p;
+}
+
+// start + period * i / n: the i-th of n evenly spaced presents inside a tick.
+inline std::uint64_t SubDeadline(std::uint64_t tickStart, std::uint64_t period, std::uint64_t i, std::uint64_t n) {
+  return n == 0 ? tickStart : tickStart + period * i / n;
+}
+
+// Latches true when 5 of the last 10 ticks were bad; stays latched for the session.
+class FallbackGuard {
+ public:
+  bool Tick(double presentsPerSec, double expected, double swapMs, double gpuFrameMs) {
+    const bool bad = presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuFrameMs >= 7.5;
+    m_ring[m_pos] = bad;
+    m_pos = (m_pos + 1) % 10;
+    if (m_filled < 10) ++m_filled;
+    int n = 0;
+    for (int i = 0; i < m_filled; ++i) n += m_ring[i] ? 1 : 0;
+    if (n >= 5) m_latched = true;
+    return m_latched;
+  }
+  bool Latched() const { return m_latched; }
+
+ private:
+  bool m_ring[10] = {};
+  int m_pos = 0, m_filled = 0;
+  bool m_latched = false;
+};
+
+enum class Phase { Boot, Menu, PreRace, RaceStart, MidRace };
+
+// secondsInRace < 0 = in a race but still loading / counting down (PreRace); RaceStart = first 10 s of racing.
+inline Phase Classify(bool menuSeen, bool inRace, double secondsInRace) {
+  if (!inRace) return menuSeen ? Phase::Menu : Phase::Boot;
+  if (secondsInRace < 0.0) return Phase::PreRace;
+  return secondsInRace < 10.0 ? Phase::RaceStart : Phase::MidRace;
+}
+
+struct Pct {
+  float p50 = 0, p95 = 0, p99 = 0, max = 0;
+};
+
+// Nearest-rank percentiles; sorts v in place.
+inline Pct Percentiles(std::vector<float>& v) {
+  Pct r;
+  if (v.empty()) return r;
+  std::sort(v.begin(), v.end());
+  const auto at = [&](double p) {
+    const std::size_t rank = static_cast<std::size_t>(std::ceil(p * static_cast<double>(v.size())));
+    return v[std::min(std::max<std::size_t>(rank, 1), v.size()) - 1];
+  };
+  r.p50 = at(0.50);
+  r.p95 = at(0.95);
+  r.p99 = at(0.99);
+  r.max = v.back();
+  return r;
+}
+
+// Wake-up margin (microseconds) from observed lateness: clamp(p99 + 50, 100, 1000); 300 without samples.
+inline std::int64_t AdaptiveMarginUs(const float* lateUs, int n) {
+  if (!lateUs || n <= 0) return 300;
+  std::vector<float> v(lateUs, lateUs + n);
+  const Pct p = Percentiles(v);
+  return std::clamp<std::int64_t>(static_cast<std::int64_t>(p.p99) + 50, 100, 1000);
+}
+
+}  // namespace pacing
