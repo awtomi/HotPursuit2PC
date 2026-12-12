@@ -12,6 +12,7 @@
 #include "nav_repeat.h"
 #include "overlay_ini.h"
 #include "tab_slide.h"
+#include "row_help.h"
 #include "userdata.h"
 
 #include <algorithm>
@@ -127,13 +128,26 @@ const SliderInfo kSliders[6] = {
     {L"Dead zone", deadzone::kMin, deadzone::kMax, deadzone::kStep, [](Settings& s) { return &s.deadzone; }},
     {L"Rumble", rumble::kMin, rumble::kMax, rumble::kStep, [](Settings& s) { return &s.rumble; }},
 };
+const wchar_t* const kSliderIds[6] = {L"master_volume", L"music", L"sound_effects", L"radio_speech", L"deadzone", L"rumble"};
+// The id of row i of the current tab (body rows, then Apply and Back) for its description (row_help.h)
+const wchar_t* RowHelpId(int i) {
+  if (const TabRow* r = CurrentRow(i)) {
+    switch (r->kind) {
+      case RowKind::Setting: return Row(r->a).key;
+      case RowKind::Slider: return kSliderIds[r->a];
+      case RowKind::Action: return L"show_card";
+      default: return L"quit";
+    }
+  }
+  return i == RowApply() ? L"apply" : i == RowBack() ? L"back" : nullptr;
+}
 Settings g_pend;                    // the values shown; they reach the game only through Apply
 
 // The card's layout in the 1280x720 design space (Render and the mouse hit-testing share it)
 constexpr float kX0 = 290, kX1 = 990, kY0 = 16, kRowH = 23.2f, kGap = 10;
 constexpr float kTabY = kY0 + 86, kTabH = 30;  // the tab strip
 constexpr float kListY = kTabY + kTabH + 12, kBodyEnd = kListY + kRowH * kMaxBody;
-constexpr float kApplyY = kBodyEnd + 26;       // (the HD hint sits between the body and the footer rows)
+constexpr float kApplyY = kBodyEnd + 46;       // (the description strip, two 14 px lines, sits between the body and the footer rows)
 constexpr float kFootY = kApplyY + 2 * kRowH + 14, kY1 = kFootY + 30 + 8;
 constexpr float kDlgW = 540, kDlgH = 200;
 float RowTop(int i) {
@@ -750,13 +764,8 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       Pen rule(Color(90, 200, 200, 200), 1.0f);
       g.DrawLine(&rule, x0 + 16, applyY - gap / 2, x1 - 16, applyY - gap / 2);
     }
-    if (const TabRow* sr = CurrentRow(g_selected);
-        !dim && sr && sr->kind == RowKind::Setting && Row(sr->a).field == &Settings::hdTextures && g_pend.hdTextures == 0)  // what 1x means, above the footer
-      st::Plain(g, i18n::T(L"Original PS2 textures active (1x). Your generated HD pack is kept on disk."), RectF(x0 + 28, kBodyEnd + 2, x1 - x0 - 56, 18), 14,
-                hp2style::col::faint, st::Align::Left, false);
-    else if (const TabRow* rr = CurrentRow(g_selected); !dim && rr && rr->kind == RowKind::Setting && Row(rr->a).field == &Settings::reduceMotion)
-      st::Plain(g, i18n::T(L"Also makes the experimental 120 FPS mode run at 60."), RectF(x0 + 28, kBodyEnd + 2, x1 - x0 - 56, 18), 14,
-                hp2style::col::faint, st::Align::Left, false);
+    if (const wchar_t* help = dim ? nullptr : rowhelp::Find(RowHelpId(g_selected)))  // the hovered / focused row's description (no fade: reduce_motion safe)
+      st::Plain(g, i18n::T(help), RectF(x0 + 28, kBodyEnd + 2, x1 - x0 - 56, 38), 14, hp2style::col::faint, st::Align::Left, true);
     st::SteelStrip(g, RectF(x0, footY, x1 - x0, 30));
     {  // the controls legend: the buttons of the device in use (a controller if one is connected, else the keyboard)
       const int ov = g_legendOverride;

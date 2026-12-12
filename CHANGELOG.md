@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### In-game F1 menu: row descriptions
+- A two-line description strip above Apply/Back explains the hovered (mouse) or focused (pad/keyboard) row, in all 6 languages. Data-driven (`native/src/row_help.h`), unit-tested (`test_row_help`: every row id, every language, at most 110 characters). It replaces the two ad-hoc hints (HD 1x, reduce motion); no fade, so it is reduce_motion safe.
+
 ### Launcher: .pth import tool probe
 - "Import .pth model" now probes python (torch + spandrel) and pnnx before skipping the portable-runtime offer: the Windows Store python stub or a Python without torch/spandrel on PATH no longer silently breaks the conversion; a broken python_path / pnnx_path shows a clear error.
 
