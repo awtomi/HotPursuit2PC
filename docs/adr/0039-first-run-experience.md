@@ -72,3 +72,6 @@ screen, including the Controls step with and without a controller and with a tes
   still win over the portable tools; the .pth allowlist is judged before anything is downloaded.
 - Status: the mechanism and its tests are in; the lockfile is incomplete (Python SHA-256, pip and the torch dependency wheels), see
   `docs/research/pth-portable-runtime.md`. The launcher never downloads anything until it is complete and the player agrees.
+
+## Addendum (2026-12-12, page transitions)
+- The launcher's pages animate with the configurable page transitions of ADR 0037's addendum (default Slide). The first-run steps (the wizard screens, including the Controls step's own tab slide) keep their previous behaviour: they do not use the page transition engine yet. Reduce animations and effects (asked in the Look step) turns the transitions off.

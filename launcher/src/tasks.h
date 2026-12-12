@@ -46,7 +46,8 @@ struct Config {
   int performance = -1;         // [launcher] performance: 1 on, 0 off, -1 unset (the first-start prompt has not been answered)
   int uiScale = 100;            // [launcher] ui_scale: Interface Scale in percent (75, 90, 100, 110, 125, 150; ui_scale.h)
   int cinematic = 1;            // [launcher] cinematic: 1 slow looping camera movement over the background pictures, 0 still
-  int useDiscArt = 1;           // [launcher] use_disc_art: 1 use the artwork read from the player's own disc (branding.h), 0 only the drawn art
+  int pageTransition = 1;       // [launcher] page_transition: pagetrans::Style index (0 game, 1 slide (default), 2 fade, 3 wipe, 4 off); forced off by Reduce animations and effects
+  int useDiscArt = 1;          // [launcher] use_disc_art: 1 use the artwork read from the player's own disc (branding.h), 0 only the drawn art
   unsigned groupsOpen = 1;    // [launcher] group.<id> = open|closed: the Settings groups' state as a bit mask (bit 0 Picture, always set; settings_groups.h)
   std::int64_t playedSeconds = 0;
   std::int64_t lastPlayed = 0;  // time() of the last session's end

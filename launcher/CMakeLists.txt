@@ -138,6 +138,9 @@ if(BUILD_TESTING)
   target_include_directories(test_oobe_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(test_oobe_profile PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/oobe-profile")
   # The Controls view's pure logic: face-button glyph style (xbox / playstation, label-only), its [controls] glyphs ini key, tab stepping and slide offsets.
+  # The page transitions' pure logic (styles, timing, the game style's stagger and clipping).
+  hp2_add_test(test_page_transition SOURCES tests/test_page_transition.cpp)
+  target_include_directories(test_page_transition PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_controls_ui SOURCES tests/test_controls_ui.cpp "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" LIBS user32)
   target_include_directories(test_controls_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   target_compile_definitions(test_controls_ui PRIVATE HP2_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/controls-ui")

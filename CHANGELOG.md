@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Launcher: page transitions
+- **Page Transitions (Settings > Launcher):** subtle animation when you change page. Slide (default, 28 px with a short fade, direction follows the page order), Game (inspired by the game's own menus: the page leaves to the right and the new one enters from the right, clipped at the panel edge, with the rows landing one after another), Fade Rise, Wipe (slanted) or Off. Stored in `launcher.ini` (`[launcher] page_transition`). "Reduce animations and effects" turns every transition off; navigating again mid-transition snaps it, so input is never held up. 6 languages. `--screenshot` also writes one mid-transition picture per style.
+
 ### Upscalers: sources and .pth import
 - **Clear sources:** the upscaler section is split into three labelled cards: Built-in (bundled), Downloadable (ncnn, ready to use: Real-ESRGAN from github.com/xinntao/Real-ESRGAN, Nomos8kSC on OpenModelDB) and Import your own. New **Import .pth model...** button (with a `.pth` badge) next to **Import ncnn model folder...**. Six languages.
 - **Portable conversion runtime (mechanism only):** the .pth import can use a pinned portable Python + torch + spandrel + pnnx in `<data>\tmp\pth-runtime`, downloaded only after a dialog that lists every file, host, size (about 170 MB download, 450 MB on disk) and folder, and only on an explicit Yes. Every file is checked by size and SHA-256; the folder is offered for deletion afterwards (also after a failure or a cancel) and only that exact folder can be removed. Not enabled yet: part of the lockfile is still unpinned (see `docs/research/pth-portable-runtime.md`), so the button path stays hidden and your own Python / pnnx (`python_path`, `pnnx_path`, PATH) is used as before.

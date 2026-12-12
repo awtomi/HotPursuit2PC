@@ -48,6 +48,7 @@
 #include "app_identity.h"
 #include "glyph_style.h"
 #include "tab_slide.h"
+#include "page_transition.h"
 #include "branding.h"
 #include "cache_clean.h"
 #include "esrgan_import.h"
@@ -715,6 +716,7 @@ void SetProfile(profiles::Kind to) {
   Toast(toPs2 ? L"PlayStation 2 Native Edition: the game as the console showed it. Your own settings are kept." : L"Enhanced: your own settings are back.");
 }
 const wchar_t* const kSpeedNames[] = {L"Auto (system region)", L"KPH", L"MPH"};
+const wchar_t* const kTransitionNames[] = {L"Game", L"Slide", L"Fade Rise", L"Wipe", L"Off"};  // (pagetrans::Style order)
 void ReadSpeedUnits() {
   wchar_t v[16] = {};
   GetPrivateProfileStringW(L"game", L"speed_units", L"auto", v, 16, g.ini.c_str());
@@ -1142,7 +1144,21 @@ void Play() {
   g.dirty = true;
 }
 
+// Page transitions (page_transition.h): the old page is drawn once into `oldBmp` when the page changes; while the engine runs the new page is
+// drawn into `newBmp` each frame and both are composed clipped to the panel (PtPaint). Nothing runs when idle.
+struct PageFx {
+  pagetrans::Engine eng;
+  std::unique_ptr<Bitmap> oldBmp, newBmp;
+  int ox = 0, oy = 0, bw = 0, bh = 0;  // the panel's device rectangle the bitmaps cover
+  int forCw = 0, forCh = 0;            // the window size they were made for (a resize cancels the transition)
+  bool running = false;                // frames are being asked for (WM_TIMER draws one more after the end: the settled page)
+  bool disabled = false;               // --selftest / --screenshot / --clip-audit: the pictures show the settled state
+  double freezeMs = -1;                // the preview pictures: hold the transition at this time (>= 0)
+} pt;
+void PtBegin(Page from, Page to);
+
 void GoPage(Page p, bool toRail) {
+  if (p != g.page) PtBegin(g.page, p);  // (before anything of the old page changes)
   g.guide = false;
   CloseDrop();
   if (p != g.page) {
@@ -2375,6 +2391,9 @@ const SettingRow kRows[] = {
     {-6, L"", 5,
      L"Turns off the launcher's background motion, zoom effects and translucency for snappier menus on slow PCs. Applies to the "
      L"launcher only. Game animations and the 120 FPS mode are set separately in F1 (System)."},
+    {-18, L"", 5,
+     L"How the launcher changes from one page to another. Slide is the subtle default; Game imitates the game's own menus, with the "
+     L"rows landing one after another. Off is instant, and Reduce animations and effects turns every transition off."},
     {-15, L"", 5,
      L"Artwork is read from your own disc and kept only on this PC. Off: the launcher uses only its own drawn art."},
 };
@@ -2443,6 +2462,11 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = 2;
     return g.perf ? 1 : 0;
   }
+  if (kRows[row].setting == -18) {  // Page Transitions: pagetrans::Style index ([launcher] page_transition)
+    if (field) *field = &g.cfg.pageTransition;
+    if (count) *count = pagetrans::kStyleCount;
+    return std::clamp(g.cfg.pageTransition, 0, pagetrans::kStyleCount - 1);
+  }
   if (kRows[row].setting == -8) {  // Interface Scale: the index of the step (cfg.uiScale holds the percent)
     if (field) *field = nullptr;
     if (count) *count = uiscale::kStepCount;
@@ -2478,6 +2502,7 @@ int RowValue(int row, int** field, int* count) {
 std::wstring RowLabel(int r) {
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
          : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Reduce animations and effects"
+         : kRows[r].setting == -18 ? L"Page Transitions"
          : kRows[r].setting == -8 ? L"Interface Scale" : kRows[r].setting == -9 ? L"Cinematic Background" : kRows[r].setting == -15 ? L"Disc Artwork"
          : IsAudioRow(kRows[r].setting) ? kAudioLabels[-10 - kRows[r].setting]
          : IsDeadzoneRow(kRows[r].setting) ? L"Stick Deadzone"
@@ -2626,6 +2651,7 @@ void PaintSettings(Graphics& gr) {
                          : setting == -9 ? (v ? L"On" : L"Off")
                          : setting == -15 ? (v ? L"On" : L"Off")
                          : setting == -7 ? kSpeedNames[v]
+                         : setting == -18 ? kTransitionNames[v]
                          : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
                          : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
                          : IsRumbleRow(setting) ? (v == 0 ? L"Off" : std::to_wstring(v * rumble::kStep) + L"%")
@@ -4452,6 +4478,130 @@ void PaintPrompt(Graphics& gr) {
 }
 
 // ------------------------------------------------------------------------------------------------------ frame ----
+// The page inside the panel (the part a page transition moves).
+void PaintPageBody(Graphics& gr) {
+  switch (g.page) {
+    case Page::Home: PaintHome(gr); break;
+    case Page::Settings: PaintSettings(gr); PaintSettingsPlate(gr); break;
+    case Page::Controls: PaintControls(gr); break;
+    case Page::Saves: PaintSaves(gr); break;
+    case Page::Screenshots: PaintScreenshots(gr); break;
+    case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
+    case Page::Setup: PaintSetup(gr); break;
+    case Page::Storage: PaintStorage(gr); break;
+    case Page::About: PaintAbout(gr); break;
+    case Page::Count: break;
+  }
+}
+
+// ---- page transitions: the drawing side (the timing and the styles are pagetrans:: in page_transition.h) ----
+// What is really used: Reduce animations and effects, and the modes that draw settled pictures, force Off.
+pagetrans::Style PtStyle() { return pagetrans::Effective(pagetrans::FromInt(g.cfg.pageTransition), g.perf, pt.disabled); }
+
+void PtLayout() {
+  pt.ox = static_cast<int>(std::lround(kPanelX * g.scale));
+  pt.oy = static_cast<int>(std::lround(kPanelY * g.scale));
+  pt.bw = std::max(1, static_cast<int>(std::lround(kPanelR * g.scale)) - pt.ox);
+  pt.bh = std::max(1, static_cast<int>(std::lround(kPanelB * g.scale)) - pt.oy);
+}
+
+// The current page's body drawn on a transparent bitmap that covers the panel (the same pixels as drawing it straight into the window).
+void PtRender(std::unique_ptr<Bitmap>& b) {
+  if (!b || static_cast<int>(b->GetWidth()) != pt.bw || static_cast<int>(b->GetHeight()) != pt.bh) b = std::make_unique<Bitmap>(pt.bw, pt.bh, PixelFormat32bppPARGB);
+  Graphics bg(b.get());
+  bg.Clear(Color(0, 0, 0, 0));
+  bg.SetSmoothingMode(SmoothingModeAntiAlias);
+  bg.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+  bg.SetPixelOffsetMode(PixelOffsetModeHalf);
+  bg.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+  bg.ScaleTransform(g.scale, g.scale);
+  bg.TranslateTransform(static_cast<float>(-pt.ox), static_cast<float>(-pt.oy), MatrixOrderAppend);  // (device px: the panel's corner is the origin)
+  PaintPageBody(bg);
+}
+
+// The page changes from `from` to `to` (g.page still names `from`): the old page is kept as a picture and the engine starts. A transition
+// already running is snapped (the old picture is then the page it was heading to), so navigating again is never held up.
+void PtBegin(Page from, Page to) {
+  pt.eng.Cancel();
+  pt.running = false;
+  const pagetrans::Style s = PtStyle();
+  if (s == pagetrans::Style::Off || g.wizard || g.cw <= 0 || g.ch <= 0) return;
+  PtLayout();
+  auto widgets = g.widgets;  // (drawing the old page registers its controls: the frame in progress keeps its own)
+  PtRender(pt.oldBmp);
+  g.widgets = std::move(widgets);
+  pt.forCw = g.cw;
+  pt.forCh = g.ch;
+  pt.eng.Start(s, static_cast<int>(to) >= static_cast<int>(from), Clock() * 1000.0);
+  pt.running = true;
+  g.dirty = true;
+}
+
+bool PtRunning() {
+  if (!pt.running) return false;
+  const bool alive = pt.freezeMs >= 0 || pt.eng.Active(Clock() * 1000.0);
+  if (!alive || PtStyle() == pagetrans::Style::Off || g.wizard || pt.forCw != g.cw || pt.forCh != g.ch || !pt.oldBmp) {
+    pt.eng.Cancel();  // (the end, Reduce animations switched on, a resize: the settled page)
+    return false;
+  }
+  return true;
+}
+
+constexpr float kGameRowH = 56.0f;  // the game style's strip height (logical px): about one row of a page
+
+// One transition frame: the new page is drawn (it registers the controls), then old and new are composed over the panel, clipped to it.
+void PtPaint(Graphics& gr) {
+  PtRender(pt.newBmp);
+  const double ms = pt.freezeMs >= 0 ? pt.freezeMs : pt.eng.Elapsed(Clock() * 1000.0);
+  const pagetrans::Style style = pt.eng.style();
+  const bool fwd = pt.eng.forward();
+  const float sc = g.scale, widthLogical = static_cast<float>(pt.bw) / sc;
+  const GraphicsState saved = gr.Save();
+  gr.ResetTransform();
+  gr.SetPixelOffsetMode(PixelOffsetModeNone);
+  gr.SetInterpolationMode(InterpolationModeNearestNeighbor);
+  gr.SetClip(Rect(pt.ox, pt.oy, pt.bw, pt.bh));
+  // one strip [y0, y0 + h) of a picture, shifted and faded
+  auto draw = [&](Bitmap* bmp, const pagetrans::Layer& l, int y0, int h) {
+    if (!l.draw || l.alpha <= 0.002f || h <= 0) return;
+    const int dx = static_cast<int>(std::lround(l.dx * sc)), dy = static_cast<int>(std::lround(l.dy * sc));
+    ImageAttributes ia;
+    if (l.alpha < 0.999f) {
+      ColorMatrix cm = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, l.alpha, 0, 0, 0, 0, 0, 1};
+      ia.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+    }
+    gr.DrawImage(bmp, Rect(pt.ox + dx, pt.oy + y0 + dy, pt.bw, h), 0, y0, pt.bw, h, UnitPixel, &ia);
+  };
+  if (style == pagetrans::Style::Game) {  // rows: strips that lag by their position (the top lands first)
+    const int strip = std::max(1, static_cast<int>(std::lround(kGameRowH * sc)));
+    int row = 0;
+    for (int y0 = 0; y0 < pt.bh; y0 += strip, ++row) {
+      const int h = std::min(strip, pt.bh - y0);
+      const pagetrans::Frame f = pagetrans::Eval(style, fwd, ms, row, widthLogical);
+      draw(pt.oldBmp.get(), f.oldL, y0, h);
+      draw(pt.newBmp.get(), f.newL, y0, h);
+    }
+  } else if (style == pagetrans::Style::Wipe) {
+    const pagetrans::Frame f = pagetrans::Eval(style, fwd, ms);
+    const float h = static_cast<float>(pt.bh) / sc;
+    const float top = pagetrans::WipeEdgeX(f.wipe, widthLogical, h, 0) * sc, bottom = pagetrans::WipeEdgeX(f.wipe, widthLogical, h, h) * sc;
+    const PointF poly[4] = {{static_cast<float>(pt.ox), static_cast<float>(pt.oy)}, {pt.ox + top, static_cast<float>(pt.oy)},
+                            {pt.ox + bottom, static_cast<float>(pt.oy + pt.bh)}, {static_cast<float>(pt.ox), static_cast<float>(pt.oy + pt.bh)}};
+    GraphicsPath path;
+    path.AddPolygon(poly, 4);
+    gr.SetClip(&path, CombineModeExclude);  // the old page only where the wipe has not got yet, the new one only behind it
+    draw(pt.oldBmp.get(), f.oldL, 0, pt.bh);
+    gr.SetClip(Rect(pt.ox, pt.oy, pt.bw, pt.bh));
+    gr.SetClip(&path, CombineModeIntersect);
+    draw(pt.newBmp.get(), f.newL, 0, pt.bh);
+  } else {
+    const pagetrans::Frame f = pagetrans::Eval(style, fwd, ms);
+    draw(pt.oldBmp.get(), f.oldL, 0, pt.bh);
+    draw(pt.newBmp.get(), f.newL, 0, pt.bh);
+  }
+  gr.Restore(saved);
+}
+
 // The interface proper: page title, panel, rail, the page, title bar, ticker, hints. Over whatever is already drawn.
 void PaintUi(Graphics& gr) {
   g.widgets.clear();
@@ -4472,18 +4622,8 @@ void PaintUi(Graphics& gr) {
     }
     st::Panel(gr, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
     PaintRail(gr);
-    switch (g.page) {
-      case Page::Home: PaintHome(gr); break;
-      case Page::Settings: PaintSettings(gr); PaintSettingsPlate(gr); break;
-      case Page::Controls: PaintControls(gr); break;
-      case Page::Saves: PaintSaves(gr); break;
-      case Page::Screenshots: PaintScreenshots(gr); break;
-      case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
-      case Page::Setup: PaintSetup(gr); break;
-      case Page::Storage: PaintStorage(gr); break;
-      case Page::About: PaintAbout(gr); break;
-      case Page::Count: break;
-    }
+    if (PtRunning()) PtPaint(gr);
+    else PaintPageBody(gr);
     if (g.viewer >= 0 && g.viewer < static_cast<int>(g.shots.size())) PaintViewer(gr);
     PaintDrop(gr);
   }
@@ -5579,6 +5719,8 @@ bool DropFill(int id, Drop& d) {
       for (int k = 0; k < count; ++k) add(std::to_wstring(k * audiogain::kStep) + L"%", true, L"", k == count - 1);
     } else if (setting == -8) {
       for (int k = 0; k < uiscale::kStepCount; ++k) add(std::to_wstring(uiscale::kSteps[k]) + L"%", true, L"", uiscale::kSteps[k] == uiscale::kDefault);
+    } else if (setting == -18) {
+      for (int k = 0; k < pagetrans::kStyleCount; ++k) add(kTransitionNames[k]);
     } else if (setting == -7) {  // speed units: Auto shows what this PC's region makes of it
       add(kSpeedNames[0], true, units::Label(units::Resolve(units::SpeedUnits::Auto)));
       add(kSpeedNames[1]);
@@ -6795,6 +6937,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g.dirty = true;
       }
       if (g.wizard && g.step == Step::Controls && g.ctlSlide.Moving(Clock() * 1000.0 - 40.0)) g.dirty = true;  // (the tabs' slide: frames until it lands)
+      if (pt.running) {  // a page transition: a frame per tick; the tick that finds it over still draws the settled page
+        g.dirty = true;
+        if (!pt.eng.Active(Clock() * 1000.0) && pt.freezeMs < 0) pt.running = false;
+      }
       if (SlideStep(Clock())) g.dirty = true;  // (the slideshow appeared or went away: the interface layer changes)
       const bool visible = !IsIconic(h) && IsWindowVisible(h);
       const bool zooming = visible && FxBusy();  // a focus echo or press flash is running: one interface frame per tick until it settles
@@ -7336,6 +7482,45 @@ int DrawArtShots(const fs::path* outDir, const CLSID& png) {
   return failures;
 }
 
+// --screenshot: one mid-transition picture per style (Home -> Settings, held at 50 % of the style's time) as launcher-transition-<style>.png.
+int DrawTransitionShots(const fs::path* outDir, const CLSID& png) {
+  if (!outDir) return 0;
+  const bool disabled0 = pt.disabled;
+  const int style0 = g.cfg.pageTransition, perf0 = g.cfg.performance;
+  const Page page0 = g.page;
+  g.wizard = false;
+  g.oobeOn = false;
+  g.prompt = false;
+  g.viewer = -1;
+  g.guide = false;
+  g.cfg.performance = 0;
+  ApplyTheme();
+  pt.disabled = false;
+  for (int i = 0; i < pagetrans::kStyleCount - 1; ++i) {  // (Off has nothing to show)
+    g.cfg.pageTransition = i;
+    g.page = Page::Home;
+    g.focusRail = true;
+    g.focus = kRail;
+    PtBegin(Page::Home, Page::Settings);
+    g.page = Page::Settings;
+    pt.freezeMs = pagetrans::TotalMs(static_cast<pagetrans::Style>(i)) * 0.5;
+    Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
+    Graphics gr(&b);
+    PaintAll(gr);
+    const char* id = pagetrans::Id(static_cast<pagetrans::Style>(i));
+    b.Save((*outDir / (L"launcher-transition-" + std::wstring(id, id + std::strlen(id)) + L".png")).c_str(), &png);
+    pt.freezeMs = -1;
+    pt.eng.Cancel();
+    pt.running = false;
+  }
+  pt.disabled = disabled0;
+  g.cfg.pageTransition = style0;
+  g.cfg.performance = perf0;
+  ApplyTheme();
+  g.page = page0;
+  return 0;
+}
+
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
 int DrawScreens(const fs::path* outDir) {
   if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
@@ -7529,6 +7714,7 @@ int DrawScreens(const fs::path* outDir) {
   }
   failures += DrawThemeShots(outDir, png);
   failures += DrawArtShots(outDir, png);
+  failures += DrawTransitionShots(outDir, png);
   for (int r = 0; r < kRowCount; ++r)  // every row's setting index still names its ini key (the settings list grows over time)
     if (kRows[r].setting >= 0 && std::wstring(ui::Setting(kRows[r].setting).key) != kRows[r].key) {
       fwprintf(stderr, L"settings row %d expects key %ls, found %ls\n", r, kRows[r].key, ui::Setting(kRows[r].setting).key);
@@ -7652,6 +7838,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const bool selftest = argc >= 2 && std::wstring(argv[1]) == L"--selftest";
   const bool screenshot = argc >= 3 && std::wstring(argv[1]) == L"--screenshot";
+  pt.disabled = selftest || screenshot;  // (page transitions off: every picture and clip check shows the settled page)
   if ((selftest || screenshot) && !(_wgetenv(L"HP2_SHORTCUT_DIRS") && *_wgetenv(L"HP2_SHORTCUT_DIRS")))
     _wputenv_s(L"HP2_SHORTCUT_DIRS", (userdata::Root() / L"no-shortcuts").c_str());  // (a test run never touches the real Desktop / Start Menu)
   if (argc >= 4 && std::wstring(argv[1]) == L"--hdgen-test") return TexpackTest(argc, argv, false);

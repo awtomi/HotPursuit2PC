@@ -16,6 +16,7 @@
 #include "settings_groups.h"
 #include "storage.h"
 #include "iso_disc.h"
+#include "page_transition.h"
 #include "overlay.h"
 #include "overlay_ini.h"
 #include "userdata.h"
@@ -267,6 +268,12 @@ Config LoadConfig(const Paths& p) {
   c.uiScale = ReadIni(p, L"launcher", L"ui_scale").empty() ? uiscale::kDefault : uiscale::Clamp(ReadIniInt(p, L"launcher", L"ui_scale"));
   c.cinematic = ReadIni(p, L"launcher", L"cinematic") == L"0" ? 0 : 1;
   c.useDiscArt = ReadIni(p, L"launcher", L"use_disc_art") == L"0" ? 0 : 1;
+  {
+    const std::wstring pt = ReadIni(p, L"launcher", L"page_transition");  // (ASCII ids; anything else is the default)
+    std::string ascii;
+    for (wchar_t ch : pt) ascii += ch < 128 ? static_cast<char>(ch) : '?';
+    c.pageTransition = static_cast<int>(pagetrans::Parse(ascii.c_str()));
+  }
   c.groupsOpen = hp2groups::DefaultMask();
   for (int g = 1; g < hp2groups::kCount; ++g)
     if (hp2groups::ParseOpen(ReadIni(p, L"launcher", (std::wstring(L"group.") + hp2groups::Id(g)).c_str()), hp2groups::DefaultOpen(g))) c.groupsOpen |= 1u << g;
@@ -321,6 +328,12 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"launcher", L"ui_scale", std::to_wstring(uiscale::Clamp(c.uiScale)));
   WriteIni(p, L"launcher", L"cinematic", c.cinematic ? L"1" : L"0");
   WriteIni(p, L"launcher", L"use_disc_art", c.useDiscArt ? L"1" : L"0");
+  {
+    const char* id = pagetrans::Id(pagetrans::FromInt(c.pageTransition));
+    std::wstring wide;
+    for (const char* s = id; *s; ++s) wide += static_cast<wchar_t>(*s);
+    WriteIni(p, L"launcher", L"page_transition", wide);
+  }
   for (int g = 1; g < hp2groups::kCount; ++g)
     WriteIni(p, L"launcher", (std::wstring(L"group.") + hp2groups::Id(g)).c_str(), hp2groups::OpenText(hp2groups::IsOpen(c.groupsOpen, g)));
   WriteIni(p, L"launcher", L"theme", c.theme == 1 ? L"simple" : c.theme == 2 ? L"system" : L"game");
