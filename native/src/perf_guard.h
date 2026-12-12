@@ -96,10 +96,14 @@ struct Second {
 // before the 8-of-10 window stepped down. A second below 75 % of the target and render-bound is severe; `kFastBad` severe seconds
 // among the last `kFastWindow` step down at once (the 2-second dips of the race start at 8x stay below it). `fast` false: only
 // the 10-second window (HP2_DYNRES_FAST=0).
+// Collapse rule (mid-race GPU saturation bursts at 8x: 60 -> 25, 24, 50, 47, 29 fps, the 3-of-5 rule fired on the 5th second):
+// `kCollapseRun` CONSECUTIVE seconds below 50 % of the target and render-bound step down at once. One such second, or two with
+// >= 50 %, never trigger; a step resets history and cooldown as always, so it cannot oscillate. Also off with `fast` false.
 class Guard {
  public:
   static constexpr int kWindow = 10, kBad = 8, kCooldown = 20, kUpHold = 20;
-  static constexpr int kFastWindow = 5, kFastBad = 3;
+  static constexpr int kFastWindow = 5, kFastBad = 3, kCollapseRun = 2;
+  static bool Collapse(const Second& s) { return s.frames < s.targetFps * 0.5 && RenderBound(s); }
   static bool Severe(const Second& s) { return s.frames < s.targetFps * 0.75 && RenderBound(s); }
   bool fast = true;
   static constexpr double kUpBusy = 75.0;  // % of the second (GS) or of a frame (GPU) under which a step up is considered
@@ -117,6 +121,7 @@ class Guard {
     if (!s.eligible) {  // (a pause, a movie at its own rate, turbo: the window starts again)
       n_ = bad_ = 0;
       sevBits_ = 0;
+      collapseRun_ = 0;
       return false;
     }
     const bool b = s.canStepDown && Slow(s) && RenderBound(s);
@@ -126,14 +131,16 @@ class Guard {
     bad_ = 0;
     for (int i = 0; i < n_; ++i) bad_ += hist_[i] ? 1 : 0;
     sevBits_ = ((sevBits_ << 1) | (s.canStepDown && Severe(s) ? 1u : 0u)) & ((1u << kFastWindow) - 1);
+    collapseRun_ = s.canStepDown && Collapse(s) ? collapseRun_ + 1 : 0;
     int severe = 0;
     for (unsigned v = sevBits_; v; v &= v - 1) ++severe;
-    const bool fastStep = fast && severe >= kFastBad;
+    const bool fastStep = fast && (severe >= kFastBad || collapseRun_ >= kCollapseRun);
     if (!fastStep && (n_ < kWindow || bad_ < kBad)) return false;
     if (fastStep) ++fastSteps_;
     for (bool& h : hist_) h = false;
     n_ = bad_ = pos_ = 0;
     sevBits_ = 0;
+    collapseRun_ = 0;
     cooldown_ = kCooldown;
     ++steps_;
     ++lowered_;
@@ -159,6 +166,7 @@ class Guard {
     for (bool& h : hist_) h = false;
     n_ = bad_ = pos_ = 0;
     sevBits_ = 0;
+    collapseRun_ = 0;
     ++ups_;
     return true;
   }
@@ -171,6 +179,7 @@ class Guard {
  private:
   bool hist_[kWindow] = {};
   int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0, ups_ = 0, lowered_ = 0, upStreak_ = 0, fastSteps_ = 0;
+  int collapseRun_ = 0;  // consecutive collapse seconds
   unsigned sevBits_ = 0;  // severe seconds, newest in bit 0 (kFastWindow bits)
 };
 

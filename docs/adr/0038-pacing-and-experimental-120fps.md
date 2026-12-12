@@ -24,3 +24,6 @@ There is no game-side interpolation, so at 120 FPS every game frame is shown twi
 
 ## Consequences
 Flatter frame times at 60 Hz on a normal run; the remaining spikes are GPU-bound at high internal resolution, not pacing. 120 FPS stays labelled Experimental until tested on a real 120 Hz or faster display. Known gap: `pso_seen.bin` is not flushed at exit.
+
+## Addendum: faster step-down
+The "faster step-down" noted above is now applied in a narrow form (`dynres::Guard`, perf_guard.h): 2 consecutive seconds under 50% of the target fps AND render-bound step down one level at once, in addition to the existing 3-of-5 and 8-of-10 rules. One such second, two with >= 50%, or non-render-bound seconds never trigger it; a step clears history and starts the usual 20 s cooldown, so it cannot oscillate. Replayed over 6 recorded stutter logs it fires 1-3 s earlier than the old rule and never in the RaceStart phase.

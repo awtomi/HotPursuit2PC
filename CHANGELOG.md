@@ -11,6 +11,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ### Pacing and Experimental 120 FPS
 - **Pacing core:** a drift-free vblank grid with an adaptive hybrid wait (sleep, then spin) keeps frame times flat; the swap chain latency follows 1/RefreshHz. Race-start max frame time went from 17.0/17.1 ms to 16.77/16.79/16.77 ms (p99 16.69). Details and honest limits: ADR 0038.
 - **Texture upload budget** (`HP2_UPLOAD_BUDGET_MB`) and **PSO prewarm** with a `pso_seen.bin` list of pipelines seen before, so races start with no pipeline-state creation hitches.
+- **Auto-resolution:** steps down at once after 2 consecutive render-bound seconds below 50% of the target frame rate (was about 5 s in mid-race GPU-saturation bursts); race-start dips never trigger it.
 - **Experimental 120 FPS:** 2 presents per 60 Hz simulation tick; game motion stays at 60 and frames are duplicated (no interpolation). It falls back to 60 automatically when it cannot hold: refresh that is not a multiple of 60, movies, turbo, reduce_motion, an RTSS present hook, etc. Option in F1 and in the launcher, translated into the 6 languages. Not yet verified on a 120 Hz or faster display.
 - **Frametime phases CSV** (`HP2_FRAMETIMES`) for diagnosing where a frame spends its time; `HP2_TIMER_RES` and `HP2_FRAME_LATENCY` for experiments.
 - **reduce_motion:** the tab underline no longer slides when reduce_motion is on.

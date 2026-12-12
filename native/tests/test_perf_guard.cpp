@@ -167,6 +167,50 @@ TEST(guard_steps_down_at_once_after_3_severe_seconds_of_5) {
   for (int i = 0; i < 40; ++i) CHECK(!k.Tick(i % 5 < 2 ? Sec(30, 99, 18, 12) : Sec(60, 70, 12, 0.2)));
 }
 
+TEST(guard_steps_down_after_2_consecutive_collapse_seconds) {
+  dynres::Guard g;
+  CHECK(!g.Tick(Sec(25, 99, 30, 20)));  // under 30 of 60, render-bound
+  CHECK(g.Tick(Sec(24, 99, 30, 20)));
+  CHECK(g.Steps() == 1 && g.FastSteps() == 1);
+  // one collapse second does not step; a calm one in between resets the run (2 non-consecutive)
+  dynres::Guard h;
+  for (int i = 0; i < 20; ++i) CHECK(!h.Tick(i % 3 == 0 ? Sec(25, 99, 30, 20) : Sec(60, 70, 12, 0.2)));
+  // two seconds at >= 30 fps are only severe (45-30), not a collapse
+  dynres::Guard k;
+  CHECK(!k.Tick(Sec(35, 99, 30, 20)));
+  CHECK(!k.Tick(Sec(30, 99, 30, 20)));
+  // not render-bound: never
+  dynres::Guard n;
+  for (int i = 0; i < 10; ++i) CHECK(!n.Tick(Sec(10, 30, 8, 0.3)));
+  // fast rule off: no collapse step either
+  dynres::Guard o;
+  o.fast = false;
+  CHECK(!o.Tick(Sec(25, 99, 30, 20)));
+  CHECK(!o.Tick(Sec(25, 99, 30, 20)));
+  // the 30 fps setting scales the threshold: 14 of 30 is a collapse, 23 (not even severe) is not
+  dynres::Guard t;
+  dynres::Second s30 = Sec(23, 99, 40, 20);
+  s30.targetFps = 30;
+  CHECK(!t.Tick(s30));
+  CHECK(!t.Tick(s30));
+  s30.frames = 14;
+  CHECK(!t.Tick(s30));
+  CHECK(t.Tick(s30));
+}
+
+TEST(guard_collapse_rule_does_not_oscillate_after_a_step) {
+  dynres::Guard g;
+  CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(g.Tick(Sec(20, 99, 30, 20)));
+  // cooldown: nothing, however bad
+  for (int i = 0; i < dynres::Guard::kCooldown; ++i) CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  // the run starts again after the step: one collapse second alone does not step
+  CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(!g.Tick(Sec(60, 70, 12, 0.2)));
+  CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(g.Steps() == 1);
+}
+
 TEST(guard_severe_rule_off_waits_for_the_10_second_window) {
   dynres::Guard g;
   g.fast = false;  // HP2_DYNRES_FAST=0
