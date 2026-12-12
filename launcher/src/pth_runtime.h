@@ -121,6 +121,42 @@ struct Tools {
   bool portable = false;
 };
 Tools ResolveTools(const fs::path& dataRoot, const fs::path& configuredPython, const fs::path& configuredPnnx);
+
+// ---- capability probe: a python / pnnx only counts when it can really convert (a PATH "python" may be the Store stub or lack torch) ----
+enum class Probe { Missing, Stub, Lacks, Ok };  // Lacks: runs but `import torch, spandrel` failed / timed out
+bool IsWindowsAppsStub(const fs::path& python);  // ...\WindowsApps\python*.exe: never run
+// Maps a finished probe process to Ok / Lacks (exit 0 and the last output token is "ok").
+Probe ClassifyProbe(bool started, bool timedOut, unsigned long exitCode, std::wstring_view tail);
+struct ProbeRun {
+  bool started = false, timedOut = false;
+  unsigned long exitCode = 0;
+  std::wstring tail;
+};
+using ProbeRunner = std::function<ProbeRun(const std::wstring& commandLine, unsigned timeoutMs)>;
+constexpr unsigned kProbeTimeoutMs = 20000;
+// Missing: empty / no file. Stub: Store alias (not run). Else runs `<python> -I -c "import torch, spandrel, sys; print('ok')"` through `run`.
+// Only Ok / Stub are cached (per lower-cased path, process lifetime): a Lacks result is re-checked after the player installs the packages.
+Probe ProbePython(const fs::path& python, const ProbeRunner& run);
+Probe ProbePnnx(const fs::path& pnnx);  // Missing or Ok (the exe exists)
+ProbeRunner DefaultProbeRunner(const fs::path& dataRoot);  // hidden process, own job object, log under <data>\tmp
+
+enum class Plan {
+  UseExisting,  // configured / PATH tools passed the probe
+  UseRuntime,   // the portable runtime is ready: convert directly
+  OfferRuntime, // no usable tools: ask for the portable runtime
+  ErrorPython,  // a configured python_path failed the probe
+  ErrorPnnx,    // a configured pnnx_path is missing
+};
+struct PlanInput {
+  bool pythonConfigured = false, pnnxConfigured = false;  // python_path / pnnx_path set by the player (they always win)
+  bool runtimeReady = false;
+  Probe python = Probe::Missing, pnnx = Probe::Missing;   // of the configured path, else of the PATH candidate
+};
+struct Decision {
+  Plan plan = Plan::OfferRuntime;
+  bool foundUnusable = false;  // OfferRuntime only: a Python / pnnx exists on this PC but cannot be used (worded in the dialog)
+};
+Decision DecidePlan(const PlanInput& in);
 // The python312._pth the installer writes: the pip wheel (relative path) + site-packages enabled.
 std::string PthFileText(std::string_view pipWheelFile);
 

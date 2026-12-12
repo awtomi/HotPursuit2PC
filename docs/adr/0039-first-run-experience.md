@@ -75,3 +75,6 @@ screen, including the Controls step with and without a controller and with a tes
 
 ## Addendum (2026-12-12, page transitions)
 - The launcher's pages animate with the configurable page transitions of ADR 0037's addendum (default Slide). The first-run steps (the wizard screens, including the Controls step's own tab slide) keep their previous behaviour: they do not use the page transition engine yet. Reduce animations and effects (asked in the Look step) turns the transitions off.
+
+## Addendum (2026-12-12, .pth tool probe)
+- "Import .pth model" no longer trusts any python/pnnx on PATH: a tool set counts only if pnnx exists and python passes `python -I -c "import torch, spandrel, sys; print('ok')"` (20 s, hidden, on a worker thread; the WindowsApps Store stub is rejected unrun; Ok results cached per path). Failing PATH tools -> the portable-runtime dialog (which says the found Python lacks torch/spandrel/pnnx); a failing python_path/pnnx_path override is a persistent error naming the tool. Decision logic: `hp2pth::DecidePlan` (unit-tested).

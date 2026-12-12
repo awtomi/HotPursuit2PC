@@ -103,7 +103,7 @@ constexpr const wchar_t* kVersion = L"0.5.5";
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
-constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5, kStorageMeasured = WM_APP + 6, kStorageDeleted = WM_APP + 7;
+constexpr UINT kJobDone = WM_APP + 1, kGameEnded = WM_APP + 2, kThumbsReady = WM_APP + 3, kUpdateChecked = WM_APP + 4, kUpdateInstalled = WM_APP + 5, kStorageMeasured = WM_APP + 6, kStorageDeleted = WM_APP + 7, kPthProbed = WM_APP + 8;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kW = 1280, kH = 720;            // logical size; everything is laid out in these units
 constexpr float kTitleH = 36;                    // the window's own title bar
@@ -308,6 +308,7 @@ struct App {
   std::string esrganHash;     // its SHA-256
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
+  bool pthProbing = false;    // the python / pnnx capability probe of "Import .pth model" is running (kPthProbed ends it)
   texcache::Status texCache;  // the prepared textures (ADR 0024)
   std::wstring prepResult;    // how the last Prepare Textures run ended
   bool prepBad = false;
@@ -1665,19 +1666,31 @@ void AddUpscaleModel() {
 
 // ---- "Import .pth model...": the PyTorch weights are converted on this PC. The Python tools come from the player (python_path / pnnx_path, PATH) or,
 // after an explicit Yes in the dialog below, from a pinned portable runtime in <data>\tmp\pth-runtime that is only used for this conversion. ----
-std::wstring PortableRuntimeQuestion() {
+std::wstring PortableRuntimeQuestion(bool foundUnusable) {
   std::wstring list;
   for (const hp2pth::Component& c : hp2pth::kManifest) {
     const std::string host = hp2pth::HostOf(c.url);
     list += F(L"- {0}  ({1}, {2})", {Widen(c.name), Widen(host), FormatBytes(c.size)}) + L"\n";
   }
-  return F(L"To convert this .pth model the launcher needs Python, PyTorch and pnnx. They are not part of the game. If you press Yes, these files are "
+  const std::wstring lacks = foundUnusable ? std::wstring(T(L"The Python found on this PC lacks torch, spandrel or pnnx, so it cannot convert models.")) + L"\n\n" : std::wstring();
+  return lacks + F(L"To convert this .pth model the launcher needs Python, PyTorch and pnnx. They are not part of the game. If you press Yes, these files are "
            L"downloaded:\n\n{0}\nDownload: about {1} MB. On disk: about {2} MB.\nFolder: {3}\n\nThey are only needed for the conversion and can be deleted "
            L"afterwards (the launcher will offer it). Nothing is downloaded if you press No.",
            {list, std::to_wstring(hp2pth::kApproxDownloadMb), std::to_wstring(hp2pth::kApproxDiskMb), hp2pth::RuntimeDir(g.paths.data).wstring()});
 }
+// State of the python / pnnx capability probe (worker thread -> UI thread through kPthProbed).
+struct PthProbeState {
+  fs::path src;
+  hp2pth::Plan plan = hp2pth::Plan::OfferRuntime;
+  bool foundUnusable = false;
+} g_pth;
+std::thread g_pthThread;
+void JoinPthProbe() {
+  if (g_pthThread.joinable()) g_pthThread.join();
+}
+void PthProbeDone();
 void ImportPth() {
-  if (g.job.running || g.game) return;
+  if (g.job.running || g.game || g.pthProbing) return;
   const fs::path src = PickModelSource(true);
   if (src.empty()) return;
   g.texResult.clear();
@@ -1689,9 +1702,44 @@ void ImportPth() {
   if (ec || sz == 0 || !hp2esrgan::Sha256Hex(src, hex)) return Toast(g.texResult = T(L"That .pth file could not be read."));
   if (!hp2models::MatchPth(hex, sz)) return Toast(g.texResult = T(L"This .pth is not one of the models the launcher can convert. Only the listed models can be added."));
   g.texBad = false;
-  const hp2pth::Tools own = hp2pth::ResolveTools(g.paths.data, fs::path(g.cfg.pythonPath), fs::path(g.cfg.pnnxPath));
-  const bool haveTools = (!own.python.empty() || !hp2models::FindOnPath(L"python").empty()) && (!own.pnnx.empty() || !hp2models::FindOnPath(L"pnnx").empty());
-  if (haveTools) {
+  // Capability probe (a PATH python may be the Store stub or lack torch / spandrel): on a worker thread, the UI only shows a status line.
+  hp2pth::PlanInput in;
+  in.pythonConfigured = !g.cfg.pythonPath.empty();
+  in.pnnxConfigured = !g.cfg.pnnxPath.empty();
+  in.runtimeReady = hp2pth::RuntimeReady(g.paths.data);
+  g.texResult = T(L"Checking Python tools...");
+  g.pthProbing = true;
+  g_pth.src = src;
+  g_pth.plan = hp2pth::Plan::OfferRuntime;
+  g_pth.foundUnusable = false;
+  JoinPthProbe();
+  g_pthThread = std::thread([in, wnd = g.wnd, data = g.paths.data, py = fs::path(g.cfg.pythonPath), pn = fs::path(g.cfg.pnnxPath)]() mutable {
+    if (!in.runtimeReady || in.pythonConfigured) {  // (a ready runtime fills whatever the player did not configure: PATH is not looked at)
+      const fs::path python = !py.empty() ? py : hp2models::FindOnPath(L"python");
+      in.python = hp2pth::ProbePython(python, hp2pth::DefaultProbeRunner(data));
+    }
+    if (!in.runtimeReady || in.pnnxConfigured) in.pnnx = hp2pth::ProbePnnx(!pn.empty() ? pn : hp2models::FindOnPath(L"pnnx"));
+    const hp2pth::Decision d = hp2pth::DecidePlan(in);
+    g_pth.plan = d.plan;
+    g_pth.foundUnusable = d.foundUnusable;
+    PostMessageW(wnd, kPthProbed, 0, 0);
+  });
+}
+// UI-thread end of the probe (kPthProbed): use the tools, report a broken override, or offer the portable runtime.
+void PthProbeDone() {
+  JoinPthProbe();
+  g.pthProbing = false;
+  const fs::path src = g_pth.src;
+  g.texResult.clear();
+  if (g_pth.plan == hp2pth::Plan::ErrorPython || g_pth.plan == hp2pth::Plan::ErrorPnnx) {
+    g.texBad = true;
+    const bool py = g_pth.plan == hp2pth::Plan::ErrorPython;
+    g.texResult = py ? F(L"The configured python_path cannot be used (it needs Python with torch and spandrel): {0}", {g.cfg.pythonPath})
+                     : F(L"The configured pnnx_path was not found: {0}", {g.cfg.pnnxPath});
+    Toast(g.texResult);
+    return;
+  }
+  if (g_pth.plan == hp2pth::Plan::UseExisting || g_pth.plan == hp2pth::Plan::UseRuntime) {
     StartPthConvert(g.job, g.paths, g.cfg, src, g.wnd, kJobDone);
     return;
   }
@@ -1699,7 +1747,7 @@ void ImportPth() {
     g.texBad = true;
     return Toast(g.texResult = T(L"The temporary Python tools are not pinned yet in this version. Set python_path / pnnx_path in launcher.ini or add Python and pnnx to PATH."));
   }
-  if (MessageBoxW(g.wnd, PortableRuntimeQuestion().c_str(), T(L"Download the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+  if (MessageBoxW(g.wnd, PortableRuntimeQuestion(g_pth.foundUnusable).c_str(), T(L"Download the temporary Python tools?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
     g.texBad = true;
     g.texResult = T(L"Import cancelled: the temporary Python tools were not downloaded, nothing was installed.");
     return;
@@ -7093,6 +7141,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     case kStorageMeasured: g.dirty = true; return 0;
     case kStorageDeleted: StorageDeleteDone(); return 0;
+    case kPthProbed: PthProbeDone(); return 0;
     case kUpdateChecked: OnUpdateChecked(w != 0); return 0;
     case kUpdateInstalled: OnUpdateInstalled(static_cast<int>(w)); return 0;
     case WM_CLOSE:
@@ -7100,7 +7149,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (g.job.running && g.job.job != Job::CheckPackage) g.job.cancel = true;
       DestroyWindow(h);
       return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY: JoinPthProbe(); PostQuitMessage(0); return 0;
     default: break;
   }
   return DefWindowProcW(h, m, w, l);

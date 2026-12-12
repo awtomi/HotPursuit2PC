@@ -333,4 +333,95 @@ TEST(pth_file_enables_site_packages_and_the_pip_wheel) {
   CHECK(t.rfind("import site\n") == t.size() - 12);
 }
 
+// ---- capability probe + decision (fake runners only: no real python is ever started) ----
+static ProbeRunner FakeProbe(int* calls, bool ok, bool timeout = false) {
+  return [=](const std::wstring& cmd, unsigned t) {
+    ++*calls;
+    CHECK(cmd.find(L"import torch, spandrel") != std::wstring::npos && t == kProbeTimeoutMs);
+    ProbeRun r;
+    r.started = true;
+    r.timedOut = timeout;
+    r.exitCode = ok ? 0 : 1;
+    r.tail = ok ? L"ok" : L"ModuleNotFoundError: No module named 'torch'";
+    return r;
+  };
+}
+
+TEST(probe_rejects_the_windowsapps_stub_without_running_it) {
+  int calls = 0;
+  CHECK(IsWindowsAppsStub(fs::path(L"C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe")));
+  CHECK(IsWindowsAppsStub(fs::path(L"C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\Python3.12.EXE")));
+  CHECK(!IsWindowsAppsStub(fs::path(L"C:\\Python312\\python.exe")));
+  CHECK(ProbePython(fs::path(L"C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"), FakeProbe(&calls, true)) == Probe::Stub);
+  CHECK(ProbePython(fs::path(), FakeProbe(&calls, true)) == Probe::Missing);
+  CHECK(ProbePython(fs::path(L"C:\\definitely\\not\\here\\python.exe"), FakeProbe(&calls, true)) == Probe::Missing);
+  CHECK(calls == 0);
+}
+
+TEST(probe_classifies_output_and_caches_only_success) {
+  CHECK(ClassifyProbe(true, false, 0, L"ok") == Probe::Ok);
+  CHECK(ClassifyProbe(true, false, 0, L"warning x ok  ") == Probe::Ok);
+  CHECK(ClassifyProbe(true, false, 1, L"ok") == Probe::Lacks);
+  CHECK(ClassifyProbe(true, true, 0, L"ok") == Probe::Lacks);
+  CHECK(ClassifyProbe(false, false, 0, L"ok") == Probe::Lacks);
+  CHECK(ClassifyProbe(true, false, 0, L"") == Probe::Lacks);
+  const fs::path base = Scratch("probe");
+  Put(base / "nopy" / "python.exe", "x");
+  Put(base / "gdpy" / "python.exe", "x");
+  int calls = 0;
+  CHECK(ProbePython(base / "nopy" / "python.exe", FakeProbe(&calls, false)) == Probe::Lacks);
+  CHECK(ProbePython(base / "nopy" / "python.exe", FakeProbe(&calls, false)) == Probe::Lacks && calls == 2);  // failures are re-checked
+  CHECK(ProbePython(base / "nopy" / "python.exe", FakeProbe(&calls, false, true)) == Probe::Lacks);          // timeout
+  CHECK(ProbePython(base / "gdpy" / "python.exe", FakeProbe(&calls, true)) == Probe::Ok);
+  const int before = calls;
+  CHECK(ProbePython(base / "GDPY" / "python.exe", FakeProbe(&calls, false)) == Probe::Ok && calls == before);  // cached, case-insensitive
+  CHECK(ProbePnnx(base / "gdpy" / "python.exe") == Probe::Ok && ProbePnnx(base / "none.exe") == Probe::Missing && ProbePnnx(fs::path()) == Probe::Missing);
+  Drop(base);
+}
+
+TEST(plan_path_python_without_torch_offers_the_runtime) {
+  PlanInput in;
+  in.python = Probe::Lacks, in.pnnx = Probe::Ok;
+  Decision d = DecidePlan(in);
+  CHECK(d.plan == Plan::OfferRuntime && d.foundUnusable);
+  in.python = Probe::Stub;
+  d = DecidePlan(in);
+  CHECK(d.plan == Plan::OfferRuntime && d.foundUnusable);
+  in.python = Probe::Missing, in.pnnx = Probe::Missing;  // nothing on this PC: offered, but nothing to apologise for
+  d = DecidePlan(in);
+  CHECK(d.plan == Plan::OfferRuntime && !d.foundUnusable);
+  in.python = Probe::Ok;  // python fine, pnnx missing
+  d = DecidePlan(in);
+  CHECK(d.plan == Plan::OfferRuntime && d.foundUnusable);
+}
+
+TEST(plan_failing_override_is_an_error_naming_the_tool) {
+  PlanInput in;
+  in.pythonConfigured = true;
+  in.python = Probe::Lacks, in.pnnx = Probe::Ok;
+  CHECK(DecidePlan(in).plan == Plan::ErrorPython);
+  in.python = Probe::Stub;
+  in.runtimeReady = true;  // even with a ready runtime: the override wins and must work
+  CHECK(DecidePlan(in).plan == Plan::ErrorPython);
+  in = PlanInput();
+  in.pnnxConfigured = true;
+  in.python = Probe::Ok, in.pnnx = Probe::Missing;
+  CHECK(DecidePlan(in).plan == Plan::ErrorPnnx);
+  in.pythonConfigured = true;
+  in.python = Probe::Lacks;
+  CHECK(DecidePlan(in).plan == Plan::ErrorPython);  // python is reported first
+}
+
+TEST(plan_runtime_ready_or_all_good) {
+  PlanInput in;
+  in.runtimeReady = true;
+  in.python = Probe::Lacks, in.pnnx = Probe::Missing;  // PATH candidates are irrelevant when the portable runtime is there
+  CHECK(DecidePlan(in).plan == Plan::UseRuntime);
+  in = PlanInput();
+  in.python = Probe::Ok, in.pnnx = Probe::Ok;
+  CHECK(DecidePlan(in).plan == Plan::UseExisting);
+  in.pythonConfigured = in.pnnxConfigured = true;
+  CHECK(DecidePlan(in).plan == Plan::UseExisting);
+}
+
 MINITEST_MAIN()

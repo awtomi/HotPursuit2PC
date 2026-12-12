@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Launcher: .pth import tool probe
+- "Import .pth model" now probes python (torch + spandrel) and pnnx before skipping the portable-runtime offer: the Windows Store python stub or a Python without torch/spandrel on PATH no longer silently breaks the conversion; a broken python_path / pnnx_path shows a clear error.
+
 ### Launcher: Nomos status fix
 - An imported Nomos8kSC whose Real-ESRGAN x4plus runtime is missing now shows "Needs Real-ESRGAN" (not "Not installed") with a matching hint; model import results and a cancelled .pth runtime download stay visible on the Upscaler page. 6 languages.
 

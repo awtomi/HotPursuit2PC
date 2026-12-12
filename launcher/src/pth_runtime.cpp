@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <fstream>
+#include <map>
+#include <mutex>
 
 #include "esrgan_import.h"
 #include "storage.h"
@@ -161,6 +164,66 @@ Tools ResolveTools(const fs::path& dataRoot, const fs::path& configuredPython, c
   }
   return t;
 }
+
+// ------------------------------------------------------------------------------------------------ capability probe ----
+bool IsWindowsAppsStub(const fs::path& python) {
+  const std::wstring p = Lower(python.generic_wstring());  // forward slashes
+  const std::wstring name = Lower(python.filename().wstring());
+  return p.find(L"/windowsapps/") != std::wstring::npos && name.rfind(L"python", 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, L".exe") == 0;
+}
+Probe ClassifyProbe(bool started, bool timedOut, unsigned long exitCode, std::wstring_view tail) {
+  if (!started || timedOut || exitCode != 0) return Probe::Lacks;
+  while (!tail.empty() && std::iswspace(tail.back())) tail.remove_suffix(1);
+  const std::size_t sp = tail.find_last_of(L" \t\r\n");
+  const std::wstring_view last = sp == std::wstring_view::npos ? tail : tail.substr(sp + 1);
+  return last == L"ok" ? Probe::Ok : Probe::Lacks;
+}
+Probe ProbePython(const fs::path& python, const ProbeRunner& run) {
+  if (python.empty()) return Probe::Missing;
+  if (IsWindowsAppsStub(python)) return Probe::Stub;
+  std::error_code ec;
+  if (!fs::is_regular_file(python, ec)) return Probe::Missing;
+  static std::mutex mu;
+  static std::map<std::wstring, Probe> cache;
+  const std::wstring key = Lower(python.lexically_normal().wstring());
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+  }
+  const ProbeRun r = run ? run(L"\"" + python.wstring() + L"\" -I -c \"import torch, spandrel, sys; print('ok')\"", kProbeTimeoutMs) : ProbeRun{};
+  const Probe res = ClassifyProbe(r.started, r.timedOut, r.exitCode, r.tail);
+  if (res == Probe::Ok) {
+    std::lock_guard<std::mutex> lk(mu);
+    cache[key] = res;
+  }
+  return res;
+}
+Probe ProbePnnx(const fs::path& pnnx) {
+  std::error_code ec;
+  return !pnnx.empty() && fs::is_regular_file(pnnx, ec) ? Probe::Ok : Probe::Missing;
+}
+ProbeRunner DefaultProbeRunner(const fs::path& dataRoot) {
+  return [dataRoot](const std::wstring& cmd, unsigned timeoutMs) {
+    std::error_code ec;
+    const fs::path dir = dataRoot / L"tmp";
+    fs::create_directories(dir, ec);
+    const hp2models::RunResult rr = hp2models::RunHidden(cmd, dir / L"pth-probe.log", timeoutMs, nullptr);
+    return ProbeRun{rr.started, rr.timedOut, rr.exitCode, rr.tail};
+  };
+}
+Decision DecidePlan(const PlanInput& in) {
+  Decision d;
+  // The player's own paths always win, but they must work: a broken override is an error, never a silent fallback.
+  if (in.pythonConfigured && in.python != Probe::Ok) return d.plan = Plan::ErrorPython, d;
+  if (in.pnnxConfigured && in.pnnx != Probe::Ok) return d.plan = Plan::ErrorPnnx, d;
+  if (in.runtimeReady) return d.plan = Plan::UseRuntime, d;  // (the portable tools fill whatever is not configured)
+  if (in.python == Probe::Ok && in.pnnx == Probe::Ok) return d.plan = Plan::UseExisting, d;
+  d.plan = Plan::OfferRuntime;
+  d.foundUnusable = in.python == Probe::Stub || in.python == Probe::Lacks || (in.python == Probe::Ok && in.pnnx == Probe::Missing);
+  return d;
+}
+
 std::string PthFileText(std::string_view pipWheelFile) {
   std::string s = "python312.zip\n.\nLib\\site-packages\n";
   if (!pipWheelFile.empty()) s += "..\\dl\\" + std::string(pipWheelFile) + "\n";
