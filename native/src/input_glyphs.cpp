@@ -1,5 +1,7 @@
 #include "input_glyphs.h"
 
+#include "apply_shortcut.h"
+
 #include <windows.h>
 #include <xinput.h>
 
@@ -64,7 +66,8 @@ std::vector<Glyph> ForRole(Device device, Role role) {
       case Role::Accept: return {{Kind::FaceA, L"", 0}};
       case Role::Back: return {{Kind::FaceB, L"", 0}};
       case Role::Pages: case Role::Tabs: return {{Kind::LB, L"", 0}, {Kind::RB, L"", 0}};
-      case Role::Apply: case Role::Play: return {{Kind::Start, L"", 0}};
+      case Role::Apply: return {{Kind::FaceX, L"", 0}};  // X (Square under the PlayStation glyph style): apply_shortcut.h
+      case Role::Play: return {{Kind::Start, L"", 0}};
     }
     return {};
   }
@@ -75,7 +78,8 @@ std::vector<Glyph> ForRole(Device device, Role role) {
     case Role::Back: return {{Kind::Key, L"Esc", 0}};
     case Role::Pages: return {{Kind::Key, L"PgUp", 0}, {Kind::Key, L"PgDn", 0}};
     case Role::Tabs: return {{Kind::Key, L"Q", 0}, {Kind::Key, L"E", 0}};
-    case Role::Apply: case Role::Play: return {};  // no keyboard key
+    case Role::Apply: return {{Kind::Key, applyshortcut::KeyName(), 0}};
+    case Role::Play: return {};  // no keyboard key
   }
   return {};
 }

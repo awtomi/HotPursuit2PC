@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### F1 menu: Apply shortcut
+- Apply changes works from any tab and row: X on a controller (shown as Square under the PlayStation glyph style; Start still works) and F5 on the keyboard. The footer legend shows it; off while a confirmation is open. ADR 0037 addendum.
+
 ### F1 menu: tabs by task
 - The in-game F1 menu now has 5 tabs like the launcher: Display, Performance, Audio, Controls, System. Frame rate, V-Sync, resolution, anti-aliasing, anisotropic, HD textures and renderer moved to Performance; "Show controls card" and "Controls card at start" moved to Controls; System keeps Language, Reduce animations and Quit. ADR 0037 addendum.
 

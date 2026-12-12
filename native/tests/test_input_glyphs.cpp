@@ -56,7 +56,8 @@ TEST(menu_roles_pad_and_keyboard) {
   CHECK(ForRole(Device::Pad, Role::Accept)[0].kind == Kind::FaceA);
   CHECK(ForRole(Device::Pad, Role::Back)[0].kind == Kind::FaceB);
   CHECK(ForRole(Device::Pad, Role::Pages)[0].kind == Kind::LB && ForRole(Device::Pad, Role::Pages)[1].kind == Kind::RB);
-  CHECK(ForRole(Device::Pad, Role::Apply)[0].kind == Kind::Start);
+  CHECK(ForRole(Device::Pad, Role::Apply)[0].kind == Kind::FaceX);
+  CHECK(ForRole(Device::Pad, Role::Play)[0].kind == Kind::Start);
   CHECK(ForRole(Device::Pad, Role::Select)[0].dirs == (kUp | kDown));
   CHECK(ForRole(Device::Pad, Role::Change)[0].dirs == (kLeft | kRight));
   CHECK(ForRole(Device::Keyboard, Role::Accept)[0] == FromKey(VK_RETURN));
@@ -65,7 +66,7 @@ TEST(menu_roles_pad_and_keyboard) {
   CHECK(ForRole(Device::Pad, Role::Tabs)[0].kind == Kind::LB && ForRole(Device::Pad, Role::Tabs)[1].kind == Kind::RB);
   CHECK(ForRole(Device::Keyboard, Role::Tabs).size() == 2);
   CHECK(ForRole(Device::Keyboard, Role::Tabs)[0].label == L"Q" && ForRole(Device::Keyboard, Role::Tabs)[1].label == L"E");
-  CHECK(ForRole(Device::Keyboard, Role::Apply).empty());  // no keyboard key
+  CHECK(ForRole(Device::Keyboard, Role::Apply)[0].label == L"F5");
   CHECK(ForRole(Device::Keyboard, Role::Play).empty());
 }
 

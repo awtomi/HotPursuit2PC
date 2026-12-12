@@ -343,7 +343,7 @@ bool Navigate(Input in, Settings& s) {
     const int n = g_mode == Mode::ConfirmApply ? 3 : 2;
     if (in == Input::Left) g_choice = std::max(0, g_choice - 1);
     else if (in == Input::Right) g_choice = std::min(n - 1, g_choice + 1);
-    else if (in == Input::Apply && g_mode == Mode::ConfirmApply) g_choice = 0, in = Input::Accept;
+    // (the Apply shortcut is off while a dialog is open: the dialog uses its own keys)
     if (in == Input::Back) {  // Cancel / Keep playing
       g_mode = Mode::List;
       return false;
@@ -789,8 +789,10 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
                                            {glyphs::ForRole(dev, Role::Accept), i18n::T(L"Accept")},
                                            {glyphs::ForRole(dev, Role::Back), i18n::T(L"Back")},
                                            {glyphs::ForRole(dev, Role::Apply), i18n::T(L"Apply")}};
-      const float gh = 22, lw = st::Legend(g, 0, 0, gh, items, 16, true, false) - 22;
-      st::Legend(g, x0 + (x1 - x0 - lw) / 2, footY + 4, gh, items, 16, true);
+      const float gh = 22;
+      float ts = 16, lw = st::Legend(g, 0, 0, gh, items, ts, true, false) - 22;
+      while (lw > x1 - x0 - 24 && ts > 11) lw = st::Legend(g, 0, 0, gh, items, --ts, true, false) - 22;  // long translations: smaller text, never clipped
+      st::Legend(g, x0 + (x1 - x0 - lw) / 2, footY + 4, gh, items, ts, true);
     }
     if (dim) {
       SolidBrush veil{Color(150, 0, 0, 0)};

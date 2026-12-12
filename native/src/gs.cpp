@@ -1,6 +1,7 @@
 #include "gs.h"
 
 #include "app_identity.h"
+#include "apply_shortcut.h"
 #include "audio.h"
 #include "pacing.h"
 #include "controls.h"
@@ -685,7 +686,7 @@ void PollMenuDevices(HWND h) {
   if (xin && now >= nextProbe) {
     struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
     if (xin(0, &st) == 0) {
-      held = st.buttons & 0x333Fu;  // D-pad, Start / Back, A / B, LB / RB
+      held = st.buttons & 0x733Fu;  // D-pad, Start / Back, A / B, LB / RB, X (apply_shortcut.h)
       const int dead = 16000;
       if (std::abs(st.lx) > dead || std::abs(st.ly) > dead) {  // the larger axis picks the direction
         if (std::abs(st.ly) >= std::abs(st.lx)) held |= st.ly > 0 ? 0x0001u : 0x0002u;
@@ -695,8 +696,8 @@ void PollMenuDevices(HWND h) {
       nextProbe = now + 500;  // (no controller: not asked at every pass)
     }
   }
-  static const unsigned kPadBit[7] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010};
-  for (int i = 0; i < 7 && ui::Visible(); ++i) {
+  static const unsigned kPadBit[8] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010, applyshortcut::kPadMask};
+  for (int i = 0; i < 8 && ui::Visible(); ++i) {  // 6 = Start, 7 = X: both are Input::Apply
     const bool down = (held & kPadBit[i]) != 0;
     bool fire;
     if (i < 4) {
@@ -705,7 +706,7 @@ void PollMenuDevices(HWND h) {
       fire = down && !(padPrev & kPadBit[i]);
       if (i == 6 && (held & 0x0020u)) fire = false;
     }
-    if (fire && primed) MenuInput(h, static_cast<ui::Input>(i));
+    if (fire && primed) MenuInput(h, static_cast<ui::Input>(std::min(i, 6)));
   }
   for (int i = 0; i < 2 && ui::Visible(); ++i) {  // LB / RB
     const bool down = (held & (i == 0 ? 0x0100u : 0x0200u)) != 0;
@@ -807,6 +808,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case 'Q': case 'E':
             return 0;  // (polled by PollMenuDevices: one repeat controller for every device)
           case VK_RETURN: case VK_SPACE: if (!typematic) MenuInput(h, ui::Input::Accept); return 0;
+          case VK_F5: if (!typematic) MenuInput(h, ui::Input::Apply); return 0;  // apply_shortcut.h
           case VK_ESCAPE: case VK_BACK: if (!typematic) MenuInput(h, ui::Input::Back); return 0;
           default: break;
         }

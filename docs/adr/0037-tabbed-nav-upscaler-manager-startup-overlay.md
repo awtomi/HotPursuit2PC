@@ -357,3 +357,6 @@ fixed average-advance measure and fails when any would be ellipsized.
 - `kMaxBody` 15 -> 8 (card is shorter; `kApplyY` and the description strip derive from `kBodyEnd`). `g_pend` still covers every tab; the amber pending dot is per tab.
 - Tab width is 105 px (was 132): the Performance label falls back to the short key "Perf." (translated: Rend., Desemp., Perf., Leist., Prest.) when it would be cut. Not verified on screen (no headless overlay screenshot).
 - The launcher's "Controls card at start" help now says "F1, Controls tab" (6 languages).
+
+## Addendum (2026-12-12): F1 Apply shortcut
+- `Input::Apply` from any tab/row: XInput X (legend glyph follows [controls] glyphs: "X" / Square; Start still applies) and F5 (free: F1/F11/F12 are the only global keys; the game keys are not read in the menu). Same path as the Apply row (no dialog is involved); no-op without pending changes; ignored while a confirmation is open. Pure bindings in `native/src/apply_shortcut.h` (test_apply_shortcut). Row help for Apply names the shortcut; the legend shrinks its text (16 -> 11 px) instead of clipping. Not verified on screen.

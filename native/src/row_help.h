@@ -42,7 +42,7 @@ inline constexpr Entry kEntries[] = {
     {L"startup_controls", L"Shows a controls card for a few seconds when the game starts."},
     {L"reduce_motion", L"Reduces in-game animations in this menu and keeps 120 FPS at 60; the launcher has its own setting."},
     {L"quit", L"Closes the game and returns to Windows after you confirm."},
-    {L"apply", L"Saves the changed settings and applies them to the game."},
+    {L"apply", L"Saves the changed settings and applies them to the game. Shortcut from any row: X / F5."},
     {L"back", L"Closes this menu and returns to the game."},
 };
 

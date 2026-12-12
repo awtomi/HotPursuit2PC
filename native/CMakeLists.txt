@@ -98,6 +98,8 @@ if(BUILD_TESTING)
   target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_row_help SOURCES tests/test_row_help.cpp src/i18n.cpp LIBS user32)  # F1 row descriptions: all ids, 6 languages, <= 110 chars
   target_include_directories(test_row_help PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_apply_shortcut SOURCES tests/test_apply_shortcut.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # F1 Apply shortcut: X / Square, F5, glyph names
+  target_include_directories(test_apply_shortcut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_framerate_ui SOURCES tests/test_framerate_ui.cpp LIBS user32)  # [graphics] framerate 0/1/2 round-trip, F1 tab underline slide / reduce_motion snap
   target_include_directories(test_framerate_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
