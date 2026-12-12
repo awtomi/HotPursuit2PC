@@ -8,7 +8,7 @@ set(HP2_APP_ICON "${PROJECT_SOURCE_DIR}/installer/art/hp2.ico")  # embedded as a
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HP2_APP_ICON}")
 configure_file(res/hp2-native.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
-add_executable(hp2-native "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
+add_executable(hp2-native "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" res/hp2-native.manifest src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
                           src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
 if(BUILD_TESTING)
@@ -98,6 +98,8 @@ if(BUILD_TESTING)
   target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_monitor_pick SOURCES tests/test_monitor_pick.cpp)  # monitor choice by identity (id, device + size, primary), labels, [display] ini text (header only)
   target_include_directories(test_monitor_pick PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_dpi SOURCES tests/test_dpi.cpp)  # DPI scaling helper, WM_DPICHANGED policy (header only)
+  target_include_directories(test_dpi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_row_help SOURCES tests/test_row_help.cpp src/i18n.cpp LIBS user32)  # F1 row descriptions: all ids, 6 languages, <= 110 chars
   target_include_directories(test_row_help PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_apply_shortcut SOURCES tests/test_apply_shortcut.cpp src/input_glyphs.cpp src/controls.cpp LIBS user32)  # F1 Apply shortcut: X / Square, F5, glyph names

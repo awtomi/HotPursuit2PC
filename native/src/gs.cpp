@@ -7,6 +7,7 @@
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
+#include "dpi_util.h"
 #include "monitor_enum.h"
 #include "mouse_nav.h"
 #include "overlay.h"
@@ -562,6 +563,17 @@ void ApplyDisplayMode(HWND h) {  // borderless full screen on the window's monit
                  g_windowedRect.bottom - g_windowedRect.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | g_swpActivate);
   }
 }
+// Effective DPI of a monitor (shcore.dll, loaded once; 96 when unknown). With the Per-Monitor-V2 manifest the frame metrics differ per monitor.
+UINT MonitorDpi(HMONITOR m) {
+  using GetDpiFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  static const GetDpiFn fn = [] {
+    HMODULE sh = LoadLibraryW(L"shcore.dll");
+    return sh ? reinterpret_cast<GetDpiFn>(reinterpret_cast<void*>(GetProcAddress(sh, "GetDpiForMonitor"))) : nullptr;
+  }();
+  UINT x = 0, y = 0;
+  if (m && fn && SUCCEEDED(fn(m, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && x) return x;
+  return dpiutil::kBaseDpi;
+}
 // ---- monitor choice (ADR 0040). Window thread only.
 char g_displayLine[160] = {};  // HP2_DISPLAY test runs: the "display: monitor ..." log line, once (main.cpp logs it through TakeDisplayLine)
 std::atomic<bool> g_displayReady{false};
@@ -579,11 +591,8 @@ MonitorChoice ChooseWindowMonitor(const ui::Settings& s) {
   MonitorChoice c;
   const char* env = std::getenv("HP2_DISPLAY");
   const bool testRun = env && *env;
-  if (testRun) {  // physical coordinates: placement on a monitor with another scale than the primary needs the per-monitor awareness
-    using SetCtxFn = BOOL(WINAPI*)(HANDLE);
-    if (auto fn = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))))
-      fn(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-  }
+  // (Per-Monitor-V2 awareness comes from the embedded manifest, native/res/hp2-native.manifest: every rect here is in physical pixels, for
+  // players and for test runs alike.)
   const std::vector<monenum::Monitor> mons = monenum::Enumerate();
   if (mons.empty()) return c;
   std::size_t pick = 0;
@@ -873,6 +882,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       NoteMonitorState();
       g_overlayDirty = g_redraw = true;
       return DefWindowProcW(h, m, w, l);
+    case WM_DPICHANGED: {  // the window moved to a monitor with another scale (or the scale was changed): all rects are physical pixels
+      const bool full = !(GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW);  // borderless full screen: never resized, it stays on its monitor rectangle
+      if (dpiutil::UseSuggestedRect(full)) {
+        const RECT* r = reinterpret_cast<const RECT*>(l);
+        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+      }
+      g_overlayDirty = g_redraw = true;
+      return 0;
+    }
     case WM_MOVE:
       if (g_d3dActive) present::InvalidateRefreshHz();
       return 0;
@@ -1069,11 +1087,11 @@ void WindowThread() {
         r.bottom = r.right * (wide ? 9 : 3) / (wide ? 16 : 4);
       }
     }
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, MonitorDpi(chosen.mon.handle));  // (the frame of the monitor the window opens on)
     winX = mi.rcWork.left + (ww - (r.right - r.left)) / 2;
     winY = mi.rcWork.top + (wh - (r.bottom - r.top)) / 2;
   } else {
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());  // (Windows places it on the primary monitor)
   }
   g_hwnd = CreateWindowExW(g_noActivate ? WS_EX_NOACTIVATE : 0, L"HP2NativeWindow",
                            L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",

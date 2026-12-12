@@ -148,6 +148,8 @@ if(BUILD_TESTING)
   add_executable(test_icon_resource "${PROJECT_SOURCE_DIR}/tests/test_icon_resource.cpp")
   target_link_libraries(test_icon_resource PRIVATE hp2_build_flags)
   add_test(NAME icon_resource COMMAND test_icon_resource "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
+  # Both are Per-Monitor-V2 DPI aware through their embedded manifests (a DPI-unaware game is scaled by DWM on mixed-DPI setups).
+  add_test(NAME dpi_manifest COMMAND test_icon_resource --dpi-manifest "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
   add_test(NAME launcher_selftest COMMAND hp2-frontend --selftest)
   set_tests_properties(launcher_selftest PROPERTIES ENVIRONMENT "HP2_LAUNCHER_DIR=${CMAKE_CURRENT_BINARY_DIR}/selftest")

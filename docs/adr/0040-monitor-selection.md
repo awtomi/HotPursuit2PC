@@ -21,5 +21,12 @@ The window opened wherever Windows put it; only the test-only `HP2_DISPLAY=<n>` 
   that is not connected is shown as Auto, one `display: saved monitor ... not found` line goes to native.log, and the ini value is kept
   (it is rewritten only when the player changes the choice). The always-on `display:` log line names the monitor in use.
 
+## Addendum: DPI awareness of the game
+- The game exe had no DPI manifest: it was DPI-unaware, so on mixed-DPI setups (4K TV at 150 %+ next to 100 % monitors) Windows virtualized its rects and DWM scaled the window (blurry, wrong full-screen rect), while `HP2_DISPLAY` test runs called `SetProcessDpiAwarenessContext(-4)` at run time and therefore behaved differently from players.
+- Now `native/res/hp2-native.manifest` (same settings as the launcher's: `PerMonitorV2` + `true/pm` fallback, `longPathAware`, Win10/11 `supportedOS`) is added as a source of `hp2-native`; CMake merges it into the one manifest the linker embeds (no second manifest, no conflict). The runtime call is removed.
+- Every rect is therefore a physical pixel: `GetWindowRect`, `GetClientRect` (the presenter's back buffer and the overlay / startup card sizes follow it), `MONITORINFO`, `SetWindowPos`. The initial frame is sized with `AdjustWindowRectExForDpi` for the DPI of the monitor the window opens on.
+- `WM_DPICHANGED`: in a normal window the suggested RECT is applied; in borderless full screen nothing is resized (the window stays on its monitor rectangle). Pure helpers and the policy are in `dpi_util.h` (`test_dpi`); ctest `dpi_manifest` asserts the built game and launcher carry a `PerMonitorV2` manifest resource.
+- Not verified: no game run and no mixed-DPI hardware test.
+
 ## Not done here
-Per-monitor DPI handling and 144 Hz pacing are separate steps.
+144 Hz pacing is a separate step (ADR 0038 addendum).

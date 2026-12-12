@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### DPI awareness of the game
+- The game now declares Per-Monitor-V2 DPI awareness in its manifest (like the launcher). On mixed-DPI setups (for example a 4K TV at 150 % next to 100 % monitors) it is no longer scaled and blurred by Windows, and full screen covers the real monitor. A DPI change moves a normal window to Windows' suggested rectangle and never resizes a full-screen one. ADR 0040 addendum. Not tested on real mixed-DPI hardware.
+
 ### Monitor selection
 - New **Monitor** setting (launcher Display page, F1 Display tab): Auto (main monitor) or any connected monitor, listed as `Monitor N: name WxH @Hz`. In the game the window moves to the chosen monitor at once (full screen covers it); at start the window opens on it.
 - Saved in `hp2native.ini [display]` by the monitor's identity, so re-ordering monitors does not change it. A monitor that is unplugged falls back to the main one (noted in native.log) and the choice is kept for when it returns. Plugging / unplugging while playing re-places the window.
