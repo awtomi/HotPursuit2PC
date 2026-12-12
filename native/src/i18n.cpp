@@ -27,6 +27,7 @@ const Row kRows[] = {
     {L"Disc & Setup", L"Disco e instalación", L"Disco e instalação", L"Disque et installation", L"Disc & Einrichtung", L"Disco e installazione"},
     {L"About", L"Acerca de", L"Sobre", L"À propos", L"Info", L"Informazioni"},
     {L"Setup", L"Instalación", L"Instalação", L"Installation", L"Einrichtung", L"Installazione"},
+    {L"Game controls", L"Controles del juego", L"Controles do jogo", L"Commandes du jeu", L"Spielsteuerung", L"Comandi di gioco"},
     {L"Choose", L"Elegir", L"Selecionar", L"Choisir", L"Auswählen", L"Seleziona"},
     {L"Go back", L"Atrás", L"Voltar", L"Retour", L"Zurück", L"Indietro"},
     {L"Change", L"Cambiar", L"Alterar", L"Modifier", L"Ändern", L"Cambia"},

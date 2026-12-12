@@ -112,9 +112,12 @@ constexpr float kTitleH = 36;                    // the window's own title bar
 constexpr float kStripY = 62, kStripH = 46, kRulesY = 114, kPanelX = 280, kPanelY = 140, kPanelR = 1252, kPanelB = 632;
 constexpr float kTickerY = 642, kTickerH = 30;
 constexpr float kIn0 = 304, kIn1 = 1228;  // inside the panel
+constexpr float kRailPitch = 41, kRailRowH = 37;  // the page rail's rows (11 pages)
 constexpr int kShotCols = 5, kShotRows = 3, kThumbCap = 120;  // the Screenshots grid, and how many decoded thumbnails stay in memory
 
-enum class Page { Home, Settings, Controls, Saves, Screenshots, Textures, Setup, Storage, About, Count };
+// The rail's order (ADR 0039 addendum, "Settings organization by task"): the transitions and LB / RB follow it.
+enum class Page { Home, Display, Performance, Controls, Audio, Textures, Launcher, Saves, Screenshots, Setup, About, Count };
+constexpr bool IsSettingsPage(Page p) { return p == Page::Display || p == Page::Performance || p == Page::Audio || p == Page::Launcher; }  // (the pages made of kRows)
 // Welcome..Ready: the setup wizard of a PC with no disc. The OOBE (oobe_profile.h) adds Language first and Profile, Look, [Controls],
 // Summary after the disc steps (Ready is the wizard without the OOBE).
 enum class Step { Welcome, Disc, Copy, Check, Prepare, Ready, Language, Profile, Look, Controls, Summary };
@@ -1163,9 +1166,9 @@ void GoPage(Page p, bool toRail) {
     if (p == Page::Setup) {
       RefreshDisc();
       RefreshCaches();
+      if (hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kStorage)) StartMeasure();  // (the Storage group, when it was left open)
     }
     if (p == Page::Textures) RefreshTextures();
-    if (p == Page::Storage) StartMeasure();
   }
   g.focusRail = toRail;
   g.focus = toRail ? kRail + static_cast<int>(p) : -1;
@@ -1944,7 +1947,7 @@ void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
 }
 
 // --------------------------------------------------------------------------------------------------- chrome ----
-const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"Storage", L"About"};
+const wchar_t* kPageTitles[] = {L"Hot Pursuit 2", L"Display", L"Performance", L"Controls", L"Audio", L"HD Textures", L"Launcher", L"Memory Card", L"Screenshots", L"Disc & Setup", L"About"};
 
 void PaintTitleBar(Graphics& gr) {
   SolidBrush dark{Color(pal.titleBar)};
@@ -1972,9 +1975,9 @@ void PaintTitleBar(Graphics& gr) {
 void PaintPageTitle(Graphics& gr, const std::wstring& title) { st::Title(gr, title, 300, kStripY - 22, 62); }
 
 void PaintRail(Graphics& gr) {
-  const wchar_t* names[] = {L"Play", L"Settings", L"Controls", L"Memory Card", L"Screenshots", L"HD Textures", L"Disc & Setup", L"Storage", L"About"};
+  const wchar_t* names[] = {L"Play", L"Display", L"Performance", L"Controls", L"Audio", L"HD Textures", L"Launcher", L"Saves", L"Screenshots", L"Setup", L"About"};
   for (int i = 0; i < static_cast<int>(Page::Count); ++i) {
-    const RectF r(18, kPanelY + 6 + i * 50.0f, 240, 44);
+    const RectF r(18, kPanelY + 6 + i * kRailPitch, 240, kRailRowH);
     const bool sel = static_cast<int>(g.page) == i;
     const bool f = Add(kRail + i, r, i, -1);
     FxRow(gr, kRail + i, r, sel || f);  // the page shown keeps its band; only the focus is orange (as in the game, one at a time)
@@ -1987,7 +1990,7 @@ void PaintRail(Graphics& gr) {
     const std::vector<glyphs::Glyph> tabs = glyphs::ForRole(dev, glyphs::Role::Tabs);
     if (tabs.size() == 2) {
       const float gh = 22, cx = 18 + 240.0f / 2;
-      const float lastBottom = kPanelY + 6 + (static_cast<int>(Page::Count) - 1) * 50.0f + 44;
+      const float lastBottom = kPanelY + 6 + (static_cast<int>(Page::Count) - 1) * kRailPitch + kRailRowH;
       const float wl = st::DrawGlyph(gr, 0, 0, gh, tabs[0], false), wr = st::DrawGlyph(gr, 0, 0, gh, tabs[1], false);
       st::DrawGlyph(gr, cx - wl / 2, kPanelY - gh - 2, gh, tabs[0]);
       st::DrawGlyph(gr, cx - wr / 2, lastBottom + hp2layout::kGapXS, gh, tabs[1]);
@@ -2360,84 +2363,84 @@ void FollowFocus() {
 struct SettingRow {
   int setting;        // index into ui::Setting(), -1: the launcher's own "after the game", -2: its background
   const wchar_t* key; // the setting's ini key (checked against ui::Setting() by the self-test: the indices cannot drift)
-  int group;          // 0 Picture, 1 Filters (left column); 2 16:9 layout, 3 General, 4 Audio, 5 Launcher (right column)
+  Page page;          // the page it is shown on: Display, Performance, Controls (below the key table), Audio, Launcher
   const wchar_t* help;
 };
 // The frame-rate row's help while "120 FPS (Experimental)" is chosen (in place of the 30 / 60 text).
 const wchar_t* const kHelpFrameRate120 =
     L"Experimental: menus and overlay at 120 Hz; game motion stays 60 (authentic speed). Needs a 120 Hz+ display; falls back to 60 automatically.";
 const SettingRow kRows[] = {
-    {-3, L"", 0,
+    {-3, L"", Page::Performance,
      L"Sets resolution, frame rate, filtering and the texture pack's quality together for a kind of PC. Minimum suits two-core PCs "
      L"and older graphics, Ultra needs a fast graphics card. The diamond marks what suits this PC; changing any option below by hand "
      L"shows Custom."},
-    {1, L"resolution", 0,
+    {1, L"resolution", Page::Performance,
      L"Renders the game at a multiple of the PS2's resolution and averages it down to your screen (supersampling): "
      L"higher is sharper and smoother, and needs a faster graphics card. If the game stutters, choose a lower one."},
-    {2, L"framerate", 0, L"60 doubles the PlayStation 2's 30 frames per second in races, with the game at its normal speed. 30 is the original."},
-    {6, L"aspect_ratio", 0,
+    {2, L"framerate", Page::Performance, L"60 doubles the PlayStation 2's 30 frames per second in races, with the game at its normal speed. 30 is the original."},
+    {6, L"aspect_ratio", Page::Display,
      L"16:9 shows a wider view in races and keeps the menus' shape. Changing between 16:9 and 4:3 takes effect the next "
      L"time the game starts."},
-    {3, L"fullscreen", 0, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
-    {4, L"vsync", 0, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
-    {-7, L"", 0,
+    {3, L"fullscreen", Page::Display, L"Full screen covers the whole monitor. In the game, Alt+Enter or F11 switches at any time."},
+    {4, L"vsync", Page::Performance, L"On: steady motion without tearing. Off: slightly lower delay; the picture may tear."},
+    {-7, L"", Page::Display,
      L"Km/h or mph on the speedometer and in the menus. Auto follows your PC's region (the United Kingdom and the United States "
      L"use mph). Takes effect the next time the game starts; a profile the game already saved keeps its own choice with Auto."},
-    {5, L"filter", 1, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
-    {11, L"sharpen", 1, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
-    {12, L"scanlines", 1, L"Darkens alternate lines like a CRT television."},
-    {13, L"antialiasing", 1,
+    {5, L"filter", Page::Display, L"How the picture is scaled to your screen. Sharp bilinear keeps it crisp without jagged edges."},
+    {11, L"sharpen", Page::Display, L"Adds contrast to edges. Off or Low suits most screens; higher values can make edges shimmer."},
+    {12, L"scanlines", Page::Display, L"Darkens alternate lines like a CRT television."},
+    {13, L"antialiasing", Page::Performance,
      L"Smooths jagged edges (FXAA). Works at every internal resolution; at the highest ones the picture is already "
      L"smooth, so the difference is small."},
-    {10, L"anisotropic", 1,
+    {10, L"anisotropic", Page::Performance,
      L"Keeps textures on the road and other surfaces at a slant sharp into the distance instead of smearing them (texture packs "
      L"only). Off is the old smoother look; higher costs a little speed."},
-    {7, L"side_bars", 2,
+    {7, L"side_bars", Page::Display,
      L"In 16:9, the menus and movies keep their 4:3 shape. Matched edges continues the picture's own edge colours into the side "
      L"bars; Black leaves them plain."},
-    {8, L"hud_edges", 2,
+    {8, L"hud_edges", Page::Display,
      L"In 16:9 races, puts the speedometer and the other HUD elements at the screen's edges, where the 4:3 picture had them, "
      L"instead of squeezed towards the middle."},
-    {9, L"letterbox_wide", 2,
+    {9, L"letterbox_wide", Page::Display,
      L"In 16:9, the game's own black bars (pre-race camera, countdown) run across the whole screen. Off keeps them as wide as "
      L"the 4:3 picture."},
-    {0, L"renderer", 3,
+    {0, L"renderer", Page::Performance,
      L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
      L"kept for comparison."},
-    {15, L"language", 3, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
-    {16, L"mouse_menus", 3,
+    {15, L"language", Page::Launcher, L"The language of the launcher and of the in-game settings menu. The game's own text stays as it is on your disc."},
+    {16, L"mouse_menus", Page::Controls,
      L"With the mouse, the game's own menus follow the pointer: hovering a line selects it, a left click accepts, a right click goes "
      L"back, and the wheel changes the selected value. The keyboard and the controller still work and take over at once."},
-    {-1, L"", 3, L"What happens when you quit the game: come back to this launcher, or close it too."},
-    {-2, L"", 3, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
-    {-4, L"", 3,
+    {-1, L"", Page::Launcher, L"What happens when you quit the game: come back to this launcher, or close it too."},
+    {-2, L"", Page::Launcher, L"Behind this window: a slow slideshow of your screenshots (the picture follows the mouse a little), or the plain blueprint grid."},
+    {-4, L"", Page::Launcher,
      L"The look of the launcher. Game UI Inspired is the style of the game's own menus; Simple Game UI keeps its colours, flat and clean; "
      L"System UI follows Windows 11, with your accent colour."},
-    {-5, L"", 3, L"Light or dark for System UI. Auto follows Windows (read when the launcher starts). The other two looks are always dark."},
-    {-8, L"", 3,
+    {-5, L"", Page::Launcher, L"Light or dark for System UI. Auto follows Windows (read when the launcher starts). The other two looks are always dark."},
+    {-8, L"", Page::Launcher,
      L"Scales the launcher's text, buttons and spacing inside the window (75% to 150%). Larger values render sharper, bigger text; "
      L"smaller values fit more options on screen."},
-    {-9, L"", 3,
+    {-9, L"", Page::Launcher,
      L"A slow, looping camera movement over the background pictures, with a dark vignette that keeps the text easy to read. Off "
      L"keeps the picture still. Not used while Reduce animations and effects is on."},
-    {-14, L"", 3,
+    {-14, L"", Page::Controls,
      L"How far a controller stick must move from the centre before the game notices it (0% to 40%). Raise it if the car drifts or the menu "
      L"moves by itself; lower it for a very precise stick. Past the dead zone the stick still reaches its full range."},
-    {-16, L"", 3,
+    {-16, L"", Page::Controls,
      L"How strongly the controller vibrates when the game asks for it, in crashes and on rough ground. Off turns the vibration off here; the game's own Vibration option must be on as well."},
-    {-17, L"", 3,
+    {-17, L"", Page::Controls,
      L"Shows the game's controls (for your keyboard or controller) for a few seconds each time the game starts. In the game: F1, System tab."},
-    {-10, L"", 4, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
-    {-11, L"", 4, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
-    {-12, L"", 4, L"The loudness of engines, tyres, crashes and the other sound effects."},
-    {-13, L"", 4, L"The loudness of the police radio and the other spoken voices."},
-    {-6, L"", 5,
+    {-10, L"", Page::Audio, L"The overall loudness of the game: music, sound effects and radio together. Changes apply at once in the game."},
+    {-11, L"", Page::Audio, L"The loudness of the music, including the sound of the movies. 0% turns it off."},
+    {-12, L"", Page::Audio, L"The loudness of engines, tyres, crashes and the other sound effects."},
+    {-13, L"", Page::Audio, L"The loudness of the police radio and the other spoken voices."},
+    {-6, L"", Page::Launcher,
      L"Turns off the launcher's background motion, zoom effects and translucency for snappier menus on slow PCs. Applies to the "
      L"launcher only. Game animations and the 120 FPS mode are set separately in F1 (System)."},
-    {-18, L"", 5,
+    {-18, L"", Page::Launcher,
      L"How the launcher changes from one page to another. Slide is the subtle default; Game imitates the game's own menus, with the "
      L"rows landing one after another. Off is instant, and Reduce animations and effects turns every transition off."},
-    {-15, L"", 5,
+    {-15, L"", Page::Launcher,
      L"Artwork is read from your own disc and kept only on this PC. Off: the launcher uses only its own drawn art."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
@@ -2582,15 +2585,15 @@ void LockIcon(Graphics& gr, float x, float y, ARGB c) {
 }
 
 int g_settingsFocusRow = -1;    // the row under the focus (the explanation plate is drawn outside the scrolled view)
-int g_settingsFocusGroup = -1;  // or the group header under it
 
-// Opens / closes a collapsible group (Settings, Setup's Versions, Textures' Advanced; the choice is kept in launcher.ini).
+// Opens / closes a collapsible group (Setup's Versions and Storage, Textures' Advanced; the choice is kept in launcher.ini).
 void ToggleGroup(int group) {
   if (!hp2groups::Collapsible(group)) return;
   CloseDrop();
   g.armed = -1;  // (a "press again" button inside a group that folds away is disarmed)
   g.cfg.groupsOpen = hp2groups::Toggle(g.cfg.groupsOpen, group);
   SaveConfig(g.paths, g.cfg);
+  if (group == hp2groups::kStorage && hp2groups::IsOpen(g.cfg.groupsOpen, group)) StartMeasure();  // (the numbers are measured when the group is shown)
   g.dirty = true;
 }
 
@@ -2621,137 +2624,133 @@ void GroupHeader(Graphics& gr, int group, int count, bool open, const RectF& r, 
   gr.DrawLine(&rule, r.X, r.GetBottom() + 1.5f, r.GetRight(), r.GetBottom() + 1.5f);
 }
 
+// The 16:9 layout rows (side bars, HUD at the edges, wide letterbox): dimmed while the picture is 4:3.
+bool IsLayoutRow(int setting) { return setting >= 7 && setting <= 9; }
+
+// One settings row: the name at the left, the value box at the right, a padlock when PlayStation 2 Native Edition fixes it. `nav` is
+// its keyboard / controller order. Returns true when it has the focus.
+bool PaintSettingRow(Graphics& gr, int r, const RectF& row, int nav, bool dim169) {
+  const float x = row.X, y = row.Y, w = row.Width, rowH = row.Height;
+  int count = 0;
+  const int v = RowValue(r, nullptr, &count);
+  const int setting = kRows[r].setting;
+  std::wstring value = setting == 1    ? QualityLabel(v, false)
+                       : setting == -3 ? kPresetNames[v]
+                       : setting == -2 ? (v ? L"Classic" : L"Screenshots")
+                       : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
+                       : setting == -5 ? (v == 1 ? ThemeLight() : v == 2 ? L"Dark" : L"Auto")
+                       : setting == -6 ? (v ? L"On" : L"Off")
+                       : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
+                       : setting == -9 ? (v ? L"On" : L"Off")
+                       : setting == -15 ? (v ? L"On" : L"Off")
+                       : setting == -7 ? kSpeedNames[v]
+                       : setting == -18 ? kTransitionNames[v]
+                       : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
+                       : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
+                       : IsRumbleRow(setting) ? (v == 0 ? L"Off" : std::to_wstring(v * rumble::kStep) + L"%")
+                       : IsCardRow(setting) ? (v ? L"On" : L"Off")
+                       : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
+                                       : ui::Setting(setting).names[v];
+  const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
+  const RectF boxR = ValueBox(gr, row, value, 20, nameEnd);
+  const RectF valueR(boxR.X + 6, y, boxR.Width - 36, rowH);
+  const bool f = Add(kSetRow + r, row, nav, 0, true, boxR, nameEnd);
+  FxRow(gr, kSetRow + r, row, f);
+  if (f && hp2style::look.kind != hp2style::LookKind::System) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
+    SolidBrush bar{Color(pal.orangeHi)};
+    gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
+  }
+  const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
+  const bool dimmed = !locked && dim169 && IsLayoutRow(setting);
+  // the label gets the room the value leaves it (a long translation shrinks to 78 %, then is cut with "...")
+  const float labW = std::max(80.0f, boxR.X - 12 - (x + 16));  // the room the value box leaves the label; it is fitted into it and drawn in it
+  const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), labW, 20);
+  if (locked) {
+    st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+    st::Outlined(gr, value, RectF(x + w * 0.34f, y, w * 0.66f - 34, rowH), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
+    LockIcon(gr, row.GetRight() - 22, y + rowH / 2 - 7, f ? pal.dim : pal.faint);
+  } else if (dimmed) {  // still changeable, drawn quiet
+    st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
+    ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
+    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
+    DropArrow(gr, kSetRow + r, boxR, false);
+  } else {
+    MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, labW, rowH), lab.size, f, Align::Left);
+    // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
+    ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
+    st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
+    DropArrow(gr, kSetRow + r, boxR, f);
+  }
+  if (((setting == 1 && v == g.recommended) || (setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
+    const float cy = y + rowH / 2;
+    const PointF d[] = {{x + 8, cy}, {x + 12, cy - 4}, {x + 16, cy}, {x + 12, cy + 4}};
+    SolidBrush amber{Color(pal.orangeHi)};
+    gr.FillPolygon(&amber, d, 4);
+  }
+  if (f) g_settingsFocusRow = r;
+  return f;
+}
+
+// The first row of kRows shown on `page` (-1: none).
+int FirstRowOf(Page page) {
+  for (int r = 0; r < kRowCount; ++r)
+    if (kRows[r].page == page) return r;
+  return -1;
+}
+
+// Display, Performance, Audio and Launcher: the rows of kRows that belong to the page (ADR 0039 addendum, settings by task), in two
+// columns in reading order (Up/Down walk them in that order; one column when a large Interface Scale stacks them); the explanation of
+// the focused row on a plate along the bottom. Display and Performance end with Reset to Defaults (or the Native Edition note).
 void PaintSettings(Graphics& gr) {
-  // Two columns in reading order (Up/Down walk them in that order): the picture and its filters at the left, the 16:9 layout and
-  // the general options at the right; the explanation of the focused row on a plate along the bottom. Picture is always open; the
-  // other groups fold under a header (closed by default). The rows scroll (wheel) inside the viewport above the plate; with a large
-  // Interface Scale the two columns stack into one. Rows of a closed group are not added: no hit-test, no focus.
   const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, 524 - (kPanelY + 4));
   const GraphicsState view = BeginView(gr, viewport);
   const float availW = (kIn1 - kIn0) / vw.s;  // the width of the page in page units
   const bool stack = uiscale::StackColumns(kIn1 - kIn0, 900.0f, vw.s);
   const float colGap = hp2layout::kGapM, colWide = stack ? availW : (availW - colGap) / 2;
   const float colX[2] = {kIn0, stack ? kIn0 : kIn0 + colWide + colGap}, w = colWide;
-  const float rowH = static_cast<float>(hp2layout::kRowH);
-  int rowGroup[kRowCount], groupCount[hp2groups::kCount] = {};
-  for (int r = 0; r < kRowCount; ++r) {
-    rowGroup[r] = kRows[r].group;
-    ++groupCount[kRows[r].group];
+  const float rowH = static_cast<float>(hp2layout::kRowH), pitch = rowH + 2;
+  std::vector<int> rows;
+  for (int r = 0; r < kRowCount; ++r)
+    if (kRows[r].page == g.page) rows.push_back(r);
+  const int n = static_cast<int>(rows.size());
+  const bool twoCols = !stack && n > 5;
+  const int left = twoCols ? (n + 1) / 2 : n;
+  float top = 150;
+  if (g.page == Page::Launcher) {  // its note: these options change only this window
+    const std::wstring sub = T(L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).");
+    const float subH = st::PlainHeight(gr, sub, availW - 4, 14);
+    Body(gr, sub, RectF(kIn0 + 4, top, availW - 4, subH), pal.dim, 14);
+    top += subH + 10;
   }
-  hp2groups::Params prm;
-  prm.stack = stack;
-  prm.mask = g.cfg.groupsOpen;
-  const wchar_t* const ps2Note = L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.";
-  const float ps2NoteH = Ps2On() ? std::max(48.0f, st::PlainHeight(gr, ps2Note, w, 14) + 2.0f) : 0.0f;  // (a language may need a third line)
-  prm.leadingRight = Ps2On() ? ps2NoteH + 12.0f : rowH + hp2layout::kGapM;  // the Reset button (or its note) tops the right column
-  const std::wstring sub = T(L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).");
-  const float subH = st::PlainHeight(gr, sub, w - 4, 14);
-  prm.subtitleH[hp2groups::kLauncher] = subH + 6;  // (shown under the Launcher header while it is open)
-  const hp2groups::Plan plan = hp2groups::Compute(rowGroup, kRowCount, prm);
-
-  int nav = 0, focusedRow = -1, focusedGroup = -1, lastGroup = -1;
-  auto resetControl = [&](float y, int c) {
-    if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
-      Body(gr, ps2Note, RectF(colX[c], y, w, ps2NoteH), pal.orangeHi, 14);
-    } else {
-      Button(gr, kSetReset, RectF(colX[c], y, 300, rowH), L"Reset to Defaults", nav++, 0, 19, true, Align::Left);
-    }
-  };
-  bool resetDrawn = stack;  // (two columns: Reset tops the right column, so it comes in the focus order right before its first group)
   const bool dim169 = g.set.aspect != 0;  // the 16:9 layout options do nothing in 4:3 (dimmed only)
-  for (int r = 0; r < kRowCount; ++r) {
-    const int group = kRows[r].group;
-    const hp2groups::RowPos& rp = plan.rows[static_cast<std::size_t>(r)];
-    const float x = colX[rp.col];
-    const bool open = hp2groups::IsOpen(prm.mask, group);
-    if (group != lastGroup) {
-      lastGroup = group;
-      if (!resetDrawn && rp.col == 1) {
-        resetDrawn = true;
-        resetControl(prm.top, 1);
-      }
-      const RectF band(x, plan.headY[group], w, rowH);
-      const bool hf = hp2groups::Collapsible(group) && Add(kSetGroup + group, band, nav++, 0);
-      if (hf) focusedGroup = group;
-      const bool note = group == hp2groups::kLayout169 && dim169;
-      GroupHeader(gr, group, groupCount[group], open, band, hf, note ? T(L"Applies to 16:9 only") : std::wstring());
-      if (group == hp2groups::kLauncher && open)  // its subtitle: these options change only this window
-        Body(gr, sub, RectF(x + 4, plan.headY[group] + prm.headH, w - 4, subH), pal.dim, 14);
-    }
-    if (!rp.visible) continue;
-    const float y = rp.y;
-    const RectF row(x, y, w, rowH);
-    int count = 0;
-    const int v = RowValue(r, nullptr, &count);
-    const int setting = kRows[r].setting;
-    std::wstring value = setting == 1    ? QualityLabel(v, false)
-                         : setting == -3 ? kPresetNames[v]
-                         : setting == -2 ? (v ? L"Classic" : L"Screenshots")
-                         : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
-                         : setting == -5 ? (v == 1 ? ThemeLight() : v == 2 ? L"Dark" : L"Auto")
-                         : setting == -6 ? (v ? L"On" : L"Off")
-                         : setting == -8 ? std::to_wstring(uiscale::kSteps[std::clamp(v, 0, uiscale::kStepCount - 1)]) + L"%"
-                         : setting == -9 ? (v ? L"On" : L"Off")
-                         : setting == -15 ? (v ? L"On" : L"Off")
-                         : setting == -7 ? kSpeedNames[v]
-                         : setting == -18 ? kTransitionNames[v]
-                         : IsAudioRow(setting) ? std::to_wstring(v * audiogain::kStep) + L"%"
-                         : IsDeadzoneRow(setting) ? std::to_wstring(v * deadzone::kStep) + L"%"
-                         : IsRumbleRow(setting) ? (v == 0 ? L"Off" : std::to_wstring(v * rumble::kStep) + L"%")
-                         : IsCardRow(setting) ? (v ? L"On" : L"Off")
-                         : setting < 0   ? (v ? L"Close the launcher" : L"Show the launcher")
-                                         : ui::Setting(setting).names[v];
-    const float nameEnd = x + w * 0.34f;  // the setting-name column ends here: a list never reaches left of it
-    const RectF boxR = ValueBox(gr, row, value, 20, nameEnd);
-    const RectF valueR(boxR.X + 6, y, boxR.Width - 36, rowH);
-    const bool f = Add(kSetRow + r, row, nav++, 0, true, boxR, nameEnd);
-    if (f) focusedRow = r;
-    FxRow(gr, kSetRow + r, row, f);
-    if (f && hp2style::look.kind != hp2style::LookKind::System) {  // the selection: an amber bar at the left edge on top of the orange lettering and underline
-      SolidBrush bar{Color(pal.orangeHi)};
-      gr.FillRectangle(&bar, row.X, row.Y, 4.0f, row.Height);
-    }
-    const bool locked = RowLocked(setting);  // PlayStation 2 Native Edition fixes it: greyed, with a small padlock instead of the arrow
-    const bool dimmed = !locked && dim169 && group == hp2groups::kLayout169;
-    // the label gets the room the value leaves it (a long translation shrinks to 78 %, then is cut with "...")
-    const float labW = std::max(80.0f, boxR.X - 12 - (x + 16));  // the room the value box leaves the label; it is fitted into it and drawn in it
-    const st::FitResult lab = st::FitOutlined(gr, RowLabel(r), labW, 20);
-    if (locked) {
-      st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
-      st::Outlined(gr, value, RectF(x + w * 0.34f, y, w * 0.66f - 34, rowH), st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
-      LockIcon(gr, row.GetRight() - 22, y + rowH / 2 - 7, f ? pal.dim : pal.faint);
-    } else if (dimmed) {  // still changeable, drawn quiet
-      st::Outlined(gr, lab.text, RectF(x + 16, y, labW, rowH), st::ItemFamily(), FontStyleBold, lab.size, f ? pal.dim : pal.faint, Align::Left, 0.0f);
-      ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
-      st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.dim : pal.faint, Align::Right, 0.0f);
-      DropArrow(gr, kSetRow + r, boxR, false);
-    } else {
-      MenuItem(gr, kSetRow + r, lab.text, RectF(x + 16, y, labW, rowH), lab.size, f, Align::Left);
-      // the value is the brightest text of the row (white-silver), so it reads at a glance against the dimmer label
-      ValueBoxFrame(gr, boxR, f || g.drop.id == kSetRow + r);
-      st::Outlined(gr, value, valueR, st::ItemFamily(), FontStyleBold, 20, f ? pal.orangeHi : pal.value, Align::Right, 0.0f);
-      DropArrow(gr, kSetRow + r, boxR, f);
-    }
-    if (((kRows[r].setting == 1 && v == g.recommended) || (kRows[r].setting == -3 && v == static_cast<int>(g.rec.preset))) && !f) {  // a small amber diamond: the choice recommended for this PC
-      const float cy = y + rowH / 2;
-      const PointF d[] = {{x + 8, cy}, {x + 12, cy - 4}, {x + 16, cy}, {x + 12, cy + 4}};
-      SolidBrush amber{Color(pal.orangeHi)};
-      gr.FillPolygon(&amber, d, 4);
-    }
+  float colEnd[2] = {top, top};
+  int nav = 0;
+  g_settingsFocusRow = -1;
+  for (int i = 0; i < n; ++i) {
+    const int c = i < left ? 0 : 1;
+    const float y = top + (c == 0 ? i : i - left) * pitch;
+    PaintSettingRow(gr, rows[static_cast<std::size_t>(i)], RectF(colX[c], y, w, rowH), nav++, dim169);
+    colEnd[c] = y + pitch;
   }
-  float bottom = std::max(plan.colEnd[0], plan.colEnd[1]);
-  if (stack) {
-    resetControl(bottom + hp2layout::kGapM, 0);
-    bottom += hp2layout::kGapM + (Ps2On() ? ps2NoteH : rowH);
+  float bottom = std::max(colEnd[0], colEnd[1]);
+  if (g.page == Page::Display || g.page == Page::Performance) {
+    const wchar_t* const ps2Note = L"PlayStation 2 Native Edition is on: the greyed options are fixed. Switch back to Enhanced on Home.";
+    bottom += hp2layout::kGapS;
+    if (Ps2On()) {  // (the profile fixes the picture; Reset would fight it)
+      const float h = std::max(48.0f, st::PlainHeight(gr, ps2Note, availW, 14) + 2.0f);
+      Body(gr, ps2Note, RectF(kIn0, bottom, availW, h), pal.orangeHi, 14);
+      bottom += h;
+    } else {
+      Button(gr, kSetReset, RectF(kIn0, bottom, 300, rowH), L"Reset to Defaults", nav++, 0, 19, true, Align::Left);
+      bottom += rowH;
+    }
   }
   vw.bottom = bottom + hp2layout::kGapM;
-  g_settingsFocusRow = focusedRow;
-  g_settingsFocusGroup = focusedGroup;
   EndView(gr, view);
 }
 
 // The explanation of the focused row, on a plate along the bottom of the panel (not scrolled, not scaled).
-void PaintSettingsPlate(Graphics& gr) {
+void PaintSettingsPlate(Graphics& gr, const wchar_t* idle = L"Pick a setting to see what it does.") {
   const int focusedRow = g_settingsFocusRow;
   const RectF plate(kIn0, 530, kIn1 - kIn0, 98);
   {
@@ -2775,14 +2774,8 @@ void PaintSettingsPlate(Graphics& gr) {
       st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, pal.orangeHi,
                 Align::Right);
     }
-  } else if (g_settingsFocusGroup >= 0) {
-    const bool open = hp2groups::IsOpen(g.cfg.groupsOpen, g_settingsFocusGroup);
-    Section(gr, hp2groups::Title(g_settingsFocusGroup), plate.X + 16, plate.Y + 8, 300);
-    Body(gr, open ? T(L"Press Enter (or A) to hide this group's options. Your choice is remembered.")
-                  : T(L"Press Enter (or A) to show this group's options. Your choice is remembered."),
-         RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
   } else {
-    Body(gr, L"Pick a setting to see what it does.", RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
+    Body(gr, idle, RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
   }
 }
 
@@ -2819,6 +2812,10 @@ void Assign(bool pad, int action, int slot, int value) {
 }
 
 void PaintControls(Graphics& gr) {
+  // The pickers and the key table, then the game's controller / mouse options (kRows of this page); the page scrolls above the plate.
+  const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, 524 - (kPanelY + 4));
+  const GraphicsState view = BeginView(gr, viewport);
+  g_settingsFocusRow = -1;
   const float x = kIn0, w = kIn1 - kIn0;
   auto option = [&](int id, float ox, float ow, const std::wstring& label, const std::wstring& value, int col, float lw = 160) {
     const RectF r(ox, 150, ow, 34);
@@ -2877,6 +2874,23 @@ void PaintControls(Graphics& gr) {
     const std::wstring label = std::wstring(i18n::T(L"Modern menu buttons")) + L": " + i18n::T(g.ctl.modernMenuConfirm ? L"PS2 (A/Y)" : L"Xbox (A/B)");
     Button(gr, kCtlMenuConfirm, RectF(x + 590, by + 34, w - 590, 30), label, ctl::kActionCount + 2, 0, 17);
   }
+  float y = by + 76;
+  Section(gr, L"Game controls", x, y, w);
+  y += 34;
+  std::vector<int> rows;
+  for (int r = 0; r < kRowCount; ++r)
+    if (kRows[r].page == Page::Controls) rows.push_back(r);
+  const float colGap = hp2layout::kGapM, colW = (w - colGap) / 2, rowH = static_cast<float>(hp2layout::kRowH), pitch = rowH + 2;
+  const int half = (static_cast<int>(rows.size()) + 1) / 2;
+  float end = y;
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    const int c = i < half ? 0 : 1;
+    const float ry = y + (c == 0 ? i : i - half) * pitch;
+    PaintSettingRow(gr, rows[static_cast<std::size_t>(i)], RectF(x + c * (colW + colGap), ry, colW, rowH), ctl::kActionCount + 3 + i, false);
+    end = std::max(end, ry + pitch);
+  }
+  vw.bottom = end + hp2layout::kGapM;
+  EndView(gr, view);
 }
 
 void PaintSaves(Graphics& gr) {
@@ -3545,7 +3559,11 @@ void PaintGuide(Graphics& gr) {
   Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
 }
 
+float PaintStorage(Graphics& gr, float y0, int nav);
+
 void PaintSetup(Graphics& gr) {
+  // Scrolls only when the Versions / Storage groups are open (closed, everything fits the panel as before).
+  const GraphicsState view = BeginView(gr, RectF(kPanelX, kPanelY + 4, kPanelR - kPanelX, kPanelB - 2 - (kPanelY + 4)));
   float y = 154;
   auto row = [&](const std::wstring& label, const std::wstring& value, int ok) {  // ok: 1 tick, 0 cross, -1 none
     st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, 36), false);
@@ -3576,6 +3594,7 @@ void PaintSetup(Graphics& gr) {
   row(L"Recompiler", g.paths.recomp.empty() ? L"hp2recomp.exe not found" : g.paths.recomp.filename().wstring(), g.paths.recomp.empty() ? 0 : 1);
   const bool busy = g.job.running && g.job.job != Job::CheckPackage;
   const bool versionsOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kVersions);
+  float noteY = 598.0f;
   if (busy) {
     PaintJob(gr, kIn0, 412, 640);
     Button(gr, kJobCancel, RectF(kIn0 + 680, 404, 180, 40), L"Cancel", 0, 0, 21);
@@ -3602,14 +3621,26 @@ void PaintSetup(Graphics& gr) {
       Button(gr, kSetupUpdate, ToRectF(vc[0]), L"Check for Updates", 3, 0, 21, !g.updBusy);
       Button(gr, kSetupOlder, ToRectF(vc[1]), L"Older Versions", 3, 1, 21);
     }
+    // the collapsible Storage group (Open Data Folder, Refresh, what the data folder holds and the deletes; closed by default)
+    const float storY = versionsOpen ? 608.0f : 554.0f;
+    const bool storOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kStorage);
+    const int storNav = versionsOpen ? 4 : 3;
+    const RectF sh(kIn0, storY, 910, static_cast<float>(hp2layout::kRowH));
+    const bool sf = Add(kSetGroup + static_cast<int>(hp2groups::kStorage), sh, storNav, 0);
+    GroupHeader(gr, hp2groups::kStorage, 2, storOpen, sh, sf, std::wstring());
+    noteY = sh.GetBottom() + hp2layout::kGapS;
+    if (storOpen) {
+      noteY = PaintStorage(gr, sh.GetBottom() + hp2layout::kGapS, storNav + 1) + hp2layout::kGapS;
+    }
   }
-  const float noteY = busy ? 598.0f : versionsOpen ? 608.0f : 560.0f;
   Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, noteY, 900, 22), pal.faint, 14, false);
+  vw.bottom = noteY + 22 + hp2layout::kGapM;
+  EndView(gr, view);
 }
 
 // Storage (ADR 0026 addendum): what the data root holds by category, and the two deletes. Only regenerable data (cache, HD
 // textures) is ever offered; the buttons confirm with "press again" naming the size and the Recycle Bin.
-void PaintStorage(Graphics& gr) {
+float PaintStorage(Graphics& gr, float y0, int nav) {  // the Storage group of the Setup page, from y0; returns the y after it
   using hp2storage::Category;
   hp2storage::Report rep;
   hp2storage::Usage cacheT, hdT, brandT;
@@ -3628,7 +3659,7 @@ void PaintStorage(Graphics& gr) {
     measuring = g.stor.measuring;
   }
   const bool deleting = g.stor.deleting;
-  float y = 154;
+  float y = y0;
   const float w = kIn1 - kIn0;
   st::Cell(gr, RectF(kIn0, y, w, 36), false);
   st::Item(gr, L"Data Folder", RectF(kIn0 + 14, y, 200, 36), 19, false);
@@ -3645,19 +3676,19 @@ void PaintStorage(Graphics& gr) {
     st::Plain(gr, T(del ? L"Can be deleted" : L"Protected"), RectF(kIn0 + 590, y, w - 606, 33), 16, del ? pal.orange : pal.silver);
     y += 36;
   }
-  const auto top = hp2layout::HStack({kIn0, 490, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
-  Button(gr, kStorFolder, ToRectF(top[0]), L"Open Data Folder", 0, 0, 21);
-  Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", 0, 1, 21, !measuring && !deleting);
+  const auto top = hp2layout::HStack({kIn0, y + 4, w, 40}, 2, static_cast<float>(hp2layout::kGapM));
+  Button(gr, kStorFolder, ToRectF(top[0]), L"Open Data Folder", nav, 0, 21);
+  Button(gr, kStorRefresh, ToRectF(top[1]), L"Refresh", nav, 1, 21, !measuring && !deleting);
   const bool busy = (g.job.running && g.job.job != Job::CheckPackage) || deleting;
-  const auto low = hp2layout::HStack({kIn0, 538, w, 42}, 3, static_cast<float>(hp2layout::kGapM));
+  const auto low = hp2layout::HStack({kIn0, y + 52, w, 42}, 3, static_cast<float>(hp2layout::kGapM));
   Button(gr, kStorCache, ToRectF(low[0]),
-         g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), 1, 0, 21,
+         g.armed == kStorCache ? F(L"Press again to delete ({0})", {FormatBytes(cacheT.bytes)}) : std::wstring(T(L"Delete all cache")), nav + 1, 0, 21,
          have && !busy && cacheT.files != 0, Align::Center, Weight::Danger);
   Button(gr, kStorHd, ToRectF(low[1]),
-         g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures")), 1, 1, 21,
+         g.armed == kStorHd ? F(L"Press again to delete ({0})", {FormatBytes(hdT.bytes)}) : std::wstring(T(L"Delete all HD textures")), nav + 1, 1, 21,
          have && !busy && hdT.files != 0, Align::Center, Weight::Danger);
   Button(gr, kStorBrand, ToRectF(low[2]),
-         g.armed == kStorBrand ? F(L"Press again to delete ({0})", {FormatBytes(brandT.bytes)}) : std::wstring(T(L"Delete disc artwork")), 1, 2, 21,
+         g.armed == kStorBrand ? F(L"Press again to delete ({0})", {FormatBytes(brandT.bytes)}) : std::wstring(T(L"Delete disc artwork")), nav + 1, 2, 21,
          have && !busy && brandT.files != 0, Align::Center, Weight::Danger);
   std::wstring note = T(L"Deleted items go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched.");
   ARGB nc = pal.faint;
@@ -3668,7 +3699,8 @@ void PaintStorage(Graphics& gr) {
                       : F(L"{0} in {1} files will go to the Recycle Bin. Saves, screenshots, your disc copy and the base game are never touched. Press again to confirm.",
                           {FormatBytes(u.bytes), std::to_wstring(u.files)});
   }
-  Body(gr, note, RectF(kIn0, 588, w, 44), nc, 14);
+  Body(gr, note, RectF(kIn0, y + 102, w, 44), nc, 14);
+  return y + 102 + 44;
 }
 
 // Delete all cache / Delete all HD textures: the first press arms (the page names size and Recycle Bin), the second sends the
@@ -4527,13 +4559,12 @@ void PaintPrompt(Graphics& gr) {
 void PaintPageBody(Graphics& gr) {
   switch (g.page) {
     case Page::Home: PaintHome(gr); break;
-    case Page::Settings: PaintSettings(gr); PaintSettingsPlate(gr); break;
-    case Page::Controls: PaintControls(gr); break;
+    case Page::Display: case Page::Performance: case Page::Audio: case Page::Launcher: PaintSettings(gr); PaintSettingsPlate(gr); break;
+    case Page::Controls: PaintControls(gr); PaintSettingsPlate(gr, L"Select a box and press a key or button for it. Esc cancels, Delete clears a key."); break;
     case Page::Saves: PaintSaves(gr); break;
     case Page::Screenshots: PaintScreenshots(gr); break;
     case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
     case Page::Setup: PaintSetup(gr); break;
-    case Page::Storage: PaintStorage(gr); break;
     case Page::About: PaintAbout(gr); break;
     case Page::Count: break;
   }
@@ -4689,7 +4720,7 @@ void PaintUi(Graphics& gr) {
         break;
       }
   }
-  if (!g.wizard && (g.page == Page::Settings || (g.page == Page::Textures && !g.guide))) FollowFocus();
+  if (!g.wizard && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide))) FollowFocus();
 }
 
 void PaintAll(Graphics& gr) {
@@ -6193,7 +6224,7 @@ void Activate(int id) {
       g.ctl.padLayout = ctl::kClassic;
       SaveControls();
       return Toast(L"Controller back to the Classic layout (your custom one is kept)");
-    case kHomeSettings: return GoPage(Page::Settings, false);
+    case kHomeSettings: return GoPage(Page::Display, false);
     case kHomeFolder: case kSetupFolder: return OpenFolder(g.paths.dir);
     case kHomeLog: case kAboutLog: return OpenFolder(g.paths.data);  // (the logs are in the data folder)
     case kHomeEnhanced: return SetProfile(profiles::Kind::Enhanced);
@@ -7061,7 +7092,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g.dirty = true;
         return 0;
       }
-      if (!g.wizard && !g.prompt && (g.page == Page::Settings || (g.page == Page::Textures && !g.guide))) {  // smooth scrolling (the timer eases to the target)
+      if (!g.wizard && !g.prompt && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide))) {  // smooth scrolling (the timer eases to the target)
         vw.target = std::clamp(vw.target - static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / 120.0f * 54.0f, 0.0f, vw.maxScroll);
         return 0;
       }
@@ -7253,7 +7284,17 @@ int CheckPageGroup(Page page, bool open, const wchar_t* theme) {
       ++failures;
     }
   }
-  if (setup)
+  if (setup) {  // (the Storage group: its header always, its buttons only open)
+    if (!Find(kSetGroup + static_cast<int>(hp2groups::kStorage))) {
+      fwprintf(stderr, L"theme %ls: Storage group header is missing\n", theme);
+      ++failures;
+    }
+    if ((Find(kStorRefresh) != nullptr) != open) {
+      fwprintf(stderr, L"theme %ls: Storage controls %ls\n", theme, open ? L"are missing" : L"are there although the group is closed");
+      ++failures;
+    }
+  }
+  if (setup && !open && vw.s <= 1.0f)  // (closed at Interface Scale 100 or less: everything fits the panel, no scrolling)
     for (const Widget& w : g.widgets)
       if (w.col >= 0 && (w.r.X < kPanelX || w.r.GetRight() > kPanelR || w.r.Y < kPanelY || w.r.GetBottom() > kPanelB)) {
         fwprintf(stderr, L"theme %ls: setup control %d sticks out of the panel\n", theme, w.id);
@@ -7262,23 +7303,20 @@ int CheckPageGroup(Page page, bool open, const wchar_t* theme) {
   return failures + CountOverlaps(theme);
 }
 
-int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
+// A settings page (Display, Performance, Audio, Launcher) or the Controls page: exactly the rows of kRows that belong to it are there,
+// nothing overlaps, and at Interface Scale 100 nothing needs scrolling (Controls scrolls by design).
+int CheckSettingsPage(Page page, const wchar_t* theme) {
   int failures = 0;
   for (int r = 0; r < kRowCount; ++r) {
-    const bool want = allOpen || kRows[r].group == hp2groups::kPicture;
+    const bool want = kRows[r].page == page;
     if ((Find(kSetRow + r) != nullptr) != want) {
-      fwprintf(stderr, L"theme %ls: settings row %d %ls\n", theme, r, want ? L"is missing" : L"is there although its group is closed");
+      fwprintf(stderr, L"theme %ls: settings row %d %ls on page %d\n", theme, r, want ? L"is missing" : L"is there although it belongs to another page", static_cast<int>(page));
       ++failures;
     }
   }
-  for (int grp = 1; grp < hp2groups::kSettingsGroups; ++grp)
-    if (!Find(kSetGroup + grp)) {
-      fwprintf(stderr, L"theme %ls: the header of group %d is missing\n", theme, grp);
-      ++failures;
-    }
   failures += CountOverlaps(theme);
-  if (!allOpen && vw.maxScroll > 0.0f) {  // collapsed: everything fits without scrolling at Interface Scale 100
-    fwprintf(stderr, L"theme %ls: the collapsed Settings page scrolls (%.0f)\n", theme, vw.maxScroll);
+  if (page != Page::Controls && vw.s <= 1.0f && vw.maxScroll > 0.0f) {
+    fwprintf(stderr, L"theme %ls: the settings page %d scrolls (%.0f)\n", theme, static_cast<int>(page), vw.maxScroll);
     ++failures;
   }
   return failures;
@@ -7289,8 +7327,8 @@ int CheckSettingsGroups(bool allOpen, const wchar_t* theme) {
 int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
   struct Variant { const wchar_t* name; int theme, mode; };
   const Variant variants[] = {{L"game", 0, 0}, {L"simple", 1, 0}, {L"system-dark", 2, 2}, {L"system-light", 2, 1}};
-  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kOobeLangShot, kOobeProfileShot, kOobeLookShot, kOobeControlsShot, kOobeControlsTestShot, kOobeSummaryShot, kShotCount };
-  const wchar_t* shotNames[kShotCount] = {L"home", L"settings", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"settings-ps2", L"saves", L"settings-expanded", L"settings-expanded-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded", L"oobe-language", L"oobe-profile", L"oobe-look", L"oobe-controls", L"oobe-controls-test", L"oobe-summary"};
+  enum { kHome, kSettings, kDropBelow, kDropAbove, kResolution, kPrompt, kSpeed, kHomePs2Shot, kSettingsPs2, kSavesShot, kSettingsOpen, kSettingsOpenEnd, kSetupShot, kSetupOpenShot, kTexShot, kTexOpenShot, kPerfShot, kAudioShot, kControlsShot, kOobeLangShot, kOobeProfileShot, kOobeLookShot, kOobeControlsShot, kOobeControlsTestShot, kOobeSummaryShot, kShotCount };
+  const wchar_t* shotNames[kShotCount] = {L"home", L"display", L"dropdown", L"dropdown-low", L"resolution", L"prompt", L"speed-units", L"home-ps2", L"performance-ps2", L"saves", L"launcher", L"launcher-end", L"setup", L"setup-expanded", L"textures", L"textures-expanded", L"performance", L"audio", L"controls", L"oobe-language", L"oobe-profile", L"oobe-look", L"oobe-controls", L"oobe-controls-test", L"oobe-summary"};
   auto rowOf = [](int setting) {
     for (int r = 0; r < kRowCount; ++r)
       if (kRows[r].setting == setting) return r;
@@ -7336,7 +7374,10 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         g.cfg.profile = ps2 ? 1 : 0;  // (the pictures of the profile that is not the player's: values and the lock, nothing is saved)
         g.set = ps2 ? profiles::Ps2(profiles::Values{set0, 1, 1}).set : set0;
         const bool texShot = shot == kTexShot || shot == kTexOpenShot;
-        g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : shot == kSetupShot || shot == kSetupOpenShot ? Page::Setup : texShot ? Page::Textures : Page::Settings;
+        // the settings shots: the setting they focus decides the page (Display, Performance, Audio, Launcher; Controls has its own)
+        const int focusSetting = shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : shot == kSpeed ? -7 : shot == kSettingsPs2 ? 1 : shot == kSettingsOpen ? 15
+                                 : shot == kSettingsOpenEnd ? -15 : shot == kPerfShot ? -3 : shot == kAudioShot ? -10 : shot == kControlsShot ? -14 : 6;
+        g.page = shot == kHome || shot == kHomePs2Shot ? Page::Home : shot == kSavesShot ? Page::Saves : shot == kSetupShot || shot == kSetupOpenShot ? Page::Setup : texShot ? Page::Textures : shot == kControlsShot ? Page::Controls : kRows[rowOf(focusSetting)].page;
         g.hd = HdState{};
         g.texCache = texcache::Status{};
         if (texShot) {  // a generated 4x pack, so Clear is offered
@@ -7352,9 +7393,9 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         g.focus = shot == kHome            ? kPlay
                   : shot == kHomePs2Shot   ? kHomePs2
                   : shot == kSavesShot                  ? kSaveExport
-                  : shot == kSpeed                      ? kSetRow + rowOf(-7)
-                  : shot == kSettingsPs2                ? kSetRow + rowOf(1)
-                  : shot == kSettingsOpenEnd            ? kSetRow + rowOf(-6)
+                  : shot == kSpeed                      ? kSetRow + rowOf(focusSetting)
+                  : shot == kSettingsPs2                ? kSetRow + rowOf(focusSetting)
+                  : shot == kSettingsOpenEnd            ? kSetRow + rowOf(focusSetting)
                   : shot == kSetupShot || shot == kSetupOpenShot ? kSetupCheck
                   : texShot                             ? kTexGenerate
                   : shot == kOobeLangShot               ? kOobeLang
@@ -7362,7 +7403,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
                   : shot == kOobeLookShot               ? kOobeLookNo
                   : shot == kOobeControlsShot || shot == kOobeControlsTestShot ? kOobeCtl
                   : shot == kOobeSummaryShot            ? kOobePlay
-                  : kSetRow + rowOf(shot == kDropBelow ? 5 : shot == kDropAbove ? 10 : shot == kResolution ? 1 : 2);
+                  : kSetRow + rowOf(focusSetting);
         for (int pass = 0; pass < 2; ++pass) {
           if (pass == 1 && ((shot >= kDropBelow && shot <= kResolution) || shot == kSpeed)) OpenDrop(g.focus);
           if (pass == 1 && shot == kPrompt) OpenPrompt();
@@ -7379,7 +7420,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
           fwprintf(stderr, L"theme %ls %ls %ls: no controls\n", v.name, perf ? L"perf" : L"normal", shotNames[shot]);
           ++failures;
         }
-        if (shot == kSettings || shot == kSettingsOpen) failures += CheckSettingsGroups(shot == kSettingsOpen, v.name);
+        if (shot == kSettings || shot == kSettingsOpen || shot == kPerfShot || shot == kAudioShot || shot == kControlsShot) failures += CheckSettingsPage(g.page, v.name);
         if (shot == kSetupShot || shot == kSetupOpenShot) failures += CheckPageGroup(Page::Setup, shot == kSetupOpenShot, v.name);
         if (texShot) failures += CheckPageGroup(Page::Textures, shot == kTexOpenShot, v.name);
         if (g.drop.id >= 0) {  // the list stays inside the page (below the title strip, above the ticker) and inside the window
@@ -7550,8 +7591,8 @@ int DrawTransitionShots(const fs::path* outDir, const CLSID& png) {
     g.page = Page::Home;
     g.focusRail = true;
     g.focus = kRail;
-    PtBegin(Page::Home, Page::Settings);
-    g.page = Page::Settings;
+    PtBegin(Page::Home, Page::Display);
+    g.page = Page::Display;
     pt.freezeMs = pagetrans::TotalMs(static_cast<pagetrans::Style>(i)) * 0.5;
     Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
     Graphics gr(&b);
@@ -7577,14 +7618,14 @@ int DrawScreens(const fs::path* outDir) {
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; int oobe = 0; };  // oobe: 1 the first-run flow (a valid disc), 2 the same on a 120 Hz display  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
-      {L"home", false, Step::Welcome, Page::Home},          {L"settings", false, Step::Welcome, Page::Settings},      {L"controls", false, Step::Welcome, Page::Controls},
+      {L"home", false, Step::Welcome, Page::Home},          {L"display", false, Step::Welcome, Page::Display}, {L"performance", false, Step::Welcome, Page::Performance}, {L"audio", false, Step::Welcome, Page::Audio}, {L"launcher", false, Step::Welcome, Page::Launcher}, {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"screenshots-selected", false, Step::Welcome, Page::Screenshots}, {L"screenshots-delete-armed", false, Step::Welcome, Page::Screenshots},
       {L"screenshots-viewer", false, Step::Welcome, Page::Screenshots}, {L"screenshots-rename", false, Step::Welcome, Page::Screenshots},
-      {L"setup", false, Step::Welcome, Page::Setup},        {L"storage", false, Step::Welcome, Page::Storage}, {L"about", false, Step::Welcome, Page::About},
-      {L"settings-lowvram", false, Step::Welcome, Page::Settings, 0, 4},
-      {L"settings-lowend", false, Step::Welcome, Page::Settings, 0, 8, -1, 1},
-      {L"settings-oldgpu", false, Step::Welcome, Page::Settings, 0, 8, -1, 2},
+      {L"setup", false, Step::Welcome, Page::Setup}, {L"setup-storage", false, Step::Welcome, Page::Setup}, {L"about", false, Step::Welcome, Page::About},
+      {L"performance-lowvram", false, Step::Welcome, Page::Performance, 0, 4},
+      {L"performance-lowend", false, Step::Welcome, Page::Performance, 0, 8, -1, 1},
+      {L"performance-oldgpu", false, Step::Welcome, Page::Performance, 0, 8, -1, 2},
       {L"textures", false, Step::Welcome, Page::Textures},  // (nothing generated yet)
       {L"textures-disc", false, Step::Welcome, Page::Textures, 1},         // from your disc, generated and prepared
       {L"textures-generating", false, Step::Welcome, Page::Textures, 2},   // Generate HD Textures running (with Real-ESRGAN)
@@ -7652,7 +7693,7 @@ int DrawScreens(const fs::path* outDir) {
     g.job.bytes = static_cast<std::uint64_t>(static_cast<double>(DiscBytes()) * 0.42);
     g.job.started = Clock() - 20;
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
-    if (s.page == Page::Settings) g.focus = kSetRow;
+    if (IsSettingsPage(s.page)) g.focus = kSetRow + FirstRowOf(s.page);
     if (std::wstring(s.name).rfind(L"textures-memory", 0) == 0) g.focus = kTexVram;
     g.freeDisk = 100ull << 30;  // (the 8x HD scale's disk gate open, whatever this PC has)
     g.vramBytes = static_cast<std::uint64_t>(s.vramGiB) << 30;  // (both states of the 16x choice)
@@ -7660,6 +7701,7 @@ int DrawScreens(const fs::path* outDir) {
     const hw::Recommendation savedRec = g.rec;
     const int savedRecommended = g.recommended;
     const unsigned savedGroups = g.cfg.groupsOpen;
+    if (std::wstring(s.name) == L"setup-storage") g.cfg.groupsOpen |= 1u << hp2groups::kStorage;  // (the Storage group of Setup open)
     const int savedTarget = g.cfg.upscaleTarget;
     const std::string savedUp[3] = {g.cfg.upscalerAll, g.cfg.upscalerUi, g.cfg.upscalerWorld};
     if (s.tex >= 7) {  // the upscaler manager: the Advanced group open, the target of the screen, the two slots on different upscalers
@@ -7679,7 +7721,7 @@ int DrawScreens(const fs::path* outDir) {
       UpdateRecommendation();
     }
     const int savedRes = g.set.resolution;
-    if (s.vramGiB < 6 && s.page == Page::Settings) {  // a small card with 16x already in the ini: shown as is, the quality row focused
+    if (s.vramGiB < 6 && s.page == Page::Performance) {  // a small card with 16x already in the ini: shown as is, the quality row focused
       g.set.resolution = kExtreme;
       for (int r = 0; r < kRowCount; ++r)
         if (kRows[r].setting == 1) g.focus = kSetRow + r;
@@ -7985,7 +8027,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RefreshLists();
     if (g.thumbs.worker.joinable()) g.thumbs.worker.join();
     if (discArt.worker.joinable()) discArt.worker.join();
-    StartMeasure();  // (the Storage page drawn with its numbers)
+    StartMeasure();  // (the Setup page's Storage group drawn with its numbers)
     if (g.stor.worker.joinable()) g.stor.worker.join();
     g.drives = FindDiscDrives();
     g.pkg = Pkg::Ok;

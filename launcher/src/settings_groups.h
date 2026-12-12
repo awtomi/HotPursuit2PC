@@ -10,16 +10,17 @@
 
 namespace hp2groups {
 
-// Settings page groups first (Picture .. Launcher); then the groups of other pages that reuse the mechanism: Versions (Setup), Advanced (Textures).
-enum Group { kPicture = 0, kFilters, kLayout169, kGeneral, kAudio, kLauncher, kVersions, kAdvanced, kCount };
+// The old Settings page groups (Picture .. Launcher: since "Settings organization by task" the settings pages have no groups and only the pure
+// layout below is still tested with them); the groups of other pages that reuse the mechanism: Versions + Storage (Setup), Advanced (Textures).
+enum Group { kPicture = 0, kFilters, kLayout169, kGeneral, kAudio, kLauncher, kVersions, kAdvanced, kStorage, kCount };
 constexpr int kSettingsGroups = kLauncher + 1;  // the groups that have headers on the Settings page
 
 inline const wchar_t* Id(int g) {  // the ini key suffix: group.<id>
-  static const wchar_t* const ids[kCount] = {L"picture", L"filters", L"layout", L"general", L"audio", L"launcher", L"versions", L"advanced"};
+  static const wchar_t* const ids[kCount] = {L"picture", L"filters", L"layout", L"general", L"audio", L"launcher", L"versions", L"advanced", L"storage"};
   return g >= 0 && g < kCount ? ids[g] : L"";
 }
 inline const wchar_t* Title(int g) {
-  static const wchar_t* const t[kCount] = {L"Picture", L"Filters", L"16:9 Layout", L"General", L"Audio", L"Launcher", L"Versions", L"Advanced"};
+  static const wchar_t* const t[kCount] = {L"Picture", L"Filters", L"16:9 Layout", L"General", L"Audio", L"Launcher", L"Versions", L"Advanced", L"Storage"};
   return g >= 0 && g < kCount ? t[g] : L"";
 }
 inline bool Collapsible(int g) { return g > kPicture && g < kCount; }

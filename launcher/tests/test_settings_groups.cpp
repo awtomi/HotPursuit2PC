@@ -40,8 +40,10 @@ TEST(ini_values_parse_and_unknown_keeps_the_default) {
 TEST(versions_and_advanced_groups_have_ids_defaults_and_persist) {
   CHECK_EQ(static_cast<int>(kVersions), static_cast<int>(kLauncher) + 1);
   CHECK_EQ(static_cast<int>(kAdvanced), static_cast<int>(kVersions) + 1);
-  CHECK_EQ(static_cast<int>(kCount), static_cast<int>(kAdvanced) + 1);
+  CHECK_EQ(static_cast<int>(kStorage), static_cast<int>(kAdvanced) + 1);  // (the Setup page's Storage group, settings organization by task)
+  CHECK_EQ(static_cast<int>(kCount), static_cast<int>(kStorage) + 1);
   CHECK(std::wstring(Id(kVersions)) == L"versions" && std::wstring(Id(kAdvanced)) == L"advanced");
+  CHECK(std::wstring(Id(kStorage)) == L"storage" && std::wstring(Title(kStorage)) == L"Storage" && Collapsible(kStorage) && !DefaultOpen(kStorage));
   CHECK(std::wstring(Title(kVersions)) == L"Versions" && std::wstring(Title(kAdvanced)) == L"Advanced");
   for (int g : {static_cast<int>(kVersions), static_cast<int>(kAdvanced)}) {
     CHECK(Collapsible(g) && !DefaultOpen(g) && !IsOpen(DefaultMask(), g));  // closed by default
