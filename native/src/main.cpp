@@ -57,10 +57,13 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <format>
+#include <iterator>
 
 #include "hp2/code_package.h"
 #include "hp2/elf.h"
 #include "hp2/game_patches.h"
+#include "hp2/patch_guard.h"
 #include "hp2/io.h"
 #include "hp2/native_state.h"
 #include "hp2/r5900.h"
@@ -1400,7 +1403,43 @@ void RaiseGsInterrupt() {
 // explicit km/h / mph, the choice itself, and the options record's byte is written every refresh like the widescreen words.
 bool g_unitsExplicit = false;
 std::uint8_t g_unitsByte = 1;
+// Guards (hp2/patch_guard.h): every fixed-address write below and every feature that reads fixed guest addresses runs only for
+// the known executable (g_knownElf, set from the ELF's SHA-256 at load) and, per patch, only when the word there is the known
+// original or the patched value. A mismatch skips that patch and logs once (fail safe = no patch).
+bool g_knownElf = false;
+bool g_dataPatchOk[std::size(hp2::patches::kWidescreenWords)] = {};
+template <class T>
+bool GuardedStore(const char* what, std::uint32_t address, T expected, T patched, T value) {
+  if (!g_knownElf) return false;
+  if (!hp2::patches::PatchFits(address, sizeof(T), kNativeRamSize)) {
+    LogOnce(std::format("patchfit{:08X}", address), "patch %s skipped: address 0x%08X does not fit", what, address);
+    return false;
+  }
+  T* at = reinterpret_cast<T*>(g_ram + Phys(address));
+  if (!hp2::patches::CanApply(*at, expected, patched)) {
+    LogOnce(std::format("patchword{:08X}", address), "patch %s skipped: unexpected word 0x%X at 0x%08X", what, static_cast<unsigned>(*at), address);
+    return false;
+  }
+  *at = value;
+  return true;
+}
+// The widescreen data words are also written by the game (the camera), so they are verified once against the freshly loaded image.
+void ValidateDataPatches() {
+  const hp2::patches::DataWord* words = hp2::patches::kWidescreenWords;
+  for (std::size_t i = 0; i < std::size(hp2::patches::kWidescreenWords); ++i) {
+    const std::uint32_t a = words[i].address;
+    g_dataPatchOk[i] = g_knownElf && hp2::patches::PatchFits(a, 4, kNativeRamSize) &&
+                       hp2::patches::CanApply(*reinterpret_cast<const std::uint32_t*>(g_ram + Phys(a)), words[i].original, words[i].widescreen);
+    if (g_knownElf && !g_dataPatchOk[i])
+      LogOnce(std::format("patchword{:08X}", a), "patch widescreen word %zu skipped: unexpected word 0x%X at 0x%08X", i,
+              hp2::patches::PatchFits(a, 4, kNativeRamSize) ? *reinterpret_cast<const std::uint32_t*>(g_ram + Phys(a)) : 0u, a);
+  }
+}
 void PatchSpeedUnits() {
+  if (!g_knownElf) {
+    Log("Speed units: not patched (unknown executable)");
+    return;
+  }
   units::SpeedUnits mode = units::SpeedUnits::Auto;
   if (const char* e = std::getenv("HP2_UNITS")) {
     mode = units::ParseSpeedUnits(e);
@@ -1417,13 +1456,7 @@ void PatchSpeedUnits() {
   for (const hp2::patches::Word32& w : hp2::patches::kSpeedUnitWords) {
     if (!g_unitsExplicit && &w == &hp2::patches::kSpeedUnitWords[1]) continue;  // (the saved profile's path is left alone in Auto)
     ++wanted;
-    std::uint32_t* at = reinterpret_cast<std::uint32_t*>(g_ram + Phys(w.address));
-    if (*at != w.original) {
-      Log("Speed units: word at %08X is %08X, expected %08X - not patched", w.address, *at, w.original);
-      continue;
-    }
-    *at = hp2::patches::WordWith(w, k);
-    ++patched;
+    if (GuardedStore<std::uint32_t>("speed units", w.address, w.original, hp2::patches::WordWith(w, k), hp2::patches::WordWith(w, k))) ++patched;
   }
   g_unitsExplicit = g_unitsExplicit && patched == wanted;  // (the byte follows only when its words took)
   Log("Speed units: setting %ls -> %ls%s; %d of %d code word(s) patched%s", units::IniName(mode), units::Label(resolved),
@@ -1459,9 +1492,9 @@ void ApplyGamePatches() {
   }
   if (g_unitsExplicit) g_ram[hp2::patches::kSpeedUnitByte] = g_unitsByte;
   static const bool wide = [] {
-    const bool w = gs::Widescreen();
+    const bool w = gs::Widescreen() && g_knownElf;  // (no 16:9 without its patches: an unknown executable stays 4:3)
     gs::SetWidePicture(w);
-    Log("Display: %s", w ? "widescreen 16:9 (game patches on)" : "4:3");
+    Log("Display: %s", w ? "widescreen 16:9 (game patches on)" : g_knownElf ? "4:3" : "4:3 (unknown executable: game patches off)");
     return w;
   }();
   // HP2_MENU_43_CAM=1 (default off): outside a race the two camera words (entries 0 and 1: 1.0 -> 0.75 and 0.5 -> 2/3) keep the
@@ -1471,11 +1504,13 @@ void ApplyGamePatches() {
   if (wide) {
     const bool cam43 = menu43 && !RaceInputActive();
     for (const hp2::patches::DataWord& d : hp2::patches::kWidescreenWords) {
-      const bool camera = &d == &hp2::patches::kWidescreenWords[0] || &d == &hp2::patches::kWidescreenWords[1];
+      const std::size_t n = static_cast<std::size_t>(&d - hp2::patches::kWidescreenWords);
+      if (!g_dataPatchOk[n]) continue;  // (verified against the loaded image: ValidateDataPatches)
+      const bool camera = n == 0 || n == 1;
       *reinterpret_cast<std::uint32_t*>(g_ram + d.address) = cam43 && camera ? d.original : d.widescreen;
     }
     for (const hp2::patches::Immediate& i : hp2::patches::kRuntimeImmediates)
-      *reinterpret_cast<std::uint16_t*>(g_ram + i.address) = i.patched;
+      GuardedStore<std::uint16_t>("hud immediate", i.address, i.original, i.patched, i.patched);
   }
   const bool fast = gs::FrameRate60();
   static int shown = -1;
@@ -1484,7 +1519,7 @@ void ApplyGamePatches() {
     Log("Frame rate: %s", fast ? "60 (game patch on)" : "30");
   }
   constexpr hp2::patches::Immediate f = hp2::patches::kFrameRate;
-  *reinterpret_cast<std::uint16_t*>(g_ram + f.address) = fast ? f.patched : f.original;
+  GuardedStore<std::uint16_t>("frame rate", f.address, f.original, f.patched, fast ? f.patched : f.original);
 }
 
 void DeliverInterrupts() {
@@ -2406,7 +2441,7 @@ void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsi
 // True while a race is running and not paused. Two game globals found by diffing RAM across the phases of a scripted run: both are
 // 1 only while racing (0 in the menus, car select, the intro camera and countdown, the pause menu and its dialogs; they flip at the
 // pause and resume), so the Modern controller layout can keep A as "accept" there and drop it as "accelerate" in the race.
-bool RaceInputActive() { return Rd<std::uint32_t>(0x002C9734) != 0 && Rd<std::uint32_t>(0x002D0228) != 0; }
+bool RaceInputActive() { return g_knownElf && Rd<std::uint32_t>(0x002C9734) != 0 && Rd<std::uint32_t>(0x002D0228) != 0; }
 // The game's current front-end screen as the controls see it (set where the screen name is read): 0 no name, 1 any screen, 2 a pause
 // screen ("Pause...", screen_state.h), 3 "Select Car" (a name seen in the logs). ASSUMPTION: no movie screen name is known (boot movies
 // have no front-end screen, so they count as kPreRace below).
@@ -2777,7 +2812,7 @@ void PadPoll() {
   char screenName[48] = {};  // (for the mouse control of the menus below)
   {  // the game's current screen name (front-end screen list; verified chain: u32 @0x003305A4 -> cur = [list+0x19C] -> desc = [cur+0x10]
      // -> name char* = [desc+0x08]); HP2_SCREEN_LOG=1 logs the changes
-    const auto ptr = [](std::uint32_t a) -> std::uint32_t { return a && InRam(a) ? Rd<std::uint32_t>(a) : 0; };
+    const auto ptr = [](std::uint32_t a) -> std::uint32_t { return g_knownElf && a && InRam(a) ? Rd<std::uint32_t>(a) : 0; };
     const std::uint32_t list = ptr(0x003305A4), cur = list ? ptr(list + 0x19C) : 0, desc = cur ? ptr(cur + 0x10) : 0, namep = desc ? ptr(desc + 8) : 0;
     char name[48] = {};
     for (std::uint32_t i = 0; namep && i + 1 < sizeof name && InRam(namep + i, 1); ++i) {
@@ -3222,6 +3257,14 @@ int wmain(int argc, wchar_t** argv) {
     for (const ElfSegment& seg : elf.segments())
       if (seg.loadable() && seg.filesz) memcpy(g_ram + Phys(seg.vaddr), elf.file().data() + seg.offset, seg.filesz);
     Log("Executable loaded: %ls (entry %08X)", (rom / L"SLUS_203.62").c_str(), elf.entry());
+    {  // self-identification: the patches and the fixed-address features are for one executable only (hp2/patch_guard.h)
+      Sha256 idh;
+      idh.update(file);
+      g_knownElf = Sha256::hex(idh.finish()) == hp2::patches::kKnownElfSha256Hex;
+      if (g_knownElf) Log("Executable identified: SLUS_203.62 (NTSC-U v1.00)");
+      else Log("Executable NOT identified as SLUS_203.62 NTSC-U v1.00: all runtime patches, 16:9, screen detection and pad gating are off");
+    }
+    ValidateDataPatches();
     PatchSpeedUnits();
     {
       std::string error;

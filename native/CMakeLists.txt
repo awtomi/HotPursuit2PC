@@ -16,6 +16,8 @@ if(BUILD_TESTING)
   target_include_directories(test_userdata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_units SOURCES tests/test_units.cpp src/units.cpp)  # speed units: region table, parsing, auto detection, patch words
   target_include_directories(test_units PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/recomp/include)
+  hp2_add_test(test_patch_guard SOURCES tests/test_patch_guard.cpp)  # runtime patch guards: original/patched/mismatch, alignment, patch table
+  target_include_directories(test_patch_guard PRIVATE ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
   hp2_add_test(test_streamer_speech SOURCES tests/test_streamer_speech.cpp)  # narrator clip length fallback, 1B clip list
   target_include_directories(test_streamer_speech PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
