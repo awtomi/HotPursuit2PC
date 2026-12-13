@@ -1121,9 +1121,8 @@ void WindowThread() {
   const std::uint64_t qpf = static_cast<std::uint64_t>(qpfL.QuadPart), tickQ = qpf * 1001u / 60000u, spinQ = qpf * 300u / 1000000u;
   const auto qpcNow = [] { LARGE_INTEGER q; QueryPerformanceCounter(&q); return static_cast<std::uint64_t>(q.QuadPart); };
   pacing::Plan plan;
-  pacing::FallbackGuard guard;
+  pacing::StepGuard guard;
   std::string lastReason, lastDisplayLine;
-  bool latchNoted = false;
   std::uint64_t subDue = 0, subBase = 0, planAt = 0, framesSec = 0, guardWarm = 0;
   int subIdx = 0, subN = 0;  // the next sub-present (1..n-1) of the tick that began at subBase
   static const int presentCap = framerate::LoadCap(ui::IniPath());  // [graphics] present_cap_n: Auto-match's ceiling (ini only)
@@ -1206,16 +1205,31 @@ void WindowThread() {
           // GPU work per tick: one GS frame + the presenter pass of each of the n presents (must fit the tick, not 1/n of it)
           const int pn = plan.presentsPerTick;
           const double gpuTick = gsMs + static_cast<double>(pn) * prMs;
-          if (++guardWarm > 3 && guard.Tick(pps, pacing::kTickHz * pn, swapMs, gpuTick, lostSec) && !latchNoted) {
-            char note[240];
-            std::snprintf(note, sizeof note, "%d->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms per tick, ticks lost %llu); retry in %d s",
-                          pn * 60, pps, swapMs, gpuTick, static_cast<unsigned long long>(lostSec), guard.RetryAfter());
-            present::Note(note);
-            latchNoted = true;
+          if (++guardWarm > 3) {
+            const pacing::GuardEvent ev = guard.Tick(pn, pps, pacing::kTickHz * pn, swapMs, gpuTick, lostSec, gsMs, prMs, plan.ceilingN);
+            if (ev.kind != pacing::GuardEvent::None) {
+              guardWarm = 0;  // cool-down: the first seconds of a new plan are not judged
+              char why[160], note[420];
+              const double limit = pacing::kGpuTickShare * pacing::kTickMs;
+              if (ev.kind == pacing::GuardEvent::Climb)
+                std::snprintf(why, sizeof why, "predicted gpu work %.2f ms < %.2f", gsMs + ev.to * prMs, limit);
+              else if (gpuTick >= limit) std::snprintf(why, sizeof why, "gpu work %.1f ms >= %.1f", gpuTick, limit);
+              else if (swapMs >= 4.0) std::snprintf(why, sizeof why, "swap %.2f ms >= 4", swapMs);
+              else if (lostSec >= 2) std::snprintf(why, sizeof why, "%llu ticks lost", static_cast<unsigned long long>(lostSec));
+              else std::snprintf(why, sizeof why, "presents/s %.1f < %.1f", pps, 0.9 * pacing::kTickHz * pn);
+              if (ev.kind == pacing::GuardEvent::Climb)
+                std::snprintf(note, sizeof note, "plan %d (%dx) <- probing up from %dx after %d calm s: %s", ev.to * 60, ev.to, ev.from, ev.retryAfter, why);
+              else if (ev.kind == pacing::GuardEvent::StepDown)
+                std::snprintf(note, sizeof note, "plan %d (%dx) <- stepped down from %dx: %s (presents/s %.1f, swap %.2f ms, ticks lost %llu); %dx probed again after %d calm s",
+                              ev.to * 60, ev.to, ev.from, why, pps, swapMs, static_cast<unsigned long long>(lostSec), ev.from, ev.retryAfter);
+              else
+                std::snprintf(note, sizeof note, "plan 60 (1x) <- latched from %dx: %s (presents/s %.1f, swap %.2f ms, ticks lost %llu); retry in %d s",
+                              ev.from, why, pps, swapMs, static_cast<unsigned long long>(lostSec), ev.retryAfter);
+              present::Note(note);
+            }
           }
-        } else if (planAt != 0 && guard.Latched() && g_wantMode >= framerate::kExperimental && guard.Wait()) {
-          present::Note("60->multiple: retrying after the pacing latch");
-          latchNoted = false;
+        } else if (planAt != 0 && guard.Latched() && g_wantMode >= framerate::kExperimental && guard.Wait().kind == pacing::GuardEvent::Unlatch) {
+          present::Note("plan 120 (2x) <- retrying after the pacing latch");
           guardWarm = 0;
         }
         lastLost = perf::Get(perf::g.ticksLost);
@@ -1232,6 +1246,7 @@ void WindowThread() {
         in.turbo = perf::turbo.load(std::memory_order_relaxed);
         in.reduceMotion = overlayini::LoadReduceMotion(ui::IniPath()) != 0;
         in.latchedFallback = guard.Latched();
+        in.capN = guard.Cap();
         static const bool allowHook120 = [] { const char* e = std::getenv("HP2_ALLOW_HOOK_120"); return e && std::atoi(e) != 0; }();
         in.hook = present::PresentHookSeen() && !allowHook120;
         static const pacing::PresentMode presentMode = [] {  // HP2_PRESENT_MODE=vsync|tearing|auto (vsync = always the classic vsync interval)
@@ -1251,7 +1266,7 @@ void WindowThread() {
                         g_monitorDesc, in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
                         tearingPresent ? "tearing-present" : in.vsync ? "vsync" : "immediate",
                         present::PresentHookSeen() ? 1 : 0, kModeText[std::clamp(in.fpsMode, 0, 6)], plan.presentsPerTick * 60, plan.presentsPerTick,
-                        guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : "none");
+                        guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : plan.steppedFrom > 0 ? ("stepped down from " + std::to_string(plan.steppedFrom) + "x").c_str() : "none");
           if (lastDisplayLine != line) {
             present::Note(line);
             lastDisplayLine = line;

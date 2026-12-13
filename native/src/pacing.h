@@ -112,12 +112,15 @@ struct Inputs {
   bool reduceMotion = false;
   bool hook = false;  // a Present hook (overlay) was seen: 120 falls back to 60 (ADR 0038)
   bool latchedFallback = false;
+  int capN = 0;  // StepGuard::Cap(): best known sustainable multiple (< 2 = none); the plan never exceeds it (ADR 0038 addendum 4)
   PresentMode presentMode = PresentMode::Auto;  // HP2_PRESENT_MODE
 };
 
 struct Plan {
   int presentsPerTick = 1;  // presents per 59.94 Hz game tick (1..6, the same frame); 30 mode: the caller runs every second tick
-  int requestedN = 1;       // the multiple asked for (Auto: the one it chose) before any fallback
+  int requestedN = 1;       // the multiple asked for (Auto: the one it chose, after the guard's step-down cap) before any fallback
+  int ceilingN = 1;         // the multiple the mode / display allow before the guard's cap (the user's ceiling)
+  int steppedFrom = 0;      // > 0: the guard's cap lowered the plan from this multiple
   int syncInterval = 0;     // IDXGISwapChain::Present interval (0 = no vsync)
   bool allowTearing = false;
   bool tearingPresent = false;  // vsync on, but Present(0, ALLOW_TEARING) paced by our own grid (UseTearingPresent)
@@ -128,6 +131,11 @@ inline Plan Decide(const Inputs& in) {
   Plan p;
   const int mode = in.fpsMode < 0 ? 1 : in.fpsMode > kAutoMode ? kAutoMode : in.fpsMode;
   int n = mode == kAutoMode ? AutoMultiple(in.refreshHz, in.presentCap) : ModeMultiple(mode);
+  p.ceilingN = n;
+  if (n >= 2 && in.capN >= 2 && in.capN < n) {
+    p.steppedFrom = n;
+    n = in.capN;
+  }
   p.requestedN = n;
   double hz = mode == 0 ? kTickHz / 2.0 : kTickHz * n;
   const bool tearingPath = in.tearing && in.presentMode != PresentMode::Vsync;  // the swap chain can present with tearing (VRR flip model)
@@ -178,8 +186,11 @@ constexpr double kGpuTickShare = 0.85;
 constexpr double kTickMs = 1001.0 / 60.0;
 class FallbackGuard {
  public:
+  static bool IsBad(double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost) {
+    return presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuTickMs >= kGpuTickShare * kTickMs || ticksLost >= 2;
+  }
   bool Tick(double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost = 0) {
-    const bool bad = presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuTickMs >= kGpuTickShare * kTickMs || ticksLost >= 2;
+    const bool bad = IsBad(presentsPerSec, expected, swapMs, gpuTickMs, ticksLost);
     m_ring[m_pos] = bad;
     m_pos = (m_pos + 1) % 10;
     if (m_filled < 10) ++m_filled;
@@ -209,6 +220,103 @@ class FallbackGuard {
   int m_pos = 0, m_filled = 0;
   bool m_latched = false;
   int m_waited = 0, m_retry = 60;
+};
+
+// Stepwise ladder (ADR 0038 addendum 4). 5x is skipped unless the user ceiling itself is 5 (Auto on a ~300 Hz panel).
+inline int LadderDown(int n, int ceiling) { return std::max(n - 1 == 5 && ceiling != 5 ? 4 : n - 1, 1); }
+inline int LadderUp(int n, int ceiling) { return n + 1 == 5 && ceiling != 5 ? 6 : n + 1; }
+// Predicted GPU work per tick at multiple n from one calm window (one GS frame + n presenter passes) must keep the 85 % margin.
+inline bool PredictFits(double gsMs, double prMs, int n) { return gsMs + prMs > 0.0 && gsMs + n * prMs < kGpuTickShare * kTickMs; }
+
+struct GuardEvent {
+  enum Kind { None, StepDown, Latch, Climb, Unlatch } kind = None;
+  int from = 1, to = 1;
+  int retryAfter = 0;  // StepDown / Latch: calm seconds before `from` is probed again (doubles per failed probe, cap 600)
+};
+
+// Per-multiple guard, fed once per second while the plan is n >= 2 (Tick) or latched at 60 (Wait). A bad-second window (5 of the last
+// 10, same criteria as FallbackGuard) at n >= 3 steps down to the next lower multiple (6 -> 4 -> 3 -> 2), clears the window and starts
+// a cool-down; at n == 2 it latches to 60. Cap() is the best known sustainable multiple (starts unbounded, lowered by trips). Climb
+// back: after `retry[n+1]` consecutive calm seconds (60 s at first) AND a predicted gsMs + (n+1) * prMs under 85 % of the tick, probe
+// n+1 once (never above the ceiling = the user's mode / the display). A probe that trips again doubles that multiple's wait (cap 600 s).
+class StepGuard {
+ public:
+  GuardEvent Tick(int n, double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost, double gsMs, double prMs,
+                  int ceiling) {
+    GuardEvent ev;
+    if (n < 2 || n > kMaxPresents || m_latched) return ev;
+    m_cur = n;
+    const bool bad = FallbackGuard::IsBad(presentsPerSec, expected, swapMs, gpuTickMs, ticksLost);
+    m_ring[m_pos] = bad;
+    m_pos = (m_pos + 1) % 10;
+    if (m_filled < 10) ++m_filled;
+    int count = 0;
+    for (int i = 0; i < m_filled; ++i) count += m_ring[i] ? 1 : 0;
+    if (count >= 5) {
+      if (m_probing[n]) m_retry[n] = std::min(m_retry[n] * 2, 600);
+      m_probing[n] = false;
+      ClearWindow();
+      ev.from = n;
+      ev.retryAfter = m_retry[n];
+      if (n >= 3) {
+        m_cur = LadderDown(n, ceiling);
+        ev.kind = GuardEvent::StepDown;
+      } else {
+        m_cur = 1;
+        m_latched = true;
+        ev.kind = GuardEvent::Latch;
+      }
+      ev.to = m_cur;
+      return ev;
+    }
+    if (bad) {
+      m_calm = 0;
+      return ev;
+    }
+    ++m_calm;
+    if (m_calm >= 10) m_probing[n] = false;  // the probe survived a whole window
+    const int nxt = LadderUp(n, ceiling);
+    if (n < ceiling && nxt <= ceiling && m_calm >= m_retry[nxt] && PredictFits(gsMs, prMs, nxt)) {
+      m_cur = nxt;
+      m_probing[nxt] = true;
+      ClearWindow();
+      ev.kind = GuardEvent::Climb;
+      ev.from = n;
+      ev.to = nxt;
+      ev.retryAfter = m_retry[nxt];
+    }
+    return ev;
+  }
+  // Once per second while latched at 60 (plan 60 because of the latch).
+  GuardEvent Wait() {
+    GuardEvent ev;
+    if (!m_latched || ++m_calm < m_retry[2]) return ev;
+    m_latched = false;
+    m_cur = 2;
+    m_probing[2] = true;
+    ClearWindow();
+    ev.kind = GuardEvent::Unlatch;
+    ev.from = 1;
+    ev.to = 2;
+    ev.retryAfter = m_retry[2];
+    return ev;
+  }
+  bool Latched() const { return m_latched; }
+  int Cap() const { return m_latched ? 1 : m_cur; }  // best known sustainable multiple (kMaxPresents = unbounded)
+  int RetryAfter(int n) const { return m_retry[std::clamp(n, 0, kMaxPresents)]; }
+  int Calm() const { return m_calm; }
+
+ private:
+  void ClearWindow() {
+    for (bool& b : m_ring) b = false;
+    m_pos = m_filled = 0;
+    m_calm = 0;
+  }
+  bool m_ring[10] = {};
+  int m_pos = 0, m_filled = 0, m_calm = 0, m_cur = kMaxPresents;
+  bool m_latched = false;
+  bool m_probing[kMaxPresents + 1] = {};
+  int m_retry[kMaxPresents + 1] = {60, 60, 60, 60, 60, 60, 60};
 };
 
 enum class Phase { Boot, Menu, PreRace, RaceStart, MidRace };

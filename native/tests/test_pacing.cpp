@@ -314,6 +314,154 @@ int main() {
     CHECK(cap.RetryAfter() == 600);
   }
 
+  // StepGuard: stepwise ladder (ADR 0038 addendum 4)
+  {
+    // one second at multiple n: gs 6 ms + n * pr; "bad" = GPU work over the 85 % share
+    const auto sec = [](StepGuard& g, int n, double pr, int ceiling, bool bad = false) {
+      const double gs = 6.0, gpu = bad ? 15.0 : gs + n * pr;
+      return g.Tick(n, kTickHz * n, kTickHz * n, 0.2, gpu, 0, gs, pr, ceiling);
+    };
+    CHECK(LadderDown(6, 6) == 4 && LadderDown(4, 6) == 3 && LadderDown(3, 6) == 2 && LadderDown(6, 5) == 5 && LadderDown(2, 6) == 1);
+    CHECK(LadderUp(4, 6) == 6 && LadderUp(2, 6) == 3 && LadderUp(4, 5) == 5);
+    CHECK(PredictFits(6.0, 1.5, 4) && !PredictFits(6.0, 2.5, 4) && !PredictFits(0, 0, 2));
+    // ladder from 6: 6 -> 4 -> 3 -> 2 -> latch 60
+    {
+      StepGuard g;
+      CHECK(g.Cap() == kMaxPresents && !g.Latched());
+      int n = 6;
+      const int want[] = {4, 3, 2};
+      for (int w : want) {
+        GuardEvent ev;
+        for (int i = 0; i < 5; ++i) ev = sec(g, n, 3.0, 6, true);
+        CHECK(ev.kind == GuardEvent::StepDown && ev.from == n && ev.to == w && g.Cap() == w && !g.Latched());
+        n = w;
+      }
+      GuardEvent ev;
+      for (int i = 0; i < 5; ++i) ev = sec(g, 2, 3.0, 6, true);
+      CHECK(ev.kind == GuardEvent::Latch && g.Latched() && g.Cap() == 1);
+    }
+    // the history is reset on a step: 4 more bad seconds at the new level do not trip
+    {
+      StepGuard g;
+      for (int i = 0; i < 5; ++i) sec(g, 4, 3.0, 4, true);
+      GuardEvent ev;
+      for (int i = 0; i < 4; ++i) ev = sec(g, 3, 3.0, 4, true);
+      CHECK(ev.kind == GuardEvent::None && g.Cap() == 3);
+    }
+    // no climb before 60 calm seconds; predicted-cost veto; then one probe
+    {
+      StepGuard g;
+      for (int i = 0; i < 5; ++i) sec(g, 4, 3.0, 4, true);  // 4 -> 3
+      bool early = false;
+      for (int i = 0; i < 59; ++i) early = early || sec(g, 3, 1.0, 4).kind == GuardEvent::Climb;
+      CHECK(!early && g.Calm() == 59);
+      for (int i = 0; i < 20; ++i) CHECK(sec(g, 3, 2.2, 4).kind == GuardEvent::None);  // 6 + 4 * 2.2 = 14.8 ms >= 14.2: vetoed, no flap
+      CHECK(g.Cap() == 3);
+      GuardEvent ev = sec(g, 3, 1.0, 4);  // 6 + 4 * 1 = 10 ms < 14.2
+      CHECK(ev.kind == GuardEvent::Climb && ev.from == 3 && ev.to == 4 && g.Cap() == 4);
+      // a failed probe doubles the wait for 4x only
+      for (int i = 0; i < 4; ++i) CHECK(sec(g, 4, 3.0, 4, true).kind == GuardEvent::None);
+      ev = sec(g, 4, 3.0, 4, true);
+      CHECK(ev.kind == GuardEvent::StepDown && ev.to == 3 && ev.retryAfter == 120 && g.RetryAfter(4) == 120 && g.RetryAfter(3) == 60);
+      for (int i = 0; i < 119; ++i) CHECK(sec(g, 3, 1.0, 4).kind == GuardEvent::None);
+      CHECK(sec(g, 3, 1.0, 4).kind == GuardEvent::Climb);
+      for (int i = 0; i < 5; ++i) ev = sec(g, 4, 3.0, 4, true);
+      CHECK(ev.retryAfter == 240);
+      for (int k = 0; k < 6; ++k) {  // cap 600
+        for (int i = 0; i < 700; ++i) if (sec(g, 3, 1.0, 4).kind == GuardEvent::Climb) break;
+        for (int i = 0; i < 5; ++i) sec(g, 4, 3.0, 4, true);
+      }
+      CHECK(g.RetryAfter(4) == 600);
+    }
+    // a surviving probe is not penalised and the climb continues one step at a time up to the ceiling only
+    {
+      StepGuard g;
+      for (int i = 0; i < 5; ++i) sec(g, 6, 1.0, 6, true);  // 6 -> 4
+      GuardEvent ev;
+      int climbs = 0, at = 4;
+      for (int i = 0; i < 400; ++i) {
+        ev = sec(g, at, 0.8, 6);
+        if (ev.kind == GuardEvent::Climb) { ++climbs; at = ev.to; }
+      }
+      CHECK(climbs == 1 && at == 6 && g.Cap() == 6);  // 4 -> 6 (5x skipped), then the ceiling stops it
+      for (int i = 0; i < 400; ++i) CHECK(sec(g, 6, 0.8, 6).kind == GuardEvent::None);
+      // the ceiling is respected: a user mode of 4x never probes 6x
+      StepGuard u;
+      for (int i = 0; i < 5; ++i) sec(u, 4, 3.0, 4, true);
+      int at2 = 3;
+      for (int i = 0; i < 1000; ++i) {
+        ev = sec(u, at2, 0.5, 4);
+        if (ev.kind == GuardEvent::Climb) at2 = ev.to;
+      }
+      CHECK(at2 == 4);
+    }
+    // Auto cap: Decide never exceeds the guard's cap, the ceiling stays the display / user value
+    {
+      Inputs in;
+      in.fpsMode = kAutoMode;
+      in.refreshHz = 360.0;
+      in.tearing = true;
+      in.presentCap = 6;
+      Plan p = Decide(in);
+      CHECK(p.presentsPerTick == 6 && p.ceilingN == 6 && p.steppedFrom == 0);
+      in.capN = 3;
+      p = Decide(in);
+      CHECK(p.presentsPerTick == 3 && p.ceilingN == 6 && p.steppedFrom == 6 && p.requestedN == 3 && *p.reason == 0);
+      in.presentCap = 2;  // user cap below the guard's: user wins
+      p = Decide(in);
+      CHECK(p.presentsPerTick == 2 && p.steppedFrom == 0);
+      in.presentCap = 6;
+      in.fpsMode = 5;  // explicit 360 = ceiling 6, stepped to the guard's cap
+      p = Decide(in);
+      CHECK(p.presentsPerTick == 3 && p.steppedFrom == 6);
+      in.capN = 1;  // (latched guard reports 1: no cap; the latch flag handles it)
+      in.latchedFallback = true;
+      p = Decide(in);
+      CHECK(p.presentsPerTick == 1 && p.requestedN == 6);
+    }
+    // movie / turbo / reduce motion / hook still win over a stepped plan and are not guard events
+    {
+      for (int k = 0; k < 4; ++k) {
+        Inputs in;
+        in.fpsMode = 4;
+        in.refreshHz = 240.0;
+        in.tearing = true;
+        in.capN = 3;
+        in.movie = k == 0;
+        in.turbo = k == 1;
+        in.reduceMotion = k == 2;
+        in.hook = k == 3;
+        const Plan p = Decide(in);
+        CHECK(p.presentsPerTick == 1 && *p.reason != 0 && p.requestedN == 3);
+      }
+      StepGuard g;  // Tick with n < 2 (plan at 60 for those reasons) changes nothing
+      for (int i = 0; i < 20; ++i) CHECK(g.Tick(1, 60, 120, 9.0, 99.0, 9, 6.0, 3.0, 4).kind == GuardEvent::None);
+      CHECK(g.Cap() == kMaxPresents && !g.Latched());
+    }
+    // latch at 2x: lifted after 60 s, a failed probe doubles to 120
+    {
+      StepGuard g;
+      for (int i = 0; i < 5; ++i) sec(g, 2, 3.0, 2, true);
+      CHECK(g.Latched() && g.RetryAfter(2) == 60);
+      GuardEvent ev;
+      for (int i = 0; i < 59; ++i) CHECK(g.Wait().kind == GuardEvent::None);
+      ev = g.Wait();
+      CHECK(ev.kind == GuardEvent::Unlatch && !g.Latched() && g.Cap() == 2);
+      for (int i = 0; i < 5; ++i) ev = sec(g, 2, 3.0, 2, true);
+      CHECK(ev.kind == GuardEvent::Latch && ev.retryAfter == 120);
+    }
+    // hysteresis: a bad second inside the calm period restarts it
+    {
+      StepGuard g;
+      for (int i = 0; i < 5; ++i) sec(g, 4, 3.0, 4, true);
+      for (int i = 0; i < 50; ++i) sec(g, 3, 1.0, 4);
+      sec(g, 3, 1.0, 4, true);
+      CHECK(g.Calm() == 0);
+      for (int i = 0; i < 59; ++i) CHECK(sec(g, 3, 1.0, 4).kind == GuardEvent::None);
+      CHECK(sec(g, 3, 1.0, 4).kind == GuardEvent::Climb);
+    }
+  }
+
   // Percentiles (nearest-rank)
   {
     std::vector<float> v;
