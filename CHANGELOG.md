@@ -8,6 +8,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.5.10] — 2026-12-12
+
 ### Experimental presentation multiples and Auto-match
 - Frame rate gains 180 FPS (3x), 240 FPS (4x), 360 FPS (6x) and Auto-match, all labelled Experimental, next to the existing 120 FPS (old settings files keep their meaning). The SAME game frame is presented 2 to 6 times per tick: the game speed stays 60 and there is no interpolation, so this is not more game FPS.
 - Auto-match picks the largest multiple the display can show (up to 4x by default; `present_cap_n` in the `[graphics]` section of hp2native.ini, 1 to 6) and re-decides when the monitor or its refresh rate changes. A multiple the screen or the GPU cannot sustain falls back to 60 with the reason in native.log. `HP2_FPS` accepts 30, 60, 120, 180, 240, 360 or auto.

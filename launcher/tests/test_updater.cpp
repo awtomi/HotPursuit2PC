@@ -31,6 +31,8 @@ TEST(version_parse_and_compare) {
   CHECK(!ParseVersion("latest", b));
   CHECK(IsNewer("v0.5.1", "0.5.0"));
   CHECK(IsNewer("0.10.0", "0.9.9"));  // numeric, not text
+  CHECK(IsNewer("v0.5.10", "0.5.9"));
+  CHECK(!IsNewer("v0.5.9", "0.5.10"));
   CHECK(!IsNewer("v0.5.0", "0.5.0"));
   CHECK(!IsNewer("v0.4.9", "0.5.0"));
   CHECK(IsNewer("1.0.0", "1.0.0-rc1"));  // a release is newer than its candidate
