@@ -549,7 +549,7 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "HotPursuit2Native 0.5.0 stutter log: one line per second (times per refresh), STALL lines for 3+ refreshes without a new frame\n");
+    fprintf(g_stutter, "HotPursuit2Native 0.5.0 stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
     hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
@@ -630,10 +630,19 @@ void StutterTick() {
     const std::uint64_t gap = g_vblanks - lastFlipVblank;
     if (gap >= 2) ++drops;
     maxGap = std::max(maxGap, gap);
-    if (gap >= 3 && gap < 16) {
-      fprintf(g_stutter, "%8.2fs STALL %llu refreshes (%.0f ms) for one frame, per refresh: %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
-              static_cast<unsigned long long>(gap), static_cast<double>(now.qpc - ring[(g_vblanks - gap) % 16].qpc) * 1000.0 / static_cast<double>(qpf.QuadPart),
-              report(ring[(g_vblanks - gap) % 16], now, static_cast<double>(gap)).c_str());
+    {
+      constexpr double kStallMs = 25.0, kLongStallMs = 250.0;  // real time without a new frame (game-time vblanks run ahead in boot/loads)
+      static std::uint64_t lastFlipQpc = 0;
+      const bool inRing = gap < 16;  // the ring only keeps the last 16 snapshots
+      const std::uint64_t fromQpc = inRing ? ring[(g_vblanks - gap) % 16].qpc : lastFlipQpc;
+      const double realMs = fromQpc && now.qpc > fromQpc ? static_cast<double>(now.qpc - fromQpc) * 1000.0 / static_cast<double>(qpf.QuadPart) : 0.0;
+      if (gap >= 3 && realMs >= kStallMs) {
+        const std::uint64_t span = std::min<std::uint64_t>(gap, 15);  // oldest ring entry when the gap exceeds the ring
+        fprintf(g_stutter, "%8.2fs %s %llu refreshes (%.0f ms) for one frame, per refresh: %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
+                realMs >= kLongStallMs ? "LONGSTALL" : "STALL", static_cast<unsigned long long>(gap), realMs,
+                report(ring[(g_vblanks - span) % 16], now, static_cast<double>(span)).c_str());
+      }
+      lastFlipQpc = now.qpc;
     }
     lastFlipVblank = g_vblanks;
   }
