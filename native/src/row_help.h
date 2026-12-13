@@ -16,7 +16,7 @@ struct Entry {
 inline constexpr Entry kEntries[] = {
     {L"renderer", L"Software draws on the CPU; GPU is faster and allows the higher resolutions."},
     {L"resolution", L"Internal render size: higher is sharper but needs a stronger graphics card."},
-    {L"framerate", L"Game speed shown; 120 FPS (Experimental) falls back to 60 when your screen or setup cannot do it."},
+    {L"framerate", L"30 or 60: game speed. Experimental: same frame shown again, speed stays 60; falls back if unsupported."},
     {L"fullscreen", L"Run in a window or fill the whole screen."},
     {L"monitor", L"Shows the game on this monitor. Auto uses the main one; a missing monitor falls back to it."},
     {L"vsync", L"Waits for the screen refresh to avoid tearing; may add a little input delay."},

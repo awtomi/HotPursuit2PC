@@ -9,6 +9,7 @@
 #include "hd_option.h"
 #include "hp2_style.h"
 #include "i18n.h"
+#include "frame_rate.h"
 #include "nav_repeat.h"
 #include "monitor_enum.h"
 #include "overlay_ini.h"
@@ -44,7 +45,9 @@ using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
     {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
-    {L"framerate", L"Frame rate", &Settings::frameRate, 3, {L"30 (original)", L"60", L"120 FPS (Experimental)"}},
+    {L"framerate", L"Frame rate", &Settings::frameRate, 7,
+     {L"30 (original)", L"60", L"120 FPS (Experimental)", L"180 FPS (3x, Experimental)", L"240 FPS (4x, Experimental)", L"360 FPS (6x, Experimental)",
+      L"Auto-match (Experimental)"}},
     {L"fullscreen", L"Display mode", &Settings::fullscreen, 2, {L"Window", L"Full screen"}},
     {L"vsync", L"V-Sync", &Settings::vsync, 2, {L"Off", L"On"}},
     {L"filter", L"Scaling filter", &Settings::filter, 3, {L"Sharp bilinear", L"Bilinear", L"Nearest"}},
@@ -266,7 +269,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_DYNRES")) s.autoResolution = std::atoi(e) ? 1 : 0;
   i18n::Set(s.language);
   if (const char* e = std::getenv("HP2_ASPECT")) s.aspect = std::clamp(std::atoi(e), 0, 3);  // tests: without touching the file
-  if (const char* e = std::getenv("HP2_FPS")) s.frameRate = std::atoi(e) >= 120 ? 2 : std::atoi(e) >= 60 ? 1 : 0;
+  if (const char* e = std::getenv("HP2_FPS")) s.frameRate = framerate::FromEnv(e);  // 30 | 60 | 120 | 180 | 240 | 360 | auto
   if (const char* e = std::getenv("HP2_SIDEBARS")) s.sideBars = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_HUD_EDGES")) s.hudEdges = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_LETTERBOX_WIDE")) s.letterboxWide = std::atoi(e) ? 1 : 0;

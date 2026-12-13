@@ -7,6 +7,7 @@
 #include "controls.h"
 #include "gfx_device.h"
 #include "i18n.h"
+#include "frame_rate.h"
 #include "dpi_util.h"
 #include "monitor_enum.h"
 #include "mouse_nav.h"
@@ -664,7 +665,7 @@ void NoteMonitorState() {
 }
 // The renderer settings, handed from the window thread to the GS thread (applied there between frames: DoPresent).
 std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1};
-std::atomic<bool> g_want120{false};  // Settings::frameRate == 2 (experimental 120 Hz present cadence; FrameRate60 stays true)
+std::atomic<int> g_wantMode{1};  // Settings::frameRate (2..6: experimental presentation multiples / Auto-match; FrameRate60 stays true)
 std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
@@ -680,8 +681,8 @@ void PublishRendererSettings(const ui::Settings& s) {
   static const int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices (gpuscale::kScales)
   g_wantScale = kScales[std::clamp(s.resolution, 0, 6)];
   g_wantWide = s.aspect == 0 ? 1 : 0;
-  g_want60 = s.frameRate >= 1 ? 1 : 0;  // (120 keeps the game's 60 Hz simulation: only the presents double)
-  g_want120 = s.frameRate == 2;
+  g_want60 = s.frameRate >= 1 ? 1 : 0;  // (the multiples keep the game's 60 Hz simulation: only the presents repeat)
+  g_wantMode = s.frameRate;
   g_wantRenderer = s.renderer;
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
@@ -1123,7 +1124,9 @@ void WindowThread() {
   pacing::FallbackGuard guard;
   std::string lastReason, lastDisplayLine;
   bool latchNoted = false;
-  std::uint64_t subDue = 0, planAt = 0, framesSec = 0, guardWarm = 0;
+  std::uint64_t subDue = 0, subBase = 0, planAt = 0, framesSec = 0, guardWarm = 0;
+  int subIdx = 0, subN = 0;  // the next sub-present (1..n-1) of the tick that began at subBase
+  static const int presentCap = framerate::LoadCap(ui::IniPath());  // [graphics] present_cap_n: Auto-match's ceiling (ini only)
   std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0, lastLost = 0;
   const bool uploadEnvSet = std::getenv("HP2_UPLOAD_BUDGET_MB") != nullptr;  // (the environment wins over the phase budget)
   int budgetPhase = -2;
@@ -1189,7 +1192,7 @@ void WindowThread() {
         const std::uint64_t presents = perf::Get(perf::g.presents), swapCyc = perf::Get(perf::g.swapPresent), tsc = __rdtsc();
         const std::uint64_t gsUs = perf::Get(perf::g.gpuMicros), gsN = perf::Get(perf::g.gpuFrames);
         const std::uint64_t prUs = perf::Get(perf::g.presentGpuMicros), prN = perf::Get(perf::g.presentGpuFrames);
-        if (planAt != 0 && plan.presentsPerTick == 2 && presentable && shownMovie == 0 && perf::phase.load(std::memory_order_relaxed) >= 1 &&
+        if (planAt != 0 && plan.presentsPerTick >= 2 && presentable && shownMovie == 0 && perf::phase.load(std::memory_order_relaxed) >= 1 &&
             (static_cast<double>(framesSec) >= 54.0 * dt || perf::Get(perf::g.ticksLost) - lastLost >= 2)) {  // (seconds with frames count; so do seconds that lost ticks: an overloaded GPU produces fewer frames)
           const double pps = static_cast<double>(presents - lastPresents) / dt;
           const double swapMs = presents > lastPresents && tsc > lastTsc
@@ -1200,16 +1203,18 @@ void WindowThread() {
           const std::uint64_t lostNow = perf::Get(perf::g.ticksLost);
           const std::uint64_t lostSec = lostNow - lastLost;
           lastLost = lostNow;
-          // GPU work per tick: one GS frame + the presenter pass of each of the two presents (must fit the tick, not half of it)
-          if (++guardWarm > 3 && guard.Tick(pps, 120000.0 / 1001.0, swapMs, gsMs + 2.0 * prMs, lostSec) && !latchNoted) {
+          // GPU work per tick: one GS frame + the presenter pass of each of the n presents (must fit the tick, not 1/n of it)
+          const int pn = plan.presentsPerTick;
+          const double gpuTick = gsMs + static_cast<double>(pn) * prMs;
+          if (++guardWarm > 3 && guard.Tick(pps, pacing::kTickHz * pn, swapMs, gpuTick, lostSec) && !latchNoted) {
             char note[240];
-            std::snprintf(note, sizeof note, "120->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms per tick, ticks lost %llu); retry in %d s",
-                          pps, swapMs, gsMs + 2.0 * prMs, static_cast<unsigned long long>(lostSec), guard.RetryAfter());
+            std::snprintf(note, sizeof note, "%d->60: frame pacing was bad (presents/s %.1f, swap %.2f ms, gpu %.2f ms per tick, ticks lost %llu); retry in %d s",
+                          pn * 60, pps, swapMs, gpuTick, static_cast<unsigned long long>(lostSec), guard.RetryAfter());
             present::Note(note);
             latchNoted = true;
           }
-        } else if (planAt != 0 && guard.Latched() && g_want120 && guard.Wait()) {
-          present::Note("60->120: retrying after the pacing latch");
+        } else if (planAt != 0 && guard.Latched() && g_wantMode >= framerate::kExperimental && guard.Wait()) {
+          present::Note("60->multiple: retrying after the pacing latch");
           latchNoted = false;
           guardWarm = 0;
         }
@@ -1218,7 +1223,8 @@ void WindowThread() {
         framesSec = 0;
         planAt = t;
         pacing::Inputs in;
-        in.fpsMode = g_want120 ? 2 : g_want60 == 1 ? 1 : 0;
+        in.fpsMode = g_wantMode >= framerate::kExperimental ? static_cast<int>(g_wantMode) : g_want60 == 1 ? 1 : 0;
+        in.presentCap = presentCap;
         in.vsync = g_settings.vsync != 0;
         in.refreshHz = present::RefreshHz();
         in.tearing = present::TearingSupported();
@@ -1236,37 +1242,39 @@ void WindowThread() {
         plan = pacing::Decide(in);
         const bool tearingPresent = plan.tearingPresent;
         present::SetTearingPresent(tearingPresent);
-        present::SetSyncInterval(plan.presentsPerTick == 2 && in.vsync ? plan.syncInterval : 0);
+        present::SetSyncInterval(plan.presentsPerTick >= 2 && in.vsync ? plan.syncInterval : 0);
         {  // always-on display line (startup and on any change)
-          const int shownSync = tearingPresent || !in.vsync ? 0 : plan.presentsPerTick == 2 ? plan.syncInterval : 1;
-          char line[520];
-          std::snprintf(line, sizeof line, "display: %s, %.0f Hz, vsync %d, syncInterval %d, tearing %d, present %s, present hook %d, framerate mode %d, plan %d, reason %s",
+          const int shownSync = tearingPresent || !in.vsync ? 0 : plan.presentsPerTick >= 2 ? plan.syncInterval : 1;
+          static const char* const kModeText[] = {"30", "60", "120", "180", "240", "360", "auto"};
+          char line[560];
+          std::snprintf(line, sizeof line, "display: %s, %.0f Hz, vsync %d, syncInterval %d, tearing %d, present %s, present hook %d, framerate mode %s, plan %d (%dx), reason %s",
                         g_monitorDesc, in.refreshHz, in.vsync ? 1 : 0, shownSync, (tearingPresent || (!in.vsync && in.tearing)) ? 1 : 0,
                         tearingPresent ? "tearing-present" : in.vsync ? "vsync" : "immediate",
-                        present::PresentHookSeen() ? 1 : 0, in.fpsMode == 2 ? 120 : in.fpsMode == 1 ? 60 : 30, plan.presentsPerTick == 2 ? 120 : 60,
+                        present::PresentHookSeen() ? 1 : 0, kModeText[std::clamp(in.fpsMode, 0, 6)], plan.presentsPerTick * 60, plan.presentsPerTick,
                         guard.Latched() ? "fallback latched" : *plan.reason ? plan.reason : "none");
           if (lastDisplayLine != line) {
             present::Note(line);
             lastDisplayLine = line;
           }
         }
-        const std::string reason = in.fpsMode == 2 && !guard.Latched() ? plan.reason : "";  // (a latch was noted with its numbers)
+        const std::string reason = in.fpsMode >= 2 && !guard.Latched() ? plan.reason : "";  // (a latch was noted with its numbers)
         if (reason != lastReason) {
-          if (!reason.empty()) present::Note(("120->60: " + reason).c_str());
-          else if (in.fpsMode == 2 && !lastReason.empty()) present::Note("60->120: conditions back");
+          if (!reason.empty()) present::Note((std::to_string(plan.requestedN * 60) + "->60: " + reason).c_str());
+          else if (in.fpsMode >= 2 && !lastReason.empty()) present::Note((std::string("60->") + std::to_string(plan.presentsPerTick * 60) + ": conditions back").c_str());
           lastReason = reason;
         }
       }
     }
-    if (!presentable || plan.presentsPerTick != 2) subDue = 0;
+    if (!presentable || plan.presentsPerTick < 2) subDue = 0;
     bool subPresent = false;
     if (subDue) {
       if (changed) {
-        subDue = 0;  // a new game frame supersedes the second present of the old one
+        subDue = 0;  // a new game frame supersedes the pending presents of the old one
       } else if (qpcNow() + spinQ >= subDue) {
         while (qpcNow() < subDue) YieldProcessor();
         subPresent = true;
-        subDue = 0;
+        // the next of the n - 1 repeats, always from the tick's own stamp (no accumulated drift)
+        subDue = ++subIdx < subN && subIdx < plan.presentsPerTick ? pacing::SubDeadline(subBase, tickQ, static_cast<std::uint64_t>(subIdx), static_cast<std::uint64_t>(subN)) : 0;
       }
     }
     if (ui::Visible()) PollMenuDevices(g_hwnd);
@@ -1373,8 +1381,14 @@ void WindowThread() {
                     cardOn ? &cardLayer : nullptr);
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
-      // 120 mode: this new game frame is presented again half a tick from now (the stamp is when it went out)
-      if (changed && presentable && plan.presentsPerTick == 2) subDue = pacing::SubDeadline(drawStamp, tickQ, 1, 2);    }
+      // Multiples (n >= 2): this new game frame is presented again at i/n of a tick, i = 1..n-1 (the stamp is when it went out)
+      if (changed && presentable && plan.presentsPerTick >= 2) {
+        subBase = drawStamp;
+        subIdx = 1;
+        subN = plan.presentsPerTick;
+        subDue = pacing::SubDeadline(subBase, tickQ, 1, static_cast<std::uint64_t>(subN));
+      }
+    }
   }
   FlushSettings();
   if (g_d3dActive) present::Shutdown();

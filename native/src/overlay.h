@@ -15,7 +15,7 @@ namespace ui {
 struct Settings {
   int renderer = 1;    // 0 software GS, 1 GPU (ADR 0014)
   int resolution = 3;  // GPU internal resolution: 0 1x (native), 1 2x, 2 3x, 3 4x (default), 4 6x, 5 8x, 6 16x (above the screen's: supersampling)
-  int frameRate = 1;   // 0 30 frames per second (the game's own), 1 60 (the game's 60 fps patch, ADR 0015), 2 120 (experimental: presents twice per 60 Hz tick, the sim stays 60)
+  int frameRate = 1;   // 0 30 frames per second (the game's own), 1 60 (the game's 60 fps patch, ADR 0015), 2..5 120 / 180 / 240 / 360 (experimental: the same frame presented 2 / 3 / 4 / 6 times per tick, the sim stays 60), 6 Auto-match
   int fullscreen = 1;  // 0 window, 1 borderless full screen (default)
   int vsync = 1;       // 0 off (tearing allowed when the system supports it), 1 on
   int filter = 0;      // 0 sharp bilinear, 1 bilinear, 2 nearest

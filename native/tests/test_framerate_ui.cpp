@@ -17,15 +17,46 @@ TEST(framerate_round_trips_0_1_2_and_clamps_unknown_values) {
   fs::create_directories(dir, ec);
   const std::wstring ini = (dir / L"hp2native.ini").wstring();
   CHECK_EQ(framerate::LoadFile(ini, 1), 1);  // no file: the fallback
-  for (int v = 0; v < 3; ++v) {
+  for (int v = 0; v < framerate::kCount; ++v) {  // 0 30, 1 60, 2 120 (old files), 3 180, 4 240, 5 360, 6 Auto-match
     framerate::SaveFile(ini, v);
     CHECK_EQ(framerate::LoadFile(ini, 1), v);
   }
+  for (const wchar_t* old : {L"0", L"1", L"2"}) {  // files written before the multiples keep their meaning
+    WritePrivateProfileStringW(L"graphics", L"framerate", old, ini.c_str());
+    CHECK_EQ(framerate::LoadFile(ini, 1), old[0] - L'0');
+  }
   WritePrivateProfileStringW(L"graphics", L"framerate", L"9", ini.c_str());
-  CHECK_EQ(framerate::LoadFile(ini, 1), 2);
+  CHECK_EQ(framerate::LoadFile(ini, 1), framerate::kCount - 1);
   WritePrivateProfileStringW(L"graphics", L"framerate", L"-4", ini.c_str());
   CHECK_EQ(framerate::LoadFile(ini, 1), 0);
   CHECK(std::wstring(framerate::FpsText(0)) == L"30" && std::wstring(framerate::FpsText(1)) == L"60" && std::wstring(framerate::FpsText(2)) == L"120");
+  CHECK(std::wstring(framerate::FpsText(3)) == L"180" && std::wstring(framerate::FpsText(4)) == L"240" && std::wstring(framerate::FpsText(5)) == L"360" &&
+        std::wstring(framerate::FpsText(6)) == L"auto");
+}
+
+TEST(present_cap_defaults_to_4_and_clamps_and_hp2_fps_parses) {
+  const fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "framerate-ui-tests" / (std::to_string(_getpid()) + "c");
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const std::wstring ini = (dir / L"hp2native.ini").wstring();
+  CHECK_EQ(framerate::LoadCap(ini), 4);  // no key
+  WritePrivateProfileStringW(L"graphics", L"present_cap_n", L"6", ini.c_str());
+  CHECK_EQ(framerate::LoadCap(ini), 6);
+  WritePrivateProfileStringW(L"graphics", L"present_cap_n", L"0", ini.c_str());
+  CHECK_EQ(framerate::LoadCap(ini), 1);
+  WritePrivateProfileStringW(L"graphics", L"present_cap_n", L"99", ini.c_str());
+  CHECK_EQ(framerate::LoadCap(ini), 6);
+  CHECK_EQ(framerate::FromEnv("auto"), 6);
+  CHECK_EQ(framerate::FromEnv("AUTO"), 6);
+  CHECK_EQ(framerate::FromEnv("360"), 5);
+  CHECK_EQ(framerate::FromEnv("240"), 4);
+  CHECK_EQ(framerate::FromEnv("180"), 3);
+  CHECK_EQ(framerate::FromEnv("120"), 2);
+  CHECK_EQ(framerate::FromEnv("150"), 2);
+  CHECK_EQ(framerate::FromEnv("1000"), 5);
+  CHECK_EQ(framerate::FromEnv("60"), 1);
+  CHECK_EQ(framerate::FromEnv("30"), 0);
+  CHECK_EQ(framerate::FromEnv("abc"), 0);
 }
 
 TEST(underline_starts_in_place_slides_eased_and_ends_on_the_target) {

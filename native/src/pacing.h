@@ -67,11 +67,43 @@ inline bool UseTearingPresent(double refreshHz, bool tearingSupported, bool vsyn
   return refreshHz > 0.0 && SyncIntervalFor(refreshHz, presentHz) == 0;
 }
 
-// With the tearing / VRR path the 120 plan runs on any display from this refresh up (2 presents per 16.68 ms tick, own grid).
-constexpr double kMin120TearingHz = 125.0;
+// Presentation multiples (ADR 0038 addendum 3): the same GS frame is presented n = 1..6 times per 59.94 Hz tick; the game speed stays 60.
+constexpr double kTickHz = 60000.0 / 1001.0;
+constexpr int kMaxPresents = 6;
+constexpr int kAutoMode = 6;    // fpsMode 6 = Auto-match
+constexpr int kDefaultCapN = 4;  // [graphics] present_cap_n
+// EnumDisplaySettings reports the refresh truncated to an integer (119.88 -> 119, 359.64 -> 359): the rules below allow for one Hz.
+constexpr double kRefreshSlackHz = 1.0;
+
+// fpsMode (0 = 30, 1 = 60, 2 = 120, 3 = 180, 4 = 240, 5 = 360, 6 = Auto) -> n; 0 for Auto (chosen by AutoMultiple).
+inline int ModeMultiple(int mode) {
+  static const int kN[] = {1, 1, 2, 3, 4, 6};
+  return mode < 0 ? 1 : mode >= kAutoMode ? 0 : kN[mode];
+}
+// Feasible by refresh alone: n presents per tick need a refresh of at least n * 59.94 Hz (0.5 % margin).
+inline bool RefreshFits(double refreshHz, int n) { return refreshHz > 0.0 && refreshHz + kRefreshSlackHz >= n * kTickHz * 0.995; }
+// Auto-match: the largest n in 2..min(cap, 6) with n * 59.94 <= refresh * 1.005, else 1 (the plain 60 plan).
+inline int AutoMultiple(double refreshHz, int cap) {
+  int best = 1;
+  for (int n = 2; n <= std::min(cap, kMaxPresents); ++n)
+    if (refreshHz > 0.0 && n * kTickHz <= (refreshHz + kRefreshSlackHz) * 1.005) best = n;
+  return best;
+}
+inline const char* RefreshTooLowReason(int n) {
+  static const char* const kText[] = {"", "", "refresh rate too low for 2x", "refresh rate too low for 3x", "refresh rate too low for 4x",
+                                      "refresh rate too low for 5x", "refresh rate too low for 6x"};
+  return kText[std::clamp(n, 0, kMaxPresents)];
+}
+inline const char* NotMultipleReason(int n) {
+  static const char* const kText[] = {"", "", "refresh rate is not a multiple of 119.88 Hz", "refresh rate is not a multiple of 179.82 Hz",
+                                      "refresh rate is not a multiple of 239.76 Hz", "refresh rate is not a multiple of 299.70 Hz",
+                                      "refresh rate is not a multiple of 359.64 Hz"};
+  return kText[std::clamp(n, 0, kMaxPresents)];
+}
 
 struct Inputs {
-  int fpsMode = 1;  // 0 = 30, 1 = 60, 2 = 120 (experimental)
+  int fpsMode = 1;  // 0 = 30, 1 = 60, 2 = 120, 3 = 180, 4 = 240, 5 = 360 (experimental multiples), 6 = Auto-match
+  int presentCap = kDefaultCapN;  // Auto-match never picks more than this (1..6)
   bool vsync = true;
   double refreshHz = 60.0;
   bool tearing = false;  // the swap chain supports ALLOW_TEARING
@@ -84,36 +116,38 @@ struct Inputs {
 };
 
 struct Plan {
-  int presentsPerTick = 1;  // presents per 59.94 Hz game tick (2 = 120 Hz mode); 30 mode: the caller runs every second tick
+  int presentsPerTick = 1;  // presents per 59.94 Hz game tick (1..6, the same frame); 30 mode: the caller runs every second tick
+  int requestedN = 1;       // the multiple asked for (Auto: the one it chose) before any fallback
   int syncInterval = 0;     // IDXGISwapChain::Present interval (0 = no vsync)
   bool allowTearing = false;
   bool tearingPresent = false;  // vsync on, but Present(0, ALLOW_TEARING) paced by our own grid (UseTearingPresent)
-  const char* reason = "";  // why 120 fell back to 60, or "" when nothing changed
+  const char* reason = "";  // why the multiple fell back to 60, or "" when nothing changed
 };
 
 inline Plan Decide(const Inputs& in) {
   Plan p;
-  const double presentHz = in.fpsMode == 0 ? 30000.0 / 1001.0 : in.fpsMode >= 2 ? 120000.0 / 1001.0 : 60000.0 / 1001.0;
-  int mode = in.fpsMode < 0 ? 1 : in.fpsMode > 2 ? 2 : in.fpsMode;
-  double hz = presentHz;
+  const int mode = in.fpsMode < 0 ? 1 : in.fpsMode > kAutoMode ? kAutoMode : in.fpsMode;
+  int n = mode == kAutoMode ? AutoMultiple(in.refreshHz, in.presentCap) : ModeMultiple(mode);
+  p.requestedN = n;
+  double hz = mode == 0 ? kTickHz / 2.0 : kTickHz * n;
   const bool tearingPath = in.tearing && in.presentMode != PresentMode::Vsync;  // the swap chain can present with tearing (VRR flip model)
-  if (mode == 2) {
+  if (n >= 2) {
     const char* why = in.latchedFallback ? "fallback latched (frame pacing was bad)"
                       : in.movie         ? "movie playing"
                       : in.turbo         ? "turbo"
                       : in.reduceMotion  ? "reduce motion"
                       : in.hook          ? "present hook"
-                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0 && !tearingPath) ? "refresh rate is not a multiple of 119.88 Hz"
-                      : (in.vsync && SyncIntervalFor(in.refreshHz, presentHz) == 0 && in.refreshHz < kMin120TearingHz) ? "refresh rate below 125 Hz"
+                      : (in.vsync && !RefreshFits(in.refreshHz, n)) ? RefreshTooLowReason(n)
+                      : (in.vsync && SyncIntervalFor(in.refreshHz, hz) == 0 && !tearingPath) ? NotMultipleReason(n)
                       : (!in.vsync && !in.tearing) ? "vsync off without tearing support"
                                                    : nullptr;
     if (why) {
-      mode = 1;
-      hz = 60000.0 / 1001.0;
+      n = 1;
+      hz = kTickHz;
       p.reason = why;
     }
   }
-  p.presentsPerTick = mode == 2 ? 2 : 1;
+  p.presentsPerTick = n;
   if (in.vsync && UseTearingPresent(in.refreshHz, in.tearing, true, in.presentMode, hz)) {
     p.tearingPresent = true;
     p.syncInterval = 0;
@@ -134,7 +168,7 @@ inline std::uint64_t SubDeadline(std::uint64_t tickStart, std::uint64_t period, 
   return n == 0 ? tickStart : tickStart + period * i / n;
 }
 
-// Fallback guard for the 120 plan, fed once per second. Invariant (ADR 0038): the GS frame is drawn ONCE per 59.94 Hz tick and only the
+// Fallback guard for the multiple plans (n >= 2; expected = n * 59.94 presents/s), fed once per second. Invariant (ADR 0038): the GS frame is drawn ONCE per 59.94 Hz tick and only the
 // presenter pass is repeated, so the GPU work per tick is gsMs + presentsPerTick * prMs and must fit the TICK (16.68 ms) with margin
 // (kGpuTickShare); it is NOT required to fit half a tick. A second is bad when a real miss is seen: presents/s below 90 % of the
 // target, a slow Present call, GPU work above the tick share, or >= 2 ticks lost by the pacing grid. Latches when 5 of the last 10

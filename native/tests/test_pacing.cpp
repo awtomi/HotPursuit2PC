@@ -125,7 +125,7 @@ int main() {
     CHECK(!p.tearingPresent && p.presentsPerTick == 2 && p.syncInterval == 2);
     // 100 Hz: 120 not allowed (below 125 Hz) even with tearing; 60 mode uses the tearing present
     p = plan(100, true, 2);
-    CHECK(p.presentsPerTick == 1 && std::string(p.reason) == "refresh rate below 125 Hz" && p.tearingPresent);
+    CHECK(p.presentsPerTick == 1 && std::string(p.reason) == "refresh rate too low for 2x" && p.tearingPresent);
     p = plan(100, false, 2);
     CHECK(p.presentsPerTick == 1 && *p.reason != 0 && !p.tearingPresent);
     // 60 Hz and 120 Hz: accepted multiples, plain vsync
@@ -144,6 +144,110 @@ int main() {
       j.fpsMode = 2, j.vsync = true, j.refreshHz = 144, j.tearing = true;
       (i == 0 ? j.movie : i == 1 ? j.turbo : i == 2 ? j.reduceMotion : i == 3 ? j.hook : j.latchedFallback) = true;
       CHECK(Decide(j).presentsPerTick == 1 && *Decide(j).reason != 0 && Decide(j).tearingPresent);
+    }
+  }
+
+  // Presentation multiples (ADR 0038 addendum 3): refresh x tearing support x mode {60, 120, 180, 240, 360, auto}; expected n as {no tearing, tearing}
+  {
+    struct Row {
+      double hz;
+      int n[6][2];
+    };
+    static const Row kRows[] = {
+        {60, {{1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}}},
+        {100, {{1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}}},
+        {120, {{1, 1}, {2, 2}, {1, 1}, {1, 1}, {1, 1}, {2, 2}}},
+        {144, {{1, 1}, {1, 2}, {1, 1}, {1, 1}, {1, 1}, {1, 2}}},
+        {165, {{1, 1}, {1, 2}, {1, 1}, {1, 1}, {1, 1}, {1, 2}}},
+        {240, {{1, 1}, {2, 2}, {1, 3}, {4, 4}, {1, 1}, {4, 4}}},
+        {359.64, {{1, 1}, {2, 2}, {3, 3}, {1, 4}, {6, 6}, {1, 4}}},
+        {360, {{1, 1}, {2, 2}, {3, 3}, {1, 4}, {6, 6}, {1, 4}}},
+    };
+    const int kModes[6] = {1, 2, 3, 4, 5, 6};  // fpsMode of "60", "120", "180", "240", "360", "auto"
+    for (const Row& r : kRows)
+      for (int m = 0; m < 6; ++m)
+        for (int t = 0; t < 2; ++t) {
+          Inputs in;
+          in.fpsMode = kModes[m], in.vsync = true, in.refreshHz = r.hz, in.tearing = t != 0;
+          const Plan p = Decide(in);
+          if (p.presentsPerTick != r.n[m][t]) std::printf("matrix: %.2f Hz mode %d tearing %d: got %d want %d (%s)\n", r.hz, kModes[m], t, p.presentsPerTick, r.n[m][t], p.reason);
+          CHECK(p.presentsPerTick == r.n[m][t]);
+          // a plan that kept n >= 2 has no reason; a requested multiple that fell to 1 always says why (Auto choosing 1 is not a fallback)
+          CHECK(p.presentsPerTick < 2 ? (p.requestedN < 2 ? *p.reason == 0 : *p.reason != 0) : *p.reason == 0);
+          CHECK(p.requestedN == (m == 5 ? AutoMultiple(r.hz, 4) : ModeMultiple(kModes[m])));
+        }
+    // reasons per n
+    {
+      Inputs in;
+      in.vsync = true, in.refreshHz = 144, in.tearing = true;
+      in.fpsMode = 3;
+      CHECK(std::string(Decide(in).reason) == "refresh rate too low for 3x");
+      in.fpsMode = 5, in.refreshHz = 240;
+      CHECK(std::string(Decide(in).reason) == "refresh rate too low for 6x");
+      in.fpsMode = 4, in.refreshHz = 360, in.tearing = false;
+      CHECK(std::string(Decide(in).reason) == "refresh rate is not a multiple of 239.76 Hz");
+      in.fpsMode = 5, in.vsync = false, in.refreshHz = 360;
+      CHECK(std::string(Decide(in).reason) == "vsync off without tearing support");
+      in.tearing = true;  // vsync off + tearing: any n (no refresh rule: immediate presents)
+      CHECK(Decide(in).presentsPerTick == 6 && Decide(in).allowTearing);
+      in.fpsMode = 4, in.vsync = true, in.refreshHz = 360, in.tearing = true;
+      for (int i = 0; i < 5; ++i) {  // fallbacks win for every n >= 2, hook included (HP2_ALLOW_HOOK_120 only clears Inputs::hook)
+        Inputs j = in;
+        (i == 0 ? j.movie : i == 1 ? j.turbo : i == 2 ? j.reduceMotion : i == 3 ? j.hook : j.latchedFallback) = true;
+        CHECK(Decide(j).presentsPerTick == 1 && *Decide(j).reason != 0);
+        j.fpsMode = 6;  // Auto chose 4 here: same fallbacks
+        CHECK(Decide(j).presentsPerTick == 1 && Decide(j).requestedN == 4 && *Decide(j).reason != 0);
+        j.refreshHz = 60;  // Auto chose 1: no fallback to report
+        CHECK(Decide(j).presentsPerTick == 1 && *Decide(j).reason == 0);
+      }
+    }
+    // Auto-match and its cap; the integer-truncated refresh (119.88 reads 119, 359.64 reads 359) still reaches 2x / 6x
+    CHECK(AutoMultiple(360, 6) == 6 && AutoMultiple(360, 4) == 4 && AutoMultiple(360, 3) == 3 && AutoMultiple(360, 2) == 2 && AutoMultiple(360, 1) == 1);
+    CHECK(AutoMultiple(300, 6) == 5 && AutoMultiple(240, 6) == 4 && AutoMultiple(144, 6) == 2 && AutoMultiple(165, 6) == 2);
+    CHECK(AutoMultiple(119.88, 6) == 2 && AutoMultiple(119, 6) == 2 && AutoMultiple(359, 6) == 6 && AutoMultiple(239, 6) == 4);
+    CHECK(AutoMultiple(100, 6) == 1 && AutoMultiple(60, 6) == 1 && AutoMultiple(0, 6) == 1 && AutoMultiple(360, 9) == 6);
+    {
+      Inputs in;  // the default cap is 4; a changed refresh (monitor move) is re-decided by the next Decide
+      in.fpsMode = 6, in.vsync = true, in.refreshHz = 359.64, in.tearing = true;
+      CHECK(Decide(in).presentsPerTick == 4);
+      in.presentCap = 6;
+      CHECK(Decide(in).presentsPerTick == 6 && Decide(in).tearingPresent);
+      in.refreshHz = 144;
+      CHECK(Decide(in).presentsPerTick == 2);
+      in.refreshHz = 60;
+      CHECK(Decide(in).presentsPerTick == 1 && !Decide(in).tearingPresent);
+    }
+    // ModeMultiple, old ini values keep their meaning (0 = 30, 1 = 60, 2 = 120)
+    CHECK(ModeMultiple(0) == 1 && ModeMultiple(1) == 1 && ModeMultiple(2) == 2 && ModeMultiple(3) == 3 && ModeMultiple(4) == 4 && ModeMultiple(5) == 6 &&
+          ModeMultiple(6) == 0);
+    // SubDeadline spacing for every n: i / n of the tick, strictly increasing, inside the tick
+    for (std::uint64_t n = 2; n <= 6; ++n) {
+      std::uint64_t prev = 1000;
+      for (std::uint64_t i = 1; i < n; ++i) {
+        const std::uint64_t d = SubDeadline(1000, 600, i, n);
+        CHECK(d == 1000 + 600 * i / n && d > prev && d < 1600);
+        prev = d;
+      }
+    }
+    CHECK(SubDeadline(1000, 600, 1, 6) == 1100 && SubDeadline(1000, 600, 5, 6) == 1500 && SubDeadline(1000, 600, 2, 3) == 1400);
+    // Guard with expected = n * 59.94: healthy never latches, overloaded latches; GPU work per tick = gs + n * present pass
+    for (int n = 2; n <= 6; ++n) {
+      const double expected = kTickHz * n;
+      FallbackGuard ok;
+      for (int i = 0; i < 100; ++i) CHECK(!ok.Tick(expected * 1.001, expected, 0.2, 6.0 + n * 0.5, 0));
+      FallbackGuard slow;  // presents/s at 50 % of n * 59.94
+      bool l = false;
+      for (int i = 0; i < 5; ++i) l = slow.Tick(expected * 0.5, expected, 0.2, 6.0, 0);
+      CHECK(l);
+      FallbackGuard lost;
+      for (int i = 0; i < 5; ++i) lost.Tick(expected, expected, 0.2, 6.0, 3);
+      CHECK(lost.Latched());
+    }
+    {  // present cost scales with n: 6 ms GS + n * 2.5 ms fits the tick at 3x (13.5 ms), not at 4x (16 ms)
+      FallbackGuard g3, g4;
+      for (int i = 0; i < 20; ++i) g3.Tick(kTickHz * 3, kTickHz * 3, 0.2, 6.0 + 3 * 2.5, 0);
+      for (int i = 0; i < 5; ++i) g4.Tick(kTickHz * 4, kTickHz * 4, 0.2, 6.0 + 4 * 2.5, 0);
+      CHECK(!g3.Latched() && g4.Latched());
     }
   }
 

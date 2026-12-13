@@ -2368,7 +2368,7 @@ struct SettingRow {
 };
 // The frame-rate row's help while "120 FPS (Experimental)" is chosen (in place of the 30 / 60 text).
 const wchar_t* const kHelpFrameRate120 =
-    L"Experimental: menus and overlay at 120 Hz; game motion stays 60 (authentic speed). Needs a 120 Hz+ display; falls back to 60 automatically.";
+    L"Experimental: shows the same frame again at 120+ Hz; game speed stays 60, no interpolation. Falls back to 60 if the screen can't.";
 const SettingRow kRows[] = {
     {-3, L"", Page::Performance,
      L"Sets resolution, frame rate, filtering and the texture pack's quality together for a kind of PC. Minimum suits two-core PCs "
@@ -2775,7 +2775,7 @@ void PaintSettingsPlate(Graphics& gr, const wchar_t* idle = L"Pick a setting to 
     Section(gr, RowLabel(focusedRow), plate.X + 16, plate.Y + 8, 300);
     Body(gr, RowLocked(kRows[focusedRow].setting) ? T(L"Fixed by PlayStation 2 Native Edition, which plays the game as the console showed it. "
                                                        L"Switch to Enhanced on Home to change it.")
-                                                  : kRows[focusedRow].setting == 2 && g.set.frameRate == framerate::kExperimental ? T(kHelpFrameRate120)
+                                                  : kRows[focusedRow].setting == 2 && g.set.frameRate >= framerate::kExperimental ? T(kHelpFrameRate120)
                                                                                                                       : T(kRows[focusedRow].help),
          RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
     if (kRows[focusedRow].setting == -3 && !RowLocked(-3))
