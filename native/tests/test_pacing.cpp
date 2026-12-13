@@ -246,7 +246,7 @@ int main() {
     {  // present cost scales with n: 6 ms GS + n * 2.5 ms fits the tick at 3x (13.5 ms), not at 4x (16 ms)
       FallbackGuard g3, g4;
       for (int i = 0; i < 20; ++i) g3.Tick(kTickHz * 3, kTickHz * 3, 0.2, 6.0 + 3 * 2.5, 0);
-      for (int i = 0; i < 5; ++i) g4.Tick(kTickHz * 4, kTickHz * 4, 0.2, 6.0 + 4 * 2.5, 0);
+      for (int i = 0; i < 5; ++i) g4.Tick(kTickHz * 4 * 0.95, kTickHz * 4, 0.2, 6.0 + 4 * 2.5, 0);  // (the span is a miss only with presents/s < 97 %)
       CHECK(!g3.Latched() && g4.Latched());
     }
   }
@@ -283,11 +283,21 @@ int main() {
     // healthy menu at 8x measured on the dev PC: gpu 11.07 ms per tick, swap 0.16 ms, 120 presents/s: never latches
     FallbackGuard m;
     for (int i = 0; i < 100; ++i) CHECK(!m.Tick(120.0, 119.88, 0.16, 11.07, 0));
-    // GPU work above 85 % of the tick (14.2 ms) is a real miss
+    // GPU span above 85 % of the tick (14.2 ms) alone is NOT a miss (begin-to-end span includes idle gaps)
+    FallbackGuard s0;
+    for (int i = 0; i < 100; ++i) CHECK(!s0.Tick(119.9, 119.88, 0.2, 16.4, 0));
+    CHECK(!FallbackGuard::IsBad(119.9, 119.88, 0.2, 16.4, 0));
+    // ... but with presents/s < 97 % of the target it is a real miss
     FallbackGuard s;
     bool ls = false;
-    for (int i = 0; i < 5; ++i) ls = s.Tick(119.9, 119.88, 0.2, 15.0, 0);
+    for (int i = 0; i < 5; ++i) ls = s.Tick(119.88 * 0.95, 119.88, 0.2, 15.0, 0);
     CHECK(ls);
+    CHECK(FallbackGuard::IsBad(119.88 * 0.96, 119.88, 0.2, 15.0, 0) && !FallbackGuard::IsBad(119.88 * 0.98, 119.88, 0.2, 15.0, 0));
+    // ... or with one lost tick
+    FallbackGuard sl;
+    for (int i = 0; i < 5; ++i) sl.Tick(119.9, 119.88, 0.2, 15.0, 1);
+    CHECK(sl.Latched());
+    CHECK(!FallbackGuard::IsBad(119.9, 119.88, 0.2, 5.0, 1));  // a lost tick with a low span stays tolerated
     // lost ticks: 1 per second is tolerated, 2 are bad
     FallbackGuard t1, t2;
     for (int i = 0; i < 40; ++i) t1.Tick(119.9, 119.88, 0.2, 5.0, 1);
@@ -316,11 +326,20 @@ int main() {
 
   // StepGuard: stepwise ladder (ADR 0038 addendum 4)
   {
-    // one second at multiple n: gs 6 ms + n * pr; "bad" = GPU work over the 85 % share
+    // one second at multiple n: gs 6 ms + n * pr; "bad" = GPU work over the 85 % share corroborated by presents/s at 95 % of the target
     const auto sec = [](StepGuard& g, int n, double pr, int ceiling, bool bad = false) {
       const double gs = 6.0, gpu = bad ? 15.0 : gs + n * pr;
-      return g.Tick(n, kTickHz * n, kTickHz * n, 0.2, gpu, 0, gs, pr, ceiling);
+      return g.Tick(n, kTickHz * n * (bad ? 0.95 : 1.0), kTickHz * n, 0.2, gpu, 0, gs, pr, ceiling);
     };
+    // a high span with presents/s and ticks lost fine is not bad: no step down; with a lost tick it is
+    {
+      StepGuard g;
+      for (int i = 0; i < 50; ++i) CHECK(g.Tick(4, kTickHz * 4, kTickHz * 4, 0.2, 16.0, 0, 6.0, 2.5, 6).kind == GuardEvent::None);
+      CHECK(g.Cap() == 4 && !g.Latched());
+      GuardEvent ev;
+      for (int i = 0; i < 5; ++i) ev = g.Tick(4, kTickHz * 4, kTickHz * 4, 0.2, 16.0, 1, 6.0, 2.5, 6);
+      CHECK(ev.kind == GuardEvent::StepDown && ev.from == 4 && ev.to == 3);
+    }
     CHECK(LadderDown(6, 6) == 4 && LadderDown(4, 6) == 3 && LadderDown(3, 6) == 2 && LadderDown(6, 5) == 5 && LadderDown(2, 6) == 1);
     CHECK(LadderUp(4, 6) == 6 && LadderUp(2, 6) == 3 && LadderUp(4, 5) == 5);
     CHECK(PredictFits(6.0, 1.5, 4) && !PredictFits(6.0, 2.5, 4) && !PredictFits(0, 0, 2));

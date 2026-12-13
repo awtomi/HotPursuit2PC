@@ -179,7 +179,8 @@ inline std::uint64_t SubDeadline(std::uint64_t tickStart, std::uint64_t period, 
 // Fallback guard for the multiple plans (n >= 2; expected = n * 59.94 presents/s), fed once per second. Invariant (ADR 0038): the GS frame is drawn ONCE per 59.94 Hz tick and only the
 // presenter pass is repeated, so the GPU work per tick is gsMs + presentsPerTick * prMs and must fit the TICK (16.68 ms) with margin
 // (kGpuTickShare); it is NOT required to fit half a tick. A second is bad when a real miss is seen: presents/s below 90 % of the
-// target, a slow Present call, GPU work above the tick share, or >= 2 ticks lost by the pacing grid. Latches when 5 of the last 10
+// target, a slow Present call, >= 2 ticks lost by the pacing grid, or GPU work above the tick share corroborated by presents/s < 97 % of
+// the target or >= 1 tick lost (the span is a begin-to-end timestamp interval with idle gaps: alone it is not a miss). Latches when 5 of the last 10
 // seconds were bad. A latch is lifted after `retryAfterSec` calm seconds at 60 (doubled at every new latch, up to 600 s), so a GPU
 // that truly cannot keep up is retried rarely and a one-off hiccup does not cost the whole session.
 constexpr double kGpuTickShare = 0.85;
@@ -187,7 +188,11 @@ constexpr double kTickMs = 1001.0 / 60.0;
 class FallbackGuard {
  public:
   static bool IsBad(double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost) {
-    return presentsPerSec < 0.9 * expected || swapMs >= 4.0 || gpuTickMs >= kGpuTickShare * kTickMs || ticksLost >= 2;
+    return presentsPerSec < 0.9 * expected || swapMs >= 4.0 || ticksLost >= 2 || GpuSpanMiss(presentsPerSec, expected, gpuTickMs, ticksLost);
+  }
+  // The GPU timestamp span (begin to end, idle gaps included) is only a miss when corroborated by a real one: presents/s < 97 % of the target or a lost tick.
+  static bool GpuSpanMiss(double presentsPerSec, double expected, double gpuTickMs, std::uint64_t ticksLost) {
+    return gpuTickMs >= kGpuTickShare * kTickMs && (presentsPerSec < 0.97 * expected || ticksLost >= 1);
   }
   bool Tick(double presentsPerSec, double expected, double swapMs, double gpuTickMs, std::uint64_t ticksLost = 0) {
     const bool bad = IsBad(presentsPerSec, expected, swapMs, gpuTickMs, ticksLost);

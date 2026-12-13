@@ -1123,7 +1123,7 @@ void WindowThread() {
   pacing::Plan plan;
   pacing::StepGuard guard;
   std::string lastReason, lastDisplayLine;
-  std::uint64_t subDue = 0, subBase = 0, planAt = 0, framesSec = 0, guardWarm = 0;
+  std::uint64_t subDue = 0, subBase = 0, planAt = 0, framesSec = 0, guardWarm = 0, steadySec = 0;
   int subIdx = 0, subN = 0;  // the next sub-present (1..n-1) of the tick that began at subBase
   static const int presentCap = framerate::LoadCap(ui::IniPath());  // [graphics] present_cap_n: Auto-match's ceiling (ini only)
   std::uint64_t lastPresents = 0, lastSwapCyc = 0, lastTsc = 0, lastGsUs = 0, lastGsN = 0, lastPrUs = 0, lastPrN = 0, lastLost = 0;
@@ -1191,7 +1191,10 @@ void WindowThread() {
         const std::uint64_t presents = perf::Get(perf::g.presents), swapCyc = perf::Get(perf::g.swapPresent), tsc = __rdtsc();
         const std::uint64_t gsUs = perf::Get(perf::g.gpuMicros), gsN = perf::Get(perf::g.gpuFrames);
         const std::uint64_t prUs = perf::Get(perf::g.presentGpuMicros), prN = perf::Get(perf::g.presentGpuFrames);
-        if (planAt != 0 && plan.presentsPerTick >= 2 && presentable && shownMovie == 0 && perf::phase.load(std::memory_order_relaxed) >= 1 &&
+        // seconds since a movie or turbo last ran: the guard judges only steady state (>= 3 s after either ended)
+        if (shownMovie != 0 || perf::turbo.load(std::memory_order_relaxed)) steadySec = 0;
+        else ++steadySec;
+        if (planAt != 0 && plan.presentsPerTick >= 2 && presentable && shownMovie == 0 && steadySec >= 3 && perf::phase.load(std::memory_order_relaxed) >= static_cast<int>(pacing::Phase::RaceStart) &&
             (static_cast<double>(framesSec) >= 54.0 * dt || perf::Get(perf::g.ticksLost) - lastLost >= 2)) {  // (seconds with frames count; so do seconds that lost ticks: an overloaded GPU produces fewer frames)
           const double pps = static_cast<double>(presents - lastPresents) / dt;
           const double swapMs = presents > lastPresents && tsc > lastTsc
@@ -1213,7 +1216,10 @@ void WindowThread() {
               const double limit = pacing::kGpuTickShare * pacing::kTickMs;
               if (ev.kind == pacing::GuardEvent::Climb)
                 std::snprintf(why, sizeof why, "predicted gpu work %.2f ms < %.2f", gsMs + ev.to * prMs, limit);
-              else if (gpuTick >= limit) std::snprintf(why, sizeof why, "gpu work %.1f ms >= %.1f", gpuTick, limit);
+              else if (pacing::FallbackGuard::GpuSpanMiss(pps, pacing::kTickHz * pn, gpuTick, lostSec)) {
+                if (lostSec >= 1) std::snprintf(why, sizeof why, "gpu work %.1f ms >= %.1f with %llu ticks lost", gpuTick, limit, static_cast<unsigned long long>(lostSec));
+                else std::snprintf(why, sizeof why, "gpu work %.1f ms >= %.1f with presents/s %.1f < 0.97*%.1f", gpuTick, limit, pps, pacing::kTickHz * pn);
+              }
               else if (swapMs >= 4.0) std::snprintf(why, sizeof why, "swap %.2f ms >= 4", swapMs);
               else if (lostSec >= 2) std::snprintf(why, sizeof why, "%llu ticks lost", static_cast<unsigned long long>(lostSec));
               else std::snprintf(why, sizeof why, "presents/s %.1f < %.1f", pps, 0.9 * pacing::kTickHz * pn);

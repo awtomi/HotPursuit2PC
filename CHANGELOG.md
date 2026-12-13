@@ -9,6 +9,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Fixed
+- 120 FPS: the pacing guard no longer drops to 60 because of the GPU timestamp span alone (it includes idle gaps); it needs presents/s below 97 % of the target or a lost tick, and is evaluated only in steady state (race, 3 s after a movie or turbo).
 - Launcher: a Nomos8kSC pair converted locally from the .pth is now recognised as installed in the Upscaler list (the provenance note is named after the model id, which the install check did not look for).
 
 ## [0.5.10] — 2026-12-12
