@@ -236,6 +236,28 @@ TEST(legacy_locations_are_still_found_and_reported_as_legacy) {
   Drop(data.parent_path());
 }
 
+TEST(locally_converted_pair_of_other_size_is_found_through_the_model_id_note) {
+  const fs::path data = Scratch("converted") / "data";
+  const std::string param = "7767517\nnot-the-pinned-size\n", bin(4096, 'c');
+  const std::string sha = hp2models::kKnownPth[0].sha256;
+  const std::string note = std::string("[converted]\nconverted=1\nsource_pth_sha256=") + sha + "\n";
+  const Places pl = PlacesOf(data);
+  for (const fs::path& dir : {InstallDir(data, "nomos8ksc"), data / "upscale-models"}) {
+    Put(dir / "4xNomos8kSC-x4.param", param);
+    Put(dir / "4xNomos8kSC-x4.bin", bin);
+    CHECK(FindModelsDir(pl).empty());  // no note: the size mismatch is refused
+    const fs::path np = dir / "4xNomos8kSC-x4.converted.ini";
+    Put(np, "[converted]\nconverted=1\nsource_pth_sha256=" + std::string(64, '0') + "\n");
+    CHECK(FindModelsDir(pl).empty());  // wrong .pth hash
+    Put(np, "[converted]\nconverted=0\nsource_pth_sha256=" + sha + "\n");
+    CHECK(FindModelsDir(pl).empty());  // not marked converted
+    Put(np, note);
+    CHECK(FindModelsDir(pl) == dir);
+    Drop(dir);
+  }
+  Drop(data.parent_path());
+}
+
 TEST(zip_hash_mismatch_keeps_the_old_install_and_moves_the_download_to_to_delete) {
   const fs::path data = Scratch("mismatch") / "data";
   FakeSource good{F().modelZip};

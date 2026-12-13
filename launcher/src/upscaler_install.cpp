@@ -137,6 +137,13 @@ fs::path FindToolExe(const Places& pl) {
 }
 
 namespace {
+// The provenance note is named after the MODEL id (4xNomos8kSC-x4.converted.ini), not the registry id (nomos8ksc).
+bool ConvertedNote(const fs::path& dir, const Upscaler& u) {
+  if (hp2models::IsConvertedLocally(dir, u.id)) return true;
+  for (const hp2models::Known& k : hp2models::kKnownModels)
+    if (u.files.size() == 2 && u.files[0].name == k.param.name && hp2models::IsConvertedLocally(dir, k.id)) return true;
+  return false;
+}
 bool FilesOk(const fs::path& dir, const Upscaler& u) {
   std::error_code ec;
   if (u.files.empty()) return hp2esrgan::ValidateInstall(dir);
@@ -145,7 +152,7 @@ bool FilesOk(const fs::path& dir, const Upscaler& u) {
     if (!fs::is_regular_file(p, ec) || fs::is_symlink(p, ec)) return false;
     const std::uintmax_t sz = fs::file_size(p, ec);
     // a pair converted locally from an allowlisted .pth (note next to it) may differ in size from the pinned one
-    if (ec || sz == 0 || (f.size && sz != f.size && !hp2models::IsConvertedLocally(dir, u.id))) return false;
+    if (ec || sz == 0 || (f.size && sz != f.size && !ConvertedNote(dir, u))) return false;
   }
   return true;
 }

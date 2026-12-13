@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Fixed
+- Launcher: a Nomos8kSC pair converted locally from the .pth is now recognised as installed in the Upscaler list (the provenance note is named after the model id, which the install check did not look for).
+
 ## [0.5.10] — 2026-12-12
 
 ### Experimental presentation multiples and Auto-match
