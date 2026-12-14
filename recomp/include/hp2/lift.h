@@ -64,6 +64,9 @@ struct StateLayout {
   bool yield_in_idle_loops = false;
   // Development: every function entry calls the runtime (slot 2) with the function address as `raw`.
   bool trace_entries = false;
+  // Native runtime: the functions of hp2::patches::kEntryHooks call the runtime (slot 2) at entry with the function address as `raw`
+  // (ADR 0041): the runtime may read and change the guest state, then the translated function runs.
+  bool entry_hooks = false;
   // Symbol of the function that calls through a pointer. A second translator in the
   // same package (code the program relocates, ADR 0012) needs its own.
   std::string dispatch_symbol = "hp2_dispatch";

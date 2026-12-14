@@ -65,6 +65,14 @@ constexpr unsigned WordRegister(const Word32& w) { return (w.base >> 16) & 31u; 
 // The frame loop waits until the vertical blank counter has advanced by 2 (30 frames per second); 1 gives 60.
 inline constexpr Immediate kFrameRate = {0x00113E2Cu, 0x0002u, 0x0001u};  // sltiu v0, v0, 2 -> 1
 
+// Game functions whose entry calls the runtime (ADR 0041, camera): the view set-up, a0 = view record (+56: the camera record whose
+// matrix is at +0, position at +80, near/far at +124/+128, field of view at +132 as a 16-bit angle).
+inline constexpr std::uint32_t kEntryViewSetup = 0x0010E638u;
+// The per-frame render function (it calls the view set-up for each view, then draws): the orbit camera turns the player's camera
+// record at its entry, so the visibility pass, the view set-up and the drawing all see the same pose.
+inline constexpr std::uint32_t kEntryRender = 0x00112858u;
+constexpr bool IsEntryHook(std::uint32_t address) { return address == kEntryViewSetup || address == kEntryRender; }
+
 constexpr bool IsRuntimeImmediate(std::uint32_t address) {
   for (const Immediate& i : kRuntimeImmediates)
     if (i.address == address) return true;

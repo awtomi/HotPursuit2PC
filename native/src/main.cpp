@@ -63,6 +63,7 @@
 #include "hp2/code_package.h"
 #include "hp2/elf.h"
 #include "hp2/game_patches.h"
+#include "camera_orbit.h"
 #include "hp2/patch_guard.h"
 #include "hp2/io.h"
 #include "hp2/native_state.h"
@@ -1314,8 +1315,106 @@ void HwWrite(std::uint8_t*, std::uint32_t address, std::uint64_t value, std::uin
 }
 
 // ei, di, mfc0, mtc0 (translated code calls this for them).
+// Camera hook (ADR 0041): the game's view set-up is about to run; a0 = view record, +56 = the camera record. The player's drive
+// camera (view 1) is turned about its look-at target by the orbit offset (right stick); everything else is left alone.
+constexpr std::uint32_t kPlayerView = 0x002C9630;
+float g_camStickX = 0, g_camStickY = 0;  // the right stick, -1..1 (right +, up +); written by the pad code
+bool g_camRecenter = false;              // R3 pressed this poll
+int g_camMode = 0;                       // tests (HP2_CAM_STEPS "...m1"): 0 all, 1 matrix only, 2 position and forward only
+
+camorbit::Config CameraConfig() {
+  camorbit::Config c;
+  const std::wstring ini = userdata::IniPath().wstring();
+  c.enabled = GetPrivateProfileIntW(L"camera", L"orbit", 0, ini.c_str()) != 0;
+  c.invertY = GetPrivateProfileIntW(L"camera", L"orbit_invert_y", 0, ini.c_str()) != 0;
+  c.yawSpeed = static_cast<float>(std::clamp<int>(GetPrivateProfileIntW(L"camera", L"orbit_speed", 140, ini.c_str()), 30, 360)) * camorbit::kDeg;
+  c.pitchSpeed = c.yawSpeed * 0.6f;
+  c.recenterDelay = static_cast<float>(std::clamp<int>(GetPrivateProfileIntW(L"camera", L"recenter_delay_tenths", 20, ini.c_str()), 0, 100)) / 10.0f;
+  if (const char* e = std::getenv("HP2_CAM_ORBIT")) c.enabled = std::atoi(e) != 0;
+  return c;
+}
+
+void CameraViewSetup(NativeState& s) {
+  static const bool log = std::getenv("HP2_CAM_LOG") != nullptr;
+  if (!log) return;
+  const std::uint32_t view = static_cast<std::uint32_t>(s.gpr[4][0]), cam = Rd<std::uint32_t>(view + 56);
+  {
+    static int n = 0;
+    if (++n <= 12 || n % 240 == 0) {
+      Log("cam: call %d view %08X cam %08X ra %08X", n, view, cam, static_cast<std::uint32_t>(s.gpr[31][0]));
+      if (InRam(cam, 0x90))
+        for (std::uint32_t o = 0; o < 0x90; o += 16)
+          Log("cam:  +%03u %9.3f %9.3f %9.3f %9.3f | %08X %08X %08X %08X", o, Rd<float>(cam + o), Rd<float>(cam + o + 4), Rd<float>(cam + o + 8), Rd<float>(cam + o + 12),
+              Rd<std::uint32_t>(cam + o), Rd<std::uint32_t>(cam + o + 4), Rd<std::uint32_t>(cam + o + 8), Rd<std::uint32_t>(cam + o + 12));
+    }
+  }
+}
+
+// Entry of the per-frame render function (hp2::patches::kEntryRender): visibility, view set-up and drawing all follow it, so the
+// orbited camera is what they see. (At the view set-up alone, the world's visible set had been chosen from the game's own pose.)
+void CameraApply() {
+  static const camorbit::Config cfg = CameraConfig();
+  static camorbit::State st;
+  static std::uint64_t lastV = ~0ull;
+  static std::uint8_t orig[0x70] = {}, written[0x70] = {};
+  static bool saved = false;
+  static float testYaw = 0, testPitch = 0;
+  static const bool testOffset = [] {
+    const char* e = std::getenv("HP2_CAM_TEST");
+    return e && sscanf_s(e, "%f,%f", &testYaw, &testPitch) >= 1;
+  }();
+  static const bool testSteps = std::getenv("HP2_CAM_STEPS") != nullptr;
+  const std::uint32_t view = kPlayerView, cam = Rd<std::uint32_t>(view + 56);
+  if (cam < 0x100000 || !InRam(cam, 0x70) || !(cfg.enabled || testOffset || testSteps)) return;
+  std::uint8_t* rec = g_ram + Phys(cam);
+  if (saved && std::memcmp(rec, written, sizeof written) == 0) std::memcpy(rec, orig, sizeof orig);  // the game did not rewrite it: undo ours
+  saved = false;
+  if (lastV != g_vblanks) {  // one step per refresh (the view set-up may run more than once)
+    const double dt = lastV == ~0ull ? 0.0 : std::min<double>(0.1, static_cast<double>(g_vblanks - lastV) * 1001.0 / 60000.0);
+    lastV = g_vblanks;
+    if (testSteps) {  // HP2_CAM_STEPS="50:0,0;56:45,0": from game second N (script time) the offset is yaw,pitch degrees
+      std::uint64_t t = 0;
+      if (ScriptTime(t)) {
+        float yaw = 0, pitch = 0;
+        const char* q = std::getenv("HP2_CAM_STEPS");
+        for (float sec, y, p; q && *q && sscanf_s(q, "%f:%f,%f", &sec, &y, &p) == 3;) {
+          if (static_cast<double>(t) / 59.94 >= sec) { yaw = y; pitch = p; const char* m = std::strchr(q, 'm'); const char* nx = std::strchr(q, ';'); g_camMode = m && (!nx || m < nx) ? std::atoi(m + 1) : 0; }
+          q = std::strchr(q, ';');
+          if (q) ++q;
+        }
+        st.yaw = camorbit::WrapPi(yaw * camorbit::kDeg); st.pitch = pitch * camorbit::kDeg;
+      }
+    } else if (testOffset) { st.yaw = testYaw * camorbit::kDeg; st.pitch = testPitch * camorbit::kDeg; }
+    else camorbit::Step(st, cfg, g_camStickX, g_camStickY, static_cast<float>(dt), g_camRecenter);
+    g_camRecenter = false;
+  }
+  if (!st.active()) return;
+  auto f = [&](std::uint32_t o) { return Rd<float>(cam + o); };
+  camorbit::Pose p;
+  p.right = {f(0), f(16), f(32)};
+  p.down = {f(4), f(20), f(36)};
+  p.fwd = {f(8), f(24), f(40)};
+  p.pos = {f(64), f(68), f(72)};
+  p.target = {f(96), f(100), f(104)};
+  const camorbit::Pose o = camorbit::Orbit(p, st.yaw, st.pitch, cfg);
+  std::memcpy(orig, rec, sizeof orig);
+  float m[4][3];
+  camorbit::MatrixRows(o, m);
+  if (g_camMode != 2)
+    for (int r = 0; r < 4; ++r)
+      for (int k = 0; k < 3; ++k) Wr<float>(cam + r * 16 + k * 4, m[r][k]);
+  if (g_camMode != 1) {
+    Wr<float>(cam + 64, o.pos.x); Wr<float>(cam + 68, o.pos.y); Wr<float>(cam + 72, o.pos.z);
+    Wr<float>(cam + 80, o.fwd.x); Wr<float>(cam + 84, o.fwd.y); Wr<float>(cam + 88, o.fwd.z);
+  }
+  std::memcpy(written, rec, sizeof written);
+  saved = true;
+}
+
 void System(std::uint8_t* state, std::uint32_t raw) {
   auto& s = *reinterpret_cast<NativeState*>(state);
+  if (raw == hp2::patches::kEntryViewSetup) { CameraViewSetup(s); return; }
+  if (raw == hp2::patches::kEntryRender) { CameraApply(); return; }
   if ((raw >> 26) != 0x10) {  // not a COP0 instruction: a function entry (package built with HP2_TRACE_ENTRIES)
     if (++g_funcCount[raw] == 1) g_funcOrder.push_back(raw);
     return;
@@ -2583,6 +2682,15 @@ void PadPoll() {
       std::memcpy(frame.pressure, pressure, sizeof pressure);
       std::memcpy(frame.axes, axes, sizeof axes);
       ctl::TranslatePad(c, ps, padContext, translator, frame);
+      {  // the orbit camera's right stick (host side, ADR 0041): only in a race, never while the F1 menu is open
+        static bool r3Was = false;
+        const bool live = racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused());
+        const bool r3 = (st.buttons & 0x0080) != 0;  // XINPUT_GAMEPAD_RIGHT_THUMB
+        g_camStickX = live ? std::clamp(static_cast<float>(st.rx) / 32767.0f, -1.0f, 1.0f) : 0.0f;
+        g_camStickY = live ? std::clamp(static_cast<float>(st.ry) / 32767.0f, -1.0f, 1.0f) : 0.0f;
+        if (live && r3 && !r3Was) g_camRecenter = true;
+        r3Was = r3;
+      }
       pressed = frame.pressed;
       std::memcpy(pressure, frame.pressure, sizeof pressure);
       std::memcpy(axes, frame.axes, sizeof axes);

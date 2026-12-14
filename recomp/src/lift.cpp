@@ -148,7 +148,7 @@ class FunctionLifter : public VectorCode {
     // core re-enters translated code there after it ran something itself).
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
     b_.SetInsertPoint(entry);
-    if (L_.trace_entries) {
+    if (L_.trace_entries || (L_.entry_hooks && patches::IsEntryHook(f_.start))) {
       auto* type = llvm::FunctionType::get(b_.getVoidTy(), {b_.getPtrTy(), i32_}, false);
       b_.CreateCall(type, runtime_fn(2), {state_, b_.getInt32(f_.start)});
     }
