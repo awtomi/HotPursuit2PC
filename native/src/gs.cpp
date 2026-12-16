@@ -2682,6 +2682,33 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
                order.c_str(), mn[0], mx[0], n ? sum[0] / n : 0, mn[1], mx[1], n ? sum[1] / n : 0, mn[2], mx[2], n ? sum[2] / n : 0, mn[3], mx[3],
                n ? sum[3] / n : 0, tcp->pageList.size(), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(g_prim));
       gpu::BustedLine(0, "%s", line);
+      const u32 tpsm = static_cast<u32>((c.tex0 >> 20) & 0x3F);
+      if ((tpsm == 0x1B || tpsm == 0x14 || tpsm == 0x13) && !reads.empty() && reads[0].px) {
+        const std::vector<std::uint32_t>& rp = *reads[0].px;
+        std::size_t bucket[4] = {0, 0, 0, 0}, n80 = 0, n7F = 0;
+        std::size_t hist[256] = {};
+        for (const std::uint32_t v : rp) {
+          const u32 a = v >> 24;
+          ++bucket[a >> 6];
+          ++hist[a];
+        }
+        n80 = hist[0x80];
+        n7F = hist[0x7F];
+        u32 top = 0;
+        for (u32 a = 1; a < 256; ++a)
+          if (hist[a] > hist[top]) top = a;
+        std::string clutHex;
+        for (u32 i = 0; i < 8; ++i) {
+          const Rgba e = ClutLookup(c, i);
+          char b[16];
+          snprintf(b, sizeof b, "%s%02X%02X%02X%02X", i ? " " : "", e.r & 255, e.g & 255, e.b & 255, e.a & 255);
+          clutHex += b;
+        }
+        gpu::BustedLine(5, "colortex-clut: psm=%02X cbp=%u cpsm=%u csm=%u csa=%u cld=%u clut16=%d readA buckets[0-63,64-127,128-191,192-255]=[%zu,%zu,%zu,%zu] a==0x80:%zu a==0x7F:%zu topA=0x%02X(%zu of %zu) clut8(RGBA)=%s",
+                        tpsm, static_cast<u32>((c.tex0 >> 37) & 0x3FFF), static_cast<u32>((c.tex0 >> 51) & 15), static_cast<u32>((c.tex0 >> 55) & 1),
+                        static_cast<u32>((c.tex0 >> 56) & 31), static_cast<u32>((c.tex0 >> 61) & 7), g_clut16 ? 1 : 0, bucket[0], bucket[1], bucket[2], bucket[3],
+                        n80, n7F, top, hist[top], rp.size(), clutHex.c_str());
+      }
     }
     if (bustedLog) {
       static std::uint64_t coversMs = 0;

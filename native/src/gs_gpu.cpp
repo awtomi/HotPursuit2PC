@@ -1287,6 +1287,14 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
       }
     }
   }
+  if (BustedOn() && (g_clock < g_bustedVerboseUntil.load() || fbw <= 16)) {
+    static std::size_t newTotal = 0;
+    if (newTotal < 400) {
+      ++newTotal;
+      BustedLine(5, "target-new: clk=%u page=%u fbw=%u is16=%d scale=%u total=%zu", static_cast<unsigned>(g_clock), page, fbw, is16 ? 1 : 0,
+                 static_cast<unsigned>(g_scale), newTotal);
+    }
+  }
   auto* t = new Target;
   t->page = page;
   t->fbw = fbw;
@@ -4369,6 +4377,18 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     t->streak = t->readSerial && g_clock - t->readClock <= 4 ? std::min(t->streak + 1, 1000u) : 0;
     t->readSerial = t->drawSerial;
     t->readClock = g_clock;
+  }
+  if (BustedOn() && out.size() > 1) {
+    static std::uint64_t multiMs = 0;
+    static int multiN = 0;
+    const std::uint64_t ms = BustedMs();
+    if (multiN < 40 || ms - multiMs >= 1000) {
+      ++multiN;
+      multiMs = ms;
+      std::string d;
+      for (const ColorRead& r : out) d += (d.empty() ? "" : " ") + std::to_string(r.page) + "/" + std::to_string(r.fbw) + "/" + std::to_string(r.is16 ? 1 : 0);
+      BustedLine(5, "readcolor: multi n=%zu [%s]", out.size(), d.c_str());
+    }
   }
   perf::Add(perf::g.colorReadbacks, out.size());
   perf::Add(perf::g.colorReadNs,
