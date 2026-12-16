@@ -37,7 +37,8 @@ struct Counters {
   std::atomic<std::uint64_t> subSkips{0};      // intermediate (duplicate) presents skipped for being late by more than a slot (120 Hz mode)
   std::atomic<std::uint64_t> colorReadbacks{0};  // GPU targets read back into GS memory for a draw that samples them as another format
   std::atomic<std::uint64_t> colorReadNs{0};     // ... and the GS thread's nanoseconds in them
-  std::atomic<std::uint64_t> colorStores{0};     // StoreTargetColor runs (read-back picture written into GS memory)
+  std::atomic<std::uint64_t> bustedNs{0};        // HP2_BUSTED_LOG diagnostic block in GpuTexture (GS thread nanoseconds)
+  std::atomic<std::uint64_t> colorStores{0};    // StoreTargetColor runs (read-back picture written into GS memory)
   std::atomic<std::uint64_t> colorStoreNs{0};    // ... and the GS thread's nanoseconds in them
   std::atomic<std::uint64_t> colorStoreSkips{0}; // stores skipped: that generation is already in memory, pages untouched
   std::atomic<std::uint64_t> hdUploadNs{0};  // GS thread nanoseconds spent creating HD textures

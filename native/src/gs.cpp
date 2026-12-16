@@ -2659,14 +2659,35 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
       if (reads.size() == 1) readGen = reads[0].gen;
     }
     const bool bustedLog = gpu::BustedOn();
-    const TexCache* dHash = tcp;
-    const std::uint64_t texHash = bustedLog && dHash->pix ? gpu::BustedHash(dHash->pix.get(), static_cast<std::size_t>(dHash->w) * dHash->h) : 0;
-    if (bustedLog && gpu::BustedGate(0xC0200000ull | (c.tex0 & 0x3FFF) | (((c.tex0 >> 20) & 0x3F) << 14) | (static_cast<std::uint64_t>(got + 1) << 22), texHash)) {
+    const auto bustedT0 = bustedLog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    static std::uint64_t lastHeavyMs = 0;
+    static bool heavyDone = false;
+    const bool heavyDue = bustedLog && (!heavyDone || gpu::BustedMs() - lastHeavyMs >= 250);  // heavy statistics at most every 250 ms
+    std::uint64_t texHash = 0;
+    if (heavyDue) {
+      const TexCache* dHash = tcp;
+      if (dHash->pix) {
+        static const std::uint32_t* hp = nullptr;  // hash cached by decode pointer (recomputed only when the decoded picture changes)
+        static std::size_t hn = 0;
+        static std::uint64_t hh = 0;
+        const std::size_t cnt = static_cast<std::size_t>(dHash->w) * dHash->h;
+        if (hp != dHash->pix.get() || hn != cnt) {
+          hh = gpu::BustedHash(dHash->pix.get(), cnt);
+          hp = dHash->pix.get();
+          hn = cnt;
+        }
+        texHash = hh;
+      }
+    }
+    if (heavyDue && gpu::BustedGate(0xC0200000ull | (c.tex0 & 0x3FFF) | (((c.tex0 >> 20) & 0x3F) << 14) | (static_cast<std::uint64_t>(got + 1) << 22), texHash)) {
+      heavyDone = true;
+      lastHeavyMs = gpu::BustedMs();
       const TexCache& d = *tcp;
       unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
       unsigned long long sum[4] = {0, 0, 0, 0};
       const std::size_t n = d.pix ? static_cast<std::size_t>(d.w) * d.h : 0;
-      for (std::size_t i = 0; i < n; ++i)
+      std::size_t sampled = 0;
+      for (std::size_t i = 0; i < n; i += 16, ++sampled)  // statistics only: stride 16
         for (int k = 0; k < 4; ++k) {
           const unsigned b = (d.pix[i] >> (8 * k)) & 255;
           mn[k] = std::min(mn[k], b);
@@ -2679,16 +2700,16 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
       snprintf(line, sizeof line,
                "colortex: hash=%016llX got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu draw_tex0=%016llX prim=%llX",
                static_cast<unsigned long long>(texHash), got, static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F), static_cast<u32>((c.tex0 >> 20) & 0x3F), d.w, d.h,
-               order.c_str(), mn[0], mx[0], n ? sum[0] / n : 0, mn[1], mx[1], n ? sum[1] / n : 0, mn[2], mx[2], n ? sum[2] / n : 0, mn[3], mx[3],
-               n ? sum[3] / n : 0, tcp->pageList.size(), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(g_prim));
+               order.c_str(), mn[0], mx[0], sampled ? sum[0] / sampled : 0, mn[1], mx[1], sampled ? sum[1] / sampled : 0, mn[2], mx[2], sampled ? sum[2] / sampled : 0, mn[3], mx[3],
+               sampled ? sum[3] / sampled : 0, tcp->pageList.size(), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(g_prim));
       gpu::BustedLine(0, "%s", line);
       const u32 tpsm = static_cast<u32>((c.tex0 >> 20) & 0x3F);
       if ((tpsm == 0x1B || tpsm == 0x14 || tpsm == 0x13) && !reads.empty() && reads[0].px) {
         const std::vector<std::uint32_t>& rp = *reads[0].px;
         std::size_t bucket[4] = {0, 0, 0, 0}, n80 = 0, n7F = 0;
         std::size_t hist[256] = {};
-        for (const std::uint32_t v : rp) {
-          const u32 a = v >> 24;
+        for (std::size_t i = 0; i < rp.size(); i += 16) {  // statistics only: stride 16
+          const u32 a = rp[i] >> 24;
           ++bucket[a >> 6];
           ++hist[a];
         }
@@ -2720,6 +2741,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
         gpu::BustedLine(5, "covers: tbp=%u tbw=%u -> [%s]", static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F),
                         gpu::CoversDesc(static_cast<std::uint16_t>((c.tex0 & 0x3FFF) / 32)).c_str());
       }
+      perf::Add(perf::g.bustedNs, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - bustedT0).count()));
     }
     if (got >= 0) {
       covered = false;
