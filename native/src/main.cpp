@@ -683,6 +683,7 @@ void StutterTick() {
 // Tests (HP2_TURBO=n or max): refreshes n times faster than real time, or as soon as every game thread waits. The game's
 // logic follows the refresh count, so a scripted run (HP2_PRESS, --until) gives the same result in less time. Silent.
 double g_turbo = 1.0;
+void StartPendingMenuMusic();  // streamer: starts the menu music whose command 01 arrived while audio was off (turbo)
 bool g_turboMax = false;
 std::uint64_t g_untilVblank = 0;  // --until <game seconds>: stop at this refresh
 // L12 (perf round 3): once per second from the stutter recorder; dynres::Guard decides, the GS thread steps down at its next frame.
@@ -1692,6 +1693,7 @@ void DeliverInterrupts() {
       Log("Turbo: real time from game second %.0f", static_cast<double>(g_vblanks) * 1001.0 / 60000.0);
       // sound from here on (tests: HP2_AUDIO_SILENT plays it at volume 0, HP2_AUDIO_DUMP records it)
       if (!std::getenv("HP2_MUTE") && !audio::Available()) Log("Audio: %s", audio::Init() ? "XAudio2 ready" : audio::LastError());
+      StartPendingMenuMusic();
     }
     std::uint64_t scriptTime = 0;
     {  // HP2_BENCH_AT=<script s>: from then on refreshes come 4x faster than real time, so the perf lines' refreshes/s is
@@ -2201,8 +2203,23 @@ struct StreamerChannel {
   std::uint64_t start = 0, durationVblanks = 0, pausedAt = 0;  // pausedAt: the voices' pitch went to 0 (the pause menu)
   std::uint16_t voice[2] = {0x2E, 0x2F}, volume = 0x3FFF;
   std::uint32_t rate = 32332, bytes = 0;
+  // a start skipped for lack of audio (turbo): kept so it can begin once the sound is on
+  bool pending = false;
+  std::uint64_t pendAddr = 0;
+  std::uint32_t pendLength = 0;
+  std::uint16_t pendPitch = 0, pendVolume = 0;
 } g_music, g_speech;
 struct StreamerFile { std::uint32_t lsn = 0, size = 0, pos = 0, offset = 0, length = 0; } g_streamFile[8];
+void StartPendingMenuMusic() {
+  StreamerChannel& ch = g_music;
+  if (!ch.pending || !audio::Available()) return;
+  ch.pending = false;
+  if (!ch.active) return;
+  // from the start of the stream (the menu music begins at the title, so the lost time is small); the game's view is unchanged
+  audio::StreamStart(0, &DiscRead, ch.pendAddr, ch.pendLength, 2, 0x8000u, ch.pendPitch, ch.pendVolume, ch.pendVolume);
+  ch.audioStarted = true;
+  Log("streamer: menu music started late (audio on after turbo)");
+}
 std::uint32_t g_sampleAddress[512];
 std::uint64_t VblanksFor(std::uint32_t bytes, std::uint32_t rate) {  // PS-ADPCM bytes of one channel at `rate` Hz
   return static_cast<std::uint64_t>(bytes) / 16 * 28 * 60000 / 1001 / std::max<std::uint32_t>(rate, 1);
@@ -2322,6 +2339,17 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
           if (ch.audioStarted)
             audio::StreamStart(s == 0 ? 0 : 2, &DiscRead, f.lsn * 2048ull + f.offset, f.length, s == 0 ? 2 : 1, 0x8000u, c[i + 6],
                                c[i + 4], s == 0 ? c[i + 4] : c[i + 5]);
+          ch.pending = false;
+          if (s == 0 && ch.voice[0] == 0x2E && !ch.audioStarted) {
+            Log("streamer: menu music not started: audio=%d lsn=%u length=%u turbo=%.1f", audio::Available() ? 1 : 0, f.lsn, f.length, g_turbo);
+            if (!audio::Available() && f.lsn && f.length) {
+              ch.pending = true;
+              ch.pendAddr = f.lsn * 2048ull + f.offset;
+              ch.pendLength = f.length;
+              ch.pendPitch = static_cast<std::uint16_t>(c[i + 6]);
+              ch.pendVolume = static_cast<std::uint16_t>(c[i + 4]);
+            }
+          }
         }
         break;
       case 0x2C:
