@@ -4216,7 +4216,13 @@ bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) 
       return true;
     }
     if (t->readClock == g_clock) return false;
-    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) return false;
+    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) {
+      if (t->lastPx && !t->lastPx->empty()) {
+        gen = t->lastGen;
+        return true;
+      }
+      return false;
+    }
   }
   return false;
 }
@@ -4257,13 +4263,26 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     // A picture drawn anew every refresh and sampled every refresh (not a frozen one): after 30 in a row, read every 4th refresh only,
     // the draws in between decode the last read picture (a stall each frame would cost more than a slightly old picture)
     if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) {
+      const bool serve = t->lastPx && !t->lastPx->empty();
       if (BustedOn()) {
         static std::uint64_t lastMs = 0;
         const std::uint64_t ms = BustedMs();
         if (ms - lastMs >= 1000) {
           lastMs = ms;
-          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, "none", t->lastPx ? t->lastPx->size() : size_t(0));
+          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, serve ? "cache" : "none", t->lastPx ? t->lastPx->size() : size_t(0));
         }
+      }
+      if (serve) {  // serve the last read picture (returning 0 made GpuTexture decode stale GS memory: black/white flicker)
+        ColorRead r;
+        r.page = t->page;
+        r.fbw = t->fbw;
+        r.is16 = t->is16;
+        r.w = t->w;
+        r.h = t->lastRows;
+        r.px = t->lastPx;
+        r.gen = t->lastGen;
+        out.push_back(std::move(r));
+        return 1;
       }
       return 0;
     }
