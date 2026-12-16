@@ -503,6 +503,8 @@ struct Target {
   u64 readSerial = 0;
   u64 readClock = ~0ull;    // g_clock of the last colour read-back (one per target per refresh)
   unsigned streak = 0;      // read-backs in a row at most 4 refreshes apart (ReadColor throttles a picture drawn anew every refresh)
+  std::vector<u32> lastPx;  // last successful colour read-back (served again by the same-refresh throttle instead of stale memory); freed with the target
+  int lastRows = 0;
 };
 struct Depth {
   u32 page = 0;
@@ -1089,6 +1091,21 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
     char why[100];
     std::snprintf(why, sizeof why, "does not fit (fbw %u: %d px wide)", fbw, w * g_scale);
     LowerScale(fit, why);
+  }
+  if (BustedOn()) {
+    std::string fbws;
+    for (const Target* o : g_targets)
+      if (o->page == page) fbws += (fbws.empty() ? "" : ",") + std::to_string(o->fbw) + (o->is16 ? "(16)" : "(32)");
+    if (!fbws.empty()) {
+      static std::uint64_t lastMs = 0;
+      static int n = 0;
+      const std::uint64_t ms = BustedMs();
+      if (n < 40 || ms - lastMs >= 1000) {
+        ++n;
+        lastMs = ms;
+        BustedLine(5, "target-dup: page=%u new fbw=%u is16=%d existing fbws=<%s>", page, fbw, is16 ? 1 : 0, fbws.c_str());
+      }
+    }
   }
   auto* t = new Target;
   t->page = page;
@@ -2273,6 +2290,13 @@ bool Covers(const Target* t, const std::vector<std::uint16_t>& pages) {
   for (std::uint16_t p : pages)
     if (p >= t->page && p < t->page + count) return true;
   return false;
+}
+std::string CoversDesc(std::uint16_t page) {  // log only: "page/fbw ..." of every target Covers() accepts for this page
+  std::string s;
+  const std::vector<std::uint16_t> one{page};
+  for (const Target* t : g_targets)
+    if (Covers(t, one)) s += (s.empty() ? "" : " ") + std::to_string(t->page) + "/" + std::to_string(t->fbw);
+  return s;
 }
 bool CoversPages(const std::vector<std::uint16_t>& pages) {
   for (const Target* t : g_targets)
@@ -3969,10 +3993,44 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
     if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
-    if (t->readClock == g_clock) return t->readSerial ? 0 : -1;  // already read once this refresh and drawn into since: not again (the earlier picture stays)
+    if (t->readClock == g_clock) {  // already read once this refresh and drawn into since: not again (the earlier picture stays)
+      const bool serve = !t->lastPx.empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
+      if (BustedOn()) {
+        static std::uint64_t lastMs = 0;
+        static int n = 0;
+        const std::uint64_t ms = BustedMs();
+        if (n < 40 || ms - lastMs >= 1000) {
+          ++n;
+          lastMs = ms;
+          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 1, serve ? "cache" : "none", t->lastPx.size());
+        }
+      }
+      if (serve) {
+        ColorRead r;
+        r.page = t->page;
+        r.fbw = t->fbw;
+        r.is16 = t->is16;
+        r.w = t->w;
+        r.h = t->lastRows;
+        r.px = t->lastPx;
+        out.push_back(std::move(r));
+        return 1;
+      }
+      return t->readSerial ? 0 : -1;
+    }
     // A picture drawn anew every refresh and sampled every refresh (not a frozen one): after 30 in a row, read every 4th refresh only,
     // the draws in between decode the last read picture (a stall each frame would cost more than a slightly old picture)
-    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) return 0;
+    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) {
+      if (BustedOn()) {
+        static std::uint64_t lastMs = 0;
+        const std::uint64_t ms = BustedMs();
+        if (ms - lastMs >= 1000) {
+          lastMs = ms;
+          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, "none", t->lastPx.size());
+        }
+      }
+      return 0;
+    }
     need.push_back(t);
   }
   if (need.empty()) return 0;
@@ -4030,6 +4088,8 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.h = rows;
         r.px.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
         g_ctx->Unmap(staging, 0);
+        t->lastPx = r.px;
+        t->lastRows = rows;
         BustedLogRead(r, t->usedRows, t->drawSerial);
         out.push_back(std::move(r));
       }

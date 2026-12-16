@@ -2657,6 +2657,17 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
                n ? sum[3] / n : 0, tcp->pageList.size(), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(g_prim));
       gpu::BustedLine(0, "%s", line);
     }
+    if (bustedLog) {
+      static std::uint64_t coversMs = 0;
+      static int coversN = 0;
+      const std::uint64_t ms = gpu::BustedMs();
+      if (coversN < 40 || ms - coversMs >= 1000) {
+        ++coversN;
+        coversMs = ms;
+        gpu::BustedLine(5, "covers: tbp=%u tbw=%u -> [%s]", static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F),
+                        gpu::CoversDesc(static_cast<std::uint16_t>((c.tex0 & 0x3FFF) / 32)).c_str());
+      }
+    }
     if (got >= 0) {
       covered = false;
       readSerial = gpu::DrawSerial();
