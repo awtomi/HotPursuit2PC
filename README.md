@@ -206,6 +206,10 @@ If you've enjoyed playing *Hot Pursuit 2* with this setup or want to help fuel f
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](<KOFI_LINK_PLACEHOLDER>)
 KOFI-END -->
 
+## Long-term support
+
+This port is **actively maintained, and I plan to keep supporting and updating it over the long term.** *Need for Speed: Hot Pursuit 2* is a game I love and have played in emulators for more than ten years, so improving this port is something I want to keep doing: fixes, compatibility, performance and quality-of-life work. No release dates are promised; updates ship when they are ready and tested. Bug reports, feedback and ideas are welcome: [open an issue](https://github.com/awtomi/HotPursuit2PC/issues/new). As always, no game files are included: you supply your own legitimate disc.
+
 ## Future Roadmap
 
 - **v0.6.0 — Ray Tracing / Path Tracing Research:** Feasibility study and experimental hardware-accelerated lighting/reflections by intercepting pre-VU1 world-space geometry and matrices (`hp2code.dll`) on compatible GPUs.

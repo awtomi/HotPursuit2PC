@@ -256,6 +256,10 @@ KOFI-END -->
 - **v0.6.0 — Investigación de Ray Tracing / Path Tracing:** Estudio de viabilidad e implementación experimental de iluminación y reflejos acelerados por hardware interceptando geometría y matrices previas a VU1 (`hp2code.dll`) en GPUs compatibles.
 - **v0.7.0 — Soporte Multi-Región y Discos Demo:** Compatibilidad completa con todas las variantes comerciales del juego (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asia/Japón/Corea**) y **discos Demo de PS2** (demos individuales, revistas/OPM y kiosco) mediante detección de ejecutable por `SYSTEM.CNF` y tablas de parches por firma.
 
+## Soporte a largo plazo
+
+Este port está **activamente mantenido y pienso seguir dándole soporte y actualizaciones a largo plazo.** *Need for Speed: Hot Pursuit 2* es un juego que adoro y que llevo más de diez años jugando en emuladores, así que mejorar este port es algo que quiero seguir haciendo: correcciones, compatibilidad, rendimiento y mejoras de calidad de vida. No se prometen fechas de lanzamiento; las actualizaciones salen cuando están listas y probadas. Se agradecen informes de errores, comentarios e ideas: [abre un issue](https://github.com/awtomi/HotPursuit2PC/issues/new). Como siempre, no se incluye ningún archivo del juego: aportas tu propio disco legítimo.
+
 ## Comentarios y Reporte de Errores
 
 ¿Encontraste un fallo o quieres enviar sugerencias? Abre una incidencia en [github.com/awtomi/HotPursuit2PC/issues/new](https://github.com/awtomi/HotPursuit2PC/issues/new).  
