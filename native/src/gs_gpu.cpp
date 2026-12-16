@@ -558,6 +558,10 @@ struct Key {
   bool depthWrite = false;
   u32 failPass = 0;   // second pass for failing pixels: 0 none, 1 colour only (no depth), 2 depth only, 3 RGB only
   D3D11_RECT scissor = {};
+  // profiler only (HP2_GPU_PROFILE; not part of SameKey): the first primitive's TEX0 / TEST / FRAME psm / primitive type
+  u64 tex0 = 0, test = 0;
+  u32 fpsm = 0, primType = 0;
+  bool tme = false, fromTarget = false;
 };
 bool SameKey(const Key& a, const Key& b) {
   return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.srvIsRt == b.srvIsRt && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
@@ -623,6 +627,183 @@ void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-ca
   AddScaleNote(text);
 }
 void Flush();
+ID3D11Device* g_dev = nullptr;
+ID3D11DeviceContext* g_ctx = nullptr;
+
+// Per-batch GPU cost profiler (HP2_GPU_PROFILE=1; off = one cached bool test per batch). A timestamp query after each flushed batch /
+// read-back / present copy inside the GPU timer's frame interval: an item's cost is the gap to the previous timestamp. Results are
+// read back a few frames later with DO_NOT_WAIT (never stalls). Frames over 40 ms log one "gpuprof:" line (300 lines at most); at exit
+// the top 10 keys by cumulative ms go to native.log.
+namespace prof {
+enum Cat { kOpaque, kAlpha, kFullSprite, kTexTarget, kPost, kReadback, kCats };
+const char* const kCatName[kCats] = {"opaque", "alpha-blend", "fullscreen-sprite", "texture-from-target", "post/present", "readbacks"};
+struct Info {
+  int cat = kPost;
+  u64 pixels = 0;
+  u32 prims = 0, fbp = 0, fbw = 0, fpsm = 0, tbp = 0, tbw = 0, tpsm = 0;
+  bool tme = false, zte = false, ate = false, abe = false, sampledTarget = false;
+  std::string KeyText() const {
+    char b[200];
+    if (cat == kPost || cat == kReadback) return kCatName[cat];
+    std::snprintf(b, sizeof b, "fb=(%u,%u,%02X) tex0=(%u,%u,%02X) zte=%d ate=%d abe=%d target-sampled=%d %s", fbp, fbw, fpsm, tme ? tbp : 0u, tme ? tbw : 0u,
+                  tme ? tpsm : 0u, zte, ate, abe, sampledTarget, kCatName[cat]);
+    return b;
+  }
+};
+struct Item {
+  ID3D11Query* q = nullptr;
+  Info info;
+};
+struct Slot {
+  ID3D11Query* disjoint = nullptr;
+  std::vector<Item> items;
+  bool closed = false;
+};
+struct Total {
+  double ms = 0;
+  u64 pixels = 0, count = 0;
+};
+Slot g_slots[6];
+int g_cur = 0;
+bool g_open = false;
+std::vector<ID3D11Query*> g_pool;
+std::mutex g_statMutex;
+std::map<std::string, Total> g_totals;
+int g_lines = 0;
+bool Enabled() {
+  static const bool on = [] { const char* e = std::getenv("HP2_GPU_PROFILE"); return e && std::atoi(e) != 0; }();
+  return on;
+}
+ID3D11Query* Take() {
+  if (!g_pool.empty()) {
+    ID3D11Query* q = g_pool.back();
+    g_pool.pop_back();
+    return q;
+  }
+  D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
+  ID3D11Query* q = nullptr;
+  g_dev->CreateQuery(&ts, &q);
+  return q;
+}
+void Mark(const Info& info) {  // (gfx lock held)
+  if (!g_open) return;
+  Slot& s = g_slots[g_cur];
+  if (s.items.size() >= 4000) return;
+  ID3D11Query* q = Take();
+  if (!q) return;
+  g_ctx->End(q);
+  s.items.push_back({q, info});
+}
+void Open() {  // (gfx lock held, from GpuTimerOpen)
+  if (!Enabled() || !g_dev || !g_ctx) return;
+  Slot& s = g_slots[g_cur];
+  if (s.closed || g_open) return;
+  if (!s.disjoint) {
+    D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    g_dev->CreateQuery(&qd, &s.disjoint);
+    if (!s.disjoint) return;
+  }
+  g_ctx->Begin(s.disjoint);
+  Info start;
+  start.cat = kPost;
+  g_open = true;
+  Mark(start);  // item 0: the interval's start (its own cost is never counted)
+}
+void Poll();
+void Close() {  // (gfx lock held, from GpuTimerFrameEnd: the frame's last timestamp, then read back what is ready)
+  if (!Enabled()) return;
+  if (g_open) {
+    Info post;
+    post.cat = kPost;
+    Mark(post);
+    g_ctx->End(g_slots[g_cur].disjoint);
+    g_slots[g_cur].closed = true;
+    g_open = false;
+    g_cur = (g_cur + 1) % 6;
+  }
+  Poll();
+}
+void Recycle(Slot& s) {
+  for (Item& it : s.items) g_pool.push_back(it.q);
+  s.items.clear();
+  s.closed = false;
+}
+void Write(const std::string& text) {
+  if (FILE* f = std::fopen("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\native\\native.log", "ab")) {
+    std::fputs(text.c_str(), f);
+    std::fclose(f);
+  }
+}
+void ExitDump() {
+  std::lock_guard<std::mutex> lk(g_statMutex);
+  std::vector<std::pair<std::string, Total>> v(g_totals.begin(), g_totals.end());
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+  std::string out = "gpuprof: exit top batches by cumulative ms\n";
+  for (std::size_t i = 0; i < v.size() && i < 10; ++i) {
+    char b[120];
+    std::snprintf(b, sizeof b, "gpuprof: [%zu] ms=%.1f n=%llu pixels=%llu ", i + 1, v[i].second.ms, static_cast<unsigned long long>(v[i].second.count),
+                  static_cast<unsigned long long>(v[i].second.pixels));
+    out += b + v[i].first + "\n";
+  }
+  Write(out);
+}
+void Poll() {
+  static bool hooked = false;
+  if (!hooked) {
+    hooked = true;
+    std::atexit(ExitDump);
+  }
+  for (Slot& s : g_slots) {
+    if (!s.closed) continue;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    if (g_ctx->GetData(s.disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+    std::vector<UINT64> ts(s.items.size());
+    bool ok = !dj.Disjoint && dj.Frequency && s.items.size() > 1;
+    for (std::size_t i = 0; ok && i < s.items.size(); ++i)
+      if (g_ctx->GetData(s.items[i].q, &ts[i], sizeof(UINT64), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) ok = false;
+    if (ok) {
+      const double toMs = 1000.0 / static_cast<double>(dj.Frequency);
+      const double frameMs = ts.back() >= ts.front() ? static_cast<double>(ts.back() - ts.front()) * toMs : 0.0;
+      std::vector<std::pair<double, std::size_t>> cost;
+      double share[kCats] = {};
+      {
+        std::lock_guard<std::mutex> lk(g_statMutex);
+        for (std::size_t i = 1; i < s.items.size(); ++i) {
+          const double ms = ts[i] >= ts[i - 1] ? static_cast<double>(ts[i] - ts[i - 1]) * toMs : 0.0;
+          const Info& inf = s.items[i].info;
+          cost.push_back({ms, i});
+          share[inf.cat] += ms;
+          Total& t = g_totals[inf.KeyText()];
+          t.ms += ms;
+          t.pixels += inf.pixels;
+          ++t.count;
+        }
+      }
+      if (frameMs > 40.0 && g_lines < 300) {
+        ++g_lines;
+        std::sort(cost.begin(), cost.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string line;
+        char b[320];
+        std::snprintf(b, sizeof b, "gpuprof: frame_ms=%.1f batches=%zu top:", frameMs, s.items.size() - 2);
+        line = b;
+        for (std::size_t i = 0; i < cost.size() && i < 5; ++i) {
+          const Info& inf = s.items[cost[i].second].info;
+          std::snprintf(b, sizeof b, " [%zu] ms=%.1f pixels=%llu prims=%u ", i + 1, cost[i].first, static_cast<unsigned long long>(inf.pixels), inf.prims);
+          line += b + inf.KeyText() + ";";
+        }
+        line += " share:";
+        for (int c = 0; c < kCats; ++c) {
+          std::snprintf(b, sizeof b, " %s=%.0f%%", kCatName[c], frameMs > 0 ? share[c] * 100.0 / frameMs : 0.0);
+          line += b;
+        }
+        AddScaleNote(line);
+      }
+    }
+    Recycle(s);
+  }
+}
+}  // namespace prof
+
 constexpr std::size_t kMaxVertices = 1 << 16;
 
 bool g_tried = false, g_ok = false;
@@ -670,8 +851,6 @@ struct ReadSlot {
 ReadSlot g_readSlots[4];
 std::uint64_t g_readSerial = 0, g_lastKey = 0;
 std::vector<std::uint32_t> g_lastDepth;  // the newest answer that came back, for g_lastKey
-ID3D11Device* g_dev = nullptr;
-ID3D11DeviceContext* g_ctx = nullptr;
 ID3D11VertexShader* g_vs = nullptr;
 ID3D11PixelShader* g_ps = nullptr;
 ID3D11InputLayout* g_layout = nullptr;
@@ -1750,6 +1929,31 @@ void Flush() {
     NotePso(k.srcBlend, k.destBlend, k.op, mask, blendOn, k.depthFunc, zwrite);
     draw(c, BlendState(k.srcBlend, k.destBlend, k.op, mask, blendOn), DepthState(k.depthFunc, zwrite));
   }
+  if (prof::Enabled()) {
+    prof::Info pi;
+    double area = 0;
+    for (std::size_t i = 0; i + 2 < nVerts; i += 3) {
+      const GpuVertex &a = g_verts[i], &b = g_verts[i + 1], &d = g_verts[i + 2];
+      area += std::fabs(static_cast<double>(b.x - a.x) * (d.y - a.y) - static_cast<double>(d.x - a.x) * (b.y - a.y)) * 0.5;
+    }
+    const double scaled = area * static_cast<double>(g_scale) * static_cast<double>(g_scale);
+    pi.pixels = static_cast<u64>(scaled);
+    pi.prims = static_cast<u32>(nVerts / 3);
+    pi.fbp = k.rt->page * 32;
+    pi.fbw = k.rt->fbw;
+    pi.fpsm = k.fpsm;
+    pi.tme = k.tme;
+    pi.tbp = static_cast<u32>(k.tex0 & 0x3FFF);
+    pi.tbw = static_cast<u32>((k.tex0 >> 14) & 63);
+    pi.tpsm = static_cast<u32>((k.tex0 >> 20) & 0x3F);
+    pi.zte = ((k.test >> 16) & 1) != 0;
+    pi.ate = (k.test & 1) != 0;
+    pi.abe = blendOn;
+    pi.sampledTarget = k.fromTarget;
+    const double full = static_cast<double>(k.rt->w) * static_cast<double>(k.rt->h);
+    pi.cat = k.fromTarget ? prof::kTexTarget : (k.primType == 6 && area >= 0.7 * full) ? prof::kFullSprite : blendOn ? prof::kAlpha : prof::kOpaque;
+    prof::Mark(pi);
+  }
   g_verts.clear();
 }
 
@@ -1823,6 +2027,12 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   const bool tme = ((st.prim >> 4) & 1) != 0;
   k.srv = nullptr;
   k.srvIsRt = false;
+  k.tme = tme;
+  k.tex0 = tex0;
+  k.test = test;
+  k.fpsm = fpsm;
+  k.primType = static_cast<u32>(st.prim & 7);
+  k.fromTarget = false;
   if (tme) {
     c.texi[0] = 1;
     c.texi[1] = (st.prim >> 8) & 1;
@@ -1870,6 +2080,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       if (!src) return false;
       k.srv = src->srv;
       k.srvIsRt = src == k.rt;
+      k.fromTarget = true;
       c.texs[2] = static_cast<float>(g_scale);
       c.wrap[3] = t16 ? 1 : (tpsm == 0x01 ? 2 : 0);
       c.misc[3] = 1;
@@ -3648,6 +3859,7 @@ bool GpuTimerCreate() {
 }
 void GpuTimerOpen() {  // (gfx lock held)
   g_gpuTimerWantOpen = false;
+  prof::Open();
   if (!GpuTimerCreate()) return;
   GpuTimer& cur = g_gpuTimers[g_gpuTimerCur];
   if (cur.closed || cur.open) return;  // (a slot still waiting for its result is skipped: the ring is full)
@@ -3656,6 +3868,7 @@ void GpuTimerOpen() {  // (gfx lock held)
   cur.open = true;
 }
 void GpuTimerFrameEnd() {
+  prof::Close();
   if (!GpuTimerCreate()) return;
   static const bool oldTimer = std::getenv("HP2_GPU_TIMER_OLD") != nullptr;
   GpuTimer& cur = g_gpuTimers[g_gpuTimerCur];
@@ -3898,6 +4111,11 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
     if (!s.queued || (oldest->queued && s.serial < oldest->serial)) oldest = &s;
   ReadSlot& slot = *oldest;  // (a free slot, or the oldest copy nobody took)
   g_ctx->CopySubresourceRegion(slot.staging, 0, 0, 0, 0, g_readBuf, 0, &box);
+  if (prof::Enabled()) {
+    prof::Info pi;
+    pi.cat = prof::kReadback;
+    prof::Mark(pi);
+  }
   slot.queued = true;
   slot.serial = ++g_readSerial;
   slot.key = key;
@@ -4078,6 +4296,11 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
       g_ctx->CSSetShaderResources(0, 1, &noSrv);
       g_ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
       g_ctx->CopyResource(staging, buf);
+      if (prof::Enabled()) {
+        prof::Info pi;
+        pi.cat = prof::kReadback;
+        prof::Mark(pi);
+      }
       ok = SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
       if (ok) {
         ColorRead r;
