@@ -20,6 +20,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(HP2_WERROR "Treat compiler warnings as errors" OFF)
+# Dev-only frame-rate / smoothness HUD (ADR 0042): compiled into the native exe for dev / release / profile builds, OFF in the "dist"
+# preset that tools/package-release.ps1 builds, so a shipped exe has neither the code nor the strings.
+option(HP2_DEV_HUD "Compile the dev-only FPS / smoothness HUD into the native runtime" ON)
+if(HP2_DEV_HUD)
+  add_compile_definitions(HP2_DEV_HUD)
+endif()
 
 # Common compile settings for every first-party target.
 add_library(hp2_build_flags INTERFACE)

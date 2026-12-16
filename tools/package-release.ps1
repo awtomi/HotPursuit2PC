@@ -34,10 +34,10 @@ if ($Installer -and (-not $IsccPath -or -not (Test-Path -LiteralPath $IsccPath -
 }
 
 if (-not $NoBuild) {
-  $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset release -NoTest 2>&1
+  $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset dist -NoTest 2>&1  # dist = release without the dev-only HUD (HP2_DEV_HUD=OFF, ADR 0042)
   if ($LASTEXITCODE -ne 0) { $build | Select-String -Pattern 'error|FAILED' | Select-Object -First 15; throw 'The release build failed.' }
 }
-$bin = Join-Path $repo '.cache\build\release'
+$bin = Join-Path $repo '.cache\build\dist'
 $files = @(
   (Join-Path $bin 'launcher\HotPursuit2Launcher.exe'),
   (Join-Path $bin 'native\HotPursuit2Native.exe'),

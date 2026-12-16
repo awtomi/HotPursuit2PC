@@ -17,6 +17,7 @@
 #include "perf.h"
 #include "present.h"
 #include "startup_card_draw.h"
+#include "dev_hud.h"  // (empty unless HP2_DEV_HUD)
 #include "gs_gpu.h"
 #include "hd_option.h"
 #include "hw_budget.h"
@@ -1402,6 +1403,30 @@ void WindowThread() {
         g_redraw = true;  // (the animation draws every pass)
       }
     }
+#ifdef HP2_DEV_HUD
+    // Dev-only HUD (ADR 0042): fps + frame-time + smoothness score, top right, in debug runs only; absent from the shipped build.
+    static devhud::Image hudImg;
+    static bool hudPending = false;
+    present::Layer hudLayer;
+    bool hudOn = false;
+    if (g_d3dActive && devhud::Enabled()) {
+      RECT hrc = {};
+      GetClientRect(g_hwnd, &hrc);
+      const double hudTarget = 1001.0 / 60.0 / std::max(1, plan.presentsPerTick);
+      if (devhud::Update(static_cast<double>(qpcNow()) / static_cast<double>(qpf), hudTarget, hrc.right, hrc.bottom, hudImg)) hudPending = true;
+      if (cardOn) {
+        hudPending = true;  // (the one layer slot shows the card; the HUD is uploaded again afterwards)
+      } else if (!hudImg.pixels.empty()) {
+        hudLayer.pixels = hudImg.pixels.data();
+        hudLayer.w = hudImg.w;
+        hudLayer.h = hudImg.h;
+        hudLayer.x = hudImg.x;
+        hudLayer.y = hudImg.y;
+        hudLayer.changed = hudPending;
+        hudOn = true;
+      }
+    }
+#endif
     if (changed || menuChanged || g_redraw || subPresent) {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
@@ -1414,7 +1439,18 @@ void WindowThread() {
       present::Draw(gpuFrame || frame.empty() ? nullptr : frame.data(), fw, fh, changed && !gpuFrame,
                     menu && !g_overlayPixels.empty() ? g_overlayPixels.data() : nullptr, g_overlayW, g_overlayH, menuChanged, shown, gpuFrame,
                     gw, gh, shownMovie, g_movieSector,  // (a full-screen movie: its picture fills the window)
+#ifdef HP2_DEV_HUD
+                    cardOn ? &cardLayer : hudOn ? &hudLayer : nullptr);
+      if (hudOn) hudPending = false;
+      if (devhud::Enabled()) {
+        static std::uint64_t hudLastLost = 0;
+        const std::uint64_t lostNow = perf::Get(perf::g.ticksLost);
+        devhud::Sample(static_cast<double>(qpcNow()) / static_cast<double>(qpf), changed, static_cast<unsigned>(lostNow - hudLastLost));
+        hudLastLost = lostNow;
+      }
+#else
                     cardOn ? &cardLayer : nullptr);
+#endif
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
       // Multiples (n >= 2): this new game frame is presented again at i/n of a tick, i = 1..n-1 (the stamp is when it went out)

@@ -64,6 +64,7 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 $vars = @{ HP2_PRESS = $Press; HP2_DUMP_AT = $DumpAt; HP2_SHOT_AT = $ShotAt; HP2_FAST_BOOT = $(if ($FastBoot) { '1' } else { '' }) }
 if ($FastBoot -and -not $TurboUntil) { $TurboUntil = 'menu' }
 if ($Turbo -ne '1') { $vars.HP2_TURBO = $Turbo; if ($TurboUntil -and $TurboUntil -ne 'none') { $vars.HP2_TURBO_UNTIL = $TurboUntil } }
+$vars.HP2_DEV_RUN = '1'  # marks a debug run: the dev HUD (fps / smoothness, top right) shows by itself in builds that have it (ADR 0042)
 $vars.HP2_RES = [string]$Res  # 8x internal resolution by default (-Env HP2_RES wins)
 if (-not $Interactive) {
   # a test run must not disturb the person at the PC: another display, no focus, no real input, no sound
