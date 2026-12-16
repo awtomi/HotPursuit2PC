@@ -82,6 +82,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 struct ColorRead {
   std::uint32_t page = 0, fbw = 0;
   bool is16 = false;
+  bool wide = false;  // ADR 0043: alpha in 0..255 (wide-alpha target), not GS units
   int w = 0, h = 0;
   std::shared_ptr<const std::vector<std::uint32_t>> px;  // shared with the target's cache (no 1 MB copy per served read)
   std::uint64_t gen = 0;  // generation of the picture: changes only with a real read-back
@@ -93,6 +94,9 @@ bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen);
 // GPU, so only on demand). 0: GS memory is current already; 1: `out` holds pictures to store into GS memory; -1: not possible (no
 // shader, failed, or already read this refresh and drawn into since: the caller keeps the stale memory).
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out);
+// ADR 0043: a draw reads these GS pages as an indexed format (T8H / T8 / T4HH) whose index is the alpha/colour byte of a GPU target. Targets
+// covering them keep alpha as a / 255 from now on (HP2_WIDE_ALPHA=0: never). The target's cached read-back is dropped when the flag flips.
+void MarkWideAlpha(const std::vector<std::uint16_t>& pages);
 // Counts every draw or upload into any target (GS thread): an answer that came from ReadColor holds only while it stays the same.
 std::uint64_t DrawSerial();
 // Development: the last picture on the CPU (BGRA), for test screenshots.

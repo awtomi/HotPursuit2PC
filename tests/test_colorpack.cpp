@@ -9,4 +9,16 @@ TEST(ct16_five_five_five_one) {
   CHECK_EQ(colorpack::Pack(0x0A, 0x40000000u | (0x08u << 16)), 0x8000u | (1u << 10));  // blue 1, alpha at half
 }
 
+TEST(wide_alpha_round_trips_every_byte) {
+  for (std::uint32_t a = 0; a <= 255; ++a) CHECK_EQ(colorpack::AlphaRaw(colorpack::AlphaStored(a, true), true), a);
+}
+TEST(normal_alpha_saturates_at_0x80) {
+  for (std::uint32_t a = 0; a <= 0x80; ++a) CHECK_EQ(colorpack::AlphaRaw(colorpack::AlphaStored(a, false), false), a);
+  for (std::uint32_t a = 0x81; a <= 255; ++a) CHECK_EQ(colorpack::AlphaRaw(colorpack::AlphaStored(a, false), false), 0x80u);
+}
+TEST(wide_ct16_alpha_bit_from_half_of_255) {
+  CHECK_EQ(colorpack::Pack(0x02, 0x40000000u, true), 0x0000u);
+  CHECK_EQ(colorpack::Pack(0x02, 0x80000000u, true), 0x8000u);
+}
+
 MINITEST_MAIN()

@@ -76,6 +76,7 @@ cbuffer C : register(b0) {
   float4 ink0;    // glyph sampling: outline ink rgb (0..255), opaque alpha (GS units)
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
+  uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
 };
 Texture2D<float4> T : register(t0);
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -118,7 +119,7 @@ float4 TargetTexel(int2 p) {
   int2 size = int2(texs.xy * texs.z);
   float4 raw = T.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
   float4 t = floor(raw * 255.0 + 0.5);
-  t.a = floor(raw.a * 128.0 + 0.5);  // (targets keep alpha / 128)
+  t.a = floor(raw.a * (wide.y != 0 ? 255.0 : 128.0) + 0.5);  // (targets keep alpha / 128; wide-alpha targets / 255)
   return Converted(t);
 }
 // A texture pack's replacement (ADR 0018): T holds the texture at hd.x times its size, with mip levels down to its own size.
@@ -463,7 +464,8 @@ POut PS(VOut i) {
   if (misc.x != 0 && a < 128) a += 128;
   if (dither.w != 0) { rgb *= haloF; a *= haloF; }
   POut o;
-  o.c = float4(rgb / 255, saturate(a / 128));  // (targets keep alpha / 128: DEST_ALPHA is then Ad's 0..128 scale)
+  // (targets keep alpha / 128: DEST_ALPHA is then Ad's 0..128 scale; a wide-alpha target keeps the whole byte, a / 255)
+  o.c = float4(rgb / 255, saturate(a / (wide.x != 0 ? 255.0 : 128.0)));
   o.f = float4(0, 0, 0, k);
   return o;
 }
@@ -483,6 +485,7 @@ struct Consts {
   float ink0[4];
   float ink1[4];
   u32 dither[4];
+  u32 wide[4];
 };
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
@@ -506,6 +509,7 @@ struct Target {
   u64 lastGen = 0;          // generation of lastPx: bumped only when lastPx is assigned from a real read-back (ColorRead::gen)
   std::shared_ptr<const std::vector<u32>> lastPx;  // last successful colour read-back (served again by the same-refresh throttle instead of stale memory); freed with the target
   int lastRows = 0;
+  bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); set once, kept for the target's life
 };
 struct Depth {
   u32 page = 0;
@@ -831,7 +835,7 @@ cbuffer P : register(b0) { uint4 rect; uint4 scale; };  // x, y, w, h (GS pixels
   if (id.x >= rect.z || id.y >= rect.w) return;
   const uint n = scale.x;
   const float4 v = src.Load(int3((rect.x + id.x) * n + n / 2, (rect.y + id.y) * n + n / 2, 0));
-  const uint4 c = (uint4)min(floor(v * float4(255.0, 255.0, 255.0, 128.0) + 0.5), 255.0);
+  const uint4 c = (uint4)min(floor(v * float4(255.0, 255.0, 255.0, scale.y != 0 ? 255.0 : 128.0) + 0.5), 255.0);  // scale.y: wide-alpha target (ADR 0043)
   pout[id.y * rect.z + id.x] = c.x | (c.y << 8) | (c.z << 16) | (c.w << 24);
 }
 )";
@@ -1248,6 +1252,10 @@ void PrewarmStates() {
   AddScaleNote(line);
 }
 
+bool WideAlphaEnabled() {  // HP2_WIDE_ALPHA=0 disables ADR 0043
+  static const bool on = [] { const char* e = std::getenv("HP2_WIDE_ALPHA"); return !(e && e[0] == '0'); }();
+  return on;
+}
 Target* FindTarget(u32 page, u32 fbw, bool is16) {
   for (Target* t : g_targets)
     if (t->page == page && t->fbw == fbw && t->is16 == is16) return t;
@@ -2033,6 +2041,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     return v == 2 ? 2.0f : v == 3 ? 1.0f : 0.0f;
   }();
   c.texs[3] = hazeMode;
+  c.wide[0] = k.rt->wideAlpha ? 1 : 0;
   const bool tme = ((st.prim >> 4) & 1) != 0;
   k.srv = nullptr;
   k.srvIsRt = false;
@@ -2090,6 +2099,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       k.srv = src->srv;
       k.srvIsRt = src == k.rt;
       k.fromTarget = true;
+      c.wide[1] = src->wideAlpha ? 1 : 0;
       c.texs[2] = static_cast<float>(g_scale);
       c.wrap[3] = t16 ? 1 : (tpsm == 0x01 ? 2 : 0);
       c.misc[3] = 1;
@@ -2233,6 +2243,13 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     k.srcBlend = bk.srcBlend;
     k.destBlend = bk.destBlend;
     k.op = bk.op;
+    if (abe && k.rt->wideAlpha) {
+      // ADR 0043: DEST_ALPHA factors assume alpha / 128; a wide target stores a / 255, so Ad is approximated as 1 (0x80 = opaque)
+      const auto noAd = [](u32 f) { return f == D3D11_BLEND_DEST_ALPHA ? static_cast<u32>(D3D11_BLEND_ONE) : f == D3D11_BLEND_INV_DEST_ALPHA ? static_cast<u32>(D3D11_BLEND_ZERO) : f; };
+      if (noAd(k.srcBlend) != k.srcBlend || noAd(k.destBlend) != k.destBlend) Note("wide-alpha target: Ad blend approximated as 1");
+      k.srcBlend = noAd(k.srcBlend);
+      k.destBlend = noAd(k.destBlend);
+    }
     if (abe) {
       for (int i = 0; i < 4; ++i) c.blend[i] = bk.blend[i];
       c.blendf[0] = bk.fix;
@@ -4214,6 +4231,19 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   }
 }
 
+void MarkWideAlpha(const std::vector<std::uint16_t>& pages) {
+  if (!WideAlphaEnabled()) return;
+  for (Target* t : g_targets) {
+    if (!t->tex || t->is16 || t->wideAlpha || !Covers(t, pages)) continue;
+    t->wideAlpha = true;
+    t->lastPx.reset();  // (the cached picture holds alpha saturated at 0x80: read again; the first frame may still show it)
+    t->readSerial = 0;
+    t->readClock = ~0ull;
+    t->streak = 0;
+    if (BustedOn()) BustedLine(0, "target-wide-alpha: page=%u fbw=%u", t->page, t->fbw);
+  }
+}
+
 bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) {  // (mirrors ReadColor's first-served-target decision)
   if (!g_readColorCs || !g_readCb) return false;
   for (Target* t : g_targets) {
@@ -4259,6 +4289,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.page = t->page;
         r.fbw = t->fbw;
         r.is16 = t->is16;
+        r.wide = t->wideAlpha;
         r.w = t->w;
         r.h = t->lastRows;
         r.px = t->lastPx;
@@ -4285,6 +4316,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.page = t->page;
         r.fbw = t->fbw;
         r.is16 = t->is16;
+        r.wide = t->wideAlpha;
         r.w = t->w;
         r.h = t->lastRows;
         r.px = t->lastPx;
@@ -4327,7 +4359,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     D3D11_MAPPED_SUBRESOURCE m = {};
     ok = ok && SUCCEEDED(g_ctx->Map(g_readCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
     if (ok) {
-      const u32 p[8] = {0, 0, static_cast<u32>(t->w), static_cast<u32>(rows), static_cast<u32>(g_scale), 0, 0, 0};
+      const u32 p[8] = {0, 0, static_cast<u32>(t->w), static_cast<u32>(rows), static_cast<u32>(g_scale), t->wideAlpha ? 1u : 0u, 0, 0};
       std::memcpy(m.pData, p, sizeof p);
       g_ctx->Unmap(g_readCb, 0);
       g_ctx->OMSetRenderTargets(0, nullptr, nullptr);  // (each batch binds its targets again)
@@ -4352,6 +4384,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.page = t->page;
         r.fbw = t->fbw;
         r.is16 = t->is16;
+        r.wide = t->wideAlpha;
         r.w = t->w;
         r.h = rows;
         r.px = std::make_shared<const std::vector<std::uint32_t>>(static_cast<const std::uint32_t*>(m.pData),
