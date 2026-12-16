@@ -1,4 +1,5 @@
 #include "gs.h"
+#include <map>
 
 #include "app_identity.h"
 #include "apply_shortcut.h"
@@ -2584,7 +2585,7 @@ void StoreTargetColor(const gpu::ColorRead& r) {
   const u32 psm = r.is16 ? CT16 : CT32;
   for (int y = 0; y < r.h; ++y)
     for (int x = 0; x < r.w; ++x)
-      WritePixel(psm, r.page * 32, r.fbw, static_cast<u32>(x), static_cast<u32>(y), colorpack::Pack(psm, r.px[static_cast<std::size_t>(y) * r.w + x]));
+      WritePixel(psm, r.page * 32, r.fbw, static_cast<u32>(x), static_cast<u32>(y), colorpack::Pack(psm, (*r.px)[static_cast<std::size_t>(y) * r.w + x]));
 }
 gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
   gpu::Texture t;
@@ -2603,6 +2604,8 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     bool valid = false;
     u64 tex0 = 0, texa = 0, memEpoch = 0, clutVersion = 0, targetEpoch = 0;
     u64 drawSerial = 0;  // non-zero: the answer used a colour read-back, good only while no target is drawn into
+    u64 readGen = 0;     // non-zero (drawSerial 0): the answer used that read-back generation, good while the same cache would be served
+    std::vector<u16> pages;  // (the texture's pages, to ask gpu::CachedReadGen with)
     gpu::Texture result;
     char what[96] = {};
   };
@@ -2610,16 +2613,20 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   FlushTransferPages();  // (a running transfer's page bumps count: they change g_memEpoch)
   const u64 tex0Key = c.tex0 & ~(0x7ull << 61);
   const u64 targetEpoch = gpu::TargetEpoch();
-  const bool hit = !noMemo && memo.valid && memo.tex0 == tex0Key && memo.texa == g_texa && memo.memEpoch == g_memEpoch &&
-                   memo.clutVersion == g_clutVersion && memo.targetEpoch == targetEpoch &&
-                   (!memo.drawSerial || memo.drawSerial == gpu::DrawSerial());
+  bool hit = !noMemo && memo.valid && memo.tex0 == tex0Key && memo.texa == g_texa && memo.memEpoch == g_memEpoch &&
+             memo.clutVersion == g_clutVersion && memo.targetEpoch == targetEpoch &&
+             (!memo.drawSerial || memo.drawSerial == gpu::DrawSerial());
+  if (hit && memo.readGen) {
+    u64 gen = 0;
+    hit = gpu::CachedReadGen(memo.pages, gen) && gen == memo.readGen;
+  }
   if (hit && !verify) {
     if (memo.what[0]) gpu::Note(memo.what);
     return memo.result;
   }
   const TexCache* tcp = &GetTexture(c);
   char what[96] = {};
-  u64 readSerial = 0;
+  u64 readSerial = 0, readGen = 0;
   bool covered = gpu::CoversPages(tcp->pageList);
   // The memory behind a GPU target is stale (the picture is on the GPU): read it back once per drawn picture and decode that
   // (HP2_COLOR_READBACK=0: off, the draw uses the stale memory as before).
@@ -2628,9 +2635,28 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     std::vector<gpu::ColorRead> reads;
     const int got = gpu::ReadColor(tcp->pageList, reads);
     if (got > 0) {
-      DrawBarrier();
-      for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
-      tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
+      // A picture (generation) already stored into GS memory, with the texture's pages untouched since, is not stored again: the
+      // store bumps every page version and would force a decode of the same image for each primitive.
+      static std::map<u32, std::pair<u64, u64>> stored;  // target page -> (generation, page-version sum after its store)
+      const u64 sumNow = PageVersionSum(tcp->pageList);
+      bool fresh = false;
+      for (const gpu::ColorRead& r : reads) {
+        const auto it = stored.find(r.page);
+        if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) fresh = true;
+      }
+      if (fresh) {
+        const auto t0 = std::chrono::steady_clock::now();
+        DrawBarrier();
+        for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
+        tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
+        const u64 sumAfter = PageVersionSum(tcp->pageList);
+        for (const gpu::ColorRead& r : reads) stored[r.page] = {r.gen, sumAfter};
+        perf::Add(perf::g.colorStores, 1);
+        perf::Add(perf::g.colorStoreNs, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
+      } else {
+        perf::Add(perf::g.colorStoreSkips, 1);
+      }
+      if (reads.size() == 1) readGen = reads[0].gen;
     }
     const bool bustedLog = gpu::BustedOn();
     const TexCache* dHash = tcp;
@@ -2670,7 +2696,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     }
     if (got >= 0) {
       covered = false;
-      readSerial = gpu::DrawSerial();
+      readSerial = readGen ? 0 : gpu::DrawSerial();
       t.noPack = true;  // (a picture that changes: no pack lookup)
     }
   }
@@ -2701,6 +2727,8 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   memo.clutVersion = g_clutVersion;
   memo.targetEpoch = gpu::TargetEpoch();
   memo.drawSerial = readSerial;
+  memo.readGen = readGen;
+  if (readGen) memo.pages = tcp->pageList;
   memo.result = t;
   std::memcpy(memo.what, what, sizeof what);
   return t;

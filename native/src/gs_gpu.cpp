@@ -503,7 +503,8 @@ struct Target {
   u64 readSerial = 0;
   u64 readClock = ~0ull;    // g_clock of the last colour read-back (one per target per refresh)
   unsigned streak = 0;      // read-backs in a row at most 4 refreshes apart (ReadColor throttles a picture drawn anew every refresh)
-  std::vector<u32> lastPx;  // last successful colour read-back (served again by the same-refresh throttle instead of stale memory); freed with the target
+  u64 lastGen = 0;          // generation of lastPx: bumped only when lastPx is assigned from a real read-back (ColorRead::gen)
+  std::shared_ptr<const std::vector<u32>> lastPx;  // last successful colour read-back (served again by the same-refresh throttle instead of stale memory); freed with the target
   int lastRows = 0;
 };
 struct Depth {
@@ -4151,23 +4152,24 @@ std::uint64_t DrawSerial() { return g_drawSerial; }
 // HP2_BUSTED_LOG=1: per colour read-back stats into native.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
 void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   if (!BustedOn()) return;
-  const std::uint64_t hash = BustedHash(r.px.data(), r.px.size());
+  const std::vector<std::uint32_t>& px = *r.px;
+  const std::uint64_t hash = BustedHash(px.data(), px.size());
   const std::uint64_t ms = BustedMs();
   static int files = 0;
   static std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> ppm;  // page -> (hash, ms) of its last PPM
   if (BustedGate(0xC0100000ull | r.page, hash)) {
     unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
     unsigned long long sum[4] = {0, 0, 0, 0};
-    for (std::uint32_t v : r.px)
+    for (std::uint32_t v : px)
       for (int c = 0; c < 4; ++c) {
         const unsigned b = (v >> (8 * c)) & 255;
         mn[c] = std::min(mn[c], b);
         mx[c] = std::max(mx[c], b);
         sum[c] += b;
       }
-    const unsigned long long n = std::max<std::size_t>(r.px.size(), 1);
+    const unsigned long long n = std::max<std::size_t>(px.size(), 1);
     char hex[8 * 9 + 1] = {};
-    for (std::size_t i = 0; i < 8 && i < r.px.size(); ++i) std::snprintf(hex + i * 9, 10, "%08X ", static_cast<unsigned>(r.px[i]));
+    for (std::size_t i = 0; i < 8 && i < px.size(); ++i) std::snprintf(hex + i * 9, 10, "%08X ", static_cast<unsigned>(px[i]));
     BustedLine(0, "colorread: target page=%u fbw=%u is16=%d w=%d rows=%d usedRows=%d drawSerial=%llu hash=%016llX R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] first8=%s",
              r.page, r.fbw, r.is16 ? 1 : 0, r.w, r.h, usedRows, static_cast<unsigned long long>(drawSerial), static_cast<unsigned long long>(hash),
              mn[0], mx[0], sum[0] / n, mn[1], mx[1], sum[1] / n, mn[2], mx[2], sum[2] / n, mn[3], mx[3], sum[3] / n, hex);
@@ -4193,7 +4195,7 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
     std::vector<unsigned char> row(static_cast<std::size_t>(ow) * 3);
     for (int y = 0; y < oh; ++y) {
       for (int x = 0; x < ow; ++x) {
-        const std::uint32_t v = r.px[static_cast<std::size_t>(y * step) * r.w + x * step];
+        const std::uint32_t v = px[static_cast<std::size_t>(y * step) * r.w + x * step];
         row[x * 3] = v & 255;
         row[x * 3 + 1] = (v >> 8) & 255;
         row[x * 3 + 2] = (v >> 16) & 255;
@@ -4204,6 +4206,21 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   }
 }
 
+bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) {  // (mirrors ReadColor's first-served-target decision)
+  if (!g_readColorCs || !g_readCb) return false;
+  for (Target* t : g_targets) {
+    if (!t->tex || !Covers(t, pages)) continue;
+    if (t->readSerial == t->drawSerial) continue;
+    if (t->readClock == g_clock && t->lastPx && !t->lastPx->empty()) {
+      gen = t->lastGen;
+      return true;
+    }
+    if (t->readClock == g_clock) return false;
+    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) return false;
+  }
+  return false;
+}
+
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out) {
   out.clear();
   if (!g_readColorCs || !g_readCb) return -1;
@@ -4212,7 +4229,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     if (!t->tex || !Covers(t, pages)) continue;
     if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
     if (t->readClock == g_clock) {  // already read once this refresh and drawn into since: not again (the earlier picture stays)
-      const bool serve = !t->lastPx.empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
+      const bool serve = t->lastPx && !t->lastPx->empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
       if (BustedOn()) {
         static std::uint64_t lastMs = 0;
         static int n = 0;
@@ -4220,7 +4237,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         if (n < 40 || ms - lastMs >= 1000) {
           ++n;
           lastMs = ms;
-          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 1, serve ? "cache" : "none", t->lastPx.size());
+          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 1, serve ? "cache" : "none", t->lastPx ? t->lastPx->size() : size_t(0));
         }
       }
       if (serve) {
@@ -4231,6 +4248,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.w = t->w;
         r.h = t->lastRows;
         r.px = t->lastPx;
+        r.gen = t->lastGen;
         out.push_back(std::move(r));
         return 1;
       }
@@ -4244,7 +4262,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         const std::uint64_t ms = BustedMs();
         if (ms - lastMs >= 1000) {
           lastMs = ms;
-          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, "none", t->lastPx.size());
+          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, "none", t->lastPx ? t->lastPx->size() : size_t(0));
         }
       }
       return 0;
@@ -4309,8 +4327,11 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.is16 = t->is16;
         r.w = t->w;
         r.h = rows;
-        r.px.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
+        r.px = std::make_shared<const std::vector<std::uint32_t>>(static_cast<const std::uint32_t*>(m.pData),
+                                                                  static_cast<const std::uint32_t*>(m.pData) + count);
         g_ctx->Unmap(staging, 0);
+        static u64 s_readGen = 0;
+        r.gen = t->lastGen = ++s_readGen;
         t->lastPx = r.px;
         t->lastRows = rows;
         BustedLogRead(r, t->usedRows, t->drawSerial);

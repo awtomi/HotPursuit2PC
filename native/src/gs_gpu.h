@@ -83,8 +83,12 @@ struct ColorRead {
   std::uint32_t page = 0, fbw = 0;
   bool is16 = false;
   int w = 0, h = 0;
-  std::vector<std::uint32_t> px;
+  std::shared_ptr<const std::vector<std::uint32_t>> px;  // shared with the target's cache (no 1 MB copy per served read)
+  std::uint64_t gen = 0;  // generation of the picture: changes only with a real read-back
 };
+// The same-refresh cache of the target ReadColor would serve first for `pages` would be served again: its generation in `gen`
+// (false: a real read-back, a throttle without cache or nothing to read is due). Lets the caller memoise on the generation.
+bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen);
 // Reads back every target covering `pages` whose picture GS memory does not hold yet (drawn into since the last read; waits for the
 // GPU, so only on demand). 0: GS memory is current already; 1: `out` holds pictures to store into GS memory; -1: not possible (no
 // shader, failed, or already read this refresh and drawn into since: the caller keeps the stale memory).

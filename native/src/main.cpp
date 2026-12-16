@@ -549,6 +549,11 @@ void StutterTick() {
                static_cast<unsigned long long>(reads), static_cast<double>(perf::Get(perf::g.colorReadNs)) / 1e6);
       result += text;
     }
+    if (const std::uint64_t stores = perf::Get(perf::g.colorStores) + perf::Get(perf::g.colorStoreSkips)) {  // StoreTargetColor (totals so far)
+      snprintf(text, sizeof text, " | colour stores %llu (%.1f ms), skipped %llu", static_cast<unsigned long long>(perf::Get(perf::g.colorStores)),
+               static_cast<double>(perf::Get(perf::g.colorStoreNs)) / 1e6, static_cast<unsigned long long>(stores - perf::Get(perf::g.colorStores)));
+      result += text;
+    }
     return result;
   };
   if (!secondStart) {
