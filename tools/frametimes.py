@@ -1,73 +1,68 @@
 #!/usr/bin/env python3
-"""Frame-time statistics from the launcher's --frametimes CSV (DEV-ONLY).
+"""Per-phase frame-time statistics from the native runtime's frametimes CSV (DEV-ONLY).
 
-The CSV has one line per event: kind ('V' = emulated vertical blank,
-'P' = image presented; 'R' = GS thread has an image ready) and the
-time in milliseconds.
+The CSV (.cache/native/frametimes.csv, HP2_FRAMETIMES) has a header row; columns are looked up by name:
+vblank,wall_s,game_s,drift_ms,phase,frame_ms,present_ms,ticks_lost,state_creates,hd_upload_ms,swap_ms,swaps
 
-Usage: python -B tools/frametimes.py <frametimes.csv> [--from <ms>] [--to <ms>] [--label <text>]
+Usage: py -B -I tools/frametimes.py [csv] [--col frame_ms] [--from <wall_s>] [--to <wall_s>] [--label <text>]
 
-Reports, for vblanks and for presents separately: count, mean, median, p95,
-p99, max interval, standard deviation, and how many intervals deviate from
-the median by more than 25 % ("uneven"). A stutter-free 60 Hz stream has a
-median of 16.7 ms and essentially no uneven intervals.
+For every phase (in order of first appearance) and for ALL rows: count, p50, p99, max of the chosen
+column (default frame_ms, the interval between presents), the number of rows over 20 ms and over 33 ms,
+and the sum of ticks_lost.
 """
 import argparse
-import statistics
+import csv
+import math
 import sys
 
 
-def stats(times, label):
-    if len(times) < 3:
-        print(f"  {label:9} too few events ({len(times)})")
+def pct(sorted_vals, p):
+    """Nearest-rank percentile of an ascending list."""
+    return sorted_vals[min(len(sorted_vals), max(1, math.ceil(p * len(sorted_vals)))) - 1]
+
+
+def report(name, vals, lost):
+    if not vals:
+        print(f"  {name:10} no rows")
         return
-    iv = [b - a for a, b in zip(times, times[1:])]
-    iv_sorted = sorted(iv)
-    med = statistics.median(iv)
-    pct = lambda p: iv_sorted[min(len(iv_sorted) - 1, int(len(iv_sorted) * p))]
-    uneven = sum(1 for x in iv if abs(x - med) > 0.25 * med)
-    long_ = sum(1 for x in iv if x > 1.5 * med)
-    print(f"  {label:9} n={len(iv):5}  mean={statistics.fmean(iv):6.2f}  median={med:6.2f}  "
-          f"p95={pct(0.95):6.2f}  p99={pct(0.99):6.2f}  max={iv_sorted[-1]:7.2f}  "
-          f"sd={statistics.pstdev(iv):5.2f} ms  uneven={uneven} ({100.0 * uneven / len(iv):.1f}%)  "
-          f">1.5x median={long_}")
-
-
-def histogram(times, label, width=1.0, top=12):
-    iv = [b - a for a, b in zip(times, times[1:])]
-    buckets = {}
-    for x in iv:
-        k = round(x / width) * width
-        buckets[k] = buckets.get(k, 0) + 1
-    common = sorted(buckets.items(), key=lambda kv: -kv[1])[:top]
-    print(f"  {label} most common intervals (ms:count): " +
-          "  ".join(f"{k:.0f}:{n}" for k, n in sorted(common)))
+    s = sorted(vals)
+    print(f"  {name:10} n={len(s):6}  p50={pct(s, 0.50):7.2f}  p99={pct(s, 0.99):8.2f}  max={s[-1]:8.2f} ms  "
+          f">20ms={sum(1 for x in s if x > 20.0):5}  >33ms={sum(1 for x in s if x > 33.0):5}  lost={lost}")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("csv")
-    ap.add_argument("--from", dest="t0", type=float, default=0.0)
-    ap.add_argument("--to", dest="t1", type=float, default=float("inf"))
+    ap.add_argument("csv", nargs="?", default=".cache/native/frametimes.csv")
+    ap.add_argument("--col", default="frame_ms", help="column to analyse (default frame_ms)")
+    ap.add_argument("--from", dest="t0", type=float, default=0.0, help="first wall_s")
+    ap.add_argument("--to", dest="t1", type=float, default=float("inf"), help="last wall_s")
     ap.add_argument("--label", default="")
     a = ap.parse_args()
-    v, p = [], []
-    with open(a.csv) as f:
-        next(f)
-        for line in f:
-            kind, ms = line.strip().split(",")
-            t = float(ms)
-            if a.t0 <= t <= a.t1:
-                if kind == "V":
-                    v.append(t)
-                elif kind == "P":  # R: GS-thread mark, not a presentation
-                    p.append(t)
-    span = f"{a.t0 / 1000:.0f}-{(a.t1 if a.t1 != float('inf') else (v[-1] if v else 0)) / 1000:.0f} s"
-    print(f"{a.label or a.csv} [{span}]")
-    stats(v, "vblank")
-    stats(p, "present")
-    histogram(p, "present")
+    phases = {}  # name -> ([values], lost)
+    allv, alll = [], 0
+    with open(a.csv, newline="") as f:
+        rd = csv.DictReader(f)
+        for need in (a.col, "phase", "wall_s"):
+            if rd.fieldnames is None or need not in rd.fieldnames:
+                sys.exit(f"column '{need}' not in header: {rd.fieldnames}")
+        for row in rd:
+            try:
+                wall, v = float(row["wall_s"]), float(row[a.col])
+                lost = int(float(row.get("ticks_lost") or 0))
+            except ValueError:
+                continue
+            if not a.t0 <= wall <= a.t1:
+                continue
+            vals, tot = phases.setdefault(row["phase"], ([], 0))
+            vals.append(v)
+            phases[row["phase"]] = (vals, tot + lost)
+            allv.append(v)
+            alll += lost
+    print(f"{a.label or a.csv}  [{a.col}]")
+    for name, (vals, lost) in phases.items():
+        report(name, vals, lost)
+    report("ALL", allv, alll)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
