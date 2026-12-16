@@ -698,17 +698,17 @@ const Row kRows[] = {
     {L"Credits", L"Créditos", L"Créditos", L"Crédits", L"Credits", L"Crediti"},
     {L"Legal", L"Aviso legal", L"Aviso legal", L"Mentions légales", L"Rechtliches", L"Note legali"},
     {L"HotPursuit2PC runs Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) natively on Windows. The game's program on "
-     L"your own disc is translated into PC code right on your computer: no emulator, and no game files come with it. It is actively maintained: long-term support and updates are planned.",
+     L"your own disc is translated into PC code right on your computer: no emulator, and no game files come with it. It is actively maintained by a fan who has played the game for over ten years and plans to keep supporting and updating it.",
      L"HotPursuit2PC ejecuta Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) de forma nativa en Windows. El programa del "
-     L"juego de tu propio disco se traduce a código de PC en tu ordenador: sin emulador y sin archivos del juego incluidos. Se mantiene activamente: hay soporte a largo plazo y actualizaciones previstas.",
+     L"juego de tu propio disco se traduce a código de PC en tu ordenador: sin emulador y sin archivos del juego incluidos. Lo mantiene activamente un fan que lleva más de diez años jugándolo y que piensa seguir dándole soporte y actualizaciones.",
      L"HotPursuit2PC roda Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) nativamente no Windows. O programa do jogo do "
-     L"seu próprio disco é traduzido para código de PC no seu computador: sem emulador e sem arquivos do jogo inclusos. É mantido ativamente: há suporte de longo prazo e atualizações planejadas.",
+     L"seu próprio disco é traduzido para código de PC no seu computador: sem emulador e sem arquivos do jogo inclusos. É mantido ativamente por um fã que joga o jogo há mais de dez anos e pretende continuar oferecendo suporte e atualizações.",
      L"HotPursuit2PC fait tourner Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) nativement sous Windows. Le programme du "
-     L"jeu de votre propre disque est traduit en code PC sur votre ordinateur : pas d'émulateur, et aucun fichier du jeu fourni. Il est activement maintenu : un support à long terme et des mises à jour sont prévus.",
+     L"jeu de votre propre disque est traduit en code PC sur votre ordinateur : pas d'émulateur, et aucun fichier du jeu fourni. Il est activement maintenu par un fan du jeu depuis plus de dix ans, qui compte continuer à le soutenir et à le mettre à jour.",
      L"HotPursuit2PC lässt Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) nativ unter Windows laufen. Das Spielprogramm "
-     L"deiner eigenen Disc wird direkt auf deinem PC in PC-Code übersetzt: kein Emulator, und keine Spieldateien dabei. Es wird aktiv gepflegt: langfristiger Support und Updates sind geplant.",
+     L"deiner eigenen Disc wird direkt auf deinem PC in PC-Code übersetzt: kein Emulator, und keine Spieldateien dabei. Es wird aktiv von einem Fan gepflegt, der das Spiel seit mehr als zehn Jahren spielt und es weiter unterstützen und aktualisieren möchte.",
      L"HotPursuit2PC fa girare Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) nativamente su Windows. Il programma del "
-     L"gioco dal tuo disco viene tradotto in codice PC sul tuo computer: niente emulatore e nessun file del gioco incluso. È mantenuto attivamente: sono previsti supporto a lungo termine e aggiornamenti."},
+     L"gioco dal tuo disco viene tradotto in codice PC sul tuo computer: niente emulatore e nessun file del gioco incluso. È mantenuto attivamente da un fan che gioca da oltre dieci anni e intende continuare a supportarlo e aggiornarlo."},
     {L"I started this project to get hands-on with building software together with AI. Almost all of the code was written "
      L"by an AI coding agent (Claude, in Claude Code) under my direction. AI isn't going away - it's a tool, and a pretty "
      L"good one for bringing the games of my childhood to the PC. More in the project's README.",

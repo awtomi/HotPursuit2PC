@@ -3784,7 +3784,7 @@ void PaintAbout(Graphics& gr) {
   };
   block(L"What this is",
         L"HotPursuit2PC runs Need for Speed: Hot Pursuit 2 (PlayStation 2, 2002) natively on Windows. The game's program on "
-        L"your own disc is translated into PC code right on your computer: no emulator, and no game files come with it. It is actively maintained: long-term support and updates are planned.",
+        L"your own disc is translated into PC code right on your computer: no emulator, and no game files come with it. It is actively maintained by a fan who has played the game for over ten years and plans to keep supporting and updating it.",
         0);
   block(L"Made with AI",
         L"I started this project to get hands-on with building software together with AI. Almost all of the code was written "
