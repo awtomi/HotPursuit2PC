@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -3846,6 +3847,57 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 
 std::uint64_t DrawSerial() { return g_drawSerial; }
 
+// HP2_BUSTED_LOG=1: per colour read-back stats into native.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
+void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
+  static const bool on = [] { const char* e = std::getenv("HP2_BUSTED_LOG"); return e && e[0] == '1'; }();
+  if (!on) return;
+  static int lines = 0, files = 0;
+  static std::map<std::uint32_t, int> perPage;
+  if (lines < 30) {
+    ++lines;
+    unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
+    unsigned long long sum[4] = {0, 0, 0, 0};
+    for (std::uint32_t v : r.px)
+      for (int c = 0; c < 4; ++c) {
+        const unsigned b = (v >> (8 * c)) & 255;
+        mn[c] = std::min(mn[c], b);
+        mx[c] = std::max(mx[c], b);
+        sum[c] += b;
+      }
+    const unsigned long long n = std::max<std::size_t>(r.px.size(), 1);
+    char hex[16 * 9 + 1] = {};
+    for (std::size_t i = 0; i < 16 && i < r.px.size(); ++i) std::snprintf(hex + i * 9, 10, "%08X ", static_cast<unsigned>(r.px[i]));
+    DiagNote("colorread: target page=%u fbw=%u is16=%d w=%d rows=%d usedRows=%d drawSerial=%llu clock=%llu R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] first16=%s",
+             r.page, r.fbw, r.is16 ? 1 : 0, r.w, r.h, usedRows, static_cast<unsigned long long>(drawSerial), static_cast<unsigned long long>(g_clock),
+             mn[0], mx[0], sum[0] / n, mn[1], mx[1], sum[1] / n, mn[2], mx[2], sum[2] / n, mn[3], mx[3], sum[3] / n, hex);
+  }
+  int& seen = perPage[r.page];
+  if (seen >= 3 || files >= 6 || r.w <= 0 || r.h <= 0) return;
+  ++seen;
+  const int step = std::max(1, (r.w + 1279) / 1280);
+  const int ow = r.w / step, oh = r.h / step;
+  if (static_cast<long long>(ow) * oh * 3 > 1500000) return;
+  std::error_code ec;
+  std::filesystem::create_directories("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted", ec);
+  char name[256];
+  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%u_%d.ppm", r.page, seen);
+  if (FILE* f = std::fopen(name, "wb")) {
+    ++files;
+    std::fprintf(f, "P6\n%d %d\n255\n", ow, oh);
+    std::vector<unsigned char> row(static_cast<std::size_t>(ow) * 3);
+    for (int y = 0; y < oh; ++y) {
+      for (int x = 0; x < ow; ++x) {
+        const std::uint32_t v = r.px[static_cast<std::size_t>(y * step) * r.w + x * step];
+        row[x * 3] = v & 255;
+        row[x * 3 + 1] = (v >> 8) & 255;
+        row[x * 3 + 2] = (v >> 16) & 255;
+      }
+      std::fwrite(row.data(), 1, row.size(), f);
+    }
+    std::fclose(f);
+  }
+}
+
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out) {
   out.clear();
   if (!g_readColorCs || !g_readCb) return -1;
@@ -3914,6 +3966,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
         r.h = rows;
         r.px.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
         g_ctx->Unmap(staging, 0);
+        BustedLogRead(r, t->usedRows, t->drawSerial);
         out.push_back(std::move(r));
       }
     }

@@ -2632,6 +2632,31 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
       for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
       tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
     }
+    static const bool bustedLog = [] { const char* e = std::getenv("HP2_BUSTED_LOG"); return e && e[0] == '1'; }();
+    static int bustedLines = 0;
+    if (bustedLog && bustedLines < 30) {
+      ++bustedLines;
+      const TexCache& d = *tcp;
+      unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
+      unsigned long long sum[4] = {0, 0, 0, 0};
+      const std::size_t n = d.pix ? static_cast<std::size_t>(d.w) * d.h : 0;
+      for (std::size_t i = 0; i < n; ++i)
+        for (int k = 0; k < 4; ++k) {
+          const unsigned b = (d.pix[i] >> (8 * k)) & 255;
+          mn[k] = std::min(mn[k], b);
+          mx[k] = std::max(mx[k], b);
+          sum[k] += b;
+        }
+      std::string order;
+      for (const gpu::ColorRead& r : reads) order += std::to_string(r.page) + ",";
+      char line[480];
+      snprintf(line, sizeof line,
+               "colortex: got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu",
+               got, static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F), static_cast<u32>((c.tex0 >> 20) & 0x3F), d.w, d.h,
+               order.c_str(), mn[0], mx[0], n ? sum[0] / n : 0, mn[1], mx[1], n ? sum[1] / n : 0, mn[2], mx[2], n ? sum[2] / n : 0, mn[3], mx[3],
+               n ? sum[3] / n : 0, tcp->pageList.size());
+      gpu::NoteForLog(line);
+    }
     if (got >= 0) {
       covered = false;
       readSerial = gpu::DrawSerial();
