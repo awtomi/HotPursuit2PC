@@ -6,7 +6,7 @@
   No game files are in this repository or downloaded by this script. The script:
     1. checks the disc folder given with -Rom (skipped without it: the launcher asks for your disc);
     2. the first time only, downloads and builds LLVM (the recompiler's code generator; 15-40 minutes);
-    3. builds the project (release) unless -NoBuild;
+    3. builds the project (dist: HUD compiled out) unless -NoBuild;
     4. with -Rom: recompiles the game's program from YOUR SLUS_203.62 into hp2code.dll (on this PC; it stays here);
     5. copies the launcher (HotPursuit2Launcher.exe), the game (HotPursuit2Native.exe) and the recompiler (hp2recomp.exe)
        into -Destination, then starts the launcher (unless -NoLaunch).
@@ -77,11 +77,11 @@ if (-not $NoBuild) {
 
   # ---- 3. the project ----
   Step '3/5  Building HotPursuit2PC (a few minutes)'
-  $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset release -NoTest 2>&1
+  $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset dist -NoTest 2>&1
   if ($LASTEXITCODE -ne 0) { $build | Select-String -Pattern 'error|FAILED' | Select-Object -First 15; throw 'The build failed (errors above).' }
   Write-Host 'OK'
 }
-$bin = Join-Path $repo '.cache\build\release'
+$bin = Join-Path $repo '.cache\build\dist'
 $recomp = Join-Path $bin 'recomp\hp2recomp.exe'
 $exe = Join-Path $bin 'native\HotPursuit2Native.exe'
 $launcher = Join-Path $bin 'launcher\HotPursuit2Launcher.exe'
