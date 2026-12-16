@@ -16,7 +16,7 @@
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
-#include <dxgi1_5.h>
+#include <dxgi1_6.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -742,6 +742,7 @@ std::recursive_mutex& Lock() {
 }
 namespace {
 std::atomic<int> g_levelFound{-1};
+char g_adapterName[200] = {};  // the adapter of the shared device (written once under the creation mutex, before Device() returns)
 // D3D_FEATURE_LEVEL_x_y as a code: 11_0 = 110, 11_1 = 111, 10_1 = 101, 10_0 = 100, 9_3 = 93 (gfx_device.h)
 int LevelCode(D3D_FEATURE_LEVEL l) {
   switch (l) {
@@ -768,8 +769,30 @@ int ProbeLevel() {
   if (probe) probe->Release();
   return code;
 }
+// The high-performance GPU (IDXGIFactory6::EnumAdapterByGpuPreference, Windows 10 1803+). nullptr = use the default adapter
+// (older Windows, no such adapter, or HP2_ADAPTER=default). The caller releases the adapter.
+IDXGIAdapter1* PickAdapter() {
+  const char* want = std::getenv("HP2_ADAPTER");
+  if (want && std::strcmp(want, "default") == 0) return nullptr;
+  using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+  HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+  const auto create = dxgi ? reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1"))) : nullptr;
+  if (!create) return nullptr;
+  IDXGIFactory1* f1 = nullptr;
+  IDXGIFactory6* f6 = nullptr;
+  IDXGIAdapter1* adapter = nullptr;
+  if (SUCCEEDED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f1))) &&
+      SUCCEEDED(f1->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&f6)))) {
+    if (FAILED(f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1), reinterpret_cast<void**>(&adapter))))
+      adapter = nullptr;
+  }
+  if (f6) f6->Release();
+  if (f1) f1->Release();
+  return adapter;
+}
 }  // namespace
 int FeatureLevelFound() { return g_levelFound; }
+const char* AdapterName() { return g_adapterName; }
 bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
   static std::mutex creating;
   static ID3D11Device* s_dev = nullptr;
@@ -782,13 +805,34 @@ bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
     const char* fake = std::getenv("HP2_FAKE_FL");  // development: pretend the GPU gives only this level (101 = 10.1; 0 = none)
     if (fake) {
       g_levelFound = std::atoi(fake);
-    } else if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION,
-                                 &s_dev, nullptr, &s_ctx)) &&
-        FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1,
-                                 D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx))) {
-      s_dev = nullptr;
-      s_ctx = nullptr;
-      g_levelFound = ProbeLevel();  // (L11: the player is told why the game runs on the software renderer)
+    } else {
+      IDXGIAdapter1* pick = PickAdapter();  // high-performance GPU first; a failure falls back to the default adapter
+      if (pick) {
+        DXGI_ADAPTER_DESC1 ad = {};
+        pick->GetDesc1(&ad);
+        char name[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, name, sizeof name - 1, nullptr, nullptr);
+        if (SUCCEEDED(D3D11CreateDevice(pick, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION,
+                                        &s_dev, nullptr, &s_ctx)) ||
+            SUCCEEDED(D3D11CreateDevice(pick, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1, D3D11_SDK_VERSION,
+                                        &s_dev, nullptr, &s_ctx))) {
+          std::snprintf(g_adapterName, sizeof g_adapterName, "%s (high-performance adapter, %u MB VRAM)", name,
+                        static_cast<unsigned>(ad.DedicatedVideoMemory >> 20));
+        } else {
+          s_dev = nullptr;
+          s_ctx = nullptr;
+        }
+        pick->Release();
+      }
+      if (!s_dev && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION,
+                                             &s_dev, nullptr, &s_ctx)) &&
+          FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1,
+                                   D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx))) {
+        s_dev = nullptr;
+        s_ctx = nullptr;
+        g_levelFound = ProbeLevel();  // (L11: the player is told why the game runs on the software renderer)
+      }
+      if (s_dev && !g_adapterName[0]) std::snprintf(g_adapterName, sizeof g_adapterName, "default adapter");
     }
     ID3D11Multithread* mt = nullptr;  // (each call locked inside too: resource creation from both threads)
     if (s_ctx && SUCCEEDED(s_ctx->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt)))) {
@@ -824,8 +868,17 @@ bool Init(HWND__* window) {
   IDXGIDevice* dxgiDev = nullptr;
   IDXGIAdapter* adapter = nullptr;
   IDXGIFactory2* factory = nullptr;
-  bool ok = SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDev))) &&
-            SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
+  bool ok = SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDev)));
+  if (ok) {  // GPU scheduling priority (-7..7; above 0 needs privileges: the result is logged once) + the adapter that was chosen
+    char note[320];
+    const char* prEnv = std::getenv("HP2_GPU_PRIORITY");  // development: A/B switch (0 = leave the default)
+    const INT prWant = prEnv ? std::atoi(prEnv) : 7;
+    const HRESULT pr = prWant ? dxgiDev->SetGPUThreadPriority(prWant) : S_OK;
+    std::snprintf(note, sizeof note, "GPU adapter: %s; SetGPUThreadPriority(%d) -> 0x%08lX", gfx::AdapterName(), static_cast<int>(prWant),
+                  static_cast<unsigned long>(pr));
+    AddNote(note);
+  }
+  ok = ok && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
             SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory)));
   if (ok) {
     IDXGIFactory5* f5 = nullptr;

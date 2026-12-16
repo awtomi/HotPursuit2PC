@@ -711,7 +711,7 @@ std::mutex g_pictureMutex;
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
-      readbacks = 0;
+      readbacks = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
 } g_count, g_reported;
 std::map<u64, u64> g_approxAlpha;
 std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // ALPHA register values that were approximated (diagnostic)
@@ -1602,6 +1602,7 @@ void Flush() {
     if (g_copyTex) g_ctx->CopyResource(g_copyTex, k.rt->tex);
     srv = g_copySrv;
     ++g_count.feedbackCopies;
+    g_count.feedbackPixels += static_cast<u64>(k.rt->w) * static_cast<u64>(k.rt->rows);
   }
   D3D11_MAPPED_SUBRESOURCE m = {};
   const std::size_t nVerts = g_verts.size();
@@ -3841,9 +3842,11 @@ std::string StatsText() {
                 static_cast<unsigned long long>(c.uploads - r.uploads), static_cast<unsigned long long>(c.approximations - r.approximations),
                 static_cast<unsigned long long>(c.targetsDropped - r.targetsDropped));
   const u64 readbacks = c.readbacks - r.readbacks;
+  const u64 fbPixels = c.feedbackPixels - r.feedbackPixels;
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
+  out += "; self-sampling copies " + std::to_string(fbPixels / 1000000) + " MPix";
   if (CtxCheckOn()) out += "; context check: " + std::to_string(g_ctxForeign) + " foreign of " + std::to_string(g_ctxChecks) +
                          (GetModuleHandleW(L"RTSSHooks64.dll") ? " (RTSS hooks loaded)" : "");
   out += "; scale " + std::to_string(g_scale) + "x; " + shadercache::Summary();

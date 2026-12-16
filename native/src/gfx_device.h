@@ -15,6 +15,8 @@ bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx);
 // (110 = 11.0, 101 = 10.1, 100 = 10.0, 93 = 9.3), or 0 when it gives none; -1 while Device() has not failed. The runtime
 // needs 11.0: below that the game runs on the software renderer and the player is told why.
 int FeatureLevelFound();
+// Name of the adapter the shared device runs on (high-performance GPU when the system has IDXGIFactory6), "" before Device().
+const char* AdapterName();
 // Held around every sequence of calls on the immediate context (a presenter frame, a renderer batch): the two threads set
 // their own pipeline state, which the other must not change between their calls.
 std::recursive_mutex& Lock();
