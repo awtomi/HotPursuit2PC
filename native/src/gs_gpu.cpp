@@ -497,6 +497,10 @@ struct Target {
   ID3D11Texture2D* tex = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
+  u64 drawSerial = 1;       // bumped by each draw / upload into it (ReadColor: what GS memory holds is current when readSerial equals it)
+  u64 readSerial = 0;
+  u64 readClock = ~0ull;    // g_clock of the last colour read-back (one per target per refresh)
+  unsigned streak = 0;      // read-backs in a row at most 4 refreshes apart (ReadColor throttles a picture drawn anew every refresh)
 };
 struct Depth {
   u32 page = 0;
@@ -625,6 +629,22 @@ cbuffer P : register(b0) { uint4 rect; uint4 scale; };  // x, y, w, h (GS pixels
   zout[id.y * rect.z + id.x] = (uint)min(v * 4294967296.0, 4294967040.0);  // (depth is stored as Z / 2^32)
 }
 )";
+// ReadColor: the same gather for a colour target (RGBA8 at the internal scale), one sample per GS pixel packed r | g << 8 | b << 16 | a << 24
+// with alpha in GS units (targets keep alpha / 128).
+const char kReadColorHlsl[] = R"(
+Texture2D<float4> src : register(t0);
+RWBuffer<uint> pout : register(u0);
+cbuffer P : register(b0) { uint4 rect; uint4 scale; };  // x, y, w, h (GS pixels); internal scale
+[numthreads(8, 8, 1)] void CS(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= rect.z || id.y >= rect.w) return;
+  const uint n = scale.x;
+  const float4 v = src.Load(int3((rect.x + id.x) * n + n / 2, (rect.y + id.y) * n + n / 2, 0));
+  const uint4 c = (uint4)min(floor(v * float4(255.0, 255.0, 255.0, 128.0) + 0.5), 255.0);
+  pout[id.y * rect.z + id.x] = c.x | (c.y << 8) | (c.z << 16) | (c.w << 24);
+}
+)";
+ID3D11ComputeShader* g_readColorCs = nullptr;
+u64 g_drawSerial = 1;  // any draw or upload into any target (a memoised answer that came from a colour read-back is only good while it stays)
 ID3D11ComputeShader* g_readCs = nullptr;
 ID3D11Buffer *g_readCb = nullptr, *g_readBuf = nullptr;
 ID3D11UnorderedAccessView* g_readUav = nullptr;
@@ -751,6 +771,10 @@ bool Init() {
   ID3DBlob* cs = nullptr;  // (ReadDepth's; without it the sun test reads GS memory)
   if (ok && SUCCEEDED(shadercache::Compile(kReadHlsl, sizeof kReadHlsl - 1, "gs_read", "CS", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, &cs, &err))) {
     g_dev->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &g_readCs);
+    ID3DBlob* cc = nullptr;
+    if (SUCCEEDED(shadercache::Compile(kReadColorHlsl, sizeof kReadColorHlsl - 1, "gs_read_color", "CS", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, &cc, &err)))
+      g_dev->CreateComputeShader(cc->GetBufferPointer(), cc->GetBufferSize(), nullptr, &g_readColorCs);
+    Release(cc);
     D3D11_BUFFER_DESC cd = {};
     cd.ByteWidth = 32;
     cd.Usage = D3D11_USAGE_DYNAMIC;
@@ -2166,6 +2190,8 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
     k.rt->usedRows = used;
     ++g_targetEpoch;
   }
+  ++k.rt->drawSerial;
+  ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
 }
@@ -3507,6 +3533,8 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
     t->usedRows = used;
     ++g_targetEpoch;
   }
+  ++t->drawSerial;
+  ++g_drawSerial;
   ++g_count.uploads;
 }
 
@@ -3814,6 +3842,98 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   z = g_lastDepth;
   ++g_count.readbacks;
   return true;
+}
+
+std::uint64_t DrawSerial() { return g_drawSerial; }
+
+int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out) {
+  out.clear();
+  if (!g_readColorCs || !g_readCb) return -1;
+  std::vector<Target*> need;
+  for (Target* t : g_targets) {
+    if (!t->tex || !Covers(t, pages)) continue;
+    if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
+    if (t->readClock == g_clock) return t->readSerial ? 0 : -1;  // already read once this refresh and drawn into since: not again (the earlier picture stays)
+    // A picture drawn anew every refresh and sampled every refresh (not a frozen one): after 30 in a row, read every 4th refresh only,
+    // the draws in between decode the last read picture (a stall each frame would cost more than a slightly old picture)
+    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) return 0;
+    need.push_back(t);
+  }
+  if (need.empty()) return 0;
+  Flush();  // (a pending batch may draw into them)
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const auto t0 = std::chrono::steady_clock::now();
+  for (Target* t : need) {
+    const int pageRows = t->is16 ? 64 : 32;
+    const int rows = std::min((t->usedRows + pageRows - 1) / pageRows * pageRows, t->rows);
+    if (rows <= 0) continue;
+    const UINT count = static_cast<UINT>(t->w * rows);
+    ID3D11Buffer *buf = nullptr, *staging = nullptr;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = count * 4;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bool ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &buf));
+    if (ok) {
+      D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+      ud.Format = DXGI_FORMAT_R32_UINT;
+      ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+      ud.Buffer.NumElements = count;
+      ok = SUCCEEDED(g_dev->CreateUnorderedAccessView(buf, &ud, &uav));
+    }
+    if (ok) {
+      bd.BindFlags = 0;
+      bd.Usage = D3D11_USAGE_STAGING;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &staging));
+    }
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    ok = ok && SUCCEEDED(g_ctx->Map(g_readCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
+    if (ok) {
+      const u32 p[8] = {0, 0, static_cast<u32>(t->w), static_cast<u32>(rows), static_cast<u32>(g_scale), 0, 0, 0};
+      std::memcpy(m.pData, p, sizeof p);
+      g_ctx->Unmap(g_readCb, 0);
+      g_ctx->OMSetRenderTargets(0, nullptr, nullptr);  // (each batch binds its targets again)
+      g_ctx->CSSetShader(g_readColorCs, nullptr, 0);
+      g_ctx->CSSetConstantBuffers(0, 1, &g_readCb);
+      g_ctx->CSSetShaderResources(0, 1, &t->srv);
+      g_ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+      g_ctx->Dispatch(static_cast<UINT>((t->w + 7) / 8), static_cast<UINT>((rows + 7) / 8), 1);
+      ID3D11ShaderResourceView* noSrv = nullptr;
+      ID3D11UnorderedAccessView* noUav = nullptr;
+      g_ctx->CSSetShaderResources(0, 1, &noSrv);
+      g_ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+      g_ctx->CopyResource(staging, buf);
+      ok = SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
+      if (ok) {
+        ColorRead r;
+        r.page = t->page;
+        r.fbw = t->fbw;
+        r.is16 = t->is16;
+        r.w = t->w;
+        r.h = rows;
+        r.px.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
+        g_ctx->Unmap(staging, 0);
+        out.push_back(std::move(r));
+      }
+    }
+    Release(staging);
+    Release(uav);
+    Release(buf);
+    if (!ok) {
+      out.clear();
+      return -1;
+    }
+  }
+  for (Target* t : need) {  // (all of them read: now they count as current)
+    t->streak = t->readSerial && g_clock - t->readClock <= 4 ? std::min(t->streak + 1, 1000u) : 0;
+    t->readSerial = t->drawSerial;
+    t->readClock = g_clock;
+  }
+  perf::Add(perf::g.colorReadbacks, out.size());
+  perf::Add(perf::g.colorReadNs,
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
+  return out.empty() ? -1 : 1;
 }
 
 void NoteForLog(const std::string& text) { AddScaleNote(text); }

@@ -76,6 +76,21 @@ void ReleaseFrame(void* srv);
 // A local-to-host transfer of a depth buffer the GPU holds (the game reads depth around the sun to hide its glare behind
 // scenery): Z values (32-bit) of the GS-pixel rectangle, read from the GPU. False: no GPU depth buffer holds it.
 bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::uint32_t>& z);
+// A draw samples GS memory that a GPU target stands for with a format the target cannot be sampled as (the indexed T8/T4 read of a
+// frame buffer: the colour channels as palette indices). The target's picture, one pixel per GS pixel as r | g << 8 | b << 16 |
+// a << 24 (alpha in GS units), in the GS pixels of its buffer.
+struct ColorRead {
+  std::uint32_t page = 0, fbw = 0;
+  bool is16 = false;
+  int w = 0, h = 0;
+  std::vector<std::uint32_t> px;
+};
+// Reads back every target covering `pages` whose picture GS memory does not hold yet (drawn into since the last read; waits for the
+// GPU, so only on demand). 0: GS memory is current already; 1: `out` holds pictures to store into GS memory; -1: not possible (no
+// shader, failed, or already read this refresh and drawn into since: the caller keeps the stale memory).
+int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out);
+// Counts every draw or upload into any target (GS thread): an answer that came from ReadColor holds only while it stays the same.
+std::uint64_t DrawSerial();
 // Development: the last picture on the CPU (BGRA), for test screenshots.
 bool ReadFrame(std::vector<std::uint32_t>& bgra, int* w, int* h);
 // A GS feature the GPU path does not render yet, counted (perf line) so the gaps that matter show up.

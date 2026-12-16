@@ -3,6 +3,7 @@
 #include "app_identity.h"
 #include "apply_shortcut.h"
 #include "audio.h"
+#include "colorpack.h"
 #include "pacing.h"
 #include "controls.h"
 #include "gfx_device.h"
@@ -2540,6 +2541,15 @@ gpu::State GpuState() {
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
   return {g_prim, c.frame, c.zbuf, c.test, c.alpha, c.tex0, c.tex1, c.clamp, c.scissor, g_texa, g_fba[(g_prim >> 9) & 1], g_pabe, g_dimx, g_dthe};
 }
+// A GPU target's picture stored into GS memory in the layout of its own format (CT32, or CT16 for a 16-bit target: its swizzled variant
+// is not told apart), so a draw that samples those pages as another format (the indexed T8/T4 read of a frame buffer: its colour
+// channels as palette indices) decodes what the GPU drew. The pages' versions change; the target itself stays as it is.
+void StoreTargetColor(const gpu::ColorRead& r) {
+  const u32 psm = r.is16 ? CT16 : CT32;
+  for (int y = 0; y < r.h; ++y)
+    for (int x = 0; x < r.w; ++x)
+      WritePixel(psm, r.page * 32, r.fbw, static_cast<u32>(x), static_cast<u32>(y), colorpack::Pack(psm, r.px[static_cast<std::size_t>(y) * r.w + x]));
+}
 gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
   gpu::Texture t;
   if (!((g_prim >> 4) & 1)) return t;
@@ -2556,6 +2566,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   struct Memo {
     bool valid = false;
     u64 tex0 = 0, texa = 0, memEpoch = 0, clutVersion = 0, targetEpoch = 0;
+    u64 drawSerial = 0;  // non-zero: the answer used a colour read-back, good only while no target is drawn into
     gpu::Texture result;
     char what[96] = {};
   };
@@ -2564,14 +2575,35 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   const u64 tex0Key = c.tex0 & ~(0x7ull << 61);
   const u64 targetEpoch = gpu::TargetEpoch();
   const bool hit = !noMemo && memo.valid && memo.tex0 == tex0Key && memo.texa == g_texa && memo.memEpoch == g_memEpoch &&
-                   memo.clutVersion == g_clutVersion && memo.targetEpoch == targetEpoch;
+                   memo.clutVersion == g_clutVersion && memo.targetEpoch == targetEpoch &&
+                   (!memo.drawSerial || memo.drawSerial == gpu::DrawSerial());
   if (hit && !verify) {
-    if (memo.result.noPack) gpu::Note(memo.what);
+    if (memo.what[0]) gpu::Note(memo.what);
     return memo.result;
   }
-  const TexCache& tc = GetTexture(c);
+  const TexCache* tcp = &GetTexture(c);
   char what[96] = {};
-  if (gpu::CoversPages(tc.pageList)) {
+  u64 readSerial = 0;
+  bool covered = gpu::CoversPages(tcp->pageList);
+  // The memory behind a GPU target is stale (the picture is on the GPU): read it back once per drawn picture and decode that
+  // (HP2_COLOR_READBACK=0: off, the draw uses the stale memory as before).
+  static const bool colorReadback = [] { const char* e = std::getenv("HP2_COLOR_READBACK"); return !(e && e[0] == '0'); }();
+  if (covered && colorReadback) {
+    std::vector<gpu::ColorRead> reads;
+    const int got = gpu::ReadColor(tcp->pageList, reads);
+    if (got > 0) {
+      DrawBarrier();
+      for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
+      tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
+    }
+    if (got >= 0) {
+      covered = false;
+      readSerial = gpu::DrawSerial();
+      t.noPack = true;  // (a picture that changes: no pack lookup)
+    }
+  }
+  const TexCache& tc = *tcp;
+  if (covered) {
     snprintf(what, sizeof what, "texture %u/%02X %ux%u from GPU-drawn memory", static_cast<u32>(c.tex0 & 0x3FFF),
              static_cast<u32>((c.tex0 >> 20) & 0x3F), tc.w, tc.h);
     gpu::Note(what);
@@ -2596,6 +2628,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   memo.memEpoch = g_memEpoch;
   memo.clutVersion = g_clutVersion;
   memo.targetEpoch = gpu::TargetEpoch();
+  memo.drawSerial = readSerial;
   memo.result = t;
   std::memcpy(memo.what, what, sizeof what);
   return t;

@@ -544,6 +544,11 @@ void StutterTick() {
                static_cast<unsigned long long>(perf::Get(perf::g.blockRows)));
       result += text;
     }
+    if (const std::uint64_t reads = perf::Get(perf::g.colorReadbacks)) {  // colour read-backs of GPU targets (totals so far)
+      snprintf(text, sizeof text, " | colour readbacks %llu, %.1f ms",
+               static_cast<unsigned long long>(reads), static_cast<double>(perf::Get(perf::g.colorReadNs)) / 1e6);
+      result += text;
+    }
     return result;
   };
   if (!secondStart) {

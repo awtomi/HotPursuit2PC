@@ -35,6 +35,8 @@ struct Counters {
   std::atomic<std::uint64_t> hdUploadBytes{0}; // bytes of HD texture data uploaded to the GPU
   std::atomic<std::uint64_t> ticksLost{0};     // ticks skipped by pacing::NextDeadline resyncs (the fallback guard's real-miss signal)
   std::atomic<std::uint64_t> subSkips{0};      // intermediate (duplicate) presents skipped for being late by more than a slot (120 Hz mode)
+  std::atomic<std::uint64_t> colorReadbacks{0};  // GPU targets read back into GS memory for a draw that samples them as another format
+  std::atomic<std::uint64_t> colorReadNs{0};     // ... and the GS thread's nanoseconds in them
   std::atomic<std::uint64_t> hdUploadNs{0};  // GS thread nanoseconds spent creating HD textures
 };
 inline Counters g;
