@@ -1123,6 +1123,9 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   }
   const float zero[4] = {0, 0, 0, 0};
   if (t->rtv) g_ctx->ClearRenderTargetView(t->rtv, zero);
+  if (page == 352 || page == 0) {
+    BustedLine(1, "target-life: create page=%u fbw=%u is16=%d rows=%d scale=%d; clear to 0,0,0,0 (GetTarget)", page, fbw, is16 ? 1 : 0, t->rows, g_scale);
+  }
   g_targets.push_back(t);
   ++g_targetEpoch;
   ++g_count.targetsCreated;
@@ -1734,6 +1737,28 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   const bool is16 = fpsm == 0x02 || fpsm == 0x0A;
   k.rt = GetTarget(static_cast<u32>(frame & 0x1FF), fbw, is16);
   if (!k.rt || !k.rt->rtv) return false;
+  if (k.rt->page == 352 && BustedOn()) {
+    // into352: draws into page 352 (change-driven: the same tuple only counts, printed when it changes or every second)
+    static std::string lastTuple;
+    static unsigned long long count = 0, lastMs = 0;
+    const bool tmeOn = ((st.prim >> 4) & 1) != 0;
+    const bool noColor = (frame >> 32) == 0xFFFFFFFFull;
+    char tup[400];
+    std::snprintf(tup, sizeof tup, "fbp=%u fbw=%u psm=%02X prim=%llX tex0(tbp,tbw,psm,cbp)=(%u,%u,%02X,%u) tme=%d src_is_target=%d fbmask=%08X %s ztest=%d scissor=%llX",
+                  static_cast<unsigned>(frame & 0x1FF), fbw, fpsm, static_cast<unsigned long long>(st.prim & 7), tmeOn ? static_cast<unsigned>(tex0 & 0x3FFF) : 0u,
+                  tmeOn ? static_cast<unsigned>((tex0 >> 14) & 63) : 0u, tmeOn ? static_cast<unsigned>((tex0 >> 20) & 0x3F) : 0u, tmeOn ? static_cast<unsigned>((tex0 >> 37) & 0x3FFF) : 0u,
+                  tmeOn ? 1 : 0, tex.target ? 1 : 0, static_cast<unsigned>(frame >> 32),
+                  noColor ? "Z-only" : (!tmeOn ? "flat(clear?)" : "textured"), static_cast<int>((test >> 16) & 1), static_cast<unsigned long long>(st.scissor));
+    const std::uint64_t ms = BustedMs();
+    const bool changed = lastTuple != tup;
+    count = changed ? 1 : count + 1;
+    if (changed || ms - lastMs >= 1000) {
+      BustedLine(1, "into352: tick=%llu %s count=%llu", static_cast<unsigned long long>(g_clock), tup, count);
+      lastTuple = tup;
+      lastMs = ms;
+      if (!changed) count = 0;
+    }
+  }
   const bool zte = ((test >> 16) & 1) != 0;
   const u32 ztst = static_cast<u32>((test >> 17) & 3);
   const bool zmsk = ((st.zbuf >> 32) & 1) != 0;
@@ -2207,6 +2232,7 @@ void DropAll() {  // every target and depth buffer (a new internal resolution, o
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   ++g_targetEpoch;
   for (Target* t : g_targets) {
+    if (t->page == 352 || t->page == 0) BustedLine(1, "target-life: drop page=%u fbw=%u reason=DropAll (scale change / software GS)", t->page, t->fbw);
     Release(t->srv);
     Release(t->rtv);
     Release(t->tex);
@@ -2250,6 +2276,16 @@ void MemoryWritten(const std::vector<std::uint16_t>& pages) {
       flushed = true;
     }
     std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+    if (t->page == 352 || t->page == 0) {
+      unsigned lo = 0xFFFFu, hi = 0, hit = 0;
+      for (std::uint16_t p : pages) {
+        lo = std::min<unsigned>(lo, p);
+        hi = std::max<unsigned>(hi, p);
+        hit += (p >= t->page && p < t->page + t->fbw * static_cast<u32>((t->usedRows + (t->is16 ? 63 : 31)) / (t->is16 ? 64 : 32)));
+      }
+      BustedLine(1, "target-life: drop page=%u fbw=%u reason=targets dropped by uploads (upload pages %u..%u, %zu pages, %u inside target)", t->page, t->fbw, lo, hi,
+                 pages.size(), hit);
+    }
     Release(t->srv);
     Release(t->rtv);
     Release(t->tex);
@@ -2322,7 +2358,10 @@ void SetHdHardwareFilter(bool on) {
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }
 void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);
+  const std::uint32_t before = g_screenHash.load();
   g_screenHash = screenstate::Hash(name);
+  if (BustedOn() && g_screenHash.load() != before)
+    BustedLine(0, "busted-phase: screenHash %08x -> %08x name '%s'", static_cast<unsigned>(before), static_cast<unsigned>(g_screenHash.load()), name ? name : "");
 }
 std::uint32_t ScreenHash() { return g_screenHash.load(); }
 
@@ -3849,12 +3888,12 @@ std::uint64_t DrawSerial() { return g_drawSerial; }
 
 // HP2_BUSTED_LOG=1: per colour read-back stats into native.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
 void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
-  static const bool on = [] { const char* e = std::getenv("HP2_BUSTED_LOG"); return e && e[0] == '1'; }();
-  if (!on) return;
-  static int lines = 0, files = 0;
-  static std::map<std::uint32_t, int> perPage;
-  if (lines < 30) {
-    ++lines;
+  if (!BustedOn()) return;
+  const std::uint64_t hash = BustedHash(r.px.data(), r.px.size());
+  const std::uint64_t ms = BustedMs();
+  static int files = 0;
+  static std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> ppm;  // page -> (hash, ms) of its last PPM
+  if (BustedGate(0xC0100000ull | r.page, hash)) {
     unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
     unsigned long long sum[4] = {0, 0, 0, 0};
     for (std::uint32_t v : r.px)
@@ -3865,22 +3904,22 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
         sum[c] += b;
       }
     const unsigned long long n = std::max<std::size_t>(r.px.size(), 1);
-    char hex[16 * 9 + 1] = {};
-    for (std::size_t i = 0; i < 16 && i < r.px.size(); ++i) std::snprintf(hex + i * 9, 10, "%08X ", static_cast<unsigned>(r.px[i]));
-    DiagNote("colorread: target page=%u fbw=%u is16=%d w=%d rows=%d usedRows=%d drawSerial=%llu clock=%llu R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] first16=%s",
-             r.page, r.fbw, r.is16 ? 1 : 0, r.w, r.h, usedRows, static_cast<unsigned long long>(drawSerial), static_cast<unsigned long long>(g_clock),
+    char hex[8 * 9 + 1] = {};
+    for (std::size_t i = 0; i < 8 && i < r.px.size(); ++i) std::snprintf(hex + i * 9, 10, "%08X ", static_cast<unsigned>(r.px[i]));
+    BustedLine(0, "colorread: target page=%u fbw=%u is16=%d w=%d rows=%d usedRows=%d drawSerial=%llu hash=%016llX R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] first8=%s",
+             r.page, r.fbw, r.is16 ? 1 : 0, r.w, r.h, usedRows, static_cast<unsigned long long>(drawSerial), static_cast<unsigned long long>(hash),
              mn[0], mx[0], sum[0] / n, mn[1], mx[1], sum[1] / n, mn[2], mx[2], sum[2] / n, mn[3], mx[3], sum[3] / n, hex);
   }
-  int& seen = perPage[r.page];
-  if (seen >= 3 || files >= 6 || r.w <= 0 || r.h <= 0) return;
-  ++seen;
-  const int step = std::max(1, (r.w + 1279) / 1280);
+  auto pit = ppm.find(r.page);
+  if (pit != ppm.end() && (pit->second.first == hash || ms - pit->second.second < 2000)) return;
+  if (files >= 40 || r.w <= 0 || r.h <= 0) return;
+  ppm[r.page] = {hash, ms};
+  const int step = std::max(1, (r.w + 639) / 640);
   const int ow = r.w / step, oh = r.h / step;
-  if (static_cast<long long>(ow) * oh * 3 > 1500000) return;
   std::error_code ec;
   std::filesystem::create_directories("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted", ec);
   char name[256];
-  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%u_%d.ppm", r.page, seen);
+  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%u_%llu.ppm", r.page, static_cast<unsigned long long>(g_clock));
   if (FILE* f = std::fopen(name, "wb")) {
     ++files;
     std::fprintf(f, "P6\n%d %d\n255\n", ow, oh);
@@ -3990,6 +4029,48 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
 }
 
 void NoteForLog(const std::string& text) { AddScaleNote(text); }
+
+bool BustedOn() {
+  static const bool on = [] { const char* e = std::getenv("HP2_BUSTED_LOG"); return e && e[0] == '1'; }();
+  return on;
+}
+std::uint64_t BustedMs() {
+  static const auto t0 = std::chrono::steady_clock::now();
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+void BustedLine(int cls, const char* fmt, ...) {
+  if (!BustedOn()) return;
+  static std::mutex m;
+  static int total = 0, into = 0;
+  {
+    std::lock_guard<std::mutex> lk(m);
+    if (total >= 400 || (cls == 1 && into >= 300)) return;
+    ++total;
+    if (cls == 1) ++into;
+  }
+  char text[900];
+  const int n = std::snprintf(text, sizeof text, "[ms=%llu clk=%llu] ", static_cast<unsigned long long>(BustedMs()), static_cast<unsigned long long>(g_clock));
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(text + n, sizeof text - static_cast<std::size_t>(n), fmt, args);
+  va_end(args);
+  AddScaleNote(text);
+}
+bool BustedGate(std::uint64_t key, std::uint64_t hash) {
+  static std::mutex m;
+  static std::map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> last;  // key -> (hash, ms of the last true)
+  const std::uint64_t now = BustedMs();
+  std::lock_guard<std::mutex> lk(m);
+  auto it = last.find(key);
+  if (it != last.end() && it->second.first == hash && now - it->second.second < 1000) return false;
+  last[key] = {hash, now};
+  return true;
+}
+std::uint64_t BustedHash(const std::uint32_t* p, std::size_t n) {
+  std::uint64_t h = 1469598103934665603ull;
+  for (std::size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+  return h;
+}
 std::uint64_t HdEvicted() { return g_hdEvictedPublic; }
 void ReloadHd() { g_hdReloadAsked = true; }
 

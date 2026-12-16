@@ -2632,10 +2632,10 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
       for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
       tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
     }
-    static const bool bustedLog = [] { const char* e = std::getenv("HP2_BUSTED_LOG"); return e && e[0] == '1'; }();
-    static int bustedLines = 0;
-    if (bustedLog && bustedLines < 30) {
-      ++bustedLines;
+    const bool bustedLog = gpu::BustedOn();
+    const TexCache* dHash = tcp;
+    const std::uint64_t texHash = bustedLog && dHash->pix ? gpu::BustedHash(dHash->pix.get(), static_cast<std::size_t>(dHash->w) * dHash->h) : 0;
+    if (bustedLog && gpu::BustedGate(0xC0200000ull | (c.tex0 & 0x3FFF) | (((c.tex0 >> 20) & 0x3F) << 14) | (static_cast<std::uint64_t>(got + 1) << 22), texHash)) {
       const TexCache& d = *tcp;
       unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
       unsigned long long sum[4] = {0, 0, 0, 0};
@@ -2649,13 +2649,13 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
         }
       std::string order;
       for (const gpu::ColorRead& r : reads) order += std::to_string(r.page) + ",";
-      char line[480];
+      char line[560];
       snprintf(line, sizeof line,
-               "colortex: got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu",
-               got, static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F), static_cast<u32>((c.tex0 >> 20) & 0x3F), d.w, d.h,
+               "colortex: hash=%016llX got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu",
+               static_cast<unsigned long long>(texHash), got, static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F), static_cast<u32>((c.tex0 >> 20) & 0x3F), d.w, d.h,
                order.c_str(), mn[0], mx[0], n ? sum[0] / n : 0, mn[1], mx[1], n ? sum[1] / n : 0, mn[2], mx[2], n ? sum[2] / n : 0, mn[3], mx[3],
                n ? sum[3] / n : 0, tcp->pageList.size());
-      gpu::NoteForLog(line);
+      gpu::BustedLine(0, "%s", line);
     }
     if (got >= 0) {
       covered = false;
@@ -3383,6 +3383,16 @@ void DoRegWrite(std::uint32_t reg, std::uint64_t v) {
     case 0x52: g_trxreg = v; break;
     case 0x53:  // TRXDIR
       g_trxdir = v;
+      if (gpu::BustedOn()) {  // transfers touching the page 352 area (bp 11264..14847)
+        const u32 sbp = static_cast<u32>(g_bitbltbuf & 0x3FFF), dbp = static_cast<u32>((g_bitbltbuf >> 32) & 0x3FFF);
+        const u32 dir = static_cast<u32>(v & 3);
+        const bool src = dir != 0 && sbp >= 11264 && sbp < 14848, dst = dir != 1 && dbp >= 11264 && dbp < 14848;
+        if (src || dst)
+          gpu::BustedLine(1, "into352: xfer %s sbp=%u sbw=%u spsm=%02X dbp=%u dbw=%u dpsm=%02X pos=%llX reg=%llX",
+                          dir == 0 ? "HOST->LOCAL" : dir == 1 ? "LOCAL->HOST" : "LOCAL->LOCAL", sbp, static_cast<u32>((g_bitbltbuf >> 16) & 63),
+                          static_cast<u32>((g_bitbltbuf >> 24) & 0x3F), dbp, static_cast<u32>((g_bitbltbuf >> 48) & 63), static_cast<u32>((g_bitbltbuf >> 56) & 0x3F),
+                          static_cast<unsigned long long>(g_trxpos), static_cast<unsigned long long>(g_trxreg));
+      }
       if ((v & 3) == 0) BeginTransfer();
       else if ((v & 3) == 1) {  // local to host: the rectangle is prepared here, the game's DMA takes it (LocalToHost)
         PrepareReadBack();

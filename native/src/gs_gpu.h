@@ -107,6 +107,13 @@ std::string TakeScaleNotes();  // scale fallback notes since the last call (clea
 void ReloadHd();  // the HD Textures setting changed: release every replacement and ask again (applied by the GS thread between frames; any thread)
 std::uint64_t HdEvicted();  // replacements dropped for the video memory budget so far (any thread)
 void NoteForLog(const std::string& text);  // a line for native.log with the scale notes (any thread)
+// HP2_BUSTED_LOG=1 diagnostics: lines prefixed [ms=<since start> clk=<GS clock>] into native.log (400 lines at most, class 1 (into352) 300 of them).
+bool BustedOn();
+void BustedLine(int cls, const char* fmt, ...);
+// True when `hash` differs from the last one answered true for `key`, or >= 1 s passed since then (change-driven dedupe).
+bool BustedGate(std::uint64_t key, std::uint64_t hash);
+std::uint64_t BustedHash(const std::uint32_t* p, std::size_t n);
+std::uint64_t BustedMs();
 std::string StatsText();  // draws, batches, targets, textures, unsupported cases since the last call
 
 }  // namespace gpu
