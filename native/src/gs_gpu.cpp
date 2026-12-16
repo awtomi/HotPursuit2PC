@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -605,6 +606,12 @@ void AddScaleNote(const std::string& n) {
   if (!g_scaleNotes.empty()) g_scaleNotes += "; ";
   g_scaleNotes += n;
 }
+// HP2_BUSTED_LOG state: verbose window after a screen change, one-shot target-list / PPM requests set by SetScreenName, served by the GS thread
+std::atomic<std::uint64_t> g_bustedVerboseUntil{0};  // g_clock until which colorread/colortex/into352 are not throttled
+std::mutex g_bustedMutex;
+std::deque<std::string> g_bustedRing;  // the latest 200 lines once a cap is hit
+std::atomic<bool> g_bustedTargetDump{false};
+std::atomic<unsigned> g_bustedPpmForce{0};  // bit0: page 0, bit1: page 352
 void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-cand / title-tr) go to native.log through the scale notes
   char text[512];
   va_list args;
@@ -1737,6 +1744,15 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   const bool is16 = fpsm == 0x02 || fpsm == 0x0A;
   k.rt = GetTarget(static_cast<u32>(frame & 0x1FF), fbw, is16);
   if (!k.rt || !k.rt->rtv) return false;
+  if (BustedOn() && g_bustedTargetDump.exchange(false)) {
+    std::string live;
+    char one[96];
+    for (const Target* t : g_targets) {
+      std::snprintf(one, sizeof one, " {page=%u fbw=%u rows=%d usedRows=%d scale=%d}", t->page, t->fbw, t->rows, t->usedRows, g_scale);
+      live += one;
+    }
+    BustedLine(0, "busted-phase: live targets (%zu):%s", g_targets.size(), live.c_str());
+  }
   if (k.rt->page == 352 && BustedOn()) {
     // into352: draws into page 352 (change-driven: the same tuple only counts, printed when it changes or every second)
     static std::string lastTuple;
@@ -2360,8 +2376,12 @@ void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);
   const std::uint32_t before = g_screenHash.load();
   g_screenHash = screenstate::Hash(name);
-  if (BustedOn() && g_screenHash.load() != before)
+  if (BustedOn() && g_screenHash.load() != before) {
     BustedLine(0, "busted-phase: screenHash %08x -> %08x name '%s'", static_cast<unsigned>(before), static_cast<unsigned>(g_screenHash.load()), name ? name : "");
+    g_bustedVerboseUntil = g_clock + 600;  // verbose (dedupe only) for the next 600 ticks
+    g_bustedTargetDump = true;             // the GS thread logs the live targets at its next draw
+    g_bustedPpmForce = 3;                  // and dumps page 0 and 352 once
+  }
 }
 std::uint32_t ScreenHash() { return g_screenHash.load(); }
 
@@ -3910,16 +3930,21 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
              r.page, r.fbw, r.is16 ? 1 : 0, r.w, r.h, usedRows, static_cast<unsigned long long>(drawSerial), static_cast<unsigned long long>(hash),
              mn[0], mx[0], sum[0] / n, mn[1], mx[1], sum[1] / n, mn[2], mx[2], sum[2] / n, mn[3], mx[3], sum[3] / n, hex);
   }
+  const unsigned forceBit = r.page == 0 ? 1u : r.page == 352 ? 2u : 0u;
+  const bool forced = forceBit != 0 && (g_bustedPpmForce.load() & forceBit) != 0;  // a busted-phase change: dump once per page
   auto pit = ppm.find(r.page);
-  if (pit != ppm.end() && (pit->second.first == hash || ms - pit->second.second < 2000)) return;
-  if (files >= 40 || r.w <= 0 || r.h <= 0) return;
+  if (!forced && pit != ppm.end() && (pit->second.first == hash || ms - pit->second.second < 2000)) return;
+  if (r.w <= 0 || r.h <= 0) return;
+  if (forced) g_bustedPpmForce &= ~forceBit;
   ppm[r.page] = {hash, ms};
+  const int slot = files % 40;  // rolling set: the 41st file replaces the oldest of this run
+  BustedLine(0, "ppm: colorread_%02d.ppm = page %u clk %llu", slot, r.page, static_cast<unsigned long long>(g_clock));
   const int step = std::max(1, (r.w + 639) / 640);
   const int ow = r.w / step, oh = r.h / step;
   std::error_code ec;
   std::filesystem::create_directories("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted", ec);
   char name[256];
-  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%u_%llu.ppm", r.page, static_cast<unsigned long long>(g_clock));
+  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%02d.ppm", slot);
   if (FILE* f = std::fopen(name, "wb")) {
     ++files;
     std::fprintf(f, "P6\n%d %d\n255\n", ow, oh);
@@ -4040,20 +4065,56 @@ std::uint64_t BustedMs() {
 }
 void BustedLine(int cls, const char* fmt, ...) {
   if (!BustedOn()) return;
-  static std::mutex m;
-  static int total = 0, into = 0;
-  {
-    std::lock_guard<std::mutex> lk(m);
-    if (total >= 400 || (cls == 1 && into >= 300)) return;
-    ++total;
-    if (cls == 1) ++into;
-  }
+  (void)cls;
   char text[900];
-  const int n = std::snprintf(text, sizeof text, "[ms=%llu clk=%llu] ", static_cast<unsigned long long>(BustedMs()), static_cast<unsigned long long>(g_clock));
+  const std::uint64_t ms = BustedMs();
+  const int n = std::snprintf(text, sizeof text, "[ms=%llu clk=%llu] ", static_cast<unsigned long long>(ms), static_cast<unsigned long long>(g_clock));
   va_list args;
   va_start(args, fmt);
   std::vsnprintf(text + n, sizeof text - static_cast<std::size_t>(n), fmt, args);
   va_end(args);
+  // Kinds: 0 colorread, 1 colortex, 2 into352 (throttled 1/s, per-kind cap 2000), 3 target-life, 4 busted-phase, 5 other (always logged)
+  const char* body = text + n;
+  static const char* const kPrefix[] = {"colorread:", "colortex:", "into352:", "target-life:", "busted-phase:"};
+  int kind = 5;
+  for (int i = 0; i < 5; ++i)
+    if (std::strncmp(body, kPrefix[i], std::strlen(kPrefix[i])) == 0) kind = i;
+  const bool verbose = g_clock < g_bustedVerboseUntil.load();
+  // page 352 content / tuple changes are never throttled (the callers log them only when the hash / tuple changed)
+  const bool force = kind >= 2 || verbose || std::strstr(body, "page=352") || std::strstr(body, "used_targets=[352") || std::strstr(body, ",352,");
+  static std::uint64_t lastMs[3] = {};
+  static int total = 0, perKind[6] = {};
+  static bool exitHooked = false;
+  std::string flush;
+  {
+    std::lock_guard<std::mutex> lk(g_bustedMutex);
+    if (!exitHooked) {
+      exitHooked = true;
+      std::atexit([] {  // the ring (latest lines after a cap) goes straight to native.log: the notes are drained by the main loop, which is gone by then
+        std::lock_guard<std::mutex> lk2(g_bustedMutex);
+        if (g_bustedRing.empty()) return;
+        if (FILE* f = std::fopen("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\native\\native.log", "ab")) {
+          for (const std::string& s : g_bustedRing) std::fprintf(f, "gpu: ring-exit: %s\n", s.c_str());
+          std::fclose(f);
+        }
+      });
+    }
+    if (kind < 3 && !force && lastMs[kind] != 0 && ms - lastMs[kind] < 1000) return;
+    if (kind < 3) lastMs[kind] = ms ? ms : 1;
+    if (kind == 4) {  // a phase change: the latest context so far goes out first
+      for (const std::string& s : g_bustedRing) flush += s + "; ";
+      g_bustedRing.clear();
+    }
+    if (total >= 8000 || perKind[kind] >= 2000) {
+      g_bustedRing.push_back(text);
+      if (g_bustedRing.size() > 200) g_bustedRing.pop_front();
+      if (kind != 4) return;  // (a phase line itself is still written below)
+    } else {
+      ++total;
+      ++perKind[kind];
+    }
+  }
+  if (!flush.empty()) AddScaleNote("ring-flush: " + flush);
   AddScaleNote(text);
 }
 bool BustedGate(std::uint64_t key, std::uint64_t hash) {

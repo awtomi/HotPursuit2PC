@@ -2649,12 +2649,12 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
         }
       std::string order;
       for (const gpu::ColorRead& r : reads) order += std::to_string(r.page) + ",";
-      char line[560];
+      char line[700];
       snprintf(line, sizeof line,
-               "colortex: hash=%016llX got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu",
+               "colortex: hash=%016llX got %d tex0 tbp=%u tbw=%u psm=%02X size=%ux%u used_targets=[%s] pix R[%u,%u,%llu] G[%u,%u,%llu] B[%u,%u,%llu] A[%u,%u,%llu] pages=%zu draw_tex0=%016llX prim=%llX",
                static_cast<unsigned long long>(texHash), got, static_cast<u32>(c.tex0 & 0x3FFF), static_cast<u32>((c.tex0 >> 14) & 0x3F), static_cast<u32>((c.tex0 >> 20) & 0x3F), d.w, d.h,
                order.c_str(), mn[0], mx[0], n ? sum[0] / n : 0, mn[1], mx[1], n ? sum[1] / n : 0, mn[2], mx[2], n ? sum[2] / n : 0, mn[3], mx[3],
-               n ? sum[3] / n : 0, tcp->pageList.size());
+               n ? sum[3] / n : 0, tcp->pageList.size(), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(g_prim));
       gpu::BustedLine(0, "%s", line);
     }
     if (got >= 0) {
