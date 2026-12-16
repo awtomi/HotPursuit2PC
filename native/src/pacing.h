@@ -176,6 +176,13 @@ inline std::uint64_t SubDeadline(std::uint64_t tickStart, std::uint64_t period, 
   return n == 0 ? tickStart : tickStart + period * i / n;
 }
 
+// An intermediate (duplicate) present is late by more than one slot (period / n) when `now` is past its deadline plus that slot: its
+// picture is already followed by the next present's, so showing it would only queue an extra frame. Only intermediates are skipped,
+// never the tick's real frame (the caller presents that one whenever a new game frame arrives).
+inline bool SubIsLate(std::uint64_t now, std::uint64_t due, std::uint64_t period, std::uint64_t n) {
+  return n != 0 && now > due + period / n;
+}
+
 // Fallback guard for the multiple plans (n >= 2; expected = n * 59.94 presents/s), fed once per second. Invariant (ADR 0038): the GS frame is drawn ONCE per 59.94 Hz tick and only the
 // presenter pass is repeated, so the GPU work per tick is gsMs + presentsPerTick * prMs and must fit the TICK (16.68 ms) with margin
 // (kGpuTickShare); it is NOT required to fit half a tick. A second is bad when a real miss is seen: presents/s below 90 % of the

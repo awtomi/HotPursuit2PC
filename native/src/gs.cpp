@@ -1239,6 +1239,16 @@ void WindowThread() {
           guardWarm = 0;
         }
         lastLost = perf::Get(perf::g.ticksLost);
+        {  // late intermediate presents skipped during the last second (only counted in the multiple plans)
+          static std::uint64_t lastSkips = 0;
+          const std::uint64_t skips = perf::Get(perf::g.subSkips);
+          if (skips > lastSkips) {
+            char sk[96];
+            std::snprintf(sk, sizeof sk, "pacing: %llu late intermediate presents skipped", static_cast<unsigned long long>(skips - lastSkips));
+            present::Note(sk);
+          }
+          lastSkips = skips;
+        }
         lastPresents = presents; lastSwapCyc = swapCyc; lastTsc = tsc; lastGsUs = gsUs; lastGsN = gsN; lastPrUs = prUs; lastPrN = prN;
         framesSec = 0;
         planAt = t;
@@ -1291,6 +1301,10 @@ void WindowThread() {
     if (subDue) {
       if (changed) {
         subDue = 0;  // a new game frame supersedes the pending presents of the old one
+      } else if (pacing::SubIsLate(qpcNow(), subDue, tickQ, static_cast<std::uint64_t>(subN))) {
+        // an intermediate present late by more than one slot (the thread was blocked): skip it, the next one (or the next real frame) follows
+        perf::Add(perf::g.subSkips, 1);
+        subDue = ++subIdx < subN && subIdx < plan.presentsPerTick ? pacing::SubDeadline(subBase, tickQ, static_cast<std::uint64_t>(subIdx), static_cast<std::uint64_t>(subN)) : 0;
       } else if (qpcNow() + spinQ >= subDue) {
         while (qpcNow() < subDue) YieldProcessor();
         subPresent = true;

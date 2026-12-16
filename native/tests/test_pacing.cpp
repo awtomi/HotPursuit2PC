@@ -264,6 +264,9 @@ int main() {
 
   // SubDeadline
   CHECK(SubDeadline(1000, 100, 0, 2) == 1000 && SubDeadline(1000, 100, 1, 2) == 1050);
+  // SubIsLate: on time or up to one slot (period / n) late is presented, later is skipped
+  CHECK(!SubIsLate(1050, 1050, 100, 2) && !SubIsLate(1100, 1050, 100, 2) && SubIsLate(1101, 1050, 100, 2));
+  CHECK(!SubIsLate(1000, 1033, 100, 3) && SubIsLate(1100, 1033, 100, 3) && !SubIsLate(5, 1, 100, 0));
 
   // FallbackGuard
   {
