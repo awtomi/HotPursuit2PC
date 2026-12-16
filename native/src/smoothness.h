@@ -46,12 +46,15 @@ inline int Score(const Stats& s, double targetMs) {
   if (s.n < 2 || s.p50Ms <= 0 || targetMs <= 0) return 100;
   double pen = 0;
   pen += std::clamp((s.p99Ms / s.p50Ms - 1.15) * 60.0, 0.0, 30.0);          // spread of the tail
-  pen += std::clamp((s.low1Ms / std::max(s.avgMs, 1e-6) - 1.3) * 25.0, 0.0, 20.0);  // 1 % lows against the average
   pen += std::clamp((s.avgMs / targetMs - 1.05) * 100.0, 0.0, 25.0);        // slower than the target rate
-  pen += std::clamp((s.jitter - 0.05) * 60.0, 0.0, 25.0);                   // frame-to-frame alternation (uneven pacing)
-  pen += std::min(20.0, s.over15 * 2.0);
-  pen += std::min(25.0, s.over20 * 5.0);
-  pen += std::min(15.0, s.lost * 3.0);
+  // Spike-related penalties share one budget so a single hitch is not counted six times; several spikes still saturate it.
+  // Lost ticks and over20 describe the same event, so only the larger of the two counts.
+  double spike = 0;
+  spike += std::clamp((s.low1Ms / std::max(s.avgMs, 1e-6) - 1.3) * 25.0, 0.0, 20.0);  // 1 % lows against the average
+  spike += std::clamp((s.jitter - 0.05) * 60.0, 0.0, 25.0);                 // frame-to-frame alternation (uneven pacing)
+  spike += std::min(20.0, s.over15 * 2.0);
+  spike += std::max(std::min(25.0, s.over20 * 5.0), std::min(15.0, s.lost * 3.0));
+  pen += std::min(40.0, spike);
   return std::clamp(static_cast<int>(std::lround(100.0 - pen)), 0, 100);
 }
 
@@ -89,7 +92,7 @@ class Tracker {
     int ticks = 0;
     for (int k = 0; k < n; ++k) ticks += flags_[(head_ - 1 - k) % kCap];
     double dsum = 0;
-    for (int k = 0; k + 1 < n; ++k) dsum += std::fabs(scratch_[k] - scratch_[k + 1]);
+    for (int k = 0; k + 1 < n; ++k) dsum += std::min(std::fabs(static_cast<double>(scratch_[k] - scratch_[k + 1])), 2.0 * targetMs);  // a hitch is not jitter
     s.jitter = n > 1 && targetMs > 0 ? dsum / (n - 1) / targetMs : 0;
     s.fps = 1000.0 * n / sum;
     s.simHz = 1000.0 * ticks / sum;

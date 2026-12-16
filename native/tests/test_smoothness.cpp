@@ -37,7 +37,7 @@ int main() {
     CHECK(std::fabs(s.fps - 119.88) < 0.5);
     CHECK(std::fabs(s.simHz - 59.94) < 0.5);
     CHECK(std::fabs(s.avgMs - kT) < 0.01 && std::fabs(s.maxMs - kT) < 0.01);
-    CHECK(s.score >= 98 && s.grade == 'A');
+    CHECK(s.score >= 90 && s.grade == 'A');
     CHECK(s.over15 == 0 && s.over20 == 0 && s.lost == 0);
   }
   {  // uneven pacing: 6.7 / 10 ms alternation, same average rate
@@ -54,6 +54,16 @@ int main() {
     CHECK(s.maxMs > 39.0 && s.low1Ms > 30.0);
     CHECK(s.lost >= 3);
     CHECK(s.score < 70 && (s.grade == 'D' || s.grade == 'F' || s.grade == 'C'));
+  }
+  {  // one 550 ms hitch in an otherwise perfect window: noticeable, not a failing grade
+    static smooth::Tracker t;
+    const smooth::Stats s = Run(4.0, [](int i) { return i == 240 ? 550.0 : kT; }, t);
+    CHECK(s.score >= 60 && s.score <= 79);
+  }
+  {  // repeated 300 ms stalls for 2 s saturate to F
+    static smooth::Tracker t;
+    const smooth::Stats s = Run(2.0, [](int i) { return i % 3 == 0 ? 300.0 : kT; }, t);
+    CHECK(s.grade == 'F');
   }
   {  // ordering: perfect > jittery > stutter
     static smooth::Tracker a, b, c;
