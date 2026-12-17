@@ -22,3 +22,12 @@ security-camera effect writes a 0..255 luma into the alpha byte of a page and sa
 - Only targets that are read as indexed formats change; every other target keeps the a / 128 behaviour.
 - Draws with Ad blending into a wide target lose exact Ad scaling (acceptable for the effect target, which is not blended with Ad).
 - Disable: environment `HP2_WIDE_ALPHA=0` (the flag is never set).
+
+## Regression finding (2026-12-17 run, "flicker on road/cars, BUSTED, before PRESS START")
+- Log: 485 `target-wide-alpha` lines, 483 for page=352 (clk 382..1348), 1 for page 0 (clk 2121), 1 for page 128 (clk 5610). The flag is
+  set once per Target object, so 483 marks mean the page-352 target object was a new one each time: log shows 398 `target-new page=352`
+  and 1019 `target-life: drop page=352 ... targets dropped by uploads`. The scene target is dropped by uploads and recreated nearly
+  every refresh; a draw sampling pages 352.. as psm 0x14 (tbp=11265) re-marked each fresh object, so the scene target itself ran wide
+  (alpha a/255, Ad blends approximated as 1), which is the probable cause of the flicker on ordinary blended content.
+- Fix: `MarkWideAlpha` skips the page-352 scene target; only long-lived BUSTED camera pages (0 / 128) are marked. `HP2_WIDE_ALPHA=0` still
+  disables. Not proven in game (no run was made); a settling diagnostic is the absence of `target-wide-alpha: page=352` lines.

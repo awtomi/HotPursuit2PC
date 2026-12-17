@@ -4235,6 +4235,10 @@ void MarkWideAlpha(const std::vector<std::uint16_t>& pages) {
   if (!WideAlphaEnabled()) return;
   for (Target* t : g_targets) {
     if (!t->tex || t->is16 || t->wideAlpha || !Covers(t, pages)) continue;
+    // The main scene target (page 352) is dropped by uploads and recreated nearly every refresh (1019 drops / 398 creations in the
+    // 2026-12-17 log), so a mark on it never persists: it was re-set each frame (483 marks), flipping blends/alpha scale on the road,
+    // the cars and the menu. Only the BUSTED camera pages (0 / 128, long-lived) are marked.
+    if (t->page == 352) continue;
     t->wideAlpha = true;
     t->lastPx.reset();  // (the cached picture holds alpha saturated at 0x80: read again; the first frame may still show it)
     t->readSerial = 0;
