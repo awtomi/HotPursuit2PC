@@ -2540,8 +2540,9 @@ bool CoversPages(const std::vector<std::uint16_t>& pages) {
     if (Covers(t, pages)) return true;
   return false;
 }
-void MemoryWritten(const std::vector<std::uint16_t>& pages) {
+unsigned MemoryWritten(const std::vector<std::uint16_t>& pages) {
   bool flushed = false;
+  unsigned dropped = 0;
   for (auto it = g_targets.begin(); it != g_targets.end();) {
     Target* t = *it;
     if (!Covers(t, pages)) {
@@ -2570,7 +2571,9 @@ void MemoryWritten(const std::vector<std::uint16_t>& pages) {
     it = g_targets.erase(it);
     ++g_targetEpoch;
     ++g_count.targetsDropped;
+    ++dropped;
   }
+  return dropped;
 }
 
 bool Enabled() {

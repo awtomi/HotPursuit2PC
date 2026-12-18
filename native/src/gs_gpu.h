@@ -111,7 +111,7 @@ std::string CoversDesc(std::uint16_t page);  // log only
 std::uint64_t TargetEpoch();
 // An upload rewrote these GS pages in GS memory: targets covering them stand for older contents and are dropped (GS memory
 // is the truth there again).
-void MemoryWritten(const std::vector<std::uint16_t>& pages);
+unsigned MemoryWritten(const std::vector<std::uint16_t>& pages);  // returns the number of targets dropped
 std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for native.log
 void ReloadHd();  // the HD Textures setting changed: release every replacement and ask again (applied by the GS thread between frames; any thread)
 std::uint64_t HdEvicted();  // replacements dropped for the video memory budget so far (any thread)

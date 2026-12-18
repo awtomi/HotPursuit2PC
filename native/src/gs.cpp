@@ -3138,7 +3138,16 @@ void BumpTransferPages() {  // page versions of the transfer rectangle (texture 
     std::vector<u16> pages;
     ForPages(g_xferSurf, static_cast<int>(g_xfer.x0), static_cast<int>(g_xfer.x0 + g_xfer.w) - 1, static_cast<int>(g_xfer.y0),
              static_cast<int>(g_xfer.y0 + g_xfer.h) - 1, [&](u32 page) { pages.push_back(static_cast<u16>(page)); });
-    gpu::MemoryWritten(pages);
+    const unsigned dropped = gpu::MemoryWritten(pages);
+    if (gpu::BustedOn()) {  // log-only (HP2_BUSTED_LOG), capped; the line prefix already carries clk
+      static int logged = 0;
+      if (logged < 300) {
+        ++logged;
+        gpu::BustedLine(5, "upload-drop: bp=%u bw=%u psm=%u rect=%ux%u+%u+%u pages=%zu first=%u src=%s dropped=%u", g_xfer.bp, g_xfer.bw,
+                        g_xfer.psm, g_xfer.w, g_xfer.h, g_xfer.x0, g_xfer.y0, pages.size(), pages.empty() ? 0u : static_cast<u32>(pages[0]),
+                        g_xfer.active ? "xfer-partial" : "xfer-complete", dropped);
+      }
+    }
   }
   if (!g_xfer.active && (g_xfer.psm == CT32 || g_xfer.psm == CT24) && gpu::Enabled() && gpu::HoldsBuffer(g_xfer.bp, g_xfer.bw)) {
     std::vector<u32> rgba(static_cast<std::size_t>(g_xfer.w) * g_xfer.h);
