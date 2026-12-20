@@ -10,7 +10,9 @@
 namespace hp2 {
 
 namespace {
-constexpr const char* kCpuLevel = "x86-64-v3";  // AVX2 generation (2013 and later); checked by the launcher
+// The level of the PC that builds the package (v3 where AVX2 exists, v2 otherwise, baseline below that); the identity includes
+// it, so a package built on another PC is rebuilt. The game refuses a package above its CPU's level (native/src/main.cpp).
+const char* CpuLevel() { return cpulevel::LevelName(cpulevel::HostLevel()); }
 }
 
 void register_translator() {
@@ -18,11 +20,11 @@ void register_translator() {
   b.identity = [](ByteView elf) {
     Sha256 h;
     h.update(elf);
-    return code_package_identity(h.finish(), hp2ref::ReferenceCodeLayout(), kCpuLevel);
+    return code_package_identity(h.finish(), hp2ref::ReferenceCodeLayout(), CpuLevel());
   };
   b.build = [](ByteView elf, const fs::path& dll, const std::function<void(std::string_view)>& log) {
     CodePackageOptions options;
-    options.cpu = kCpuLevel;
+    options.cpu = CpuLevel();
     options.log = log;
     build_code_package(elf, hp2ref::ReferenceCodeLayout(), dll, options);
   };

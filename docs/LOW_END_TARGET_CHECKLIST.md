@@ -45,11 +45,11 @@ laptop the supported OS is therefore Windows 10. S.
 | 1 | Device creation asks only FL 11_1 then 11_0, hardware only. A FL10.1 GPU gets no GPU path. | `native/src/d3d11_present.cpp:802-829` | V |
 | 2 | Fallback is the software renderer: GDI, original resolution, no F1 menu. About 46 fps on a fast PC (project notes), so 30 fps on a B820 is doubtful. | `d3d11_present.cpp:762-771,833`; `gs.cpp:1032-1050` | V; fps on B820 UNVERIFIED |
 | 3 | Shaders are vs/ps/cs_5_0 with SM5-only features. A FL10.1 backend needs new DXBC 4.1 shaders. | `gs_gpu.cpp:133,819,832,955-969,1527` | V |
-| 4 | `hp2code.dll` is built for LLVM "x86-64-v3" (AVX2); a no-AVX CPU is expected to fault. | `converter/code/code_builder.cpp:13`; `recomp/include/hp2/package.h:27` | V; the fault itself UNVERIFIED |
-| 5 | The game has no CPU feature gate (only the reference engine has one). | `native/src/main.cpp:3367-3381`; `engine/src/translated.cpp:236-249` | V |
-| 6 | The game cannot find the disc alone (needs `--rom`; `launcher.ini [disc]` is not read). | `launcher/src/tasks.cpp:263,323`; `native/src/main.cpp:3398` | V |
-| 7 | Log name depends on the exe stem; the installer has no `[InstallDelete]`. | `main.cpp:3422-3423`; `installer/hp2.iss` | V |
-| 8 | First-run defaults are heavy (4x, aniso 16x, FXAA, pack on, 60 fps). | `native/src/overlay.h:15-29` | V |
+| 4 | `hp2code.dll` is built for LLVM "x86-64-v3" (AVX2); a no-AVX CPU is expected to fault. | `converter/code/code_builder.cpp:13`; `recomp/include/hp2/package.h:27` | fixed in Wave 3 (level chosen by CPUID at package build, `recomp/include/hp2/cpu_level.h`); the fault itself UNVERIFIED |
+| 5 | The game has no CPU feature gate (only the reference engine has one). | `native/src/main.cpp:3367-3381`; `engine/src/translated.cpp:236-249` | fixed in Wave 3 (`CpuBelowPackage` in `native/src/main.cpp`, exit code 7); the reference engine still rejects a v2 package at `engine/src/translated.cpp:238` (not edited) |
+| 6 | The game cannot find the disc alone (needs `--rom`; `launcher.ini [disc]` is not read). | `launcher/src/tasks.cpp:263,323`; `native/src/main.cpp:3398` | fixed in Wave 3 (`[game] disc`, `native/src/game_paths.h`) |
+| 7 | Log name depends on the exe stem; the installer has no `[InstallDelete]`. | `main.cpp:3422-3423`; `installer/hp2.iss` | log name fixed in Wave 3 (`<exe stem>.log`); `[InstallDelete]` still open (Wave 5) |
+| 8 | First-run defaults are heavy (4x, aniso 16x, FXAA, pack on, 60 fps). | `native/src/overlay.h:15-29` | fixed in Wave 3 (`native/src/first_run.h`) |
 
 ## 5. Decisions taken (owner, 2026-12-20)
 - 1C: both GPU paths; speed up the software GS first, measure on the B820; build the FL10.1 backend only if software cannot reach 30 fps.

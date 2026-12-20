@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "hp2/code_package.h"
+#include "hp2/cpu_level.h"
 #include "hp2/io.h"
 
 namespace hp2 {
@@ -24,7 +25,7 @@ struct CodeOverlay {
 
 struct CodePackageOptions {
   std::vector<CodeOverlay> overlays;
-  std::string cpu = "x86-64-v3";  // LLVM CPU level of the generated code (AVX2 and earlier extensions)
+  std::string cpu = cpulevel::LevelName(cpulevel::HostLevel());  // LLVM CPU level of the generated code: what this PC supports (hp2/cpu_level.h)
   unsigned threads = 0;           // 0: one per hardware thread
   bool native = false;            // for the native runtime: waiting loops yield (StateLayout::yield_in_idle_loops)
   std::vector<std::uint32_t> exclude;  // functions left untranslated: the runtime provides them (host services)

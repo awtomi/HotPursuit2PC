@@ -199,7 +199,9 @@ function Invoke-Game([hashtable]$r, [string]$shots, [string]$aspect, [string]$di
     foreach ($k in $saved.Keys) { if ($saved[$k]) { Set-Item "env:$k" $saved[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
   }
   $watch.Stop()
-  Copy-Item (Join-Path (Split-Path $p.Bin) 'native.log') (Join-Path $dir 'native.log') -Force
+  $exeLog = Join-Path (Split-Path $p.Bin) ([IO.Path]::GetFileNameWithoutExtension($p.Bin) + '.log')   # the game names its log after its exe (native.log before Wave 3)
+  if (-not (Test-Path $exeLog)) { $exeLog = Join-Path (Split-Path $p.Bin) 'native.log' }
+  Copy-Item $exeLog (Join-Path $dir 'native.log') -Force
   foreach ($f in Get-ChildItem (Join-Path $dir '.cache\native') -Filter 'shot_*.bmp') {
     $b = [Drawing.Bitmap]::new($f.FullName)
     $b.Save((Join-Path $dir ($f.BaseName + '.png')), [Drawing.Imaging.ImageFormat]::Png); $b.Dispose()

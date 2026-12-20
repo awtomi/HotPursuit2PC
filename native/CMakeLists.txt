@@ -116,6 +116,12 @@ if(BUILD_TESTING)
   target_include_directories(test_framerate_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_cpu_level SOURCES tests/test_cpu_level.cpp)  # hp2code.dll CPU level from CPUID bits, package string, gate message (header only)
+  target_include_directories(test_cpu_level PRIVATE ${PROJECT_SOURCE_DIR}/recomp/include)
+  hp2_add_test(test_game_paths SOURCES tests/test_game_paths.cpp)  # standalone game: disc order, hp2code.dll order, <exe stem>.log (header only)
+  target_include_directories(test_game_paths PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_first_run SOURCES tests/test_first_run.cpp)  # first-run defaults: recommended preset only when no settings exist (header only)
+  target_include_directories(test_first_run PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)

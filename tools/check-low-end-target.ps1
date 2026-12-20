@@ -20,11 +20,11 @@ function Test-Pattern([string]$Base, [string]$Rel, [string]$Pattern) {
 
 function Get-LowEndWarnings([string]$Base) {
   $w = New-Object System.Collections.Generic.List[string]
-  if (Test-Pattern $Base 'converter/code/code_builder.cpp' 'kCpuLevel\s*=\s*"x86-64-v3"') {
-    $w.Add('hp2code.dll CPU level is fixed at x86-64-v3 (AVX2); the B820 has no AVX (converter/code/code_builder.cpp)')
+  if (Test-Pattern $Base 'converter/code/code_builder.cpp' '"x86-64(-v[23])?"') {
+    $w.Add('hp2code.dll CPU level is a fixed string; it must come from the host CPUID (hp2/cpu_level.h) (converter/code/code_builder.cpp)')
   }
-  if (Test-Pattern $Base 'recomp/include/hp2/package.h' 'cpu\s*=\s*"x86-64-v3"') {
-    $w.Add('package CPU field defaults to x86-64-v3 (recomp/include/hp2/package.h)')
+  if (Test-Pattern $Base 'recomp/include/hp2/package.h' 'cpu\s*=\s*"x86-64') {
+    $w.Add('package CPU field defaults to a fixed level (recomp/include/hp2/package.h)')
   }
   $cmakes = Get-ChildItem -LiteralPath $Base -Recurse -Filter CMakeLists.txt -File -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName.Substring($Base.Length) -notmatch '^[\\/](\.cache|_to_delete|ROM|build)[\\/]' }
@@ -40,8 +40,8 @@ function Get-LowEndWarnings([string]$Base) {
   $src = Join-Path $Base 'native/src'
   if (Test-Path -LiteralPath $src) {
     $gate = Get-ChildItem -LiteralPath $src -Recurse -File -Include *.cpp,*.h -ErrorAction SilentlyContinue |
-      Select-String -Pattern '__cpuid|_xgetbv|IsProcessorFeaturePresent' -List
-    if (-not $gate) { $w.Add('no CPU feature gate (CPUID/XGETBV) in native/src') }
+      Select-String -Pattern 'cpulevel::HostCanRun' -List
+    if (-not $gate) { $w.Add('no CPU level gate (cpulevel::HostCanRun, hp2/cpu_level.h) in native/src') }
   }
   return ,$w
 }
@@ -62,11 +62,11 @@ if ($SelfTest) {
   Set-Content (Join-Path $fx 'native/src/d3d11_present.cpp') 'const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};'
   Set-Content (Join-Path $fx 'native/src/main.cpp') 'int main() {}'
   $bad = (Get-LowEndWarnings $fx).Count
-  Set-Content (Join-Path $fx 'converter/code/code_builder.cpp') 'constexpr const char* kCpuLevel = "x86-64-v2";'
-  Set-Content (Join-Path $fx 'recomp/include/hp2/package.h') 'std::string cpu = "x86-64-v2";'
+  Set-Content (Join-Path $fx 'converter/code/code_builder.cpp') 'const char* CpuLevel() { return cpulevel::LevelName(cpulevel::HostLevel()); }'
+  Set-Content (Join-Path $fx 'recomp/include/hp2/package.h') 'std::string cpu = cpulevel::LevelName(cpulevel::HostLevel());'
   Set-Content (Join-Path $fx 'CMakeLists.txt') 'project(x)'
   Set-Content (Join-Path $fx 'native/src/d3d11_present.cpp') 'const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};'
-  Set-Content (Join-Path $fx 'native/src/main.cpp') 'int a[4]; __cpuid(a, 1);'
+  Set-Content (Join-Path $fx 'native/src/main.cpp') 'if (!cpulevel::HostCanRun(host, pkg)) return 7;'
   $good = (Get-LowEndWarnings $fx).Count
   if ($bad -eq 5 -and $good -eq 0) { Write-Host "SELFTEST OK (bad=$bad good=$good)"; exit 0 }
   Write-Host "SELFTEST FAILED (bad=$bad expected 5, good=$good expected 0)"; exit 1

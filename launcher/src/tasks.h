@@ -201,6 +201,8 @@ void JoinWorker();  // at exit
 void* StartGame(const Paths& p, const fs::path& disc, std::wstring& error);
 // After the game ended: "" when it closed normally, otherwise the reason from its log.
 std::wstring GameEndProblem(const Paths& p);
+// The log of the game the launcher starts: <data>\<game exe stem>.log, or native.log from before (game_paths.h).
+fs::path GameLogPath(const Paths& p);
 
 // ---- the memory card ----
 struct SaveEntry {

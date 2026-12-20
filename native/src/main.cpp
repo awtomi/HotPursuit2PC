@@ -43,6 +43,8 @@
 #include "gs_gpu.h"
 #include "menu_repeat.h"
 #include "overlay.h"
+#include "first_run.h"
+#include "game_paths.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "memcard.h"
@@ -61,6 +63,7 @@
 #include <iterator>
 
 #include "hp2/code_package.h"
+#include "hp2/cpu_level.h"
 #include "hp2/elf.h"
 #include "hp2/game_patches.h"
 #include "camera_orbit.h"
@@ -3364,6 +3367,18 @@ void CALLBACK ThreadFiber(void* param) {
 
 // --check-package (the launcher): does hp2code.dll belong to this runtime and to the executable on the disc? Writes no log.
 // 0 yes; 5 the package or the executable is missing; 6 the package is from another version or another executable.
+// 7 the package was built for a higher CPU level than this PC has (the launcher's Prepare rebuilds it for this PC).
+constexpr int kExitCpuTooOld = 7;
+
+// The CPU gate: the package's cpu level against this PC's (hp2/cpu_level.h). True and `message` set when the PC is below it.
+bool CpuBelowPackage(const Hp2CodeTable* table, std::string& message) {
+  const std::string cpu(table->cpu, strnlen(table->cpu, sizeof table->cpu));
+  const cpulevel::Level host = cpulevel::HostLevel();
+  if (cpulevel::HostCanRun(host, cpulevel::ParseLevel(cpu))) return false;
+  message = cpulevel::GateMessage(cpu, host);
+  return true;
+}
+
 int CheckPackage(const fs::path& rom, const fs::path& dll) {
   if (!fs::exists(dll) || !fs::exists(rom / L"SLUS_203.62")) return 5;
   HMODULE module = LoadLibraryW(dll.c_str());
@@ -3371,6 +3386,14 @@ int CheckPackage(const fs::path& rom, const fs::path& dll) {
   const auto* table = reinterpret_cast<const Hp2CodeTable*>(GetProcAddress(module, kCodeTableSymbol));
   bool ok = table && table->magic == kCodeTableMagic && table->version == kCodeTableVersion &&
             table->layout_fingerprint == code_layout_fingerprint(native_code_layout());
+  if (ok) {
+    std::string message;
+    if (CpuBelowPackage(table, message)) {
+      fprintf(stderr, "%s\n", message.c_str());
+      printf("package out of date\n");
+      return kExitCpuTooOld;
+    }
+  }
   if (ok) {
     Sha256 h;
     h.update(read_whole_file(rom / L"SLUS_203.62", 64ull << 20));
@@ -3395,14 +3418,14 @@ int wmain(int argc, wchar_t** argv) {
       const wchar_t* dir = _wgetenv(L"HP2_TEX_DIR");
       return texcache::RunCli(argc, argv, 2, dir && *dir ? fs::path(dir) : userdata::Textures());
     }
-    fs::path rom = exe_dir.parent_path() / L"rom", dll = exe_dir / L"hp2code.dll";
+    fs::path romCli, codeCli;  // --rom / --code; without them the disc and the package are looked for (gamepaths::ResolveDisc / ResolveCode)
     double seconds = 0;
     bool checkOnly = false;
     for (int i = 1; i < argc; ++i) {
       const std::wstring a = argv[i];
       if (a == L"--check-package") checkOnly = true;
-      else if (a == L"--rom" && i + 1 < argc) rom = argv[++i];
-      else if (a == L"--code" && i + 1 < argc) dll = argv[++i];
+      else if (a == L"--rom" && i + 1 < argc) romCli = argv[++i];
+      else if (a == L"--code" && i + 1 < argc) codeCli = argv[++i];
       else if (a == L"--seconds" && i + 1 < argc) seconds = _wtof(argv[++i]);
       else if (a == L"--until" && i + 1 < argc) g_untilVblank = static_cast<std::uint64_t>(_wtof(argv[++i]) * 60000.0 / 1001.0);
       else if (a == L"--verbose") g_verbose = true;
@@ -3411,6 +3434,20 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
       }
     }
+    // the disc: --rom, [game] disc of hp2native.ini, <data>\disc, <exe>\..\rom; the package: --code, <exe dir>, <data> (game_paths.h)
+    const gamepaths::DiscChoice discChoice = [&] {
+      wchar_t value[4096] = {};
+      GetPrivateProfileStringW(L"game", L"disc", L"", value, 4096, userdata::IniPath().c_str());
+      return gamepaths::ResolveDisc(romCli, value, userdata::Root(), exe_dir, [](const fs::path& p) {
+        std::error_code ec;
+        return fs::is_directory(p, ec) && fs::exists(p / L"SLUS_203.62", ec);
+      });
+    }();
+    const gamepaths::CodeChoice codeChoice = gamepaths::ResolveCode(codeCli, exe_dir, userdata::Root(), [](const fs::path& p) {
+      std::error_code ec;
+      return fs::exists(p, ec);
+    });
+    const fs::path rom = discChoice.path, dll = codeChoice.path;
     if (checkOnly) return CheckPackage(rom, dll);
     // the log is named after the executable (a test copy does not overwrite the log of a game being played)
     {
@@ -3419,10 +3456,44 @@ int wmain(int argc, wchar_t** argv) {
       const std::wstring stem = std::filesystem::path(self).stem().wstring();
       std::error_code dataEc;
       fs::create_directories(userdata::Root(), dataEc);  // the player's data root (userdata.h): logs, settings, saves, screenshots, textures
-      g_log = _wfopen((userdata::Root() / (stem == L"HotPursuit2Native" ? std::wstring(L"native.log") : stem + L".log")).c_str(), L"w");
-      g_stutter = _wfopen((userdata::Root() / (stem == L"HotPursuit2Native" ? std::wstring(L"stutter.log") : stem + L"-stutter.log")).c_str(), L"w");
+      g_log = _wfopen((userdata::Root() / gamepaths::LogFileName(stem)).c_str(), L"w");
+      g_stutter = _wfopen((userdata::Root() / gamepaths::StutterFileName(stem)).c_str(), L"w");
     }
     Log("HotPursuit2Native 0.5.0 - native runtime, no emulator code.");
+    {
+      static const char* const kDiscFrom[] = {"--rom", "hp2native.ini [game] disc", "<data>\\disc", "<exe>\\..\\rom"};
+      static const char* const kCodeFrom[] = {"--code", "<exe dir>", "<data>"};
+      Log("Disc folder: %ls (%s)", rom.c_str(), kDiscFrom[static_cast<int>(discChoice.source)]);
+      Log("Code package: %ls (%s)", dll.c_str(), kCodeFrom[static_cast<int>(codeChoice.source)]);
+    }
+    {  // first run without a launcher (no settings in hp2native.ini): the hardware's recommended preset, not the heavy defaults (first_run.h)
+      const std::wstring ini = userdata::IniPath().wstring();
+      wchar_t keys[64] = {};
+      const bool hasSettings = GetPrivateProfileStringW(L"graphics", nullptr, L"", keys, 64, ini.c_str()) > 0;
+      hw::HwProfile profile;  // the GPU is not known yet (nothing is gated by it): screen, cores and RAM
+      profile.screenH = GetSystemMetrics(SM_CYSCREEN);
+      profile.physicalCores = hw::PhysicalCores();
+      profile.ramBytes = hw::InstalledRam();
+      const firstrun::Plan plan = firstrun::Decide(hasSettings, profile);
+      if (plan.apply) {
+        ui::Settings s = ui::Load();
+        s.resolution = plan.values.resolution;
+        if (plan.wholePreset) {
+          s.frameRate = plan.values.frameRate;
+          s.antialias = plan.values.antialias;
+          s.aniso = plan.values.aniso;
+          s.sharpen = plan.values.sharpen;
+        }
+        ui::Save(s);
+        if (plan.wholePreset) {
+          WritePrivateProfileStringW(L"textures", L"replace", plan.values.pack ? L"1" : L"0", ini.c_str());
+          WritePrivateProfileStringW(L"textures", L"mip_skip", std::to_wstring(plan.values.mipSkip).c_str(), ini.c_str());
+          if (plan.values.hdVramMb >= 0) WritePrivateProfileStringW(L"memory", L"hd_vram_mb", std::to_wstring(plan.values.hdVramMb).c_str(), ini.c_str());
+          if (plan.values.ramCacheMb >= 0) WritePrivateProfileStringW(L"memory", L"ram_cache_mb", std::to_wstring(plan.values.ramCacheMb).c_str(), ini.c_str());
+        }
+        Log("First run (no settings in hp2native.ini): recommended preset %d applied%s", static_cast<int>(plan.preset), plan.wholePreset ? "" : " (resolution only)");
+      }
+    }
     hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
     const hw::ProcessHygiene hygiene;  // above-normal priority, no EcoQoS, 1 ms timer resolution until wmain returns (HP2_NO_HYGIENE=1: off)
     Log("Process: %s; %u physical core(s), %u logical CPU(s), %llu MB RAM (texture caches %llu + %llu MB)",
@@ -3481,6 +3552,16 @@ int wmain(int argc, wchar_t** argv) {
       fail("'{}' is not a code package of this version", to_utf8(dll));
     if (g_table->layout_fingerprint != code_layout_fingerprint(native_code_layout()))
       fail("the code package was not built for the native runtime (hp2recomp package)");
+    if (std::string message; CpuBelowPackage(g_table, message)) {  // before any translated code runs: an AVX2 build on a CPU without it would fault
+      Log("error: %s", message.c_str());
+      fprintf(stderr, "%s\n", message.c_str());
+      if (!std::getenv("HP2_NO_MESSAGEBOX")) {
+        const std::wstring text(message.begin(), message.end());
+        MessageBoxW(nullptr, text.c_str(), L"Need for Speed Hot Pursuit 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+      }
+      if (g_log) fclose(g_log);
+      return kExitCpuTooOld;
+    }
     for (std::uint32_t hook : kNativeHooks)
       if (FindCode(hook)) Log("hook %08X also has translated code in the package (the runtime's version is used)", hook);    {
       Sha256 h;

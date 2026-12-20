@@ -5458,7 +5458,7 @@ void ReadFeedbackLog() {
   g.fbLines.clear();
   g.fbMissing = true;
   FILE* f = nullptr;
-  if (_wfopen_s(&f, (g.paths.data / L"native.log").c_str(), L"rb") != 0 || !f) return;
+  if (_wfopen_s(&f, GameLogPath(g.paths).c_str(), L"rb") != 0 || !f) return;
   std::string raw;
   if (_fseeki64(f, 0, SEEK_END) == 0) {
     const long long size = _ftelli64(f);

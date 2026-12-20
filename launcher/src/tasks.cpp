@@ -5,6 +5,7 @@
 #include "branding.h"
 #include "esrgan_import.h"
 #include "hd_gen_usage.h"
+#include "game_paths.h"
 #include "hd_progress.h"
 #include "hd_upscaler.h"
 #include "hwinfo.h"
@@ -323,6 +324,12 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"disc", L"folder", c.disc);
   WriteIni(p, L"disc", L"iso", c.iso);
   WriteIni(p, L"disc", L"verified", std::to_wstring(c.verified));
+  if (!c.disc.empty()) {  // the game run without the launcher finds the disc here (hp2native.ini [game] disc; game_paths.h)
+    const std::wstring shared = (p.data / L"hp2native.ini").wstring();
+    wchar_t now[4096] = {};
+    GetPrivateProfileStringW(L"game", L"disc", L"", now, 4096, shared.c_str());
+    if (c.disc != now) WritePrivateProfileStringW(L"game", L"disc", c.disc.c_str(), shared.c_str());
+  }
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
   WriteIni(p, L"launcher", L"ui_scale", std::to_wstring(uiscale::Clamp(c.uiScale)));
@@ -1399,8 +1406,15 @@ void* StartGame(const Paths& p, const fs::path& disc, std::wstring& error) {
   return pi.hProcess;
 }
 
+fs::path GameLogPath(const Paths& p) {
+  return gamepaths::LogToRead(p.data, p.game.stem().wstring(), [](const fs::path& f) {
+    std::error_code ec;
+    return fs::exists(f, ec);
+  });
+}
+
 std::wstring GameEndProblem(const Paths& p) {
-  std::ifstream log(p.data / L"native.log");
+  std::ifstream log(GameLogPath(p));
   std::string l, stopped, error;
   while (std::getline(log, l)) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
