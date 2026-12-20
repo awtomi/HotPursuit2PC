@@ -149,8 +149,9 @@ If you are a rights holder and believe something here should not be, please [ope
 
 ## A word on AI
 
-- An AI coding agent wrote the code, tests, build scripts and docs — Anthropic's Claude, in Claude Code — working under my direction. Commits carry a `Co-Authored-By: Claude` line.
-- I set the goals and the ground rules (they're in [`docs/brief.md`](docs/brief.md)), dumped my own disc, approved every step that reached outside the project, tested and played every build, and called the shots — for example, dropping the emulator-based build for static recompilation after playing it.
+- The goal since day one was a native PC version of the game, based on the PlayStation 2 version developed by Black Box. An AI coding agent wrote the code, tests, build scripts and docs — Anthropic's Claude, in Claude Code — working under my direction. Commits carry a `Co-Authored-By: Claude` line.
+- I set the goals and the ground rules (they're in [`docs/brief.md`](docs/brief.md)), dumped my own disc and approved every step that reached outside the project. What I directed myself was the launcher's design and its features, the texture upscaling, and adapting the HUD properly to 16:9.
+- I play and test every build, but I can't find every bug on my own. That's why the launcher has a **Send Feedback** option that goes straight to me, the developer, and tries to include everything needed to reproduce and fix the problem.
 - What we know about the game comes from my own dump, by inspection and experiment, with the evidence written down in [`docs/dump-analysis.md`](docs/dump-analysis.md). The game's source code was never available or used. Third-party sources we looked at are listed with their licenses in [`docs/prior-art.md`](docs/prior-art.md); the only outside findings used are the community game patches credited below.
 - AI-written code can be confidently wrong. So the project leans on process, not trust: every claim about the disc is backed by a byte-level check or a test, anything unproven is marked **UNVERIFIED**, decisions are written down with the alternatives, and each phase ends with a list of what was *not* verified.
 - That process has caught real mistakes, and they're left visible on purpose — like a hash collision that briefly gave a file the wrong name, or a performance number based on averages that hid stutter you could see while playing.
@@ -208,7 +209,7 @@ KOFI-END -->
 
 ## Long-term support
 
-This port is **actively maintained, and I plan to keep supporting and updating it over the long term.** *Need for Speed: Hot Pursuit 2* is a game I love and have played in emulators for more than ten years, so improving this port is something I want to keep doing: fixes, compatibility, performance and quality-of-life work. No release dates are promised; updates ship when they are ready and tested. Bug reports, feedback and ideas are welcome: [open an issue](https://github.com/awtomi/HotPursuit2PC/issues/new). As always, no game files are included: you supply your own legitimate disc.
+**I plan to keep supporting HotPursuit2PC for years.** *Need for Speed: Hot Pursuit 2* is the game I have played most on emulators for over ten years, and this is the version I want to keep working well on modern PCs for as long as people want to play it. Fixes, compatibility, performance, quality-of-life work and new PC features will keep arriving through the built-in updater, with the README, launcher and updates available in English and several other languages. No release dates are promised; updates ship when they are ready and tested. Bug reports, feedback and ideas are welcome: [open an issue](https://github.com/awtomi/HotPursuit2PC/issues/new), or use **Send Feedback** in the launcher. As always, no game files are included: you supply your own legitimate disc.
 
 ## Future Roadmap
 

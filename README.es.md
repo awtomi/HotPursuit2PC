@@ -258,7 +258,7 @@ KOFI-END -->
 
 ## Soporte a largo plazo
 
-Este port está **activamente mantenido y pienso seguir dándole soporte y actualizaciones a largo plazo.** *Need for Speed: Hot Pursuit 2* es un juego que adoro y que llevo más de diez años jugando en emuladores, así que mejorar este port es algo que quiero seguir haciendo: correcciones, compatibilidad, rendimiento y mejoras de calidad de vida. No se prometen fechas de lanzamiento; las actualizaciones salen cuando están listas y probadas. Se agradecen informes de errores, comentarios e ideas: [abre un issue](https://github.com/awtomi/HotPursuit2PC/issues/new). Como siempre, no se incluye ningún archivo del juego: aportas tu propio disco legítimo.
+**Pienso seguir dando soporte a HotPursuit2PC durante años.** *Need for Speed: Hot Pursuit 2* es el juego que más he jugado en emuladores durante más de diez años, y esta es la versión que quiero mantener funcionando bien en los PC modernos mientras la gente quiera jugarla. Correcciones, compatibilidad, rendimiento, mejoras de calidad de vida y nuevas funciones para PC seguirán llegando mediante el actualizador integrado, con el README, el launcher y las actualizaciones disponibles en inglés y en varios otros idiomas. No se prometen fechas de lanzamiento; las actualizaciones salen cuando están listas y probadas. Se agradecen informes de errores, comentarios e ideas: [abre un issue](https://github.com/awtomi/HotPursuit2PC/issues/new), o usa **Send Feedback** en el launcher. Como siempre, no se incluye ningún archivo del juego: aportas tu propio disco legítimo.
 
 ## Comentarios y Reporte de Errores
 
