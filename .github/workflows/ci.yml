@@ -41,6 +41,11 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
+      - name: Low-end target checks (warn-only, see docs/LOW_END_TARGET_CHECKLIST.md)
+        shell: pwsh
+        continue-on-error: true
+        run: pwsh tools/check-low-end-target.ps1
+
       - name: Upload converter binaries
         if: success()
         uses: actions/upload-artifact@v7
