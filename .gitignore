@@ -53,3 +53,6 @@ desktop.ini
 
 # --- local disc artwork (read from the player's own disc by the launcher; never commit) ---
 branding/
+
+# real-run.ps1 output (tools/real-run.ps1)
+logs/real-run-*/
