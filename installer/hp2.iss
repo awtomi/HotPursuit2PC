@@ -60,7 +60,7 @@ SetupIconFile=art\hp2.ico
 UninstallDisplayIcon={app}\HotPursuit2Launcher.exe
 UninstallDisplayName=Hot Pursuit 2 PC
 CloseApplications=yes
-CloseApplicationsFilter=HotPursuit2Launcher.exe,HotPursuit2Native.exe,hp2code.dll,hp2recomp.exe,hp2-texup.exe
+CloseApplicationsFilter=HotPursuit2Launcher.exe,nfshp2.exe,HotPursuit2Native.exe,hp2code.dll,hp2recomp.exe,hp2-texup.exe
 RestartApplications=no
 ; the launcher holds this mutex while it runs: setup asks to close it before replacing files
 AppMutex=HotPursuit2PC.Launcher
@@ -262,6 +262,11 @@ Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe
 
 [Run]
 Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; the game exe was HotPursuit2Native.exe before v0.5.6 (now nfshp2.exe); the player's data folder is untouched
+Type: files; Name: "{app}\HotPursuit2Native.exe"
+Type: files; Name: "{app}\native\HotPursuit2Native.exe"
 
 [UninstallDelete]
 ; only what the installer or the launcher made next to the program; the player's data folder (saves, screenshots,

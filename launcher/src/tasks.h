@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 struct Paths {
   fs::path data;       // the player's data root (userdata.h): launcher.ini, hp2native.ini, saves, screenshots, textures, logs; the executable's folder when portable
   fs::path dir;        // the launcher's own folder (the program files; the game's files are next to it)
-  fs::path game;       // HotPursuit2Native.exe
+  fs::path game;       // nfshp2.exe
   fs::path recomp;     // hp2recomp.exe (empty: not found)
   fs::path package;    // hp2code.dll
   fs::path texup;      // hp2-texup.exe (empty: not found)

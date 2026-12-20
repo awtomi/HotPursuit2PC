@@ -5509,7 +5509,7 @@ void CopyDiagnostics() {
   const feedback::Sys sys = CollectSystem();
   diagnostics::Diag d;
   d.launcher = sys.launcher;
-  d.game = std::wstring(kVersion) + L" (" + sys.serial + L"), " + (fs::exists(g.paths.game) ? L"HotPursuit2Native.exe present" : L"HotPursuit2Native.exe missing");
+  d.game = std::wstring(kVersion) + L" (" + sys.serial + L"), " + (fs::exists(g.paths.game) ? L"nfshp2.exe present" : L"nfshp2.exe missing");
   d.buildDate = std::wstring(L"" __DATE__);
   d.windows = sys.windows;
   d.cpu = sys.cpu;

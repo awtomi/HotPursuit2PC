@@ -8,7 +8,7 @@
     2. the first time only, downloads and builds LLVM (the recompiler's code generator; 15-40 minutes);
     3. builds the project (dist: HUD compiled out) unless -NoBuild;
     4. with -Rom: recompiles the game's program from YOUR SLUS_203.62 into hp2code.dll (on this PC; it stays here);
-    5. copies the launcher (HotPursuit2Launcher.exe), the game (HotPursuit2Native.exe) and the recompiler (hp2recomp.exe)
+    5. copies the launcher (HotPursuit2Launcher.exe), the game (nfshp2.exe) and the recompiler (hp2recomp.exe)
        into -Destination, then starts the launcher (unless -NoLaunch).
   The launcher's first-run setup finds your disc (DVD drive or mounted .iso), copies and checks it, and prepares the
   game. Your disc folder is only read. Run the script again after updating the project (git pull).
@@ -83,7 +83,7 @@ if (-not $NoBuild) {
 }
 $bin = Join-Path $repo '.cache\build\dist'
 $recomp = Join-Path $bin 'recomp\hp2recomp.exe'
-$exe = Join-Path $bin 'native\HotPursuit2Native.exe'
+$exe = Join-Path $bin 'native\nfshp2.exe'
 $launcher = Join-Path $bin 'launcher\HotPursuit2Launcher.exe'
 if (-not (Test-Path $recomp)) { throw "The recompiler was not built ($recomp): LLVM is missing. Run this script again without -NoBuild." }
 foreach ($built in $exe, $launcher) { if (-not (Test-Path $built)) { throw "Not built: $built. Run this script again without -NoBuild." } }

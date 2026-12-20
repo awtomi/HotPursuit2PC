@@ -56,7 +56,7 @@ if (-not $NoBuild) {
     & (Join-Path $repo '.cache\build\release\recomp\hp2recomp.exe') package (Join-Path $rom 'SLUS_203.62') $dll | Select-Object -Last 1
   }
   # tests run their own copy, so a game the user has open is not disturbed (a running exe cannot be replaced)
-  Copy-Item (Join-Path $repo ".cache\build\$Preset\native\HotPursuit2Native.exe") (Join-Path $out 'HotPursuit2Native-test.exe') -Force
+  Copy-Item (Join-Path $repo ".cache\build\$Preset\native\nfshp2.exe") (Join-Path $out 'nfshp2-test.exe') -Force
 }
 
 $run = Join-Path $out ('test\' + (Get-Date -Format 'yyyy-MM-dd HHmmss'))
@@ -80,7 +80,7 @@ try {
   Push-Location $repo
   # real-time limit as a safety net: the game-time limit (--until) ends the run
   $codeArgs = if ($Code) { @('--code', (Resolve-Path $Code).Path) } else { @() }
-  & (Join-Path $out 'HotPursuit2Native-test.exe') --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
+  & (Join-Path $out 'nfshp2-test.exe') --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
   $code = $LASTEXITCODE
 } finally {
   Pop-Location
@@ -88,7 +88,7 @@ try {
 }
 $watch.Stop()
 
-Copy-Item (Join-Path $out 'HotPursuit2Native-test.log') (Join-Path $run 'native.log')
+Copy-Item (Join-Path $out 'nfshp2-test.log') (Join-Path $run 'native.log')
 Add-Type -AssemblyName System.Drawing
 foreach ($f in Get-ChildItem $out -File | Where-Object { $_.Name -match '^(at|shot)_.*\.bmp$' }) {
   $dest = Join-Path $run $f.Name

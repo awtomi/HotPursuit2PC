@@ -51,12 +51,12 @@ foreach ($name in $scenarios.Keys) {
   if ($Only -and $Only -ne $name) { continue }
   $s = $scenarios[$name]
   foreach ($rate in ($Fps -split "[, ]+" | Where-Object { $_ } | ForEach-Object { [int]$_ })) {
-    Get-Item (Join-Path $native 'frametimes.csv'), (Join-Path $native 'HotPursuit2Native-test-stutter.log') -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-Item (Join-Path $native 'frametimes.csv'), (Join-Path $native 'nfshp2-test-stutter.log') -ErrorAction SilentlyContinue | Remove-Item -Force
     $out = & (Join-Path $PSScriptRoot 'native-test.ps1') -Until $s.Until -FastBoot -Res $Res -Press $s.Press -RealSeconds 150 `
       -Env @{ HP2_FRAMETIMES = '1'; HP2_FPS = [string]$rate } 2>&1 | ForEach-Object { "$_" }
     $exit = if (($out -join "`n") -match '\(exit (-?\d+)') { [int]$Matches[1] } else { -1 }
     $stopped = [bool]($out | Where-Object { $_ -match '^(Stopped|Ran )' })
-    $csv = Join-Path $native 'frametimes.csv'; $stl = Join-Path $native 'HotPursuit2Native-test-stutter.log'
+    $csv = Join-Path $native 'frametimes.csv'; $stl = Join-Path $native 'nfshp2-test-stutter.log'
     $crash = ($exit -ne 0) -or (-not $stopped) -or -not (Test-Path $csv) -or -not (Test-Path $stl)
     if ($crash) {
       $rows += [pscustomobject]@{ Scenario = $name; Fps = $rate; Phase = $s.Gate; p50 = ''; p99 = ''; max = ''; STALL = ''; LONG = ''; Lost = ''; Result = 'FAIL'; Note = "crash/incomplete (exit $exit)" }

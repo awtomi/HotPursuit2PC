@@ -5,7 +5,7 @@
   and no Real-ESRGAN program or model (the launcher's optional HD Textures step uses a copy the player installs).
 .DESCRIPTION
   1. builds the release preset (unless -NoBuild; the recompiler needs LLVM, see tools/install-native.ps1);
-  2. copies HotPursuit2Launcher.exe, HotPursuit2Native.exe, hp2recomp.exe and hp2-texup.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
+  2. copies HotPursuit2Launcher.exe, nfshp2.exe, hp2recomp.exe and hp2-texup.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
   3. adds README.txt, LICENSE.txt, CHANGELOG.md, THIRD-PARTY-NOTICES.txt (LLVM and LLD, which hp2recomp.exe contains, and
      the notices of the optional tools that are not included) and THIRD_PARTY_NOTICES.md;
   4. refuses to continue if anything that looks like game data is in the folder, or anything made from the player's disc
@@ -40,7 +40,7 @@ if (-not $NoBuild) {
 $bin = Join-Path $repo '.cache\build\dist'
 $files = @(
   (Join-Path $bin 'launcher\HotPursuit2Launcher.exe'),
-  (Join-Path $bin 'native\HotPursuit2Native.exe'),
+  (Join-Path $bin 'native\nfshp2.exe'),
   (Join-Path $bin 'recomp\hp2recomp.exe'),
   (Join-Path $bin 'native\hp2-texup.exe')
 )
@@ -80,7 +80,7 @@ HotPursuit2PC $Version - third-party notices
 
 hp2recomp.exe contains LLVM and LLD ($($llvmSrc.Name), https://llvm.org), used as the recompiler's code generator and
 linker. They are distributed under the Apache License v2.0 with LLVM Exceptions; the full texts follow.
-HotPursuit2Launcher.exe and HotPursuit2Native.exe contain no third-party code beyond the Microsoft C/C++ runtime and
+HotPursuit2Launcher.exe and nfshp2.exe contain no third-party code beyond the Microsoft C/C++ runtime and
 the Windows SDK.
 
 Need for Speed and Hot Pursuit are trademarks of Electronic Arts Inc. This project is not affiliated with or endorsed
@@ -125,7 +125,7 @@ folder. Guides in six languages, known problems and help: see the web page above
 
 What's in here:
   HotPursuit2Launcher.exe   the launcher (start this one)
-  HotPursuit2Native.exe     the game's runtime
+  nfshp2.exe     the game's runtime
   hp2recomp.exe             translates the game's program from your disc into hp2code.dll, on your PC
   tools\                    scripts the launcher uses to import a .pth upscaler (convert-pth-to-ncnn.ps1, convert_pth_to_ncnn.py)
   hp2-texup.exe             makes the optional HD texture pack from textures your game collected (launcher: HD Textures)

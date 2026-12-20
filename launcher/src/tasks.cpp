@@ -211,8 +211,10 @@ Paths FindPaths() {
     return fs::path();
   };
   const fs::path exeDir = fs::path(buffer).parent_path();
-  p.game = first({p.dir / L"HotPursuit2Native.exe", exeDir / L"HotPursuit2Native.exe", exeDir.parent_path() / L"native" / L"HotPursuit2Native.exe"});
-  if (p.game.empty()) p.game = p.dir / L"HotPursuit2Native.exe";
+  // nfshp2.exe is the game's name; HotPursuit2Native.exe (before v0.5.6) is still found for one release.
+  p.game = first({p.dir / L"nfshp2.exe", exeDir / L"nfshp2.exe", exeDir.parent_path() / L"native" / L"nfshp2.exe",
+                  p.dir / L"HotPursuit2Native.exe", exeDir / L"HotPursuit2Native.exe", exeDir.parent_path() / L"native" / L"HotPursuit2Native.exe"});
+  if (p.game.empty()) p.game = p.dir / L"nfshp2.exe";
   p.recomp = first({p.dir / L"hp2recomp.exe", exeDir / L"hp2recomp.exe", exeDir.parent_path() / L"recomp" / L"hp2recomp.exe",
                     p.dir.parent_path() / L".cache" / L"build" / L"release" / L"recomp" / L"hp2recomp.exe"});
   p.package = p.game.parent_path() / L"hp2code.dll";
@@ -671,7 +673,7 @@ bool StartCheckPackage(Progress& pr, const Paths& p, const fs::path& disc, void*
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + p.game.wstring() + L"\" --check-package --rom \"" + disc.wstring() + L"\"";
     if (!CreateProcessW(p.game.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, p.game.parent_path().c_str(), &si, &pi))
-      return Finish(pr, L"HotPursuit2Native.exe could not be started.", window, done, 5);
+      return Finish(pr, L"nfshp2.exe could not be started.", window, done, 5);
     WaitForSingleObject(pi.hProcess, 60000);
     DWORD code = 6;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -1398,7 +1400,7 @@ void* StartGame(const Paths& p, const fs::path& disc, std::wstring& error) {
   PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + p.game.wstring() + L"\" --rom \"" + disc.wstring() + L"\"";
   if (!CreateProcessW(p.game.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, p.game.parent_path().c_str(), &si, &pi)) {
-    error = i18n::F(L"HotPursuit2Native.exe could not be started (Windows error {0}).", {std::to_wstring(GetLastError())});
+    error = i18n::F(L"nfshp2.exe could not be started (Windows error {0}).", {std::to_wstring(GetLastError())});
     return nullptr;
   }
   CloseHandle(pi.hThread);

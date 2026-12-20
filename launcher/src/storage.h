@@ -20,7 +20,7 @@ enum class Category {
   Cache,        // shader cache, update downloads, logs
   HdTextures,   // generated HD (textures\replace, textures\disc, dump, archive, prepared cache hd-pack.hp2tc), ESRGAN tool output
   Branding,     // branding\ : artwork read from the player's own disc (branding.h), made again from the disc; local only
-  BaseGame,    // HotPursuit2Native.exe, hp2code.dll (never deletable)
+  BaseGame,    // nfshp2.exe, hp2code.dll (never deletable)
   Saves,        // saves\ (mc0, backups)  (never deletable)
   Screenshots,  // screenshots\           (never deletable)
   Disc,         // disc\ copy, ISO, ROM   (never deletable)
@@ -113,7 +113,7 @@ inline Category ClassifyRelative(const fs::path& rel) {
   if (a == L"screenshots") return Category::Screenshots;
   if (a == L"disc") return Category::Disc;
   if (EndsWith(last, L".iso") || a == L"rom") return Category::Disc;
-  if (p.size() == 1 && (a == L"hotpursuit2native.exe" || a == L"hp2code.dll")) return Category::BaseGame;
+  if (p.size() == 1 && (a == L"nfshp2.exe" || a == L"hotpursuit2native.exe" || a == L"hp2code.dll")) return Category::BaseGame;
   for (const RelDir& d : kCacheDirs)
     if (two && a == d.a && p[1] == d.b) return Category::Cache;
   if (a == L"cache") {

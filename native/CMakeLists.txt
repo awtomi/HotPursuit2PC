@@ -14,7 +14,7 @@ if(HP2_DEV_HUD)
   set(HP2_DEV_HUD_SOURCES src/dev_hud.cpp)
   target_sources(hp2-native PRIVATE ${HP2_DEV_HUD_SOURCES})
 endif()
-set_target_properties(hp2-native PROPERTIES OUTPUT_NAME HotPursuit2Native)
+set_target_properties(hp2-native PROPERTIES OUTPUT_NAME nfshp2)
 if(BUILD_TESTING)
   hp2_add_test(test_userdata SOURCES tests/test_userdata.cpp src/userdata.cpp)  # data root order, migration copy, zip, rotation, atomic writes
   target_include_directories(test_userdata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

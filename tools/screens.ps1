@@ -34,7 +34,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)][ValidateSet('capture', 'bless', 'compare', 'list', 'explore')][string]$Mode = 'capture',
-  [string]$Exe = 'D:\Claude Files\WIP\downloaded build\HotPursuit2Native.exe',
+  [string]$Exe = 'D:\Claude Files\WIP\downloaded build\nfshp2.exe',
   [string[]]$Screens = @('all'),
   [ValidateSet('16:9', '4:3', 'both')][string]$Aspect = 'both',
   [int]$Res = 2,
@@ -140,7 +140,7 @@ public static class Hp2Screens {
 function Assert-Free {
   # the person at the PC comes first: no run while the installed game or its launcher is open
   for ($i = 0; $i -lt 60; ++$i) {
-    $busy = Get-Process -Name HotPursuit2Launcher, HotPursuit2Native -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -notlike "$base*" }
+    $busy = Get-Process -Name HotPursuit2Launcher, nfshp2, HotPursuit2Native -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -notlike "$base*" }
     if (-not $busy) { return }
     if ($i -eq 0) { Write-Host "waiting: the game or the launcher is open ($(($busy | ForEach-Object { $_.Path }) -join ', '))" }
     Start-Sleep -Seconds 10
@@ -153,7 +153,7 @@ function Prepare-Bin {
   $exeDir = Split-Path -Parent (Resolve-Path $Exe).Path
   $bin = Join-Path $base 'bin'
   New-Item -ItemType Directory -Force -Path $bin | Out-Null
-  $dst = Join-Path $bin 'HotPursuit2Native.exe'
+  $dst = Join-Path $bin 'nfshp2.exe'
   if (-not (Test-Path $dst) -or (Get-FileHash $dst).Hash -ne (Get-FileHash $Exe).Hash) { Copy-Item $Exe $dst -Force }
   # fixed settings (the install's own hp2native.ini changes when the person plays)
   @('[graphics]', 'renderer=1', "resolution=$Res", 'framerate=1', 'fullscreen=0', 'vsync=0', 'filter=0', 'aspect_ratio=0',

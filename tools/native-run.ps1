@@ -18,5 +18,5 @@ $rom = Join-Path $repo 'ROM\Need for Speed - Hot Pursuit 2 (USA)'
 if (-not $NoPackage) {
   & (Join-Path $repo '.cache\build\dist\recomp\hp2recomp.exe') package (Join-Path $rom 'SLUS_203.62') (Join-Path $out 'hp2code.dll') | Select-Object -Last 1
 }
-Copy-Item (Join-Path $repo '.cache\build\dist\native\HotPursuit2Native.exe') $out -Force
-& (Join-Path $out 'HotPursuit2Native.exe') --rom $rom --seconds $Seconds 2>&1 | Select-Object -Last $Tail
+Copy-Item (Join-Path $repo '.cache\build\dist\native\nfshp2.exe') $out -Force
+& (Join-Path $out 'nfshp2.exe') --rom $rom --seconds $Seconds 2>&1 | Select-Object -Last $Tail

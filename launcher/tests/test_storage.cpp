@@ -47,7 +47,7 @@ TEST(storage_classify_every_category) {
   CHECK(ClassifyRelative(L"upscale-models/sub/x.bin") == Category::Other);
   CHECK(ClassifyRelative(L"branding/title-logo.png") == Category::Branding);
   CHECK(ClassifyRelative(L"branding/manifest.txt") == Category::Branding);
-  CHECK(ClassifyRelative(L"HotPursuit2Native.exe") == Category::BaseGame);
+  CHECK(ClassifyRelative(L"nfshp2.exe") == Category::BaseGame);
   CHECK(ClassifyRelative(L"hp2code.dll") == Category::BaseGame);
   CHECK(ClassifyRelative(L"saves/mc0/slot.bin") == Category::Saves);
   CHECK(ClassifyRelative(L"saves/backups/b/mc0/s.bin") == Category::Saves);
@@ -83,7 +83,7 @@ TEST(storage_measure_sizes_and_counts) {
   Put(r / L"cache" / L"hd-pack.hp2tc", 4000);
   Put(r / L"textures" / L"replace" / L"auto" / L"t.png", 300);
   Put(r / L"textures" / L"disc" / L"o.png", 200);
-  Put(r / L"HotPursuit2Native.exe", 70);
+  Put(r / L"nfshp2.exe", 70);
   Put(r / L"hp2code.dll", 30);
   Put(r / L"saves" / L"mc0" / L"s.bin", 9);
   Put(r / L"screenshots" / L"1.png", 11);
@@ -236,7 +236,7 @@ TEST(storage_collect_targets_are_deletable_only) {
   Put(r / L"saves" / L"mc0" / L"s.bin", 7);
   Put(r / L"screenshots" / L"p.png", 7);
   Put(r / L"disc" / L"SLUS_203.62", 7);
-  Put(r / L"HotPursuit2Native.exe", 7);
+  Put(r / L"nfshp2.exe", 7);
   Put(r / L"branding" / L"hero.png", 60);
   Put(r / L"branding" / L"manifest.txt", 4);
   Put(r / L"hp2native.ini", 7);
