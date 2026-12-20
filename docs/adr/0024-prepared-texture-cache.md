@@ -11,7 +11,7 @@ The owner asked for an offline step, like preparing the disc: "create textures a
 ## Decision
 - **Prepare Textures** (launcher, HD Textures page, shown once the game is prepared) runs `hp2-texup --prebuild` in the
   background (job object, below normal priority, progress, Cancel). The same builder: `hp2-texup --prebuild [<textures
-  folder>] [--rgba8] [--threads N] [--progress] [--check]` and `HotPursuit2Native.exe --prebuild-textures` (same options).
+  folder>] [--rgba8] [--threads N] [--progress] [--check]` and `nfshp2.exe --prebuild-textures` (same options).
 - One file, `<textures folder>\cache\hd-pack.hp2tc` (`HP2_TEX_CACHE_DIR` elsewhere). The replace folder is only read.
   Layout: 64-byte header (magic `HP2TEXC\x1A`, layout version, encoder version, settings, source fingerprint, index offset,
   count), each entry's data 16-byte aligned, then the index (56-byte entries sorted by hash: hash, offset, bytes, source

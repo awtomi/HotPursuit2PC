@@ -26,7 +26,7 @@ Two facts make a launcher able to do the whole setup on the player's PC:
 ## Decision
 
 A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in the game folder together with
-`HotPursuit2Native.exe` and `hp2recomp.exe`.
+`nfshp2.exe` and `hp2recomp.exe`.
 
 - **Drawing:** Win32 + GDI+ (a Windows component; no new dependency), a 1280×720 logical layout scaled to the monitor's
   DPI, its own title bar on a frameless window (DWM shadow and rounded corners). **The game's own front-end style**,
@@ -50,7 +50,7 @@ A new program, `HotPursuit2Launcher.exe` (`launcher/`), sits next to the game in
   — restoring keeps the current card as a backup first), Screenshots (F12 in the game; the newest also becomes the
   launcher's backdrop), Disc & setup (check all files, prepare again, change disc, desktop shortcut), About (what the
   project is, the AI-assisted note, credits, trademarks, links).
-- **Staying in step with updates:** `HotPursuit2Native.exe --check-package` (0.2 s, writes no log) tells whether
+- **Staying in step with updates:** `nfshp2.exe --check-package` (0.2 s, writes no log) tells whether
   `hp2code.dll` belongs to this runtime and this disc; when it does not, PLAY becomes *PREPARE & PLAY*.
 - **Playing:** the launcher hides while the game runs and comes back when it ends (or closes, if the player chose so). The
   game's own log decides whether it ended normally (`Stopped: the window was closed`); otherwise the reason is shown with

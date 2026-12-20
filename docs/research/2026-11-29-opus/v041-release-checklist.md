@@ -19,4 +19,4 @@ gh release create v0.4.1 dist\HotPursuit2PC-v0.4.1-win64.zip --title "v0.4.1" --
 ## Owner install
 1. Move old exes from download folder to D:\Claude Files\_to_delete\2026-11-29-downloaded-build-N (next free N).
 2. Unzip, copy launcher/game/hp2recomp into "<dl>".
-3. `HotPursuit2Native.exe --check-package --rom "<dl>\disc" --code "<dl>\hp2code.dll"` -> must report OK (regenerate hp2code.dll if fingerprint changed).
+3. `nfshp2.exe --check-package --rom "<dl>\disc" --code "<dl>\hp2code.dll"` -> must report OK (regenerate hp2code.dll if fingerprint changed).

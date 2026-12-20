@@ -48,7 +48,7 @@ laptop the supported OS is therefore Windows 10. S.
 | 4 | `hp2code.dll` is built for LLVM "x86-64-v3" (AVX2); a no-AVX CPU is expected to fault. | `converter/code/code_builder.cpp:13`; `recomp/include/hp2/package.h:27` | fixed in Wave 3 (level chosen by CPUID at package build, `recomp/include/hp2/cpu_level.h`); the fault itself UNVERIFIED |
 | 5 | The game has no CPU feature gate (only the reference engine has one). | `native/src/main.cpp:3367-3381`; `engine/src/translated.cpp:236-249` | fixed in Wave 3 (`CpuBelowPackage` in `native/src/main.cpp`, exit code 7); the reference engine still rejects a v2 package at `engine/src/translated.cpp:238` (not edited) |
 | 6 | The game cannot find the disc alone (needs `--rom`; `launcher.ini [disc]` is not read). | `launcher/src/tasks.cpp:263,323`; `native/src/main.cpp:3398` | fixed in Wave 3 (`[game] disc`, `native/src/game_paths.h`) |
-| 7 | Log name depends on the exe stem; the installer has no `[InstallDelete]`. | `main.cpp:3422-3423`; `installer/hp2.iss` | log name fixed in Wave 3 (`<exe stem>.log`); `[InstallDelete]` still open (Wave 5) |
+| 7 | Log name depends on the exe stem; the installer has no `[InstallDelete]`. | `main.cpp:3422-3423`; `installer/hp2.iss` | log name fixed in Wave 3 (`<exe stem>.log`); `[InstallDelete]` of the old exe done in Wave 5 |
 | 8 | First-run defaults are heavy (4x, aniso 16x, FXAA, pack on, 60 fps). | `native/src/overlay.h:15-29` | fixed in Wave 3 (`native/src/first_run.h`) |
 
 ## 5. Decisions taken (owner, 2026-12-20)
@@ -77,7 +77,7 @@ feature-level list, no CPU feature gate in `native/src`, and the package CPU fie
 
 ## 8. Phased order
 Wave 2 (this): checklist + warn-only checks + ADR 0045. Wave 3: decouple exe/config (disc key, CPUID gate, log name, first-run
-defaults). Wave 4: Legacy preset, software-GS speed-up, B820 measurements, FL10.1 decision. Wave 5: rename + smoke test. Wave 6:
+defaults). Wave 4: Legacy preset, software-GS speed-up, B820 measurements, FL10.1 decision. Wave 5: rename to nfshp2.exe (done in code; smoke test pending). Wave 6:
 release docs (owner tags and publishes).
 
 ## Sources (cited as supplied by the owner; not re-fetched here)
@@ -88,3 +88,10 @@ release docs (owner tags and publishes).
 - RAM: https://kingston.com/en/memory/search/model/78150/acer-aspire-e1-431-series
 - i5-3380M: https://www.intel.com/content/www/us/en/products/sku/71256/intel-core-i53380m-processor-3m-cache-up-to-3-60-ghz/specifications.html
 - Windows 11 25H2 supported Intel CPUs: https://learn.microsoft.com/en-us/windows-hardware/design/minimum/supported/windows-11-25h2-supported-intel-processors
+
+## 9. Migration note v0.5.6 (exe rename)
+The game exe is now `nfshp2.exe` (was `HotPursuit2Native.exe`). The change moves no player data: saves, `hp2native.ini`,
+caches and textures stay where they are (`%LOCALAPPDATA%\HotPursuit2PC` when installed, the folder next to the exe when
+portable). Only two things change: the exe name and the game log, now `<exe stem>.log` (`nfshp2.log`; the launcher still reads
+an older `native.log` when no new log exists). The installer deletes the old exe (`[InstallDelete]`) and closes both names; the
+launcher finds `nfshp2.exe` first and `HotPursuit2Native.exe` for one release, then the old name is dropped.

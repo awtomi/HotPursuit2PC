@@ -45,7 +45,7 @@ Static audit of `installer/hp2.iss` (not yet exercised by a compiled setup; see 
 | Same-version rebuild overwrites | PASS: all `[Files]` use `ignoreversion` (always replace, any version or timestamp) |
 | Displayed version | FIXED: `/DBuildStamp=` (package-release.ps1: time + short commit) gives "0.5.5 (build 20261211-1530-abc1234)" in `AppVersion`/DisplayVersion; `VersionInfoVersion` stays numeric |
 | Stale files | PASS: nothing is renamed or removed between builds so no `[InstallDelete]` is needed; add entries there when a packaged file is renamed |
-| `hp2code.dll` / `installed.flag` after upgrade | PASS: neither is in the package, so the upgrade keeps them. The launcher validates `hp2code.dll` with `HotPursuit2Native.exe --check-package` (fingerprint of runtime + disc) and re-prepares it when a new runtime no longer matches; `installed.flag` is rewritten every install and holds no state |
+| `hp2code.dll` / `installed.flag` after upgrade | PASS: neither is in the package, so the upgrade keeps them. The launcher validates `hp2code.dll` with `nfshp2.exe --check-package` (fingerprint of runtime + disc) and re-prepares it when a new runtime no longer matches; `installed.flag` is rewritten every install and holds no state |
 | Shortcuts | PASS: Inno rewrites the same `{group}`/`{autodesktop}` entries (no duplicates); `UsePreviousTasks` keeps the player's choice |
 | User data untouched | PASS: `%LOCALAPPDATA%\HotPursuit2PC` is in no `[Files]`, `[InstallDelete]` or `[Dirs]` entry |
 | Downgrade | FIXED: `InitializeSetup` reads DisplayVersion from the uninstall key (HKCU, then HKLM); an older setup over a newer install asks (default No); silent runs proceed and log it |

@@ -54,7 +54,7 @@ requirement 4.
 
 ## Progress 2026-11-25 (earlier the same day)
 
-Run: `pwsh tools/native-run.ps1 -Seconds 15` (builds, rebuilds the 30 s code package, runs; `-NoPackage` when only `native/` changed). Log: `.cache/native/native.log`.
+Run: `pwsh tools/native-run.ps1 -Seconds 15` (builds, rebuilds the 30 s code package, runs; `-NoPackage` when only `native/` changed). Log: `.cache/native/<exe stem>.log (nfshp2.log)`.
 
 **The game now runs natively through its whole start-up** (no emulator code anywhere): kernel set-up, heap, the game's own kernel-mode layer, SIF/RPC set-up, the I/O servers it binds, pad/wheel/streamer set-up, first DMA, timed waits. It stops waiting for an interrupt from VIF1 (see Next).
 
@@ -69,7 +69,7 @@ Fixed this session (all in `native/src/main.cpp` or `recomp/`):
 **Later the same day:** a minimal DMA engine exists (`RunDma`/`ParseVif1` in `native/src/main.cpp`): chain/normal transfers complete at once, VIF1 codes are parsed (interrupt bit -> INTC cause 5 delivered by the scheduler, MARK -> `VIF1_MARK` register, MSCAL counted but VU1 programs not run, UNPACK/MPG/DIRECT skipped by size). With it the game leaves the VIF1 wait and reaches its main loop (thread 1 at ~0x001AE6E8) making ~850 RPC calls in 15 s - the polls of the I/O servers still answered with zeros. Tests: `pwsh tools/build.ps1` = 15/15 pass (dev preset, /WX) after these translator changes; reference-mode session checks NOT re-run.
 
 ### Next (in order)
-0. **Find what the main loop at ~0x001AE6E8 waits for** (it polls RPC functions; `.cache/native/native.log` lists the first call per server/function; add logging of repeated calls if needed) and serve it: most likely module-load (`80000006`) and file/disc servers (ADR 0011), then pad (`80000100/101`).
+0. **Find what the main loop at ~0x001AE6E8 waits for** (it polls RPC functions; `the game log (<exe stem>.log in the data folder)` lists the first call per server/function; add logging of repeated calls if needed) and serve it: most likely module-load (`80000006`) and file/disc servers (ADR 0011), then pad (`80000100/101`).
 1. (done, see above) **VIF1/GIF/DMA minimum (R3 start).** Thread 1 spins at 0x00111E00 (function 0x00111DD8) waiting for words at gp-25248/-25244 that the INTC handler 0x00111FD8 (cause 5 = VIF1) clears. The game marks its VIF1 packets with the interrupt bit and waits. Implement in `HwWrite` (DMA CHCR start): walk the DMA tag chain (source chain mode), for channel 1 parse VIF codes (I bit -> raise INTC cause 5 and run the handler; MSCAL/MSCNT -> VU1 microcode via the translated image, see ADR 0008/0010; UNPACK -> VU1 memory), for channel 2 GIF packets (discard for now, later the renderer).
 2. I/O host services (ADR 0011): servers `80000592/593/597/595/59A` (disc), `80000006` (module load: report success), `80000001` (files), `80000100/101` (pad), `80000400` (memory card), `00012345` (EA streamer), `046D046D` (wheel). All still return zeros.
 3. Remaining translator gaps printed by `hp2recomp package` (`break` 266 = asserts, `bc0t/bc0f`, `tlb*`, `eret` in the kernel layer, `mfsa/mtsa/mtsab`, `pexcw`, `pmfhi`, `vcallmsr`, `vlqi/vsqi`, 193 'code outside the analysed function', 168 `syscall` sites handled by the runtime).
@@ -100,7 +100,7 @@ game data in git.
 
 ## What is in progress: the native runtime (to become ADR 0012 — not written yet)
 
-`native/` → `HotPursuit2Native.exe`: links **none** of the reference core (only `hp2recomp`: ELF reader, helpers).
+`native/` → `nfshp2.exe (HotPursuit2Native.exe before v0.5.6)`: links **none** of the reference core (only `hp2recomp`: ELF reader, helpers).
 
 - Loads `SLUS_203.62` from the ROM folder into its own 32 MB, loads `hp2code.dll` built for **its own state layout**
   (`recomp/include/hp2/native_state.h`: `NativeState`, `native_code_layout()`, the hook list `kNativeHooks`).
@@ -115,7 +115,7 @@ game data in git.
   functions (`sceSifBindRpc` 00285788, `sceSifCallRpc` 00285958, `sceSifCheckStatRpc` 00285B48) - **all servers
   still return zeros** (logged on first use), a watchdog that reports where game code is if it does not return.
 - One command builds, repackages and runs it: `pwsh tools/native-run.ps1 -Seconds 6` (`-NoPackage` skips the 26 s
-  package rebuild when only `native/` changed). Log: `.cache/native/native.log`. `--verbose` lists syscalls.
+  package rebuild when only `native/` changed). Log: `.cache/native/<exe stem>.log (nfshp2.log)`. `--verbose` lists syscalls.
 
 ### How far it gets (last run)
 
