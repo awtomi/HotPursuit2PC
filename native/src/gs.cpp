@@ -657,7 +657,7 @@ void PlaceOnChosenMonitor(HWND h) {
   }
   g_placedMonitor = g_settings.monitor;
 }
-// A saved monitor that is not connected: the primary one is used and the ini keeps the choice; said once per state in native.log.
+// A saved monitor that is not connected: the primary one is used and the ini keeps the choice; said once per state in <exe>.log.
 void NoteMonitorState() {
   const bool missing = ui::SavedMonitorMissing();
   if (missing && !g_missingNoted) {
@@ -1030,7 +1030,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // L11: no Direct3D 11 device (a GPU of feature level 10.x or older, or none): the game runs on the software renderer (GDI window,
-// original resolution, no in-game menu), and says so once: in native.log and in a message that does not stop the game.
+// original resolution, no in-game menu), and says so once: in <exe>.log and in a message that does not stop the game.
 // HP2_NO_GPU_MESSAGE=1 (and HP2_NO_ACTIVATE test runs) keep the log line and skip the message.
 void ReportNoDirect3D11() {
   const int level = gfx::FeatureLevelFound();  // -1: a device exists (the swap chain or a shader failed instead); else major * 10 + minor

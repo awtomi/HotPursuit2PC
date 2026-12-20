@@ -1,5 +1,5 @@
-// Feedback modal, pure logic (no GUI, no network, no system queries): the opt-in summary text, the sanitising of native.log
-// lines, the last-N-lines tail and the GitHub "new issue" URL. The launcher fills `Sys` and reads native.log; nothing here
+// Feedback modal, pure logic (no GUI, no network, no system queries): the opt-in summary text, the sanitising of the game log
+// lines, the last-N-lines tail and the GitHub "new issue" URL. The launcher fills `Sys` and reads the game log; nothing here
 // touches the machine, so the tests run it on canned input.
 #pragma once
 #include <windows.h>
@@ -109,12 +109,12 @@ inline std::vector<std::wstring> TailLines(const std::wstring& text, std::size_t
 // The text of the report. Empty when nothing is included (the preview then shows the "no data" message instead).
 // `logLines` are already sanitised; `logMissing`: the player asked for the log but there is none.
 inline std::wstring Body(bool includeSystem, const std::wstring& systemText, bool includeLog, const std::vector<std::wstring>& logLines,
-                         bool logMissing, const wchar_t* missingMsg = L"No native.log found yet.") {
+                         bool logMissing, const wchar_t* missingMsg = L"No game log found yet.") {
   std::wstring t;
   if (includeSystem) t += systemText;
   if (includeLog) {
     if (!t.empty()) t += L"\n";
-    t += L"**native.log (last " + std::to_wstring(kLogLines) + L" lines, sanitized)**\n";
+    t += L"**Game log (last " + std::to_wstring(kLogLines) + L" lines, sanitized)**\n";
     if (logMissing || logLines.empty()) {
       t += std::wstring(missingMsg) + L"\n";
     } else {

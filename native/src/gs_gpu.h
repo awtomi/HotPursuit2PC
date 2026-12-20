@@ -112,11 +112,11 @@ std::uint64_t TargetEpoch();
 // An upload rewrote these GS pages in GS memory: targets covering them stand for older contents and are dropped (GS memory
 // is the truth there again).
 unsigned MemoryWritten(const std::vector<std::uint16_t>& pages);  // returns the number of targets dropped
-std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for native.log
+std::string TakeScaleNotes();  // scale fallback notes since the last call (cleared on read), for the game log
 void ReloadHd();  // the HD Textures setting changed: release every replacement and ask again (applied by the GS thread between frames; any thread)
 std::uint64_t HdEvicted();  // replacements dropped for the video memory budget so far (any thread)
-void NoteForLog(const std::string& text);  // a line for native.log with the scale notes (any thread)
-// HP2_BUSTED_LOG=1 diagnostics: lines prefixed [ms=<since start> clk=<GS clock>] into native.log (colorread/colortex/into352 throttled to 1/s unless page 352 or a 600-tick verbose window after a screen change; 8000 lines, 2000 per kind, then a 200-line ring flushed on phase change and at exit).
+void NoteForLog(const std::string& text);  // a line for the game log with the scale notes (any thread)
+// HP2_BUSTED_LOG=1 diagnostics: lines prefixed [ms=<since start> clk=<GS clock>] into <exe>.log (colorread/colortex/into352 throttled to 1/s unless page 352 or a 600-tick verbose window after a screen change; 8000 lines, 2000 per kind, then a 200-line ring flushed on phase change and at exit).
 bool BustedOn();
 void BustedLine(int cls, const char* fmt, ...);
 // True when `hash` differs from the last one answered true for `key`, or >= 1 s passed since then (change-driven dedupe).

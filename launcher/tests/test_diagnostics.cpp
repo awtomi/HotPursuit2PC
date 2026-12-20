@@ -7,7 +7,7 @@
 using namespace diagnostics;
 
 TEST(home_folder_becomes_a_placeholder) {
-  CHECK(RedactPath(L"C:\\Users\\Tomi\\AppData\\Local\\HP2\\native.log", L"Tomi") == L"%USERPROFILE%\\AppData\\Local\\HP2\\native.log");
+  CHECK(RedactPath(L"C:\\Users\\Tomi\\AppData\\Local\\HP2\\nfshp2.log", L"Tomi") == L"%USERPROFILE%\\AppData\\Local\\HP2\\nfshp2.log");
   CHECK(RedactPath(L"d:/users/Tomi/x", L"") == L"%USERPROFILE%/x");
   CHECK(RedactPath(L"open 'C:\\Users\\Someone Else\\a'", L"Tomi") == L"open '%USERPROFILE%\\a'");
 }
@@ -56,7 +56,7 @@ TEST(block_is_stable_and_private) {
   CHECK(t.find(L"Tomi") == std::wstring::npos);
   CHECK(t.find(L"Data folder: %USERPROFILE%\\AppData\\Local\\HotPursuit2PC\n") != std::wstring::npos);
   const std::size_t a = t.find(L"Launcher:"), b = t.find(L"Windows:"), c = t.find(L"GPU:"), e = t.find(L"Settings:"), f = t.find(L"Shader cache:"),
-                    g = t.find(L"Disc:"), h = t.find(L"native.log");
+                    g = t.find(L"Disc:"), h = t.find(L"Game log");
   CHECK(a < b && b < c && c < e && e < f && f < g && g < h);
   CHECK(t.find(L"RAM: 32.0 GB") != std::wstring::npos);
   CHECK(t.find(L"GPU: Some GPU, 8.0 GB VRAM") != std::wstring::npos);
@@ -74,7 +74,7 @@ TEST(log_keeps_last_20_lines_redacted) {
 
 TEST(missing_values_say_unknown) {
   CHECK(Compose(Diag{}).find(L"Windows: unknown\n") != std::wstring::npos);
-  CHECK(Compose(Diag{}).find(L"native.log (last 0 lines):\n  (none)\n") != std::wstring::npos);
+  CHECK(Compose(Diag{}).find(L"Game log (last 0 lines):\n  (none)\n") != std::wstring::npos);
 }
 
 MINITEST_MAIN()

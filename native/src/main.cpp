@@ -1,4 +1,4 @@
-// HotPursuit2Native - the native runtime (ADR 0012). No emulator code: this
+// nfshp2 - the native runtime (ADR 0012). No emulator code: this
 // program links none of the reference core. It loads the game's executable
 // from the user's ROM folder into its own memory, loads the code package the
 // translator built for its own state layout (hp2code.dll), and runs the game
@@ -567,7 +567,7 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "HotPursuit2Native 0.5.0 stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
+    fprintf(g_stutter, "nfshp2 0.5.0 stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
     hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
@@ -3430,7 +3430,7 @@ int wmain(int argc, wchar_t** argv) {
       else if (a == L"--until" && i + 1 < argc) g_untilVblank = static_cast<std::uint64_t>(_wtof(argv[++i]) * 60000.0 / 1001.0);
       else if (a == L"--verbose") g_verbose = true;
       else {
-        printf("HotPursuit2Native [--rom <folder>] [--code <hp2code.dll>] [--seconds <real s>] [--until <game s>] [--check-package]\n");
+        printf("nfshp2 [--rom <folder>] [--code <hp2code.dll>] [--seconds <real s>] [--until <game s>] [--check-package]\n");
         return 2;
       }
     }
@@ -3459,7 +3459,7 @@ int wmain(int argc, wchar_t** argv) {
       g_log = _wfopen((userdata::Root() / gamepaths::LogFileName(stem)).c_str(), L"w");
       g_stutter = _wfopen((userdata::Root() / gamepaths::StutterFileName(stem)).c_str(), L"w");
     }
-    Log("HotPursuit2Native 0.5.0 - native runtime, no emulator code.");
+    Log("nfshp2 0.5.0 - native runtime, no emulator code.");
     {
       static const char* const kDiscFrom[] = {"--rom", "hp2native.ini [game] disc", "<data>\\disc", "<exe>\\..\\rom"};
       static const char* const kCodeFrom[] = {"--code", "<exe dir>", "<data>"};

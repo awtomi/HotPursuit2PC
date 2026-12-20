@@ -260,7 +260,7 @@ struct App {
   bool fbSystem = false, fbLog = false, fbMissing = false;
   int fbScroll = 0;
   std::wstring fbSysText, fbUser, fbPc;
-  std::vector<std::wstring> fbLines;  // the last 25 non-empty lines of native.log, sanitised
+  std::vector<std::wstring> fbLines;  // the last 25 non-empty lines of the game log, sanitised
   // updates and older versions (updater.h, versions.h): the worker threads only fill these and post a message
   std::mutex updM;
   update::Release rel;     // the release on offer (updM)
@@ -4499,7 +4499,7 @@ void PaintUpdatePrompt(Graphics& gr) {
 // The feedback modal (kind 3): two opt-in boxes, the exact text that would be used in a scrollable preview, and the buttons.
 constexpr float kFbRowH = 17, kFbRows = 11;
 std::wstring FeedbackPreviewText() {
-  const std::wstring body = feedback::Body(g.fbSystem, g.fbSysText, g.fbLog, g.fbLines, g.fbMissing, T(L"No native.log found yet."));
+  const std::wstring body = feedback::Body(g.fbSystem, g.fbSysText, g.fbLog, g.fbLines, g.fbMissing, T(L"No game log found yet."));
   return body.empty() ? std::wstring(T(L"No system data or logs will be included. A blank issue template will open on GitHub.")) : body;
 }
 void PaintFeedback(Graphics& gr) {
@@ -4513,7 +4513,7 @@ void PaintFeedback(Graphics& gr) {
   Body(gr, T(L"Nothing is sent automatically. Review the exact text below before opening GitHub or copying it."),
        RectF(b.X + 28, b.Y + 50, b.Width - 56, 40), pal.body, 16);
   const struct { int id; const wchar_t* label; bool on; } boxes[2] = {
-      {kFbSystem, L"Include anonymous system & settings summary", g.fbSystem}, {kFbLog, L"Include last 25 sanitized lines from native.log", g.fbLog}};
+      {kFbSystem, L"Include anonymous system & settings summary", g.fbSystem}, {kFbLog, L"Include last 25 sanitized lines from the game log", g.fbLog}};
   for (int i = 0; i < 2; ++i) {
     const RectF r(b.X + 28, b.Y + 92 + 40.0f * static_cast<float>(i), b.Width - 56, 36);
     const bool f = Add(boxes[i].id, r, i, 0);

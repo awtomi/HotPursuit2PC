@@ -37,8 +37,8 @@ TEST(four_checkbox_combinations) {
   const std::wstring c = Body(true, sys, true, log, false);
   CHECK(Has(c, L"SLUS-20362") && Has(c, L"```text"));
   CHECK(c.find(L"SLUS-20362") < c.find(L"```text"));
-  const std::wstring d = Body(false, sys, true, {}, true, L"No native.log found yet.");
-  CHECK(Has(d, L"No native.log found yet.") && !Has(d, L"```text"));
+  const std::wstring d = Body(false, sys, true, {}, true, L"No game log found yet.");
+  CHECK(Has(d, L"No game log found yet.") && !Has(d, L"```text"));
 }
 
 TEST(sanitize_removes_paths_names_and_disc_images) {

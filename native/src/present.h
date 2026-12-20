@@ -23,9 +23,9 @@ void WaitForFrameSlot(unsigned ms);
 // next call after the cache's 1 s expiry), or InvalidateRefreshHz() is called.
 double RefreshHz();
 void InvalidateRefreshHz();
-// Diagnostic notes (a failed Present, a removed device) since the last call, cleared on read; main.cpp writes them to native.log.
+// Diagnostic notes (a failed Present, a removed device) since the last call, cleared on read; main.cpp writes them to <exe>.log.
 std::string TakeNotes();
-void Note(const char* text);     // adds a note for native.log (any thread)
+void Note(const char* text);     // adds a note for the game log (any thread)
 // Present interval used when V-Sync is on (1 = every refresh; 0 = the default, 1). 120 fps mode on a 120 Hz+ display uses
 // pacing::SyncIntervalFor. Any thread.
 void SetSyncInterval(int interval);

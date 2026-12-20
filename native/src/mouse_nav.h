@@ -406,7 +406,7 @@ bool CaptureWanted();  // the renderer collects glyphs only while this is true
 // order). `real` = what the keyboard, the controller and the scripts press (anything: the mouse stands back for 30 refreshes),
 // `scriptVblanks` = refreshes of the scripted run (-1: none; drives HP2_NAV_FAKE).
 std::uint16_t Tick(std::uint64_t vblank, const char* screen, std::uint16_t real, bool overlayOpen, long long scriptVblanks);
-// HP2_NAV_LOG=1: lines for native.log (at most 2000 per run), cleared on read; HP2_NAV_LOG=2 adds per-primitive detail (LogDetail).
+// HP2_NAV_LOG=1: lines for <exe>.log (at most 2000 per run), cleared on read; HP2_NAV_LOG=2 adds per-primitive detail (LogDetail).
 void Logf(const char* fmt, ...);
 bool LogDetail();
 bool TakeLog(char* out, std::size_t size);

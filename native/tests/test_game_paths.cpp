@@ -66,7 +66,7 @@ TEST(code_order_cli_then_exe_dir_then_data) {
 }
 
 TEST(log_named_after_the_exe) {
-  CHECK(LogFileName(L"HotPursuit2Native") == L"HotPursuit2Native.log");
+  CHECK(LogFileName(L"nfshp2") == L"nfshp2.log");
   CHECK(LogFileName(L"nfshp2") == L"nfshp2.log");
   CHECK(LogFileName(L"") == L"native.log");
   CHECK(StutterFileName(L"nfshp2") == L"nfshp2-stutter.log");

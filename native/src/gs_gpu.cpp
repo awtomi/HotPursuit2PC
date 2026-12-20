@@ -21,6 +21,7 @@
 #include "texture_pack.h"
 #include "upscale.h"
 #include "userdata.h"
+#include "game_paths.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -54,6 +55,13 @@ namespace {
 
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
+
+// The game's own log (<data>\<exe stem>.log, the file main.cpp writes): the late diagnostics that bypass the main loop append to it.
+std::wstring GameLogPath() {
+  wchar_t self[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, self, MAX_PATH);
+  return (userdata::Root() / gamepaths::LogFileName(std::filesystem::path(self).stem().wstring())).wstring();
+}
 
 template <class T>
 void Release(T*& p) {
@@ -607,7 +615,7 @@ int RowsFor(int need) { return std::min(kTargetHeight, (need + 63) / 64 * 64); }
 u64 g_targetGrowths = 0, g_depthGrowths = 0;
 // Internal resolution limits (ADR 0020): a target is (fbw * 64) x 1024 GS pixels times the scale, at most 16384 pixels per side. A
 // scale that does not fit, or whose allocation fails, lowers the scale of every target (they sample each other) to the next one
-// that does, once per requested scale; the notes go to native.log via TakeScaleNotes (main.cpp, every refresh).
+// that does, once per requested scale; the notes go to <exe>.log via TakeScaleNotes (main.cpp, every refresh).
 int g_cap = 1 << 20;     // highest scale allowed after a fallback (until the requested scale changes)
 int g_wanted = 0;        // the scale SetScale was last asked for
 std::string g_scaleNotes;
@@ -623,7 +631,7 @@ std::mutex g_bustedMutex;
 std::deque<std::string> g_bustedRing;  // the latest 200 lines once a cap is hit
 std::atomic<bool> g_bustedTargetDump{false};
 std::atomic<unsigned> g_bustedPpmForce{0};  // bit0: page 0, bit1: page 352
-void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-cand / title-tr) go to native.log through the scale notes
+void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-cand / title-tr) go to the game log through the scale notes
   char text[512];
   va_list args;
   va_start(args, format);
@@ -638,7 +646,7 @@ ID3D11DeviceContext* g_ctx = nullptr;
 // Per-batch GPU cost profiler (HP2_GPU_PROFILE=1; off = one cached bool test per batch). A timestamp query after each flushed batch /
 // read-back / present copy inside the GPU timer's frame interval: an item's cost is the gap to the previous timestamp. Results are
 // read back a few frames later with DO_NOT_WAIT (never stalls). Frames over 40 ms log one "gpuprof:" line (300 lines at most); at exit
-// the top 10 keys by cumulative ms go to native.log.
+// the top 10 keys by cumulative ms go to <exe>.log.
 namespace prof {
 enum Cat { kOpaque, kAlpha, kFullSprite, kTexTarget, kPost, kReadback, kCats };
 const char* const kCatName[kCats] = {"opaque", "alpha-blend", "fullscreen-sprite", "texture-from-target", "post/present", "readbacks"};
@@ -734,7 +742,7 @@ void Recycle(Slot& s) {
   s.closed = false;
 }
 void Write(const std::string& text) {
-  if (FILE* f = std::fopen("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\native\\native.log", "ab")) {
+  if (FILE* f = _wfopen(GameLogPath().c_str(), L"ab")) {
     std::fputs(text.c_str(), f);
     std::fclose(f);
   }
@@ -3465,7 +3473,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
 // Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
 // (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
 // to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
-// the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in native.log) so the next run can name it.
+// the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in <exe>.log) so the next run can name it.
 // Returns true when the primitive was moved here and is complete; the strips are queued copies (the quad itself is drawn as it is).
 bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return !e || std::atoi(e) != 0; }();  // (on; =0 turns it off)
@@ -3698,7 +3706,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
 }
 
 // HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) beyond z 0.01, one line per texture hash + size
-// ("halo:" in native.log, 100 lines at most), so a brake-light halo can be traced to its texture. Diagnostics only.
+// ("halo:" in <exe>.log, 100 lines at most), so a brake-light halo can be traced to its texture. Diagnostics only.
 void HaloLog(const State& st, const Texture& tex, const GpuVertex* g) {
   static const bool on = [] { const char* e = std::getenv("HP2_HALO_LOG"); return e && std::atoi(e) != 0; }();
   if (!on || !tex.pix || !((st.prim >> 6) & 1)) return;
@@ -4177,7 +4185,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 
 std::uint64_t DrawSerial() { return g_drawSerial; }
 
-// HP2_BUSTED_LOG=1: per colour read-back stats into native.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
+// HP2_BUSTED_LOG=1: per colour read-back stats into <exe>.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
 void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   if (!BustedOn()) return;
   const std::vector<std::uint32_t>& px = *r.px;
@@ -4473,10 +4481,10 @@ void BustedLine(int cls, const char* fmt, ...) {
     std::lock_guard<std::mutex> lk(g_bustedMutex);
     if (!exitHooked) {
       exitHooked = true;
-      std::atexit([] {  // the ring (latest lines after a cap) goes straight to native.log: the notes are drained by the main loop, which is gone by then
+      std::atexit([] {  // the ring (latest lines after a cap) goes straight to the game log: the notes are drained by the main loop, which is gone by then
         std::lock_guard<std::mutex> lk2(g_bustedMutex);
         if (g_bustedRing.empty()) return;
-        if (FILE* f = std::fopen("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\native\\native.log", "ab")) {
+        if (FILE* f = _wfopen(GameLogPath().c_str(), L"ab")) {
           for (const std::string& s : g_bustedRing) std::fprintf(f, "gpu: ring-exit: %s\n", s.c_str());
           std::fclose(f);
         }

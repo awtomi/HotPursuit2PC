@@ -162,7 +162,7 @@ struct BuildResult {
   std::uint32_t psnrCount = 0;
 };
 BuildResult Build(const BuildOptions& o);
-// The command line shared by hp2-texup --prebuild and HotPursuit2Native --prebuild-textures:
+// The command line shared by hp2-texup --prebuild and nfshp2 --prebuild-textures:
 //   [<textures folder>] [--rgba8] [--threads N] [--progress] [--check] [--profile <hex>[:<ui slot>:<world slot>]]
 int RunCli(int argc, wchar_t** argv, int first, const fs::path& defaultRoot);
 

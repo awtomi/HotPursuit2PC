@@ -91,7 +91,7 @@ std::wstring Compose(const Diag& d) {
   }
   t += row(L"Disc", d.disc);
   const std::size_t from = d.logLines.size() > kLogLines ? d.logLines.size() - kLogLines : 0;
-  t += L"native.log (last " + std::to_wstring(d.logLines.size() - from) + L" lines):\n";
+  t += L"Game log (last " + std::to_wstring(d.logLines.size() - from) + L" lines):\n";
   if (d.logLines.empty()) t += L"  (none)\n";
   for (std::size_t i = from; i < d.logLines.size(); ++i) t += L"  " + R(d.logLines[i]) + L"\n";
   return t;
