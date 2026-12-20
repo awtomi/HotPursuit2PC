@@ -11,8 +11,9 @@ The low-end target (Celeron B820, Intel HD Graphics Sandy Bridge: DirectX 10.1, 
 
 ## Decision
 Record a "modern API track", all items **opt-in, off by default, improved gradually** as the need appears:
-1. **D3D12**, or the newest Direct3D the toolchain supports. The installed SDK version was NOT checked for this ADR (it lives
-   outside the allowed folders); the repo records Windows SDK 10.0.26100 (`docs/STATUS.md:183`, ADR 0002:17). Check before starting.
+1. **D3D12**, or the newest Direct3D the toolchain supports. Checked on the dev PC (2026-12-20, directory names and header existence only): the
+   installed Windows SDK is 10.0.26100.0 (the only version; matches `docs/STATUS.md:183` and ADR 0002:17) and `um\d3d12.h` and `um\d3d11_4.h`
+   exist, so D3D12 headers are available with the current toolchain. Newer SDKs or D3D feature headers were not looked for.
 2. **A native Vulkan backend.**
 3. **DXVK** as an optional D3D11-to-Vulkan layer for the existing D3D11 backend. Open points from the earlier parked idea stay
    UNVERIFIED (hook detector, ALLOW_TEARING behaviour). Nothing is downloaded or bundled by this ADR.
