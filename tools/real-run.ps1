@@ -46,11 +46,60 @@ if (-not $NoFastBoot) { $vars.HP2_FAST_BOOT = '1' }
 $saved = @{}
 foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "env:$k" $vars[$k] }
 $exit = $null; $killed = $false
+# Menu screenshots (best effort, never fatal): the game window of THIS process (by PID), at ~25 s and ~55 s, into the run folder.
+Add-Type -AssemblyName System.Drawing
+if (-not ('Hp2RealRunShot' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Hp2RealRunShot {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowDC(IntPtr h);
+  [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+  [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+  [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
+  [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
+  // returns an HBITMAP (caller deletes it) with the window content (PW_RENDERFULLCONTENT = 2), or IntPtr.Zero
+  public static IntPtr Grab(IntPtr h) {
+    RECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return IntPtr.Zero;
+    int w = r.R - r.L, ht = r.B - r.T; if (w <= 0 || ht <= 0) return IntPtr.Zero;
+    IntPtr wdc = GetWindowDC(h), mdc = CreateCompatibleDC(wdc), bmp = CreateCompatibleBitmap(wdc, w, ht);
+    IntPtr old = SelectObject(mdc, bmp); bool ok = PrintWindow(h, mdc, 2); SelectObject(mdc, old);
+    DeleteDC(mdc); ReleaseDC(h, wdc);
+    if (!ok) { DeleteObject(bmp); return IntPtr.Zero; }
+    return bmp;
+  }
+}
+'@
+}
+function Save-GameShot($proc, [string]$path) {
+  try {
+    $proc.Refresh()
+    $hbm = [Hp2RealRunShot]::Grab($proc.MainWindowHandle)
+    if ($hbm -eq [IntPtr]::Zero) { return $false }
+    try { $img = [Drawing.Image]::FromHbitmap($hbm); try { $img.Save($path, [Drawing.Imaging.ImageFormat]::Png) } finally { $img.Dispose() } }
+    finally { [void][Hp2RealRunShot]::DeleteObject($hbm) }
+    return $true
+  } catch { return $false }
+}
+$shotAt = @(25, 55) | Where-Object { $_ -lt $Seconds }
+$shotDone = 0
 $watch = [Diagnostics.Stopwatch]::StartNew()
 try {
   $p = Start-Process -FilePath $copy -ArgumentList @('--rom', "`"$rom`"", '--seconds', [string]$Seconds) -WorkingDirectory $repo -PassThru
   try {
-    if (-not $p.WaitForExit($Seconds * 1000 + 5000)) { $killed = $true; Stop-Process -Id $p.Id -Force; $p.WaitForExit(10000) | Out-Null }
+    while (-not $p.HasExited -and $watch.Elapsed.TotalSeconds -lt ($Seconds + 5)) {
+      if ($shotDone -lt @($shotAt).Count -and $watch.Elapsed.TotalSeconds -ge @($shotAt)[$shotDone]) {
+        $name = 'menu-{0:D2}s.png' -f @($shotAt)[$shotDone]
+        if (-not (Save-GameShot $p (Join-Path $run $name))) { "screenshot $name skipped (no window or capture failed)" }
+        $shotDone++
+      }
+      [void]$p.WaitForExit(500)
+    }
+    if (-not $p.HasExited) { $killed = $true; Stop-Process -Id $p.Id -Force; $p.WaitForExit(10000) | Out-Null }
     $exit = $p.ExitCode
   } finally {
     if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }  # only the PID this script started
