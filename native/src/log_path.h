@@ -130,4 +130,10 @@ std::basic_string<Char> HidePaths(std::basic_string<Char> text) {
   return text;
 }
 
+// Both steps, for a line that is about to be stored.
+template <class Char>
+std::basic_string<Char> Private(std::basic_string<Char> text, const std::vector<Root<Char>>& roots) {
+  return HidePaths(ScrubRoots(std::move(text), roots));
+}
+
 }  // namespace logpath

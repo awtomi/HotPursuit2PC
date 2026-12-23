@@ -1,5 +1,6 @@
 // The log after a failure (crash_log.h): previous log kept, size limit, crash line. Files only under the test's scratch folder.
 #include "crash_log.h"
+#include "log_path.h"
 #include "minitest.h"
 #include "testkit.h"
 
@@ -68,6 +69,18 @@ TEST(a_stop_shows_its_address_return_address_and_callers) {
   CHECK_EQ(crashlog::GuestPlace(word, 0x00250AB0, 0x0012F008, 0x81FFF000, kRam),  // (a kseg0 stack pointer reads the same)
            std::string("at 00250AB0 (return address 0012F008, on the stack 0012F008 00140008)"));
   CHECK_EQ(crashlog::GuestPlace(word, 4, 0, 0x01FFFFFC, kRam), std::string("at 00000004 (return address 00000000)"));
+}
+
+TEST(log_lines_name_folders_by_tag_and_hide_the_rest) {
+  const std::vector<logpath::Root<char>> roots = {{"D:\\Juegos\\HP2", "<data>"}, {"D:\\Juegos\\HP2\\disc", "<disc>"},
+                                                  {"D:\\Juegos\\HP2", "<exe>"}, {"C:\\Users\\Jos\xc3\xa9 P", "<profile>"}};
+  const auto p = [&](const char* line) { return logpath::Private(std::string(line), roots); };
+  CHECK_EQ(p("Data root: D:\\Juegos\\HP2 (portable)"), std::string("Data root: <data> (portable)"));
+  CHECK_EQ(p("Memory card: D:\\Juegos\\HP2\\saves\\mc0"), std::string("Memory card: <data>\\saves\\mc0"));
+  CHECK_EQ(p("Disc folder: D:\\Juegos\\HP2\\disc (<data>\\disc)"), std::string("Disc folder: <disc> (<data>\\disc)"));
+  CHECK_EQ(p("migration: no saves in C:\\Users\\Jos\xc3\xa9 P\\Old"), std::string("migration: no saves in <profile>\\Old"));
+  CHECK_EQ(p("cannot open 'E:\\Ana Ruiz\\x.iso' for reading"), std::string("cannot open '<path>' for reading"));
+  CHECK_EQ(p("io: sceOpen(\"cdrom0:\\NFSHP2\\X.BIN;1\") -> fd 3"), std::string("io: sceOpen(\"cdrom0:\\NFSHP2\\X.BIN;1\") -> fd 3"));
 }
 
 MINITEST_MAIN()

@@ -51,6 +51,7 @@
 #include "memcard.h"
 #include "autosave_default.h"
 #include "crash_log.h"
+#include "log_path.h"
 #include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
@@ -91,15 +92,18 @@ using EeCode = void (*)(std::uint8_t* state, std::uint8_t* ram, std::uint8_t* sp
 FILE* g_log = nullptr;
 bool g_verbose = false;
 crashlog::LogLimit g_logLimit;
+// The folders a log line may name. A log gets sent to strangers: they are written as tags, any other path as <path>.
+std::vector<logpath::Root<char>> g_logRoots;
 void Log(const char* format, ...) {
-  char text[1024];
+  char raw[1024];
   va_list args;
   va_start(args, format);
-  vsnprintf(text, sizeof text, format, args);
+  vsnprintf(raw, sizeof raw, format, args);
   va_end(args);
-  printf("%s\n", text);
+  const std::string text = logpath::Private(std::string(raw), g_logRoots);
+  printf("%s\n", text.c_str());
   if (g_log && g_logLimit.Allow(text)) {
-    fprintf(g_log, "%s\n", text);
+    fprintf(g_log, "%s\n", text.c_str());
     fflush(g_log);
   }
 }
@@ -3533,6 +3537,11 @@ int wmain(int argc, wchar_t** argv) {
       g_stutter = _wfopen(stutterFile.c_str(), L"w");
       if (g_verbose || std::getenv("HP2_LOG_UNCAPPED")) g_logLimit.limit = SIZE_MAX;
       SetUnhandledExceptionFilter(&CrashFilter);
+    }
+    {
+      const wchar_t* profile = _wgetenv(L"USERPROFILE");
+      g_logRoots = {{to_utf8(userdata::Root()), "<data>"}, {to_utf8(rom), "<disc>"}, {to_utf8(exe_dir), "<exe>"},
+                    {to_utf8(dll.parent_path()), "<code>"}, {to_utf8(profile ? fs::path(profile) : fs::path()), "<profile>"}};
     }
     Log("nfshp2 " HP2_VERSION " - native runtime, no emulator code.");
     {
