@@ -147,4 +147,6 @@ if(BUILD_TESTING)
   target_include_directories(test_gs_rgbaq PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_widealpha SOURCES tests/test_gs_widealpha.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
   target_include_directories(test_gs_widealpha PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_gs_scalehold SOURCES tests/test_gs_scalehold.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # no old picture after a change of scale
+  target_include_directories(test_gs_scalehold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

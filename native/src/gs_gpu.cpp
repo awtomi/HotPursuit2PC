@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 #include "gs_lowres.h"
 #include "present_repeat.h"
+#include "scale_hold.h"
 
 #include "gfx_device.h"
 #include "gs_blend.h"
@@ -949,6 +950,8 @@ struct Picture {
 Picture g_pictures[3];
 int g_newest = -1, g_next = 0;
 std::mutex g_pictureMutex;
+bool g_pictureShown = false;  // the last refresh's picture came from a GPU target (GS thread)
+scalehold::Hold g_hold;       // after a change of scale: that picture stays until the game has redrawn (scale_hold.h)
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
@@ -1311,13 +1314,17 @@ Target* FindTarget(u32 page, u32 fbw, bool is16) {
   return nullptr;
 }
 int TextureLimit() { return g_dev && g_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? gpuscale::kLimit11 : gpuscale::kLimit10; }
+void DropForScale() {  // DropAll for a new internal resolution: the picture on screen is kept meanwhile
+  DropAll();
+  g_hold.Start(g_pictureShown && g_newest >= 0);
+}
 // Every target at a lower scale (they are recreated as the game draws): the pending batch first.
 void LowerScale(int to, const char* why) {
   char line[200];
   std::snprintf(line, sizeof line, "gpu: %dx %s, using %dx", g_scale, why, to);
   AddScaleNote(line);
   Flush();
-  DropAll();
+  DropForScale();
   g_scale = to;
   g_cap = to;
 }
@@ -2925,6 +2932,8 @@ void SetActive(bool on) {
   if (!on) {  // back to the software GS: its own memory is the truth again (targets are redrawn when the GPU comes back)
     Flush();
     DropAll();
+    g_hold.Cancel();  // (the software GS shows its own picture)
+    g_pictureShown = false;
   }
   g_active = on;
 }
@@ -2938,7 +2947,7 @@ void SetScale(int n) {
   n = std::min(n, g_cap);
   if (n == g_scale) return;
   Flush();
-  DropAll();  // (targets are recreated at the new size; the game redraws them in the next frames)
+  DropForScale();  // (targets are recreated at the new size; the game redraws them in the next frames)
   g_scale = n;
 }
 
@@ -2959,7 +2968,7 @@ void StepUp(const char* why) {
   std::snprintf(line, sizeof line, "gpu: %dx %s, back up to %dx", g_scale, why, up);
   AddScaleNote(line);
   Flush();
-  DropAll();
+  DropForScale();
   g_scale = up;
   g_cap = up >= g_wanted ? 1 << 20 : up;
 }
@@ -4337,7 +4346,11 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   *fresh = true;
   const u32 page = static_cast<u32>(dispfb & 0x1FF), fbw = static_cast<u32>((dispfb >> 9) & 63), psm = static_cast<u32>((dispfb >> 15) & 31);
   Target* t = FindTarget(page, fbw, psm == 0x02 || psm == 0x0A);
-  if (!t || w <= 0 || h <= 0) return false;
+  const bool hold = g_hold.Keep(dispfb, t != nullptr);
+  if (!hold && (!t || w <= 0 || h <= 0)) {
+    g_pictureShown = false;
+    return false;
+  }
   Flush();
   ++g_clock;
   HudFrameEnd();
@@ -4347,15 +4360,17 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   EvictHd();
   static const bool everyRefresh = std::getenv("HP2_PRESENT_REPEAT") != nullptr;
   static repeat::Shown last;  // (g_newest holds its copy)
-  const repeat::Shown now{t, t->drawSerial, g_targetEpoch, dispfb, x, y, w, h, g_scale};
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
-  if (!everyRefresh && now == last && g_newest >= 0) {
+  const auto unchanged = [&] {  // the picture in g_newest stays
     NoteVideoMemory();
     if (gpuTime) GpuTimerFrameEnd();
     *fresh = false;
     return true;
-  }
+  };
+  if (hold) return unchanged();  // (the picture from before the change of scale; there may be no target yet)
+  const repeat::Shown now{t, t->drawSerial, g_targetEpoch, dispfb, x, y, w, h, g_scale};
+  if (!everyRefresh && now == last && g_newest >= 0) return unchanged();
   Picture& p = g_pictures[g_next];
   if (!p.tex || p.w != w * g_scale || p.h != h * g_scale) {
     std::lock_guard<std::mutex> pl(g_pictureMutex);
@@ -4373,7 +4388,10 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
     p.w = w * g_scale;
     p.h = h * g_scale;
   }
-  if (!p.tex) return false;
+  if (!p.tex) {
+    g_pictureShown = false;
+    return false;
+  }
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
                          static_cast<UINT>(std::min(std::min(y + h, t->h), t->rows) * g_scale), 1};  // (rows past the texture: never drawn)
   g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
@@ -4383,6 +4401,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   std::lock_guard<std::mutex> pl(g_pictureMutex);
   g_newest = g_next;
   g_next = (g_next + 1) % 3;
+  g_pictureShown = true;
   return true;
 }
 
