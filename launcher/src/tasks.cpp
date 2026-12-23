@@ -745,7 +745,7 @@ bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* 
     };
     const hp2esrgan::Result r = hp2esrgan::Import(o);
     using S = hp2esrgan::Status;
-    const std::wstring d = r.detail;
+    const std::wstring d = i18n::T(r.detail.c_str());  // (a file name stays; "install folder" and the like are worded)
     std::wstring err;
     switch (r.status) {
       case S::Ok: break;
@@ -791,7 +791,7 @@ bool StartModelImport(Progress& pr, const Paths& p, const fs::path& source, void
     };
     const hp2models::Result r = hp2models::InstallModel(o);
     using S = hp2models::Status;
-    const std::wstring d = r.detail;
+    const std::wstring d = i18n::T(r.detail.c_str());  // (a file name stays; "install folder" and the like are worded)
     std::wstring err;
     switch (r.status) {
       case S::Ok: break;
@@ -862,7 +862,7 @@ bool StartPthConvert(Progress& pr, const Paths& p, const Config& cfg, const fs::
     const hp2models::PthResult r = hp2models::ConvertPth(o);
     using S = hp2models::PthStatus;
     using E = hp2models::ConvertExit;
-    const std::wstring d = r.detail;
+    const std::wstring d = i18n::T(r.detail.c_str());  // (a file name stays; "install folder" and the like are worded)
     std::wstring err;
     switch (r.status) {
       case S::Ok: case S::OkPinned: break;
@@ -916,7 +916,7 @@ bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, con
     };
     const hp2upscalers::Result r = migrate ? hp2upscalers::MigrateLegacy(hp2upscalers::Places{p.data, p.dir, esrganFolder}, o) : hp2upscalers::Install(o);
     using S = hp2upscalers::Status;
-    const std::wstring d = r.detail;
+    const std::wstring d = i18n::T(r.detail.c_str());  // (a file name stays; "install folder" and the like are worded)
     std::wstring err;
     switch (r.status) {
       case S::Ok: break;

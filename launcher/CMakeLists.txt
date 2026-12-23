@@ -105,6 +105,9 @@ if(BUILD_TESTING)
   # Space checks of the large writes and when HD textures are made by themselves.
   hp2_add_test(test_disk_need SOURCES tests/test_disk_need.cpp)
   target_include_directories(test_disk_need PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The launcher's job messages all have translations.
+  hp2_add_test(test_i18n_coverage SOURCES tests/test_i18n_coverage.cpp "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" LIBS user32)
+  target_include_directories(test_i18n_coverage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   # Drag and drop: folder / disc image / unsupported / multiple.
   hp2_add_test(test_dropclass SOURCES tests/test_dropclass.cpp)
   target_include_directories(test_dropclass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
