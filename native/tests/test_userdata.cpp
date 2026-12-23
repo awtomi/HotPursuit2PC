@@ -5,6 +5,8 @@
 #include <process.h>
 #include "userdata.h"
 
+#include <windows.h>
+
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -299,6 +301,50 @@ TEST(bringing_an_older_copys_data_keeps_both_sides) {
   Put(fresh / "saves" / "mc0" / "career.bin", "newer");
   CHECK(BringData(old, fresh, log));  // a card with saves is never written over
   CHECK_EQ(Get(fresh / "saves" / "mc0" / "career.bin"), std::string("newer"));
+}
+
+TEST(a_second_import_keeps_the_first_safety_copy) {
+  const fs::path base = Scratch("bring-twice");
+  Put(base / "a" / "hp2native.ini", "a");
+  Put(base / "b" / "hp2native.ini", "b");
+  Put(base / "new" / "hp2native.ini", "mine");
+  std::string log;
+  CHECK(BringData(base / "a", base / "new", log));
+  CHECK(BringData(base / "b", base / "new", log));
+  CHECK_EQ(Get(base / "new" / "hp2native.ini"), std::string("b"));
+  CHECK_EQ(Get(base / "new" / "hp2native.ini.before-import"), std::string("mine"));
+  CHECK_EQ(Get(base / "new" / "hp2native.ini.before-import-2"), std::string("a"));
+}
+
+TEST(a_failed_import_leaves_the_settings_in_place) {
+  const fs::path base = Scratch("bring-fails");
+  const fs::path old = base / "old", fresh = base / "new";
+  Put(old / "saves" / "mc0" / "career.bin", "career");
+  Put(old / "hp2native.ini", "theirs");
+  fs::create_directories(old / "launcher.ini");  // the second file cannot be copied
+  Put(fresh / "hp2native.ini", "mine");
+  Put(fresh / "launcher.ini", "mine too");
+  std::string log;
+  CHECK(!BringData(old, fresh, log));
+  CHECK_EQ(Get(fresh / "hp2native.ini"), std::string("mine"));
+  CHECK_EQ(Get(fresh / "launcher.ini"), std::string("mine too"));
+  CHECK(!fs::exists(fresh / "hp2native.ini.part"));
+  CHECK(!fs::exists(fresh / "saves" / "mc0" / "career.bin"));
+  // the second file cannot be replaced (another program holds it): the first one, already replaced, comes back
+  fs::remove_all(old / "launcher.ini");
+  Put(old / "launcher.ini", "theirs too");
+  const HANDLE held = CreateFileW((fresh / "launcher.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  REQUIRE(held != INVALID_HANDLE_VALUE);
+  CHECK(!BringData(old, fresh, log));
+  CloseHandle(held);
+  CHECK_EQ(Get(fresh / "hp2native.ini"), std::string("mine"));
+  CHECK_EQ(Get(fresh / "launcher.ini"), std::string("mine too"));
+  CHECK(!fs::exists(fresh / "hp2native.ini.part"));
+  CHECK(!fs::exists(fresh / "launcher.ini.part"));
+  CHECK(!fs::exists(fresh / "saves" / "mc0" / "career.bin"));
+  CHECK(BringData(old, fresh, log));  // and it can be tried again
+  CHECK_EQ(Get(fresh / "launcher.ini"), std::string("theirs too"));
+  CHECK_EQ(Get(fresh / "saves" / "mc0" / "career.bin"), std::string("career"));
 }
 
 TEST(copy_tree_verified_refuses_an_existing_destination) {

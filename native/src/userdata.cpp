@@ -598,27 +598,67 @@ bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candi
   return settings;
 }
 
+namespace {
+// Keeps a copy of `file` under a name nothing has yet (.before-import, then .before-import-2, ...), so no earlier one is lost.
+bool KeepAside(const fs::path& file, fs::path& kept) {
+  std::error_code ec;
+  for (int n = 1; n <= 999; ++n) {
+    kept = file;
+    kept += n == 1 ? std::wstring(L".before-import") : L".before-import-" + std::to_wstring(n);
+    if (!fs::exists(kept, ec)) return fs::copy_file(file, kept, ec) && !ec;
+  }
+  return false;
+}
+}  // namespace
+
 bool BringData(const fs::path& from, const fs::path& to, std::string& log) {
   std::error_code ec;
   const fs::path card = from / L"saves" / L"mc0", mine = to / L"saves" / L"mc0";
-  if (HasFiles(card) && !HasFiles(mine)) {
-    fs::remove_all(mine, ec);  // only an empty tree can be here
-    std::wstring error;
-    if (!CopyTreeVerified(card, mine, error)) {
-      log += "import: copy from " + Narrow(from.wstring()) + " failed: " + Narrow(error) + "\n";
-      return false;
+  // Everything that can fail runs before this copy's settings are touched; the files are then replaced, never taken away.
+  struct Setting {
+    fs::path ini, part, kept;
+    bool had = false, replaced = false;
+  };
+  std::vector<Setting> settings;
+  bool cardCopied = false;
+  const auto fail = [&](const std::string& why) {
+    std::error_code e;
+    for (Setting& s : settings) {
+      if (s.replaced) {  // put this copy's own file back
+        if (!s.had) fs::remove(s.ini, e);
+        else if (!fs::copy_file(s.kept, s.part, fs::copy_options::overwrite_existing, e) || !Replace(s.part, s.ini))
+          log += "import: " + Narrow(s.ini.filename().wstring()) + " is kept as " + Narrow(s.kept.filename().wstring()) + "\n";
+      }
+      fs::remove(s.part, e);
     }
-    log += "import: copied saves/mc0 from " + Narrow(from.wstring()) + "\n";
-  }
+    if (cardCopied) fs::remove_all(mine, e);  // the copy just made (the card was empty), so that it can be tried again
+    log += "import: " + why + "\n";
+    return false;
+  };
   for (const wchar_t* ini : kSettingsFiles) {
     if (!fs::exists(from / ini, ec)) continue;
     fs::create_directories(to, ec);
-    if (fs::exists(to / ini, ec)) fs::rename(to / ini, fs::path(to / ini) += L".before-import", ec);  // this copy's own file is kept
-    fs::copy_file(from / ini, to / ini, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-      log += "import: " + Narrow(ini) + " could not be copied\n";
-      return false;
-    }
+    Setting s;
+    s.ini = to / ini;
+    s.part = s.ini;
+    s.part += L".part";
+    settings.push_back(s);
+    if (!fs::copy_file(from / ini, s.part, fs::copy_options::overwrite_existing, ec) || ec) return fail(Narrow(ini) + " could not be copied");
+  }
+  if (HasFiles(card) && !HasFiles(mine)) {
+    fs::remove_all(mine, ec);  // only an empty tree can be here
+    std::wstring error;
+    if (!CopyTreeVerified(card, mine, error)) return fail("copy from " + Narrow(from.wstring()) + " failed: " + Narrow(error));
+    cardCopied = true;
+    log += "import: copied saves/mc0 from " + Narrow(from.wstring()) + "\n";
+  }
+  for (Setting& s : settings) {
+    s.had = fs::exists(s.ini, ec);
+    if (s.had && !KeepAside(s.ini, s.kept)) return fail(Narrow(s.ini.filename().wstring()) + " could not be kept aside");
+  }
+  for (Setting& s : settings) {
+    if (!Replace(s.part, s.ini)) return fail(Narrow(s.ini.filename().wstring()) + " could not be replaced");
+    s.replaced = true;
   }
   return true;
 }

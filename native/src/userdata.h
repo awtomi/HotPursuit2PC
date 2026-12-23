@@ -78,7 +78,7 @@ constexpr int kKeepAutomaticBackups = 10;
 // Returns true when something was copied. Every step is described in `log` (one line each).
 bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candidates, std::string& log);
 // The player asked to bring an older copy's data into this one: its card (only onto an empty card, verified, never moved) and its
-// two settings files (this copy's own are kept as <name>.before-import).
+// two settings files (this copy's own are kept as <name>.before-import, then -2, -3 ...). On failure the settings stay as they were.
 bool BringData(const fs::path& from, const fs::path& to, std::string& log);
 // The same into the data root `in` resolves to. With HP2_DATA_DIR set nothing is looked at or copied: that folder is on its own.
 bool MigrateFirstRun(const RootInputs& in, const std::vector<fs::path>& candidates, std::string& log);
