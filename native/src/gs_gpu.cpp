@@ -4764,26 +4764,30 @@ void MarkWideAlpha(const std::vector<std::uint16_t>& pages) {
   }
 }
 
-bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) {  // (mirrors ReadColor's first-served-target decision)
+// What a read of a target that GS memory does not hold yet does in this refresh.
+enum class ReadWay { kRead, kCached, kNothing };
+ReadWay HowToRead(const Target* t) {
+  const bool cached = t->lastPx && !t->lastPx->empty();
+  // already read once this refresh and drawn into since: not again (the earlier picture stays)
+  if (t->readClock == g_clock) return cached ? ReadWay::kCached : ReadWay::kNothing;
+  // A picture drawn anew every refresh and sampled every refresh (not a frozen one): after 30 in a row, read every 4th refresh only,
+  // the draws in between decode the last read picture (a stall each frame would cost more than a slightly old picture; stale GS memory
+  // instead flickered black and white)
+  if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) return cached ? ReadWay::kCached : ReadWay::kNothing;
+  return ReadWay::kRead;
+}
+bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) {  // (true: ReadColor would give one picture, a cached one)
   if (!g_readColorCs || !g_readCb) return false;
+  int cached = 0;
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
     t->lastUsed = g_clock;
     if (t->readSerial == t->drawSerial) continue;
-    if (t->readClock == g_clock && t->lastPx && !t->lastPx->empty()) {
-      gen = t->lastGen;
-      return true;
-    }
-    if (t->readClock == g_clock) return false;
-    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) {
-      if (t->lastPx && !t->lastPx->empty()) {
-        gen = t->lastGen;
-        return true;
-      }
-      return false;
-    }
+    if (HowToRead(t) != ReadWay::kCached) return false;
+    gen = t->lastGen;
+    ++cached;
   }
-  return false;
+  return cached == 1;
 }
 
 // The rows of a target that stand for GS memory: whole pages of those drawn or uploaded.
@@ -4869,6 +4873,23 @@ void EraseTarget(std::size_t i) {  // (gfx lock held)
   ++g_count.targetsDropped;
 }
 
+// The page rows of small target `t` (one page wide: bit k = its page k) that a target drawn later stands for as well: GS memory must get
+// that one's pixels, not t's.
+u64 SupersededRows(const Target* t) {
+  u64 rows = 0;
+  for (u32 k = 0; k < std::min(PageCount(t), 64u); ++k)
+    for (const Target* o : g_targets)
+      if (o != t && o->tex && o->lastDraw > t->lastDraw && CoversPage(o, t->page + k)) rows |= 1ull << k;
+  return rows;
+}
+// An older target over the same pages that GS memory does not hold yet: once `t` is gone, a read of those pages would store its picture
+// over t's newer one.
+bool OlderUnreadBelow(const Target* t) {
+  for (const Target* o : g_targets)
+    if (o != t && o->tex && o->lastDraw < t->lastDraw && o->readSerial != o->drawSerial && Overlap(o, t->page, PageCount(t))) return true;
+  return false;
+}
+
 // Small targets nobody has used for a while (gpuscale::IdleSmallTarget). One that GS memory does not hold yet is read back first,
 // without waiting: the read is issued in one refresh and collected, when the GPU is done, in a later one; only then is it freed.
 void FreeIdleTargets(std::vector<ColorRead>& out) {
@@ -4897,6 +4918,7 @@ void FreeIdleTargets(std::vector<ColorRead>& out) {
     if (SUCCEEDED(hr)) {
       if (same) {
         out.push_back(TakeColorRead(p.t, p.rows, m));
+        out.back().skipRows = SupersededRows(p.t);  // (as it is now: another target may have been drawn since the read was issued)
         EraseTarget(static_cast<std::size_t>(it - g_targets.begin()));
       }
       g_ctx->Unmap(p.staging, 0);
@@ -4911,8 +4933,15 @@ void FreeIdleTargets(std::vector<ColorRead>& out) {
       ++i;
       continue;
     }
+    if (OlderUnreadBelow(t)) {
+      t->lastUsed = g_clock;  // (kept, and asked again later)
+      ++i;
+      continue;
+    }
     const int rows = ReadRows(t);
-    if (t->readSerial == t->drawSerial || rows <= 0) {  // GS memory holds its picture already (or it never had one)
+    const u32 pages = PageCount(t);
+    const u64 all = pages >= 64 ? ~0ull : (1ull << pages) - 1;
+    if (t->readSerial == t->drawSerial || rows <= 0 || SupersededRows(t) == all) {  // GS memory holds its picture already, or needs none of it
       EraseTarget(i);
       continue;
     }
@@ -4929,73 +4958,46 @@ void FreeIdleTargets(std::vector<ColorRead>& out) {
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out) {
   out.clear();
   if (!g_readColorCs || !g_readCb) return -1;
-  std::vector<Target*> need;
+  std::vector<Target*> need, all;  // (all: those whose pictures `out` gets)
+  bool stale = false;
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
     t->lastUsed = g_clock;
     if (t->lowresClock == g_clock + 1) ++g_count.lowresAlphaRead;
     if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
-    if (t->readClock == g_clock) {  // already read once this refresh and drawn into since: not again (the earlier picture stays)
-      const bool serve = t->lastPx && !t->lastPx->empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
-      if (BustedOn()) {
-        static std::uint64_t lastMs = 0;
-        static int n = 0;
-        const std::uint64_t ms = BustedMs();
-        if (n < 40 || ms - lastMs >= 1000) {
-          ++n;
-          lastMs = ms;
-          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 1, serve ? "cache" : "none", t->lastPx ? t->lastPx->size() : size_t(0));
-        }
-      }
-      if (serve) {
-        ColorRead r;
-        r.page = t->page;
-        r.fbw = t->fbw;
-        r.is16 = t->is16;
-        r.wide = t->wideAlpha;
-        r.w = t->w;
-        r.h = t->lastRows;
-        r.px = t->lastPx;
-        r.gen = t->lastGen;
-        out.push_back(std::move(r));
-        return 1;
-      }
-      return t->readSerial ? 0 : -1;
+    switch (HowToRead(t)) {
+      case ReadWay::kRead: need.push_back(t); all.push_back(t); break;
+      case ReadWay::kCached: all.push_back(t); break;
+      case ReadWay::kNothing: stale = stale || !t->readSerial; break;
     }
-    // A picture drawn anew every refresh and sampled every refresh (not a frozen one): after 30 in a row, read every 4th refresh only,
-    // the draws in between decode the last read picture (a stall each frame would cost more than a slightly old picture)
-    if (t->streak >= 30 && (g_clock & 3) != 0 && g_clock - t->readClock <= 4) {
-      const bool serve = t->lastPx && !t->lastPx->empty();
-      if (BustedOn()) {
-        static std::uint64_t lastMs = 0;
-        const std::uint64_t ms = BustedMs();
-        if (ms - lastMs >= 1000) {
-          lastMs = ms;
-          BustedLine(5, "readcolor: throttle page=%u fbw=%u branch=%d served=%s lastPx=%zu", t->page, t->fbw, 2, serve ? "cache" : "none", t->lastPx ? t->lastPx->size() : size_t(0));
-        }
-      }
-      if (serve) {  // serve the last read picture (returning 0 made GpuTexture decode stale GS memory: black/white flicker)
-        ColorRead r;
-        r.page = t->page;
-        r.fbw = t->fbw;
-        r.is16 = t->is16;
-        r.wide = t->wideAlpha;
-        r.w = t->w;
-        r.h = t->lastRows;
-        r.px = t->lastPx;
-        r.gen = t->lastGen;
-        out.push_back(std::move(r));
-        return 1;
-      }
-      return 0;
-    }
-    need.push_back(t);
   }
-  if (need.empty()) return 0;
+  if (all.empty()) return stale ? -1 : 0;
+  // The older picture first: the caller stores them in this order, and where two targets stand for the same memory the newer one counts.
+  std::sort(all.begin(), all.end(), [](const Target* a, const Target* b) { return a->lastDraw < b->lastDraw; });
+  const auto cachedRead = [](const Target* t) {
+    ColorRead r;
+    r.page = t->page;
+    r.fbw = t->fbw;
+    r.is16 = t->is16;
+    r.wide = t->wideAlpha;
+    r.w = t->w;
+    r.h = t->lastRows;
+    r.px = t->lastPx;
+    r.gen = t->lastGen;
+    return r;
+  };
+  if (need.empty()) {
+    for (const Target* t : all) out.push_back(cachedRead(t));
+    return 1;
+  }
   Flush();  // (a pending batch may draw into them)
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   const auto t0 = std::chrono::steady_clock::now();
-  for (Target* t : need) {
+  for (Target* t : all) {
+    if (std::find(need.begin(), need.end(), t) == need.end()) {
+      out.push_back(cachedRead(t));
+      continue;
+    }
     const int rows = ReadRows(t);
     if (rows <= 0) continue;
     ID3D11Buffer* staging = DispatchColorRead(t, rows);
@@ -5028,7 +5030,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
       BustedLine(5, "readcolor: multi n=%zu [%s]", out.size(), d.c_str());
     }
   }
-  perf::Add(perf::g.colorReadbacks, out.size());
+  perf::Add(perf::g.colorReadbacks, need.size());
   perf::Add(perf::g.colorReadNs,
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
   return out.empty() ? -1 : 1;

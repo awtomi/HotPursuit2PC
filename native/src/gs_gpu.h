@@ -97,6 +97,7 @@ struct ColorRead {
   int w = 0, h = 0;
   std::shared_ptr<const std::vector<std::uint32_t>> px;  // shared with the target's cache (no 1 MB copy per served read)
   std::uint64_t gen = 0;  // generation of the picture: changes only with a real read-back
+  std::uint64_t skipRows = 0;  // FreeIdleTargets: page rows (bit k: the k-th 32 or, 16-bit, 64 lines) that a newer target holds, not to be stored
 };
 // The same-refresh cache of the target ReadColor would serve first for `pages` would be served again: its generation in `gen`
 // (false: a real read-back, a throttle without cache or nothing to read is due). Lets the caller memoise on the generation.

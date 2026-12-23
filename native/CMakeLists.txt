@@ -153,4 +153,6 @@ if(BUILD_TESTING)
   target_include_directories(test_channel_copy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_channelcopy SOURCES tests/test_gs_channelcopy.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # the arrest camera: GPU = software GS
   target_include_directories(test_gs_channelcopy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_gs_idletarget SOURCES tests/test_gs_idletarget.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # write-back of idle small targets
+  target_include_directories(test_gs_idletarget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

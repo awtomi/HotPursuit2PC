@@ -2613,9 +2613,12 @@ gpu::State GpuState() {
 // channels as palette indices) decodes what the GPU drew. The pages' versions change; the target itself stays as it is.
 void StoreTargetColor(const gpu::ColorRead& r) {
   const u32 psm = r.is16 ? CT16 : CT32;
-  for (int y = 0; y < r.h; ++y)
+  const int pageRows = r.is16 ? 64 : 32;
+  for (int y = 0; y < r.h; ++y) {
+    if (y / pageRows < 64 && ((r.skipRows >> (y / pageRows)) & 1)) continue;
     for (int x = 0; x < r.w; ++x)
       WritePixel(psm, r.page * 32, r.fbw, static_cast<u32>(x), static_cast<u32>(y), colorpack::Pack(psm, (*r.px)[static_cast<std::size_t>(y) * r.w + x], r.wide));
+  }
 }
 // The 256 colours of the palette as context `c` reads them (RGBA; the same buffer again while the palette stays).
 std::shared_ptr<const u32[]> PaletteColours(const Ctx& c) {
@@ -2698,11 +2701,12 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     if (got > 0) {
       // A picture (generation) already stored into GS memory, with the texture's pages untouched since, is not stored again: the
       // store bumps every page version and would force a decode of the same image for each primitive.
-      static std::map<u32, std::pair<u64, u64>> stored;  // target page -> (generation, page-version sum after its store)
+      static std::map<u32, std::pair<u64, u64>> stored;  // target (page, width, 16-bit) -> (generation, page-version sum after its store)
+      const auto key = [](const gpu::ColorRead& r) { return r.page | (r.fbw << 16) | (r.is16 ? 1u << 31 : 0u); };
       const u64 sumNow = PageVersionSum(tcp->pageList);
       bool fresh = false;
       for (const gpu::ColorRead& r : reads) {
-        const auto it = stored.find(r.page);
+        const auto it = stored.find(key(r));
         if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) fresh = true;
       }
       if (fresh) {
@@ -2711,7 +2715,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
         for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
         tcp = &GetTexture(c);  // (the pages' versions changed: decoded again)
         const u64 sumAfter = PageVersionSum(tcp->pageList);
-        for (const gpu::ColorRead& r : reads) stored[r.page] = {r.gen, sumAfter};
+        for (const gpu::ColorRead& r : reads) stored[key(r)] = {r.gen, sumAfter};
         perf::Add(perf::g.colorStores, 1);
         perf::Add(perf::g.colorStoreNs, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
       } else {
