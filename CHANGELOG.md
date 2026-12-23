@@ -9,10 +9,26 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Changed
+- When the memory card holds no save yet, the game's autosave is turned on (not under the PlayStation 2 Native Edition profile). An existing save keeps its own choice. Progress is kept only with autosave on or after a save by hand. Saving a career from start to finish has not been tested.
+- The setup no longer starts HD textures by itself: its last screen asks, with the space they need. Every generation checks the free space first.
+- Reset to Defaults puts back only the Display or Performance page in front; the language and controls stay.
+- Change Disc opens the Disc step (drive, .iso or folder). Without a disc there is no green tick, Play reads Choose your disc, and Skip Setup leaves the setup unfinished.
+- A portable copy updates with the zip. The new copy offers to bring saves, settings and disc from the old folder, and the question about older versions warns about saves.
+- The upscaler device is called Automatic (recommended) instead of Safe (Direct3D 12).
+- New one-page player guide, docs/PLAY.md, in six languages.
 - Closing the window (X, Alt+F4) after a race that has not been followed by a save shows the "Quit to Windows?" question first; closing a second time quits. A Windows shutdown is not held up.
 - Keyboard steering in a race moves to full lock over a quarter of a second of game time instead of at once. `[controls] keyboard_steering` in hp2native.ini: 1 this (default), 0 the old full lock, 2 direction buttons only (the game's own digital steering). Controller steering is unchanged. How it feels has not been judged.
 
 ### Fixed
+- Saving a second time over an existing save works: opening the save folder was answered as denied.
+- The memory card is written safely: an interrupted write leaves the previous save as it was, and the replaced save is kept in `saves\_previous`. Overwriting no longer grows `saves\_deleted`.
+- Logs: the previous run's log is kept, crashes are recorded, the log has no personal paths, and reports remove whole paths. Folders with any letters in their names work.
+- A lost graphics device ends the game with the reason and a message.
+- HD textures work in a source install (hp2-texup.exe is copied).
+- The disc copy checks the free space and keeps what an earlier attempt already copied.
+- Launcher and game choose and rate the same graphics card, also on a first start without the launcher. The message for a card without Direct3D 11 shows once; the Play page says it afterwards.
+- Job and artwork error messages that appeared in English are translated.
+- Texts corrected: what is downloaded and sent, which F1 tab holds frame rate, controls card and animations, and the free space needed.
 - A controller in any of the four XInput slots works in the game and in the F1 menu, also after unplugging and replugging; the vibration follows it. Not tried with real controllers.
 - The controller is ignored while the game window is not in focus, and the sticks are centred while the F1 menu is open.
 - 120 FPS: the pacing guard no longer drops to 60 because of the GPU timestamp span alone (it includes idle gaps); it needs presents/s below 97 % of the target or a lost tick, and is evaluated only in steady state (race, 3 s after a movie or turbo).

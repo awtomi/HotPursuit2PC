@@ -112,16 +112,18 @@ HotPursuit2PC $Version - Need for Speed: Hot Pursuit 2 (PS2) running natively on
 https://github.com/awtomi/HotPursuit2PC
 
 No game files are included. You need your own disc of the North American PlayStation 2 release (SLUS-20362), in a DVD
-drive or as an .iso image you made of it (double-click the .iso to mount it).
+drive or as an .iso image you made of it (the launcher reads the .iso as it is).
 
 1. Unzip this folder anywhere you like (for example C:\Games\HotPursuit2PC). Keep the programs together.
 2. Start HotPursuit2Launcher.exe. Windows may warn that the program is unrecognised (it isn't signed):
    click "More info", then "Run anyway".
-3. The launcher finds your disc, copies and checks it (about 3 GB), and prepares the game from it (about a minute).
+3. The launcher finds your disc or takes your .iso, copies and checks it, and prepares the game from it (about a minute).
+   You need about 4 GB free, or about 8 GB with HD textures.
 4. Press Play. In the game: F1 settings, F12 screenshot, Alt+Enter full screen.
 
 Needs Windows 10 or 11 (64-bit) and a Direct3D 11 graphics card. Settings, saves and screenshots are kept in this
-folder. Guides in six languages, known problems and help: see the web page above (docs/GETTING-STARTED.md).
+folder, or in %LOCALAPPDATA%\HotPursuit2PC when installed with the setup program. The game keeps your progress only
+with autosave on, or after you save by hand (Options > Save/Load). Guides in six languages, known problems and help: see the web page above (docs/GETTING-STARTED.md).
 
 What's in here:
   HotPursuit2Launcher.exe   the launcher (start this one)
