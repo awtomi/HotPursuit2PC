@@ -3383,8 +3383,12 @@ void Step(NativeState& s) {
     }
     return;
   }
+  const auto place = [&] {
+    return crashlog::GuestPlace([](std::uint32_t a) { return Rd<std::uint32_t>(a); }, pc, static_cast<std::uint32_t>(s.gpr[31][0]),
+                                static_cast<std::uint32_t>(s.gpr[29][0]), kNativeRamSize);
+  };
   if (!InRam(pc)) {
-    Stop("execution reached %08X, outside memory (called from %08X)", pc, static_cast<std::uint32_t>(s.gpr[31][0]));
+    Stop("execution outside memory %s", place().c_str());
     return;
   }
   const std::uint32_t raw = Rd<std::uint32_t>(pc);
@@ -3392,7 +3396,11 @@ void Step(NativeState& s) {
     Syscall(s);
     return;
   }
-  Stop("no native code at %08X: %s  (the translator does not cover this instruction yet)", pc,
+  if (g_knownElf && pc == 0x00250AB0) {  // the "break" its assert routine ends in
+    Stop("the game stopped on one of its own checks %s", place().c_str());
+    return;
+  }
+  Stop("no native code %s: %s  (the translator does not cover this instruction yet)", place().c_str(),
        r5900::disassemble(pc, raw).c_str());
 }
 

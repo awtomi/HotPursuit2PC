@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 namespace crashlog {
@@ -70,6 +72,30 @@ inline void CrashLine(const EXCEPTION_RECORD& e, const char* gameState, char* ou
     Where(frames[i], at, sizeof at);
     n += std::snprintf(out + n, size - n, "%s%s", i ? ", " : "; stack ", at);
   }
+}
+
+// Where the game was when it stopped (K9): the guest address, its return address register, and the return addresses still
+// on its stack. A word counts when the instruction two before it is a call (jal / jalr); `word(a)` reads guest memory.
+// The text is for the "Stopped:" line. Old values can survive on a stack, so these are leads, not a proven call chain.
+template <class ReadWord>
+std::string GuestPlace(ReadWord word, std::uint32_t pc, std::uint32_t ra, std::uint32_t sp, std::uint32_t ramSize) {
+  constexpr std::uint32_t kTextStart = 0x00100000, kStackWords = 256;
+  constexpr int kMost = 8;
+  char b[64];
+  std::snprintf(b, sizeof b, "at %08X (return address %08X", pc, ra);
+  std::string out = b;
+  int found = 0;
+  for (std::uint32_t i = 0; i < kStackWords && found < kMost; ++i) {
+    const std::uint32_t at = (sp & 0x1FFFFFFCu) + i * 4;
+    if (at + 4 > ramSize) break;
+    const std::uint32_t v = word(at);
+    if ((v & 3) || v < kTextStart || v >= ramSize) continue;
+    const std::uint32_t call = word(v - 8);
+    if ((call >> 26) != 3 && ((call >> 26) != 0 || (call & 0x3F) != 9)) continue;
+    std::snprintf(b, sizeof b, "%s %08X", found++ ? "" : ", on the stack", v);
+    out += b;
+  }
+  return out + ")";
 }
 
 }  // namespace crashlog

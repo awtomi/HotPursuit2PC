@@ -3,6 +3,7 @@
 #include "minitest.h"
 #include "testkit.h"
 
+#include <map>
 #include <string>
 
 namespace {
@@ -54,6 +55,19 @@ TEST(crash_line_names_module_offset_and_state_without_folders) {
   char small[24];
   crashlog::CrashLine(e, "state", small, sizeof small);  // cut, never past the end
   CHECK(std::string(small).size() == sizeof small - 1);
+}
+
+TEST(a_stop_shows_its_address_return_address_and_callers) {
+  std::map<std::uint32_t, std::uint32_t> ram = {
+      {0x0012F000, 0x0C094000},  // jal
+      {0x00140000, 0x0040F809},  // jalr ra, v0
+      {0x00150000, 0x24020001},  // not a call
+      {0x01FFF000, 0x0012F008}, {0x01FFF004, 0x00150008}, {0x01FFF008, 7}, {0x01FFF010, 0x00140008}, {0x01FFF014, 0x00140009}};
+  const auto word = [&](std::uint32_t a) { return ram.count(a) ? ram[a] : 0u; };
+  constexpr std::uint32_t kRam = 32u << 20;
+  CHECK_EQ(crashlog::GuestPlace(word, 0x00250AB0, 0x0012F008, 0x81FFF000, kRam),  // (a kseg0 stack pointer reads the same)
+           std::string("at 00250AB0 (return address 0012F008, on the stack 0012F008 00140008)"));
+  CHECK_EQ(crashlog::GuestPlace(word, 4, 0, 0x01FFFFFC, kRam), std::string("at 00000004 (return address 00000000)"));
 }
 
 MINITEST_MAIN()
