@@ -149,6 +149,9 @@ if(BUILD_TESTING)
   target_include_directories(test_gs_widealpha PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scalehold SOURCES tests/test_gs_scalehold.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # no old picture after a change of scale
   target_include_directories(test_gs_scalehold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_lowres_default SOURCES tests/test_lowres_default.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # low-resolution dust on unless the ini says 0 (ADR 0046)
+  target_include_directories(test_lowres_default PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  set_tests_properties(test_lowres_default PROPERTIES ENVIRONMENT "HP2_DATA_DIR=${PROJECT_SOURCE_DIR}/.cache/scratch/lowres-default-tests")  # (read before main)
   hp2_add_test(test_channel_copy SOURCES tests/test_channel_copy.cpp)  # channel copies through 16-bit views (header only)
   target_include_directories(test_channel_copy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_channelcopy SOURCES tests/test_gs_channelcopy.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)  # the arrest camera: GPU = software GS

@@ -25,6 +25,7 @@
 #include "startup_card_draw.h"
 #include "dev_hud.h"  // (empty unless HP2_DEV_HUD)
 #include "gs_gpu.h"
+#include "gs_lowres.h"
 #include "hd_option.h"
 #include "hw_budget.h"
 #include "menu_repeat.h"
@@ -688,6 +689,7 @@ std::atomic<int> g_wantRenderer{-1}, g_wantScale{1}, g_wantWide{-1}, g_want60{-1
 std::atomic<int> g_wantMode{1};  // Settings::frameRate (2..6: experimental presentation multiples / Auto-match; FrameRate60 stays true)
 std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
+std::atomic<bool> g_wantLowResDust{true};  // Settings::lowResDust
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
 std::atomic<bool> g_wantHdHardware{false};  // Settings::hdFilter (L10)
 std::atomic<bool> g_wantAutoRes{true};      // Settings::autoResolution (L12)
@@ -709,6 +711,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantLetterboxWide = s.letterboxWide != 0;
   g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
   g_wantHdHardware = s.hdFilter != 0;
+  g_wantLowResDust = s.lowResDust != 0;
   g_wantAutoRes = s.autoResolution != 0;
   mousenav::SetEnabled(s.mouseMenus != 0);  // "Mouse in game menus"
   ctl::SetActivePadLayout(s.padLayout);  // the controller layout (F1 menu): PadPoll reads it
@@ -3763,11 +3766,9 @@ void DoPresent() {
     gpu::SetLetterboxWide(g_wantLetterboxWide && g_widePicture);
     gpu::SetAnisotropy(g_wantAniso);
     gpu::SetHdHardwareFilter(g_wantHdHardware);
-    // [graphics] lowres_dust (ADR 0046, off unless set): read once; HP2_LOWRES_DUST=0/1 overrides
-    static const bool lowResDust = [] {
-      const char* e = std::getenv("HP2_LOWRES_DUST");
-      return e && (e[0] == '0' || e[0] == '1') ? e[0] == '1' : GetPrivateProfileIntW(L"graphics", L"lowres_dust", 0, ui::IniPath().c_str()) != 0;
-    }();
+    // [graphics] lowres_dust (ADR 0046, on unless 0; F1 menu, live); HP2_LOWRES_DUST=0/1 wins
+    static const char* lowResEnv = std::getenv("HP2_LOWRES_DUST");
+    const bool lowResDust = lowres::Wanted(lowResEnv, g_wantLowResDust);
     const int lowResOverride = g_lowResDustOverride;
     gpu::SetLowResDust(lowResOverride < 0 ? lowResDust : lowResOverride != 0);
     if (g_stepDownAsked.exchange(false) && gpu::Enabled()) gpu::StepDown("kept the game below its frame rate for 10 s (auto resolution)");

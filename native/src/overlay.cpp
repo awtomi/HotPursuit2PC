@@ -63,6 +63,7 @@ const Item kItems[] = {
     {L"controller_layout", L"Controller layout", &Settings::padLayout, 3, {L"Classic (PS2)", L"Modern (triggers)", L"Custom"}},
     {L"language", L"Language", &Settings::language, 6, {L"English", L"Español", L"Português (Brasil)", L"Français", L"Deutsch", L"Italiano"}},
     {L"mouse_menus", L"Mouse in game menus", &Settings::mouseMenus, 2, {L"Off", L"On"}},
+    {L"lowres_dust", L"Low-resolution dust", &Settings::lowResDust, 2, {L"Off", L"On"}},
 };
 constexpr int kItemCount = static_cast<int>(sizeof kItems / sizeof kItems[0]);
 // The HD Textures row (hd_option.h) lives in [textures] (replace, hd_scale), not in [graphics]: it is not in kItems, which the launcher
@@ -90,12 +91,12 @@ struct TabRow {
   RowKind kind;
   int a;
 };
-constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPCardAtStart = 18, kPReduceMotion = 19, kPMonitor = 20;  // list entries (see Row)
+constexpr int kPControllerLayout = 15, kPLanguage = 16, kPMouseMenus = 17, kPLowResDust = 18, kPCardAtStart = 19, kPReduceMotion = 20, kPMonitor = 21;  // list entries (see Row)
 // Tabs by task (ADR 0037 addendum "F1 tabs by task"), as in the launcher: Display | Performance | Audio | Controls | System.
 constexpr TabRow kDisplayRows[] = {{RowKind::Setting, 6}, {RowKind::Setting, 3}, {RowKind::Setting, kPMonitor},{RowKind::Setting, 5}, {RowKind::Setting, 12},
                                    {RowKind::Setting, 13}, {RowKind::Setting, 7}, {RowKind::Setting, 8}, {RowKind::Setting, 9}};
 constexpr TabRow kPerfRows[] = {{RowKind::Setting, 2}, {RowKind::Setting, 4}, {RowKind::Setting, 1}, {RowKind::Setting, 14},
-                                {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, 0}};
+                                {RowKind::Setting, 10}, {RowKind::Setting, kHdSlot}, {RowKind::Setting, kPLowResDust}, {RowKind::Setting, 0}};
 constexpr TabRow kAudioRows[] = {{RowKind::Slider, 0}, {RowKind::Slider, 1}, {RowKind::Slider, 2}, {RowKind::Slider, 3}};
 constexpr TabRow kControlsRows[] = {{RowKind::Setting, kPControllerLayout}, {RowKind::Setting, kPMouseMenus}, {RowKind::Slider, 4},
                                     {RowKind::Slider, 5}, {RowKind::Action, 0}, {RowKind::Setting, kPCardAtStart}};

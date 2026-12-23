@@ -1,14 +1,17 @@
-# ADR 0046: heavy dust at half internal resolution (optional)
+# ADR 0046: heavy dust at half internal resolution (on by default)
 
-Status: implemented, off by default, pending the owner's judgement of the picture.
+Status: implemented, on by default (the owner's decision, 2026-12-23); the player can turn it off.
 
 ## Context
 With the car stuck, dust covers the screen with 130 to 180 layers of one alpha-blended batch. At 8x that batch alone takes 32 to
 38 ms of GPU time (about 70 Gpix/s): the frame is limited by fill, whatever else is optimised. The owner wants 8x to stay.
 
 ## Decision
-`[graphics] lowres_dust=1` in hp2native.ini (or `HP2_LOWRES_DUST=1`) draws such a batch at half the internal resolution per side and
-lays it over the untouched full picture. Everything else is drawn at the chosen scale. Off unless set.
+The runtime draws such a batch at half the internal resolution per side and lays it over the untouched full picture. Everything
+else is drawn at the chosen scale. It is on unless `[graphics] lowres_dust=0` in hp2native.ini or `HP2_LOWRES_DUST=0` (the
+environment wins over the ini). The player changes it in the F1 menu (Performance > Low-resolution dust, applied at once) or in
+the launcher's Performance page; an existing explicit 0 is kept. The PlayStation 2 Native Edition profile draws at 1x, where no
+batch qualifies.
 
 - Qualifies: scale 4x or more (even), blend (Cs - Cd) * As + Cd, no depth write, no AFAIL second pass, 32-bit frame, RGB all
   written, not sampling a target, and more than 30 layers of its scissor rectangle (`gs_lowres.h`; `HP2_LOWRES_DUST_LAYERS`).

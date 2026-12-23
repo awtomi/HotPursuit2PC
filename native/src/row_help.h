@@ -35,6 +35,7 @@ inline constexpr Entry kEntries[] = {
     {L"sound_effects", L"Volume of engines, crashes and other sound effects; applies at once."},
     {L"radio_speech", L"Volume of the police radio and speech; applies at once."},
     {L"controller_layout", L"Button layout of the controller: classic PS2, modern with triggers, or your own mapping."},
+    {L"lowres_dust", L"Draws thick dust and smoke at half resolution to keep the frame rate (4x and up)."},
     {L"mouse_menus", L"Lets you point and click in the game's menus with the mouse."},
     {L"deadzone", L"Ignores small stick movements to stop drift; raise it if the car steers by itself."},
     {L"rumble", L"Strength of the controller vibration."},

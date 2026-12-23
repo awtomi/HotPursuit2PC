@@ -23,6 +23,7 @@ struct Settings {
   int sideBars = 1;    // 4:3 content (front end, movies) in a 16:9 picture: 0 black bars, 1 bars matched to the picture's edges
   int hudEdges = 1;    // 16:9 races: 1 the HUD sits at the screen's edges (4:3's physical margins, ADR 0021), 0 where the game's patch squeezes it
   int aniso = 4;         // anisotropic filtering of texture-pack textures (ADR 0023): 0 off, 1 2x, 2 4x, 3 8x, 4 16x
+  int lowResDust = 1;    // heavy dust and smoke at half the internal resolution, 4x and up (ADR 0046): 0 off, 1 on
   int letterboxWide = 1; // 16:9: 1 the game's own black bars (pre-race camera, countdown) run to both screen edges, 0 they stay as wide as the 4:3 picture (ADR 0021)
   int sharpen = 0;    // 0 off, 1 low, 2 medium, 3 high
   int scanlines = 0;   // 0 off, 1 light, 2 strong

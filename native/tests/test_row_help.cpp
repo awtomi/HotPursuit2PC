@@ -12,7 +12,7 @@ namespace {
 // every row id of the F1 menu (the kItems keys, the HD / card / reduce rows, the sliders, the actions and the footer)
 const wchar_t* const kExpectedIds[] = {
     L"renderer", L"resolution", L"framerate", L"fullscreen", L"monitor", L"vsync", L"filter", L"aspect_ratio", L"side_bars", L"hud_edges", L"letterbox_wide",
-    L"anisotropic", L"hd_textures", L"sharpen", L"scanlines", L"antialiasing", L"controller_layout", L"language", L"mouse_menus",
+    L"anisotropic", L"hd_textures", L"sharpen", L"scanlines", L"antialiasing", L"controller_layout", L"language", L"mouse_menus", L"lowres_dust",
     L"startup_controls", L"reduce_motion", L"master_volume", L"music", L"sound_effects", L"radio_speech", L"deadzone", L"rumble",
     L"show_card", L"quit", L"apply", L"back"};
 }  // namespace

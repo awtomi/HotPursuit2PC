@@ -2461,6 +2461,9 @@ const SettingRow kRows[] = {
     {9, L"letterbox_wide", Page::Display,
      L"In 16:9, the game's own black bars (pre-race camera, countdown) run across the whole screen. Off keeps them as wide as "
      L"the 4:3 picture."},
+    {17, L"lowres_dust", Page::Performance,
+     L"Draws thick dust and smoke at half the internal resolution, so that 4x and higher keep their frame rate through a cloud. The "
+     L"edges of the cloud look a little softer. Off draws everything at full resolution. Also in the game's F1 menu."},
     {0, L"renderer", Page::Performance,
      L"GPU draws the game with your graphics card (fast, with every picture option). Software is a slower reference "
      L"kept for comparison."},

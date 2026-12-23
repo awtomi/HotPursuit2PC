@@ -18,12 +18,12 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - New one-page player guide, docs/PLAY.md, in six languages.
 - Closing the window (X, Alt+F4) after a race that has not been followed by a save shows the "Quit to Windows?" question first; closing a second time quits. A Windows shutdown is not held up.
 - Keyboard steering in a race moves to full lock over a quarter of a second of game time instead of at once. `[controls] keyboard_steering` in hp2native.ini: 1 this (default), 0 the old full lock, 2 direction buttons only (the game's own digital steering). Controller steering is unchanged. How it feels has not been judged.
+- Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
 - Heavy smoke or dust: a picture that has not changed is no longer copied and presented again while the next frame is being drawn. With an overlay that hooks Present (RTSS and the like) those repeats could turn a slow frame into a freeze of 100 to 300 ms.
 - Video memory no longer grows to about 2 GB at 8x when the game clears its video memory in small pieces (seen after an arrest camera): those buffers start small and are freed when unused.
 - Automatic resolution finds its way back to the chosen scale after a cloud (it asked for a GPU frame time that reads about a whole frame at any scale), waits longer each time a step up has to be taken back, and steps down again sooner when one step is not enough.
-- Optional, off by default: heavy dust or smoke drawn at half the internal resolution and laid over the full picture, so that 8x can be kept through a full-screen cloud (`[graphics] lowres_dust=1` in hp2native.ini). Cloud edges against nearer objects look slightly different.
 - The road no longer flickers pale and dark in races. One of the two frame buffers could be switched to another alpha format by an ordinary texture, and stayed that way. Every other blend that uses the frame's alpha was affected too.
 - Saving a second time over an existing save works: opening the save folder was answered as denied.
 - The memory card is written safely: an interrupted write leaves the previous save as it was, and the replaced save is kept in `saves\_previous`. Overwriting no longer grows `saves\_deleted`.
