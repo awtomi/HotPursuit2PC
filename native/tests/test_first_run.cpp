@@ -1,4 +1,5 @@
 // First-run defaults: no settings in hp2native.ini -> the recommended preset; settings present -> untouched (header only).
+#include "adapter_pick.h"
 #include "first_run.h"
 
 #include "minitest.h"
@@ -41,5 +42,38 @@ TEST(strong_pc_limited_only_by_the_screen_keeps_the_defaults_but_fits_the_resolu
 }
 
 TEST(no_new_preset_is_introduced) { CHECK_EQ(hw::kPresetCount, 5); }
+
+TEST(the_card_in_use_is_the_high_performance_one_with_direct3d_11) {
+  gpuadapter::Card integrated, discrete;
+  integrated.name = L"integrated", integrated.dedicated = 128ull << 20, integrated.level = 111;
+  discrete.name = L"discrete", discrete.dedicated = 8ull << 30, discrete.level = 120;
+  CHECK(gpuadapter::InUse(&discrete, &integrated, false) == &discrete);
+  CHECK(gpuadapter::InUse(&discrete, &integrated, true) == &integrated);   // HP2_ADAPTER=default
+  CHECK(gpuadapter::InUse(nullptr, &integrated, false) == &integrated);
+  discrete.level = 101;                                                   // no 11.0: the game falls back too
+  CHECK(gpuadapter::InUse(&discrete, &integrated, false) == &integrated);
+  CHECK(gpuadapter::InUse(nullptr, nullptr, false) == nullptr);
+}
+
+TEST(card_names_are_shortened_or_left_out) {
+  CHECK(gpuadapter::ShortName(L"NVIDIA GeForce RTX 5070 Ti") == L"RTX 5070 Ti");
+  CHECK(gpuadapter::ShortName(L"Intel(R) UHD Graphics 620") == L"UHD Graphics 620");
+  CHECK(gpuadapter::ShortName(L"Some Very Long Display Adapter Name").empty());
+}
+
+TEST(a_first_run_without_the_launcher_reads_the_card) {
+  gpuadapter::Card old;
+  old.dedicated = 512ull << 20, old.level = 101;
+  hw::HwProfile p;
+  p.screenH = 1080, p.physicalCores = 8, p.ramBytes = 16ull << 30;
+  gpuadapter::Apply(old, p);
+  CHECK(firstrun::Decide(false, p).preset == hw::Preset::Minimum);
+  old.level = 0;  // no device at all
+  gpuadapter::Apply(old, p);
+  CHECK(firstrun::Decide(false, p).preset == hw::Preset::Minimum);
+  old.level = 110;
+  gpuadapter::Apply(old, p);
+  CHECK(firstrun::Decide(false, p).preset == hw::Preset::Low);
+}
 
 MINITEST_MAIN()

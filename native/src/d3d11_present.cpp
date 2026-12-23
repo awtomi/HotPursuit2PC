@@ -3,6 +3,8 @@
 // with d3dcompiler_47.dll (a Windows system DLL), loaded at run time.
 #include "present.h"
 
+#include "adapter_pick.h"
+
 #include "gfx_device.h"
 #include "gs_gpu.h"
 #include "movie_fit.h"
@@ -769,27 +771,6 @@ int ProbeLevel() {
   if (probe) probe->Release();
   return code;
 }
-// The high-performance GPU (IDXGIFactory6::EnumAdapterByGpuPreference, Windows 10 1803+). nullptr = use the default adapter
-// (older Windows, no such adapter, or HP2_ADAPTER=default). The caller releases the adapter.
-IDXGIAdapter1* PickAdapter() {
-  const char* want = std::getenv("HP2_ADAPTER");
-  if (want && std::strcmp(want, "default") == 0) return nullptr;
-  using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
-  HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
-  const auto create = dxgi ? reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1"))) : nullptr;
-  if (!create) return nullptr;
-  IDXGIFactory1* f1 = nullptr;
-  IDXGIFactory6* f6 = nullptr;
-  IDXGIAdapter1* adapter = nullptr;
-  if (SUCCEEDED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f1))) &&
-      SUCCEEDED(f1->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&f6)))) {
-    if (FAILED(f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1), reinterpret_cast<void**>(&adapter))))
-      adapter = nullptr;
-  }
-  if (f6) f6->Release();
-  if (f1) f1->Release();
-  return adapter;
-}
 }  // namespace
 int FeatureLevelFound() { return g_levelFound; }
 const char* AdapterName() { return g_adapterName; }
@@ -806,7 +787,7 @@ bool Device(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
     if (fake) {
       g_levelFound = std::atoi(fake);
     } else {
-      IDXGIAdapter1* pick = PickAdapter();  // high-performance GPU first; a failure falls back to the default adapter
+      IDXGIAdapter1* pick = gpuadapter::HighPerformance();  // high-performance GPU first; a failure falls back to the default adapter
       if (pick) {
         DXGI_ADAPTER_DESC1 ad = {};
         pick->GetDesc1(&ad);

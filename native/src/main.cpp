@@ -44,6 +44,7 @@
 #include "gs_gpu.h"
 #include "menu_repeat.h"
 #include "overlay.h"
+#include "adapter_pick.h"
 #include "first_run.h"
 #include "game_paths.h"
 #include "hp2_version.h"
@@ -3632,7 +3633,16 @@ int wmain(int argc, wchar_t** argv) {
       const std::wstring ini = userdata::IniPath().wstring();
       wchar_t keys[64] = {};
       const bool hasSettings = GetPrivateProfileStringW(L"graphics", nullptr, L"", keys, 64, ini.c_str()) > 0;
-      hw::HwProfile profile;  // the GPU is not known yet (nothing is gated by it): screen, cores and RAM
+      hw::HwProfile profile;  // the graphics card the game will draw on, the screen, cores and RAM
+      if (!hasSettings) {
+        gpuadapter::Card card;
+        if (gpuadapter::Read(card)) {
+          if (const char* fake = std::getenv("HP2_FAKE_FL")) card.level = std::atoi(fake);  // (as gfx::Device)
+          gpuadapter::Apply(card, profile);
+          Log("First run: graphics card %s, %llu MB of its own memory, Direct3D %d.%d", to_utf8(fs::path(card.name)).c_str(),
+              static_cast<unsigned long long>(card.dedicated >> 20), card.level / 10, card.level % 10);
+        }
+      }
       profile.screenH = GetSystemMetrics(SM_CYSCREEN);
       profile.physicalCores = hw::PhysicalCores();
       profile.ramBytes = hw::InstalledRam();

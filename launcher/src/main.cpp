@@ -58,6 +58,7 @@
 #include "storage.h"
 #include "controls.h"
 #include "dropdown.h"
+#include "adapter_pick.h"
 #include "diagnostics.h"
 #include "disk_need.h"
 #include "reset_scope.h"
@@ -240,6 +241,7 @@ struct App {
   bool brandingTried = false;   // the disc artwork job ran (or was skipped) in this session: it runs once, quietly
   bool genAfterBrand = false;   // the HD textures start when the artwork job ends (they were due while it ran)
   bool oobeHd = false;          // the setup's last screen: HD textures were asked for (off until ticked)
+  std::wstring gpuName;         // the graphics card the recommendation rates
   bool genAfterGame = false;    // asked for, then Play Now: they are made when the game closes
   std::uint64_t hdFree = diskneed::kUnknownFree;  // free bytes where the HD textures go (RefreshTextures)
   bool brandManual = false;     // the running artwork job came from Refresh Artwork: it says what it did
@@ -653,9 +655,14 @@ constexpr int kPresetCustom = hw::kPresetCount;
 std::wstring Reason(const std::wstring& preset) {
   using hw::Limit;
   const hw::HwProfile& p = g.profile;
+  const std::wstring card = gpuadapter::ShortName(g.gpuName);  // the card that was rated, by name when it is short enough
   switch (g.rec.limit) {
-    case Limit::FeatureLevel: return F(L"{0}: your graphics card is below Direct3D 11", {preset});
-    case Limit::Gpu: return F(L"{0}: your graphics card has {1} MB of video memory", {preset, std::to_wstring(p.vramDedicated >> 20)});
+    case Limit::FeatureLevel:
+      return card.empty() ? F(L"{0}: your graphics card is below Direct3D 11", {preset}) : F(L"{0}: {1} is below Direct3D 11", {preset, card});
+    case Limit::Gpu: {
+      const std::wstring mb = std::to_wstring(p.vramDedicated >> 20);
+      return card.empty() ? F(L"{0}: your graphics card has {1} MB of video memory", {preset, mb}) : F(L"{0}: {1} has {2} MB of video memory", {preset, card, mb});
+    }
     case Limit::Cpu: return F(L"{0}: your processor has {1} cores", {preset, std::to_wstring(p.physicalCores)});
     case Limit::Ram: return F(L"{0}: your PC has {1} GB of memory", {preset, std::to_wstring((p.ramBytes + (hw::kGiB / 2)) >> 30)});
     default: return F(L"{0} for your {1} × {2} screen", {preset, std::to_wstring(g.screenW), std::to_wstring(g.screenH)});
@@ -903,52 +910,26 @@ void ApplyRecommended() {
 constexpr std::uint64_t kExtremeVram = 6ull << 30;
 constexpr int kExtreme = 6;  // its index in kQuality
 bool ExtremeLocked() { return g.vramBytes && g.vramBytes < kExtremeVram; }
-// The first adapter DXGI lists: the one D3D11CreateDevice(nullptr, ...) gives the game. HP2_LAUNCHER_VRAM_MB overrides it.
-// The highest Direct3D feature level the adapter gives (what D3D11CreateDevice answers with no list of levels), as major * 10 +
-// minor (11.0 = 110): 0 when it creates no device. d3d11.dll is loaded here, so the launcher does not import it.
-int ProbeFeatureLevel(IDXGIAdapter1* adapter) {
-  using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*,
-                                    ID3D11DeviceContext**);
-  const HMODULE d3d = LoadLibraryW(L"d3d11.dll");
-  const auto create = d3d ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(d3d, "D3D11CreateDevice"))) : nullptr;
-  if (!create) return 0;
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* ctx = nullptr;
-  D3D_FEATURE_LEVEL got = {};
-  int code = 0;
-  if (SUCCEEDED(create(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, &got, &ctx)))
-    code = ((static_cast<int>(got) >> 12) & 0xF) * 10 + ((static_cast<int>(got) >> 8) & 0xF);
-  if (ctx) ctx->Release();
-  if (dev) dev->Release();
-  return code;
-}
 // An integer of the environment (tests and screenshots pretend to be another PC), or `fallback`.
 long long EnvInt(const wchar_t* name, long long fallback) {
   wchar_t env[32];
   return GetEnvironmentVariableW(name, env, 32) && env[0] ? _wtoi64(env) : fallback;
 }
-// The first adapter DXGI lists: the one D3D11CreateDevice(nullptr, ...) gives the game. HP2_LAUNCHER_VRAM_MB overrides it
-// (HP2_LAUNCHER_CORES, HP2_LAUNCHER_RAM_MB and HP2_LAUNCHER_FL do the same for the processor, the memory and the feature level).
+// The card the game draws on (adapter_pick.h). HP2_LAUNCHER_VRAM_MB overrides it (HP2_LAUNCHER_CORES, HP2_LAUNCHER_RAM_MB and
+// HP2_LAUNCHER_FL do the same for the processor, the memory and the feature level).
 void ReadVideoMemory() {
   g.vramBytes = 0;
   g.vramShared = 0;
+  g.gpuName.clear();
   g.profile = hw::HwProfile{};
   const bool vramEnv = EnvInt(L"HP2_LAUNCHER_VRAM_MB", -1) >= 0;
-  IDXGIFactory1* factory = nullptr;
-  if (!vramEnv && SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
-    IDXGIAdapter1* adapter = nullptr;
-    if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
-      DXGI_ADAPTER_DESC1 d = {};
-      if (SUCCEEDED(adapter->GetDesc1(&d))) {
-        g.vramBytes = d.DedicatedVideoMemory;
-        g.vramShared = d.SharedSystemMemory;
-        g.profile.softwareAdapter = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || (d.VendorId == 0x1414 && d.DeviceId == 0x8C);  // WARP / Basic Render Driver
-      }
-      g.profile.featureLevel = ProbeFeatureLevel(adapter);
-      adapter->Release();
-    }
+  gpuadapter::Card card;
+  if (!vramEnv && gpuadapter::Read(card)) {
+    gpuadapter::Apply(card, g.profile);
+    g.vramBytes = card.dedicated;
+    g.vramShared = card.shared;
+    g.gpuName = card.name;
   }
-  if (factory) factory->Release();
   if (vramEnv) g.vramBytes = static_cast<std::uint64_t>(EnvInt(L"HP2_LAUNCHER_VRAM_MB", 0)) << 20;
   g.profile.vramDedicated = g.vramBytes;
   g.profile.integrated = g.vramBytes != 0 && g.vramBytes < hw::kGiB;  // (shares the system's memory)
