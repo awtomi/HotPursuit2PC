@@ -167,7 +167,7 @@ cd HotPursuit2PC
 pwsh tools/install-native.ps1       # builds everything, then opens the launcher
 ```
 
-The first run builds LLVM (grab a coffee: 15–40 minutes), then the project, and puts the launcher, the game and the recompiler into `game-native\`. The launcher takes it from there: it copies and checks your disc and translates the game **from your copy, on your PC** (about a minute). After that, just start **`HotPursuit2Launcher.exe`**. Around an hour the first time; a few minutes after an update.
+The first run builds LLVM (grab a coffee: 15–40 minutes), then the project, and puts the launcher, the game, the recompiler and the HD texture tool into `game-native\`. The launcher takes it from there: it copies and checks your disc and translates the game **from your copy, on your PC** (about a minute). After that, just start **`HotPursuit2Launcher.exe`**. Around an hour the first time; a few minutes after an update.
 
 ```powershell
 pwsh tools/build.ps1 -Preset dev                  # build (optimised, with debug info) + run the tests
