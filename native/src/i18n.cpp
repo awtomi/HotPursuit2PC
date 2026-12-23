@@ -1688,6 +1688,10 @@ const Row kRows[] = {
     {L"The game needs about 4 GB on this drive, or about 8 GB with HD textures.", L"El juego necesita unos 4 GB en esta unidad, o unos 8 GB con texturas HD.",
      L"O jogo precisa de cerca de 4 GB nesta unidade, ou cerca de 8 GB com texturas HD.", L"Le jeu a besoin d'environ 4 Go sur ce disque, ou d'environ 8 Go avec les textures HD.",
      L"Das Spiel braucht etwa 4 GB auf diesem Laufwerk, mit HD-Texturen etwa 8 GB.", L"Il gioco richiede circa 4 GB su questa unità, o circa 8 GB con le texture HD."},
+    {L"Choose your disc", L"Elige tu disco", L"Escolha seu disco", L"Choisir votre disque", L"Disc wählen", L"Scegli il disco"},
+    {L"Choose your disc to play.", L"Elige tu disco para jugar.", L"Escolha seu disco para jogar.", L"Choisissez votre disque pour jouer.",
+     L"Wähle deine Disc, um zu spielen.", L"Scegli il disco per giocare."},
+    {L"No disc chosen", L"Ningún disco elegido", L"Nenhum disco escolhido", L"Aucun disque choisi", L"Keine Disc gewählt", L"Nessun disco scelto"},
     // ---- HD textures: the space they need and the setup's question ----
     {L"Not enough free space for the HD textures: about {0} GB are needed.", L"No hay espacio libre suficiente para las texturas HD: hacen falta unos {0} GB.",
      L"Não há espaço livre suficiente para as texturas HD: são necessários cerca de {0} GB.", L"Pas assez d'espace libre pour les textures HD : environ {0} Go sont nécessaires.",

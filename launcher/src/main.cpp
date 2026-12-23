@@ -143,7 +143,7 @@ enum : int {
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
   kTexImportPth, kTexOmdb,                                                                                  // Import .pth model..., OpenModelDB page
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
-  kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizDrive = 300,  // + drive
+  kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizBack, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
@@ -1164,6 +1164,7 @@ void StartGenerate(bool retryLow = false) {
                   g.cfg.esrganGpu == 1, bigger && !retryLow, retryLow);
 }
 
+void StartWizard(Step s);
 // The HD textures asked for on the setup's last screen: now, or right after the artwork job that is reading the disc.
 void StartSetupHd() {
   g.genAfterGame = false;
@@ -1178,6 +1179,10 @@ void StartSetupHd() {
 
 void Play() {
   if (g.game) return;
+  if (g.disc.state != DiscState::Ok && !g.job.running) {  // no disc yet: "Choose your disc"
+    StartWizard(Step::Disc);
+    return;
+  }
   if (g.job.running && g.job.job == Job::HdGenerate && g.pkg == Pkg::Ok) {  // HD textures are being made: asks once, then stops it (it resumes later)
     if (g.armed != kPlay) {
       g.armed = kPlay;
@@ -1335,7 +1340,7 @@ void OobeApplyControls(oobe::ControlsPreset p) {
 // Done (Play Now, Open the Launcher, Skip): completed for good, the old first-start question never asked afterwards.
 // "Custom..." in the Controls step opens the Controls page instead of Home.
 void OobeFinish() {
-  oobe::MarkCompleted(g.cfg.oobe);
+  oobe::Finish(g.cfg.oobe, OobeDiscValid());
   if (g.cfg.performance < 0) g.cfg.performance = 0;  // (not answered in the Effects step: the effects stay)
   SaveConfig(g.paths, g.cfg);
   g.oobeOn = false;
@@ -2066,6 +2071,7 @@ void PaintTicker(Graphics& gr) {
   else if (g.wizard) s = L"Your disc is only read. Nothing is downloaded and nothing leaves this PC.";
   else if (g.page == Page::Controls) s = L"Select a box and press a key or button for it. Esc cancels, Delete clears a key.";
   else if (g.page == Page::Textures) s = L"Choose how HD textures are made: from your disc (before playing), in real time, or both.";
+  else if (g.disc.state != DiscState::Ok) s = L"Choose your disc to play.";
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
@@ -2284,7 +2290,8 @@ void PaintProfileSwitch(Graphics& gr, const RectF& box) {
 void PaintHome(Graphics& gr) {
   HeroInPanel(gr);
   const bool preparing = JobIs(Job::Prepare);
-  const bool needPrep = g.pkg == Pkg::Missing || g.pkg == Pkg::Stale;
+  const bool noDisc = g.disc.state != DiscState::Ok;
+  const bool needPrep = !noDisc && (g.pkg == Pkg::Missing || g.pkg == Pkg::Stale);
   const RectF play(kIn0, 166, 600, 96);
   const bool f = Add(kPlay, play, 0, 0);
   FxRow(gr, kPlay, play, f);
@@ -2299,8 +2306,8 @@ void PaintHome(Graphics& gr) {
     st::Item(gr, L"Preparing...", RectF(play.X + 24, play.Y + 4, 560, 56), 44, true);
     st::Progress(gr, RectF(play.X + 24, play.Y + 64, 540, 16), g.job.fraction);
   } else {
-    MenuText(gr, kPlay, needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height),
-             needPrep ? 52.0f : 66.0f, f, f ? pal.orange : g.theme.btn.primaryText, Align::Left, 0.12f);
+    MenuText(gr, kPlay, noDisc ? L"Choose your disc" : needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 24, play.Y, 560, play.Height),
+             noDisc || needPrep ? 52.0f : 66.0f, f, f ? pal.orange : g.theme.btn.primaryText, Align::Left, 0.12f);
     Chevrons(gr, play.GetRight() - 96, play.Y + 30, 36, f ? pal.orange : g.theme.btn.primaryText, 3, 0.3f);
   }
   PaintProfileSwitch(gr, RectF(kIn0 + 620, 166, 304, 96));
@@ -2327,8 +2334,10 @@ void PaintHome(Graphics& gr) {
     st::Plain(gr, s, RectF(kIn0 + (ok >= 0 ? 38 : 14), y, ok >= 0 ? 356.0f : 380.0f, 34), 16, pal.text);
     y += 36;
   };
-  cell(g.cfg.verified ? L"Disc checked" : L"Disc found", 1);
-  if (g.pkg == Pkg::Ok) cell(L"Game prepared", 1);
+  const bool disc = g.disc.state == DiscState::Ok;
+  cell(!disc ? L"No disc chosen" : g.cfg.verified ? L"Disc checked" : L"Disc found", disc ? 1 : 0);
+  if (!disc) cell(L"Not prepared yet", 0);
+  else if (g.pkg == Pkg::Ok) cell(L"Game prepared", 1);
   else if (g.pkg == Pkg::Checking || g.pkg == Pkg::Unknown) cell(L"Checking the game...", -1);
   else cell(g.pkg == Pkg::Missing ? L"Not prepared yet" : L"New version: prepare again", 0);
   cell(F(L"Internal resolution {0}x  ·  {1} fps  ·  {2}",
@@ -4305,6 +4314,8 @@ void PaintWizard(Graphics& gr) {
         st::Mark(gr, x0, y + 130, 20, false);
         Body(gr, g.discError, RectF(x0 + 30, y + 128, 900, 60), pal.bad, 16);
       }
+      if (!g.oobeOn && g.disc.state == DiscState::Ok)  // opened from Change Disc: the disc in use stays unless another is chosen
+        Button(gr, kWizBack, RectF(x1 - 164, 204, 164, 40), L"Back", -1, 1, 20);
       break;
     }
     case Step::Copy:
@@ -6391,7 +6402,10 @@ void Activate(int id) {
       g.pkg = Pkg::Stale;
       StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone);
       return;
-    case kSetupDisc: return ChooseFolder();
+    case kSetupDisc:  // the Disc step: a drive, an .iso or a folder
+      g.discError.clear();
+      g.drivesAt = -10;
+      return StartWizard(Step::Disc);
     case kSetupArt:
       g.brandManual = true;
       StartBranding(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone, true);
@@ -6496,6 +6510,10 @@ void Activate(int id) {
       return;
     case kWizFolder: return ChooseFolder();
     case kWizIso: return ChooseIso();
+    case kWizBack:
+      g.wizard = false;
+      g.discError.clear();
+      return GoPage(Page::Setup, false);
     case kWizRetry: StartPrepare(g.job, g.paths, g.cfg.disc, g.wnd, kJobDone); return;
     case kWizPlay:
       g.wizard = false;
@@ -6716,6 +6734,7 @@ void Input(In in) {
     case In::Back:
       if (g.wizard) {
         if (g.oobeOn) return OobeBack();  // (the steps with a Back button; Language and the running disc steps stay)
+        if (g.step == Step::Disc && g.disc.state == DiscState::Ok) return Activate(kWizBack);
         if (g.step == Step::Disc) g.step = Step::Welcome;
         return;
       }
@@ -7774,6 +7793,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"wizard-ready", true, Step::Ready, Page::Home},
       {L"home-pad", false, Step::Welcome, Page::Home, 0, 8, 1}, {L"controls-pad", false, Step::Welcome, Page::Controls, 0, 8, 1},
       {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
+      {L"home-nodisc", false, Step::Welcome, Page::Home}, {L"setup-nodisc", false, Step::Welcome, Page::Setup},
       // the first-run experience (OOBE part 2): language, quick profile (normal / 120 Hz display / a weak PC), effects, summary, the disc screens' Back / Skip
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
@@ -7791,6 +7811,8 @@ int DrawScreens(const fs::path* outDir) {
   if (outDir && !EncoderClsid(L"image/png", &png)) return 1;
   int failures = 0;
   const Pkg pkg0 = g.pkg;
+  const DiscState foundDisc = g.disc.state;
+  g.disc.state = DiscState::Ok;  // (the pictures show a chosen disc; the "-nodisc" ones none)
   fx.still = true;  // (the pictures show no echo or flash, not a random moment of them)
   for (const Screen& s : screens) {
     g.pkg = pkg0;
@@ -7818,6 +7840,7 @@ int DrawScreens(const fs::path* outDir) {
     const fs::path texup0 = g.paths.texup;
     const std::uint64_t hdFree0 = g.hdFree;
     const std::wstring screenName = s.name;
+    if (screenName == L"home-nodisc" || screenName == L"setup-nodisc") g.disc.state = DiscState::Missing;
     if (screenName == L"oobe-summary-hd" || screenName == L"oobe-summary-nospace") {  // the HD textures question / no room for them
       g.cfg.disc = L"D:\\disc";
       g.paths.texup = L"hp2-texup.exe";
@@ -7972,6 +7995,7 @@ int DrawScreens(const fs::path* outDir) {
     ui::Toggle();
   }
   ui::SetLegendDevice(-1);
+  g.disc.state = foundDisc;
   if (outDir)
     if (FILE* f = _wfopen((*outDir / L"launcher-fonts.txt").c_str(), L"w, ccs=UTF-8")) {  // which fonts this PC provided
       fwprintf(f, L"%ls\n", hp2style::FamilyNames().c_str());

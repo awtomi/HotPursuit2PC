@@ -39,6 +39,12 @@ inline bool MigrateExisting(OobeState& s, bool hasValidDisc, int performanceSett
 }
 inline void MarkCompleted(OobeState& s) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; }
 inline void Restart(OobeState& s) { s.version = kOobeVersion; s.step = 0; }  // "run again" from Settings (completed stays)
+// Done or skipped. Without a disc the setup is not completed: it goes on at the disc step the next time.
+inline void Finish(OobeState& s, bool discValid) {
+  if (discValid) return MarkCompleted(s);
+  s.version = kOobeVersion;
+  s.step = kDisc;
+}
 // Where to resume: step 0 when nothing (or another OOBE version's step) was saved, else the saved step clamped to the range.
 inline int ResumeStep(const OobeState& s) { return s.version != kOobeVersion ? 0 : std::clamp(s.step, 0, static_cast<int>(kStepCount) - 1); }
 

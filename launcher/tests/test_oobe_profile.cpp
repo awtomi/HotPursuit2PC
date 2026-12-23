@@ -316,4 +316,15 @@ TEST(controls_test_press_lights_the_actions_bound_to_it) {
   for (const int act : kDiagramActions) CHECK(ctl::ModernPad().pad[act][0] != ctl::kNone);  // every labelled action has a button on the cards
 }
 
+TEST(skipping_without_a_disc_leaves_the_setup_to_be_finished) {
+  oobe::OobeState s;
+  oobe::Restart(s);
+  oobe::Finish(s, false);
+  CHECK(s.completed == 0);
+  CHECK(oobe::NeedsOobe(s, false, 0));
+  CHECK(oobe::ResumeTarget(s, false) == oobe::kDisc);
+  oobe::Finish(s, true);
+  CHECK(!oobe::NeedsOobe(s, true, 0));
+}
+
 MINITEST_MAIN()
