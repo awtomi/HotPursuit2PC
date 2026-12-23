@@ -19,4 +19,7 @@ if (-not $NoPackage) {
   & (Join-Path $repo '.cache\build\dist\recomp\hp2recomp.exe') package (Join-Path $rom 'SLUS_203.62') (Join-Path $out 'hp2code.dll') | Select-Object -Last 1
 }
 Copy-Item (Join-Path $repo '.cache\build\dist\native\nfshp2.exe') $out -Force
-& (Join-Path $out 'nfshp2.exe') --rom $rom --seconds $Seconds 2>&1 | Select-Object -Last $Tail
+$autosave = $env:HP2_AUTOSAVE
+$env:HP2_AUTOSAVE = '0'  # a developer run does not turn autosave on
+try { & (Join-Path $out 'nfshp2.exe') --rom $rom --seconds $Seconds 2>&1 | Select-Object -Last $Tail }
+finally { $env:HP2_AUTOSAVE = $autosave }

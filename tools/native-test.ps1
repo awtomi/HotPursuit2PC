@@ -66,6 +66,7 @@ if ($FastBoot -and -not $TurboUntil) { $TurboUntil = 'menu' }
 if ($Turbo -ne '1') { $vars.HP2_TURBO = $Turbo; if ($TurboUntil -and $TurboUntil -ne 'none') { $vars.HP2_TURBO_UNTIL = $TurboUntil } }
 $vars.HP2_DEV_RUN = '1'  # marks a debug run: the dev HUD (fps / smoothness, top right) shows by itself in builds that have it (ADR 0042)
 $vars.HP2_RES = [string]$Res  # 8x internal resolution by default (-Env HP2_RES wins)
+$vars.HP2_AUTOSAVE = '0'  # test runs do not turn autosave on (autosave_default.h)
 if (-not $Interactive) {
   # a test run must not disturb the person at the PC: another display, no focus, no real input, no sound
   $vars.HP2_DISPLAY = $Display; $vars.HP2_NO_ACTIVATE = '1'; $vars.HP2_NO_INPUT = '1'; $vars.HP2_MUTE = '1'

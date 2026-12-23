@@ -184,6 +184,7 @@ function Invoke-Game([hashtable]$r, [string]$shots, [string]$aspect, [string]$di
     HP2_PRESS = $r.Press; HP2_SHOT_AT = $shots; HP2_DUMP_AT = ''; HP2_FAST_BOOT = $(if ($r.FastBoot) { '1' } else { '' })
     HP2_TURBO = $r.Turbo; HP2_TURBO_UNTIL = $r.TurboUntil; HP2_ASPECT = (Aspect-Env $aspect); HP2_RES = [string]$Res
     HP2_DISPLAY = $Display; HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_MUTE = '1'; HP2_AUDIO_SILENT = '1'
+    HP2_AUTOSAVE = '0'
     HP2_TEX_REPLACE = $(if ($Textures) { '' } else { '0' }); HP2_TEX_DIR = $(if ($Textures) { Join-Path $p.ExeDir 'textures' } else { '' })
   }
   foreach ($k in $extra.Keys) { $vars[$k] = [string]$extra[$k] }

@@ -40,6 +40,7 @@ foreach ($f in "$stem.log", "$stem-stutter.log") { Remove-Item -LiteralPath (Joi
 
 $vars = @{
   HP2_FRAMETIMES = $csv; HP2_NO_MESSAGEBOX = '1'; HP2_RES = '5'
+  HP2_AUTOSAVE = '0'  # test runs do not turn autosave on
   HP2_DISPLAY = $Display; HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_MUTE = '1'; HP2_AUDIO_SILENT = '1'
 }
 if (-not $NoFastBoot) { $vars.HP2_FAST_BOOT = '1' }
