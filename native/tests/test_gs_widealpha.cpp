@@ -74,7 +74,8 @@ void SampleElsewhere(u32 tbp, u32 tbw, u32 psm, u32 lw, u32 lh, u32 fbw) {
 void ReadIndexed() { SampleElsewhere(0, 1, 0x1B, 6, 5, 1); }  // page 0 as PSMT8H
 
 void Refreshes(int n) {
-  for (int i = 0; i < n; ++i) gpu::Present(1ull << 9, 0, 0, 64, 32);  // page 0, FBW 1
+  bool fresh = false;
+  for (int i = 0; i < n; ++i) gpu::Present(1ull << 9, 0, 0, 64, 32, &fresh);  // page 0, FBW 1
 }
 
 // The GPU target at page 0 as it is now (a pixel is drawn in the far corner first, so that a fresh read-back is due).

@@ -7,6 +7,7 @@
 // texel addressing. Blending: the shader computes the source part of ((A - B) * C >> 7) + D and outputs C (0..128 scale ->
 // 0..1) as the second source; the destination part is fixed-function (SRC1_ALPHA factors, add/subtract).
 #include "gs_gpu.h"
+#include "present_repeat.h"
 
 #include "gfx_device.h"
 #include "gs_blend.h"
@@ -4082,7 +4083,8 @@ std::string VideoMemoryText() {
   return text;
 }
 
-bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
+bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
+  *fresh = true;
   const u32 page = static_cast<u32>(dispfb & 0x1FF), fbw = static_cast<u32>((dispfb >> 9) & 63), psm = static_cast<u32>((dispfb >> 15) & 31);
   Target* t = FindTarget(page, fbw, psm == 0x02 || psm == 0x0A);
   if (!t || w <= 0 || h <= 0) return false;
@@ -4093,7 +4095,17 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   texpack::FrameEnd();
   ApplyHdReload();
   EvictHd();
+  static const bool everyRefresh = std::getenv("HP2_PRESENT_REPEAT") != nullptr;
+  static repeat::Shown last;  // (g_newest holds its copy)
+  const repeat::Shown now{t, t->drawSerial, g_targetEpoch, dispfb, x, y, w, h, g_scale};
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
+  if (!everyRefresh && now == last && g_newest >= 0) {
+    NoteVideoMemory();
+    if (gpuTime) GpuTimerFrameEnd();
+    *fresh = false;
+    return true;
+  }
   Picture& p = g_pictures[g_next];
   if (!p.tex || p.w != w * g_scale || p.h != h * g_scale) {
     std::lock_guard<std::mutex> pl(g_pictureMutex);
@@ -4115,8 +4127,8 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h) {
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
                          static_cast<UINT>(std::min(std::min(y + h, t->h), t->rows) * g_scale), 1};  // (rows past the texture: never drawn)
   g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
+  last = now;
   NoteVideoMemory();
-  static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
   if (gpuTime) GpuTimerFrameEnd();
   std::lock_guard<std::mutex> pl(g_pictureMutex);
   g_newest = g_next;

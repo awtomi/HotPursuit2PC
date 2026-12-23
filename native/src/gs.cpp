@@ -1,4 +1,5 @@
 #include "gs.h"
+#include "present_repeat.h"
 #include <map>
 
 #include "adapter_pick.h"
@@ -541,6 +542,7 @@ HWND g_hwnd = nullptr;
 std::thread g_windowThread;
 bool g_gpuPicture = false;  // the window shows the GPU renderer's picture (under g_frameMutex)
 std::uint64_t g_frameSeq = 0;                                       // bumped by Present (under g_frameMutex)
+std::uint64_t g_pictureSeq = 0;                                     // bumped when the picture is a new one (under g_frameMutex)
 std::deque<std::string> g_windowShot;                                          // development: next window picture to a file (under g_frameMutex)
 HANDLE g_frameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // wakes the window thread for a new frame
 std::atomic<bool> g_d3dActive{false};                               // the D3D11 presenter draws (else GDI WM_PAINT)
@@ -1136,7 +1138,7 @@ void WindowThread() {
   std::uint64_t shotAt = shotEnv ? std::strtoull(shotEnv, nullptr, 10) : 0, drawn = 0;
   std::vector<u32> frame;
   int fw = 0, fh = 0;
-  std::uint64_t seen = 0;
+  std::uint64_t seen = 0, seenPicture = 0;
   bool gpuPicture = false;  // the GPU renderer's picture instead of `frame`
   // Experimental 120 fps cadence (frameRate 2): the game keeps its 60 Hz simulation and vblank; after presenting a new GS frame the
   // same picture is presented again half a tick later (frameChanged = false), so the overlay, menu and cursor animate at 120.
@@ -1172,7 +1174,7 @@ void WindowThread() {
     }
     if (quit) break;
     if (!g_d3dActive) continue;
-    bool changed = false;
+    bool changed = false, fresh = false;  // a refresh's picture arrived; it differs from the last one
     {
       std::lock_guard<std::mutex> lock(g_frameMutex);
       if (!g_windowShot.empty()) {
@@ -1191,6 +1193,8 @@ void WindowThread() {
         }
         seen = g_frameSeq;
         changed = true;
+        fresh = g_pictureSeq != seenPicture;
+        seenPicture = g_pictureSeq;
       }
     }
     static bool shownWide = false;
@@ -1450,12 +1454,15 @@ void WindowThread() {
       }
     }
 #endif
-    if (changed || menuChanged || g_redraw || subPresent) {
+    static std::uint64_t sentAt = 0;  // (QPC: when a picture last went to the swap chain)
+    const bool send = changed && repeat::SendPicture(fresh, plan.presentsPerTick, static_cast<double>(qpcNow() - sentAt) * 1000.0 / static_cast<double>(qpf));
+    if (send || menuChanged || g_redraw || subPresent) {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
       void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh) : nullptr;
       present::WaitForFrameSlot(50);  // (before the graphics lock: the GS thread's renderer keeps drawing meanwhile)
       const std::uint64_t drawStamp = qpcNow();
+      sentAt = drawStamp;
       ui::Settings shown = g_settings;  // the game's picture is 16:9 or 4:3 from the start (a change of mode needs a restart)
       if (g_widePicture) shown.aspect = 0;
       else if (shown.aspect == 0) shown.aspect = 1;
@@ -3710,11 +3717,13 @@ void DoPresent() {
     g_drawScale = gpu::Enabled() ? gpu::Scale() : 0;
   }
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)
-    const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h));
+    bool fresh = true;
+    const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h), &fresh);
     {
       std::lock_guard<std::mutex> lock(g_frameMutex);
       g_gpuPicture = shown;
       if (shown) ++g_frameSeq;
+      if (shown && fresh) ++g_pictureSeq;
     }
     if (shown) {
       ++g_stats.frames;
@@ -3743,6 +3752,7 @@ void DoPresent() {
     g_frameW = static_cast<int>(w);
     g_frameH = static_cast<int>(h);
     ++g_frameSeq;
+    ++g_pictureSeq;
   }
   ++g_stats.frames;
   if (g_d3dActive) SetEvent(g_frameEvent);

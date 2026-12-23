@@ -5,6 +5,7 @@
 
 #include "minitest.h"
 #include "perf_guard.h"
+#include "present_repeat.h"
 
 namespace {
 struct Regs {
@@ -232,6 +233,31 @@ TEST(guard_two_steps_down_give_two_steps_up_20_seconds_apart) {
       (first < 0 ? first : second) = i;
     }
   CHECK(ups == 2 && second - first == dynres::Guard::kUpHold);
+}
+
+TEST(a_picture_is_new_when_its_target_serial_epoch_rectangle_or_scale_changes) {
+  int target = 0;
+  const repeat::Shown last{&target, 5, 2, 0x1000, 0, 0, 512, 448, 8};
+  repeat::Shown now = last;
+  CHECK(now == last);
+  now.serial = 6;  // drawn or uploaded into
+  CHECK(!(now == last));
+  now = last;
+  now.epoch = 3;  // a target created, grown or freed (the address may be reused)
+  CHECK(!(now == last));
+  now = last;
+  now.scale = 4;
+  CHECK(!(now == last));
+  now = last;
+  now.y = 1;
+  CHECK(!(now == last));
+}
+
+TEST(an_unchanged_picture_is_sent_only_as_a_keep_alive_or_for_multiple_presents) {
+  CHECK(repeat::SendPicture(true, 1, 0.0));
+  CHECK(!repeat::SendPicture(false, 1, 16.7));
+  CHECK(repeat::SendPicture(false, 1, repeat::kKeepAliveMs));
+  CHECK(repeat::SendPicture(false, 2, 8.3));
 }
 
 MINITEST_MAIN()

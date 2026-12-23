@@ -98,3 +98,8 @@ settings page; the page keeps the game's look so the flow reads as part of the g
   outlines. Being per pixel on the GPU it is crisp at 4K and costs no GDI+ redraw; the window loop only presents at about 60 Hz
   while the menu is open.
   `HP2_GLINT_FREEZE=<0..1>` (development) stops the sweep at that progress, for screenshots.
+
+## Addendum: an unchanged picture is not presented again
+- The GS thread presents once per refresh. While one heavy frame is being drawn (full-screen dust at 8x) the same target is shown several times, and every repeat copied the whole picture and reached `IDXGISwapChain::Present`. With a Present hook the swap chain presents inside the graphics lock, so each repeat that waited for the GPU also stopped the GS thread.
+- `gpu::Present` skips the copy when target, draw serial, target epoch, DISPFB, rectangle and scale are those of the last copy. The window thread sends such a refresh to the swap chain only every 250 ms (`present_repeat.h`), or every time in the plans with more than one present per tick (ADR 0038), whose pacing counts them.
+- The refresh counters are unchanged; the swap-chain present count now follows the game's pictures. A VRR display gets fewer presents where the game makes fewer pictures. `HP2_PRESENT_REPEAT=1` restores the old behaviour.

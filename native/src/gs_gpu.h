@@ -66,8 +66,9 @@ bool IsTarget(std::uint64_t tex0);
 bool HoldsBuffer(std::uint32_t bp, std::uint32_t bw);
 void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, const std::vector<std::uint32_t>& rgba);
 // The refresh's picture: copies the displayed rectangle of the target at DISPFB's base for the window thread. False: no
-// GPU target there (the caller shows GS memory the software way).
-bool Present(std::uint64_t dispfb, int x, int y, int w, int h);
+// GPU target there (the caller shows GS memory the software way). `fresh`: false when the picture is the last one again (nothing
+// was copied; present_repeat.h; HP2_PRESENT_REPEAT=1 copies and reports every refresh).
+bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh);
 // The renderer's video memory, as measured at the latest presents (stutter.log, any thread; "" before the first measurement).
 std::string VideoMemoryText();
 // Window thread: the last picture (ID3D11ShaderResourceView*, AddRef'd; release with ReleaseFrame) or nullptr.
