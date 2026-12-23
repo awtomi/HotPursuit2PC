@@ -40,6 +40,7 @@ std::size_t g_listPos = 0;
 
 constexpr std::int32_t kNoEntry = -4, kDenied = -5, kNotEmpty = -6;
 constexpr wchar_t kTempSuffix[] = L".hp2tmp";  // our own temporary files on the card
+constexpr wchar_t kIcon[] = L"icon.sys";
 constexpr std::uint16_t kAttrDir = 0x8427, kAttrFile = 0x8497;
 
 fs::path Card() { return g_root / "mc0"; }
@@ -344,7 +345,17 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       const auto parts = Split(Name(send, sendSize));
       const fs::path path = HostPath(parts);
       if (parts.empty() || !fs::exists(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNoEntry); return true; }
-      if (fs::is_directory(path, ec) && !fs::is_empty(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNotEmpty); return true; }
+      const bool folder = fs::is_directory(path, ec);
+      if (folder && !fs::is_empty(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNotEmpty); return true; }
+      // The game deletes icon.sys before every overwrite and writes it again, so a dated folder for each would pile up
+      // without end: one copy per save folder is kept in _previous instead (and follows the folder if that goes too).
+      if (!folder && _wcsicmp(path.filename().c_str(), kIcon) == 0) {
+        const fs::path kept = g_root / "_previous" / path.lexically_relative(Card());
+        fs::create_directories(kept.parent_path(), ec);
+        fs::rename(path, kept, ec);
+        recv[0] = ec ? static_cast<std::uint32_t>(kDenied) : 0u;
+        return true;
+      }
       SYSTEMTIME st;
       GetLocalTime(&st);
       wchar_t stamp[32];
@@ -352,8 +363,13 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       fs::path dest = g_root / "_deleted" / stamp;
       for (std::size_t i = 0; i + 1 < parts.size(); ++i) dest /= ToPath(Escape(parts[i]));
       fs::create_directories(dest, ec);
-      fs::rename(path, dest / path.filename(), ec);
+      dest /= path.filename();
+      const fs::path icon = g_root / "_previous" / path.lexically_relative(Card()) / kIcon;
+      // The folder is already there when its files were deleted within the same second: the empty one on the card goes.
+      if (folder && fs::is_directory(dest, ec)) fs::remove(path, ec);
+      else fs::rename(path, dest, ec);
       recv[0] = ec ? static_cast<std::uint32_t>(kDenied) : 0u;
+      if (folder && !ec && fs::is_regular_file(icon, ec)) fs::copy_file(icon, dest / kIcon, fs::copy_options::skip_existing, ec);
       return true;
     }
     case 0x12: recv[0] = 0x1E00; return true;  // GetEntSpace: free entries

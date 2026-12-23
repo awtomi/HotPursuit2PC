@@ -5,6 +5,7 @@
 #include "autosave_default.h"
 #include "memcard.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -162,6 +163,43 @@ TEST(the_previous_save_is_kept) {
   CHECK(Get(kept) == "first");
   Save("third");
   CHECK(Get(kept) == "second");
+}
+
+// The names of the files below a folder.
+std::vector<std::string> Files(const fs::path& dir) {
+  std::vector<std::string> out;
+  std::error_code ec;
+  for (const auto& e : fs::recursive_directory_iterator(dir, ec))
+    if (e.is_regular_file()) out.push_back(e.path().filename().string());
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+TEST(overwriting_does_not_pile_up_deleted_folders) {
+  const fs::path saves = Scratch("growth");
+  mc::SetRoot(saves);
+  for (const char* record : {"a", "b", "c", "d", "e"}) Save(record);
+  CHECK(!fs::exists(saves / "_deleted"));
+  CHECK(Get(saves / "_previous" / "BASLUS-20362HP2" / "icon.sys") == "icon");
+  CHECK(Get(saves / "mc0" / "BASLUS-20362HP2" / "icon.sys") == "icon");
+}
+
+TEST(a_save_the_player_deletes_is_recovered_whole) {
+  // icon.sys first or last: either way it ends in _deleted with the other files
+  for (const bool iconFirst : {true, false}) {
+    const fs::path saves = Scratch(iconFirst ? "del-first" : "del-last");
+    mc::SetRoot(saves);
+    Save("career");
+    Save("career 2");  // (an overwrite before it)
+    if (iconFirst) CHECK_EQ(Delete(kFolder + "/icon.sys"), 0);
+    CHECK_EQ(Delete(kRecord), 0);
+    CHECK_EQ(Delete(kFolder + "/nfs6.ico"), 0);
+    if (!iconFirst) CHECK_EQ(Delete(kFolder + "/icon.sys"), 0);
+    CHECK_EQ(Delete(kFolder), 0);
+    CHECK(!fs::exists(saves / "mc0" / "BASLUS-20362HP2"));
+    const std::vector<std::string> expected = {"BASLUS-20362HP2", "icon.sys", "nfs6.ico"};
+    CHECK(Files(saves / "_deleted") == expected);
+  }
 }
 
 TEST(autosave_is_turned_on_only_when_there_is_no_save) {

@@ -1,6 +1,7 @@
 // Memory card of the native runtime: the I/O side's card server (RPC 80000400, mcserv) served from a folder of ordinary
 // files. Port 0 (slot 1) holds the card, backed by <saves>\mc0\; port 1 has no card, so the game never asks which one to use.
-// The game's deletions are moved to <saves>\_deleted\ (recoverable) instead of being erased. A file the game writes replaces
+// The game's deletions are moved to <saves>\_deleted\ (recoverable) instead of being erased; icon.sys, which it deletes on
+// every overwrite, goes to <saves>\_previous\ and is copied into _deleted\ with its folder. A file the game writes replaces
 // the old one only when it is closed after writes that all succeeded; the old content is kept in <saves>\_previous\.
 #pragma once
 #include <cstdint>
