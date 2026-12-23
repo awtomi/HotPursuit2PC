@@ -61,6 +61,8 @@
 #include "diagnostics.h"
 #include "dropclass.h"
 #include "feedback.h"
+#include "file_version.h"
+#include "hp2_version.h"
 #include "gs_scale.h"
 #include "hp2_style.h"
 #include "hd_gen_usage.h"
@@ -100,7 +102,7 @@ using i18n::T;
 
 namespace {
 
-constexpr const wchar_t* kVersion = L"0.5.10";  // keep equal to project(VERSION) in CMakeLists.txt
+constexpr const wchar_t* kVersion = HP2_VERSION_W;  // project(VERSION) in CMakeLists.txt
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -5504,7 +5506,9 @@ void CopyDiagnostics() {
   const feedback::Sys sys = CollectSystem();
   diagnostics::Diag d;
   d.launcher = sys.launcher;
-  d.game = std::wstring(kVersion) + L" (" + sys.serial + L"), " + (fs::exists(g.paths.game) ? L"nfshp2.exe present" : L"nfshp2.exe missing");
+  const std::wstring gameVersion = FileVersionOf(g.paths.game.c_str());  // the game's own: a mixed install shows
+  d.game = (gameVersion.empty() ? std::wstring(L"unknown version") : gameVersion) + L" (" + sys.serial + L"), " +
+           (fs::exists(g.paths.game) ? L"nfshp2.exe present" : L"nfshp2.exe missing");
   d.buildDate = std::wstring(L"" __DATE__);
   d.windows = sys.windows;
   d.cpu = sys.cpu;

@@ -45,6 +45,7 @@
 #include "overlay.h"
 #include "first_run.h"
 #include "game_paths.h"
+#include "hp2_version.h"
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "memcard.h"
@@ -568,7 +569,7 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "nfshp2 0.5.0 stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
+    fprintf(g_stutter, "nfshp2 " HP2_VERSION " stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
     hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];
@@ -3503,7 +3504,7 @@ int wmain(int argc, wchar_t** argv) {
       g_log = _wfopen((userdata::Root() / gamepaths::LogFileName(stem)).c_str(), L"w");
       g_stutter = _wfopen((userdata::Root() / gamepaths::StutterFileName(stem)).c_str(), L"w");
     }
-    Log("nfshp2 0.5.0 - native runtime, no emulator code.");
+    Log("nfshp2 " HP2_VERSION " - native runtime, no emulator code.");
     {
       static const char* const kDiscFrom[] = {"--rom", "hp2native.ini [game] disc", "<data>\\disc", "<exe>\\..\\rom"};
       static const char* const kCodeFrom[] = {"--code", "<exe dir>", "<data>"};

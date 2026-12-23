@@ -8,7 +8,8 @@ set(HP2_APP_ICON "${PROJECT_SOURCE_DIR}/installer/art/hp2.ico")  # embedded as a
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HP2_APP_ICON}")
 configure_file(res/hp2-native.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
-add_executable(hp2-native "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" res/hp2-native.manifest src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
+configure_file(res/hp2-native.manifest "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.manifest" @ONLY)
+add_executable(hp2-native "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" "${CMAKE_BINARY_DIR}/generated/version_info.rc" "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.manifest" src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
                           src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
 if(HP2_DEV_HUD)
   set(HP2_DEV_HUD_SOURCES src/dev_hud.cpp)

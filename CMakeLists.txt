@@ -40,6 +40,11 @@ if(MSVC)
     $<$<BOOL:${HP2_WERROR}>:/WX>)
 endif()
 
+# One version everywhere: the header, the manifests and the version resources are made from project(VERSION).
+configure_file(cmake/hp2_version.h.in "${CMAKE_BINARY_DIR}/generated/hp2_version.h" @ONLY)
+configure_file(cmake/version_info.rc.in "${CMAKE_BINARY_DIR}/generated/version_info.rc" @ONLY)
+include_directories("${CMAKE_BINARY_DIR}/generated")
+
 include(CTest)   # defines BUILD_TESTING (ON by default) and enables testing
 
 add_subdirectory(tests/harness)

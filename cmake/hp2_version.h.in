@@ -1,0 +1,4 @@
+// Generated from cmake/hp2_version.h.in: the one product version, project(VERSION) of the root CMakeLists.txt.
+#pragma once
+#define HP2_VERSION "@PROJECT_VERSION@"
+#define HP2_VERSION_W L"@PROJECT_VERSION@"

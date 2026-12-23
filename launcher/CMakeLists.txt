@@ -24,7 +24,8 @@ set(HP2_APP_ICON "${PROJECT_SOURCE_DIR}/installer/art/hp2.ico")  # embedded as a
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HP2_APP_ICON}")
 configure_file(res/hp2-launcher.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
-add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h src/app.manifest
+configure_file(src/app.manifest "${CMAKE_CURRENT_BINARY_DIR}/app.manifest" @ONLY)
+add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" "${CMAKE_BINARY_DIR}/generated/version_info.rc" src/main.cpp src/branding.cpp src/branding.h src/ico_writer.cpp src/ico_writer.h src/shortcuts.cpp src/shortcuts.h src/lanczos.h src/diagnostics.cpp src/diagnostics.h src/tasks.cpp src/tasks.h src/iso_disc.cpp src/iso_disc.h src/theme.cpp src/theme.h src/dropdown.h "${CMAKE_CURRENT_BINARY_DIR}/app.manifest"
                src/cache_clean.cpp src/cache_clean.h src/recycle.cpp src/recycle.h src/storage.h src/esrgan_import.cpp src/esrgan_import.h src/upscale_models.cpp src/upscale_models.h src/upscaler_install.cpp src/upscaler_install.h src/upscaler_registry.h src/pth_runtime.cpp src/pth_runtime.h src/shots.cpp src/shots.h src/updater.cpp src/updater.h src/versions.cpp src/versions.h
                "${PROJECT_SOURCE_DIR}/native/src/hp2_style.cpp" "${PROJECT_SOURCE_DIR}/native/src/controls.cpp" "${PROJECT_SOURCE_DIR}/native/src/input_glyphs.cpp"
                "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" "${PROJECT_SOURCE_DIR}/native/src/hwinfo.cpp"
@@ -33,7 +34,7 @@ add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" 
                "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(hp2-frontend PRIVATE hp2_build_flags hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp)
+target_link_libraries(hp2-frontend PRIVATE hp2_build_flags hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp version)
 
 if(BUILD_TESTING)
   # The direct ISO 9660 reader, on a synthetic image built by the test.
@@ -148,6 +149,10 @@ if(BUILD_TESTING)
   add_executable(test_icon_resource "${PROJECT_SOURCE_DIR}/tests/test_icon_resource.cpp")
   target_link_libraries(test_icon_resource PRIVATE hp2_build_flags)
   add_test(NAME icon_resource COMMAND test_icon_resource "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
+  # The manifests, the version resources, the header the code prints from and project(VERSION) say the same.
+  target_include_directories(test_icon_resource PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_icon_resource PRIVATE version)
+  add_test(NAME product_version COMMAND test_icon_resource --version "${PROJECT_VERSION}" "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
   # Both are Per-Monitor-V2 DPI aware through their embedded manifests (a DPI-unaware game is scaled by DWM on mixed-DPI setups).
   add_test(NAME dpi_manifest COMMAND test_icon_resource --dpi-manifest "$<TARGET_FILE:hp2-frontend>" "$<TARGET_FILE:hp2-native>")
   # Draws every screen off-screen in a folder of its own (no game, no ini of the user's).
