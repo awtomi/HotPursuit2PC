@@ -1593,6 +1593,32 @@ void PatchSpeedUnits() {
 
 bool RaceInputActive();  // (defined with the pad code below)
 
+// The saved settings record's autosave word (record 0x002FC050 + 4), logged at the first refresh and whenever it changes.
+constexpr std::uint32_t kAutosaveFlag = 0x002FC054;
+void LogAutosaveFlag() {
+  if (!g_knownElf) return;
+  static std::uint32_t shown = ~0u;
+  const std::uint32_t flag = Rd<std::uint32_t>(kAutosaveFlag);
+  if (flag == shown) return;
+  shown = flag;
+  Log("save: autosave flag %u (vblank %llu)", flag, static_cast<unsigned long long>(g_vblanks));
+}
+// Memory card commands that can change the card (make a folder, open for writing, write, close, delete), each with its
+// result: always logged, outside the limit of the general card lines. Card paths only, never the PC's.
+void LogCardChange(std::uint32_t fn, const std::vector<std::uint32_t>& send, std::int32_t result) {
+  const std::uint32_t cmd = fn & 0xFF;
+  const char* path = send.size() > 5 ? reinterpret_cast<const char*>(send.data() + 5) : "";
+  const int length = send.size() > 5 ? static_cast<int>(strnlen(path, std::min<std::size_t>((send.size() - 5) * 4, 64))) : 0;
+  if ((cmd == 0x02 || cmd == 0x71) && send.size() > 2 && (send[2] & 0x642))
+    Log("save: %s %.*s -> %d", send[2] == 0x40 ? "Mkdir" : "Open for writing", length, path, result);
+  else if ((cmd == 0x06 || cmd == 0x74) && send.size() > 5)
+    Log("save: Write handle %u, %u bytes -> %d", send[0], send[3] + std::min<std::uint32_t>(send[5], 16), result);
+  else if (cmd == 0x03 || cmd == 0x72)
+    Log("save: Close handle %u -> %d", send[0], result);
+  else if (cmd == 0x0F || cmd == 0x79)
+    Log("save: Delete %.*s -> %d", length, path, result);
+}
+
 void ApplyGamePatches() {
   if (static const bool carLog = std::getenv("HP2_CARSEL_LOG") != nullptr; carLog) {  // the camera words, only when they or the width word changed; 300 lines at most
     static int lines = 0;
@@ -1693,6 +1719,7 @@ void DeliverInterrupts() {
     ++g_vblanks;
     ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
     ApplyGamePatches();
+    LogAutosaveFlag();
     if (g_turboUntil == ~0ull && g_menuMusic && g_turbo != 1.0) g_turboUntil = g_vblanks;  // HP2_TURBO_UNTIL=menu
     if (g_turboUntil && g_vblanks == g_turboUntil) {
       g_turbo = 1.0;
@@ -3187,6 +3214,7 @@ void Hook(NativeState& s) {
     if (!mcSend.empty() && recv && rsize >= 4 && InRam(recv, rsize)) {
       const bool served = mc::Service(fn, mcSend.data(), static_cast<std::uint32_t>(mcSend.size() * 4), reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv)),
                                       rsize, g_ram, kNativeRamSize);
+      if (served) LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
       static int logged = 0;
       if (logged++ < 200) {
         const std::string name = mcSend.size() > 5 ? GuestString(A(s, 3) + 20, 64) : std::string();
