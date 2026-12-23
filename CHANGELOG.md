@@ -22,6 +22,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- A second controller with a stuck or drifting input no longer takes over from the one in use; it takes a new press or a clear movement. Not tried with real controllers.
 - Bringing saves and settings from an older copy: when it fails, this copy's settings stay as they were, and a second time no longer replaces the settings kept from the first.
 - Heavy smoke or dust: a picture that has not changed is no longer copied and presented again while the next frame is being drawn. With an overlay that hooks Present (RTSS and the like) those repeats could turn a slow frame into a freeze of 100 to 300 ms.
 - Video memory no longer grows to about 2 GB at 8x when the game clears its video memory in small pieces (seen after an arrest camera): those buffers start small and are freed when unused.

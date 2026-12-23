@@ -75,6 +75,64 @@ TEST(a_used_pad_takes_over_from_an_idle_one_only) {
   CHECK_EQ(c.Poll(48, f.Get(), out), 1);
 }
 
+TEST(a_stuck_or_drifting_input_never_takes_over) {
+  FakePads f;
+  f.connected[0] = f.connected[1] = true;
+  f.state[1].rt = 255;  // stuck from the start
+  paddev::Chooser c;
+  ctl::PadState out;
+  std::uint64_t ms = 0;
+  auto poll = [&] { return c.Poll(ms += 16, f.Get(), out); };
+  for (int i = 0; i < 10; ++i) CHECK_EQ(poll(), 0);
+  for (int i = 0; i < 10; ++i) {  // a worn stick wandering about the threshold: one movement from rest, then never again
+    f.state[1].lx = i & 1 ? 12000 : 17000;
+    f.state[0].buttons = i == 0 ? 0x1000 : 0;
+    CHECK_EQ(poll(), 0);
+  }
+  f.state[0].buttons = 0;
+  CHECK_EQ(poll(), 0);
+  f.state[1].buttons = 0x1000;  // a press on the same pad counts, whatever else is stuck on it
+  CHECK_EQ(poll(), 1);
+  f.state[1].buttons = 0;
+  CHECK_EQ(poll(), 1);
+  f.state[0].lx = -20000;  // a clear movement from rest moves back, although pad 1 still has its stuck inputs
+  CHECK_EQ(poll(), 0);
+}
+
+TEST(a_stuck_input_on_the_first_pad_does_not_keep_the_players_pad_out) {
+  FakePads f;
+  f.connected[0] = f.connected[1] = true;
+  f.state[0].lt = 255;
+  paddev::Chooser c;
+  ctl::PadState out;
+  CHECK_EQ(c.Poll(0, f.Get(), out), 0);
+  f.state[1].buttons = 0x1000;
+  CHECK_EQ(c.Poll(16, f.Get(), out), 1);
+}
+
+TEST(a_replugged_pad_takes_over_with_a_new_press_only) {
+  FakePads f;
+  f.connected[0] = f.connected[1] = true;
+  paddev::Chooser c;
+  ctl::PadState out;
+  std::uint64_t ms = 0;
+  auto run = [&] {
+    int slot = -1;
+    for (int i = 0; i < 100; ++i) slot = c.Poll(ms += 16, f.Get(), out);
+    return slot;
+  };
+  CHECK_EQ(run(), 0);
+  f.connected[1] = false;
+  CHECK_EQ(run(), 0);
+  f.connected[1] = true;
+  f.state[1].buttons = 0x1000;  // held while it is plugged in
+  CHECK_EQ(run(), 0);
+  f.state[1].buttons = 0;
+  CHECK_EQ(run(), 0);
+  f.state[1].buttons = 0x1000;
+  CHECK_EQ(run(), 1);
+}
+
 TEST(rumble_stops_the_pad_being_left_and_reaches_a_replugged_one) {
   struct Sent { int slot; int left; };
   std::vector<Sent> log;

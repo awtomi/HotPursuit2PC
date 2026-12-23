@@ -16,14 +16,47 @@ constexpr int kSlots = 4;
 // XInputGetState on an empty slot can stall for milliseconds: one empty slot is asked per step, so each about once a second.
 constexpr std::uint64_t kProbeStepMs = 250;
 
-// Somebody is holding this pad: a button, a trigger or a stick well past its rest position (drift does not count).
-inline bool Active(const ctl::PadState& p) {
-  auto past = [](int v) { return v > 16000 || v < -16000; };
-  return p.buttons != 0 || p.lt > 100 || p.rt > 100 || past(p.lx) || past(p.ly) || past(p.rx) || past(p.ry);
+// One bit per input (buttons, triggers, each stick direction) that is past the given stick and trigger levels.
+inline std::uint32_t Inputs(const ctl::PadState& p, int stick, int trigger) {
+  std::uint32_t bits = p.buttons;
+  std::uint32_t bit = 0x10000;
+  auto add = [&](bool on) {
+    if (on) bits |= bit;
+    bit <<= 1;
+  };
+  add(p.lt > trigger);
+  add(p.rt > trigger);
+  for (const int v : {static_cast<int>(p.lx), static_cast<int>(p.ly), static_cast<int>(p.rx), static_cast<int>(p.ry)}) {
+    add(v > stick);
+    add(v < -stick);
+  }
+  return bits;
 }
 
-// Keeps the pad in use while it answers. When it is gone the lowest connected slot takes over; while it is idle, another connected
-// pad that is being used takes over (a virtual or forgotten pad in an earlier slot does not leave the player's own one dead).
+// Tells a deliberate input from a stuck or drifting one: an input counts once it goes well past its rest position after
+// having been seen at rest, and until it comes back there. What is already held when the pad appears never counts.
+class Intent {
+ public:
+  // True when something was newly pressed or moved since the last call.
+  bool Update(const ctl::PadState& p) {
+    const std::uint32_t pressed = Inputs(p, 16000, 100), away = Inputs(p, 8000, 30);
+    const std::uint32_t fresh = pressed & armed_;
+    armed_ = (armed_ | ~away) & ~pressed;
+    live_ = (live_ | fresh) & away;
+    held_ = (live_ & pressed) != 0;
+    return fresh != 0;
+  }
+  bool Held() const { return held_; }  // a deliberate input is being held now
+  void Forget() { *this = Intent{}; }  // the pad is gone
+
+ private:
+  std::uint32_t armed_ = 0, live_ = 0;
+  bool held_ = false;
+};
+
+// Keeps the pad in use while it answers. When it is gone the lowest connected slot takes over; while nothing is deliberately held
+// on it, a fresh press or movement on another connected pad moves over to that one (a virtual or forgotten pad in an earlier slot
+// does not leave the player's own one dead, and a stuck input takes nothing over).
 class Chooser {
  public:
   // get(slot, state): false when the slot has no controller. Returns the slot in use (its state in `out`), or -1.
@@ -53,10 +86,15 @@ class Chooser {
       }
       nextProbe_ = nowMs + kProbeStepMs;
     }
+    bool fresh[kSlots] = {};
+    for (int i = 0; i < kSlots; ++i) {
+      if (connected_[i]) fresh[i] = intent_[i].Update(states[i]);
+      else intent_[i].Forget();
+    }
     int next = active_ >= 0 && connected_[active_] ? active_ : -1;
-    if (next >= 0 && !Active(states[next]))
+    if (next >= 0 && !intent_[next].Held())
       for (int i = 0; i < kSlots; ++i)
-        if (i != next && connected_[i] && Active(states[i])) {
+        if (i != next && fresh[i]) {
           next = i;
           break;
         }
@@ -78,6 +116,7 @@ class Chooser {
   int active_ = -1, cursor_ = 0;
   unsigned generation_ = 0;
   std::uint64_t nextProbe_ = 0;
+  Intent intent_[kSlots];
 };
 
 // Vibration on the slot in use: sent on change, to a new or replugged pad again, and again after a failed send; the slot being left
