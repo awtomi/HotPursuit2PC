@@ -3612,9 +3612,10 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves
     const gpuscale::HudBox box = {xa, xb, ya, yb};
-    if (g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
+    const bool piece = gpuscale::UiGroupPiece(g_screenPause, zlo, ((st.zbuf >> 32) & 1) != 0);  // (not the scene behind the pause)
+    if (piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
     static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
-    for (std::size_t k = 0; k < g_uiGroupBoxes.size() && !noGroups && !holdShift; ++k) {
+    for (std::size_t k = 0; k < g_uiGroupBoxes.size() && piece && !noGroups && !holdShift; ++k) {
       const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
       if ((g_uiGroupDir[k] < 0 || xb <= 456.f) && xa >= gb.x0 - 32.f && xb <= gb.x1 + 32.f && ya >= gb.y0 - 2.f && yb <= gb.y1 + 2.f && xb - xa <= 150.f && yb - ya <= 100.f) {  // (dilated: a slide-in moves between frames)
         static const bool noLift = std::getenv("HP2_UI_NOLIFT") != nullptr;

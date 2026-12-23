@@ -438,6 +438,12 @@ inline UiMode UiCornerMode(float x0, float x1, float y0, float y1, float frameW,
   return UiMode::None;
 }
 
+// Whether a primitive takes part in the corner groups (is remembered for them and moved with them). While the pause is up the frozen
+// 3D scene is drawn through the menu path too: its hundreds of small triangles filled the list before the logo was reached, and
+// merged with the logo's group into one that no longer counted as a corner's. There only the menu's own pieces take part: flat, at
+// the far end of depth, depth not written.
+inline bool UiGroupPiece(bool paused, float zlo, bool zmsk) { return !paused || (zlo >= 0.99f && zmsk); }
+
 // The corner groups among `n` boxes (boxes up to 150 x 100 columns take part): the group's box and direction (-1 left, +1 right)
 // for those that shift. At most `maxOut`; returns the count.
 inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int maxOut, float frameW, float frameH) {

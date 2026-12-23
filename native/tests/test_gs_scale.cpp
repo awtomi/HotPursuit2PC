@@ -742,4 +742,33 @@ TEST(hud_far_z_is_not_a_halo) {
   CHECK(!gpuscale::IsHudFarZ(0.0039f));
 }
 
+TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups) {
+  using gpuscale::HudBox;
+  // 1000 small scene triangles drawn before the logo (depth written, nearer), then the logo's flat pieces; the list holds 768
+  const auto groups = [](bool paused, HudBox& first) {
+    static HudBox list[768];
+    int n = 0;
+    const auto record = [&](const HudBox& b, float z, bool zmsk) {
+      if (gpuscale::UiGroupPiece(paused, z, zmsk) && n < 768) list[n++] = b;
+    };
+    for (int i = 0; i < 1000; ++i) {
+      const float x = 70.f + static_cast<float>(i % 37) * 10.f, y = 100.f + static_cast<float>(i % 23) * 10.f;
+      record({x, x + 4.f, y, y + 4.f}, 0.4f, false);
+    }
+    for (int i = 0; i < 4; ++i) record({64.f + 26.f * i, 92.f + 26.f * i, 28.f, 72.f}, 1.f, true);
+    HudBox out[24];
+    int dir[24];
+    const int k = gpuscale::UiCornerGroups(list, n, out, dir, 24, 512.f, 448.f);
+    for (int i = 0; i < k; ++i)
+      if (dir[i] == -1 && out[i].x0 == 64.f && out[i].x1 == 170.f && out[i].y0 == 28.f && out[i].y1 == 72.f) return true;
+    first = k ? out[0] : HudBox{};
+    return false;
+  };
+  HudBox first{};
+  CHECK(groups(true, first));
+  CHECK(!groups(false, first));  // every primitive listed (the old rule): the list is full before the logo
+  CHECK(gpuscale::UiGroupPiece(false, 0.4f, false));  // other menu screens: unchanged
+  CHECK(!gpuscale::UiGroupPiece(true, 0.4f, true) && !gpuscale::UiGroupPiece(true, 1.f, false));
+}
+
 MINITEST_MAIN()

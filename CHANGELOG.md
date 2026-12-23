@@ -22,7 +22,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
--- Select Car in 16:9: the selected brand's logo and its neighbours are back, on both sides of the white box as in 4:3.
+-- Pause in 16:9: the logo no longer lands at its 4:3 place in some pauses, and pieces of the scenery behind the menu are no longer shifted along with it.
+- Select Car in 16:9: the selected brand's logo and its neighbours are back, on both sides of the white box as in 4:3.
 - Heavy dust with HD textures no longer stutters: the dust texture is now always the game's own (an HD copy added no detail and cost several times as much), and lighter dust clouds are reduced too. Light dust has slightly softer edges.
  More kinds of crash leave their line in the game's log (abort, std::terminate, pure virtual call, invalid parameter, stack overflow), with the thread that failed.
 - Sound comes back by itself after the output device is lost or when one is plugged in later, and follows a change of the default device. Tested with a simulated loss only, not by unplugging a device.
