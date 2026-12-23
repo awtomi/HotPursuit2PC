@@ -60,6 +60,7 @@
 #include "dropdown.h"
 #include "diagnostics.h"
 #include "disk_need.h"
+#include "reset_scope.h"
 #include "dropclass.h"
 #include "crash_log.h"
 #include "feedback.h"
@@ -6346,19 +6347,16 @@ void Activate(int id) {
     case kHomeFeedback: case kAboutFeedback: return OpenFeedback();
     case kAboutDiag: return CopyDiagnostics();
     case kFbSystem: case kFbLog: case kFbOpen: case kFbCopy: case kFbClose: return FeedbackActivate(id);
-    case kSetReset: {
-      g.set = ui::Settings{};
-      g.cfg.afterGame = 0;
-      g.cfg.classicBackground = 0;
-      g.cfg.theme = 0;
-      g.cfg.systemMode = 0;
-      g.cfg.performance = 0;
-      g.cfg.uiScale = uiscale::kDefault;
-      g.cfg.cinematic = 1;
-      ApplyRecommended();  // (saves the settings)
-      SaveConfig(g.paths, g.cfg);
-      ApplyTheme();
-      return Toast(L"Settings reset (picture quality as recommended for your screen)");
+    case kSetReset: {  // only the rows of the page in front (reset_scope.h)
+      const bool display = g.page == Page::Display;
+      g.set = resetscope::Reset(g.set, display ? resetscope::Page::Display : resetscope::Page::Performance, g.rec, g.screenH);
+      ui::Save(g.set);
+      IniDirty();
+      if (display) {
+        g.speedUnits = 0;
+        IniPut(L"game", L"speed_units", units::IniName(units::SpeedUnits::Auto), g.ini.c_str());
+      }
+      return Toast(L"This page's settings are back to their defaults");
     }
     case kSaveBackup: {
       std::wstring msg;

@@ -1,6 +1,7 @@
 // The profiles (profile.h): the PS2 values, what stays the player's, and that switching loses nothing.
 #include "minitest.h"
 #include "profile.h"
+#include "reset_scope.h"
 
 using namespace profiles;
 
@@ -91,6 +92,25 @@ TEST(switching_to_ps2_and_back_loses_nothing) {
   CHECK_EQ(live.set.resolution, 4);
   CHECK_EQ(live.hdTextures, 1);
   CHECK(!SameControlled(Ps2(mine), mine));
+}
+
+TEST(reset_to_defaults_touches_only_the_page_it_is_on) {
+  ui::Settings s;
+  s.language = 1, s.deadzone = 35, s.rumble = 25, s.padLayout = 1, s.mouseMenus = 0, s.vol.Field(0)[0] = 40;
+  s.resolution = 0, s.frameRate = 0, s.aspect = 1, s.sharpen = 3, s.monitor = 2;
+  const hw::Recommendation strong{hw::Preset::Ultra, hw::Limit::Screen};
+  const ui::Settings p = resetscope::Reset(s, resetscope::Page::Performance, strong, 1440);
+  CHECK(p.resolution == hw::PresetFor(hw::Preset::Ultra, 1440).resolution && p.frameRate == 1 && p.aniso == 4);
+  CHECK(p.aspect == 1 && p.sharpen == 3 && p.monitor == 2);  // the Display page's rows
+  const ui::Settings d = resetscope::Reset(s, resetscope::Page::Display, strong, 1440);
+  CHECK(d.aspect == 0 && d.sharpen == 0 && d.monitor == 0);
+  CHECK(d.resolution == 0 && d.frameRate == 0);
+  for (const ui::Settings& r : {p, d}) {
+    CHECK(r.language == 1 && r.deadzone == 35 && r.rumble == 25 && r.padLayout == 1 && r.mouseMenus == 0);
+    CHECK_EQ(*ui::Settings(r).vol.Field(0), 40);
+  }
+  const hw::Recommendation weak{hw::Preset::Minimum, hw::Limit::Cpu};
+  CHECK(resetscope::Reset(s, resetscope::Page::Performance, weak, 1080).frameRate == 0);
 }
 
 MINITEST_MAIN()
