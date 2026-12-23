@@ -3507,8 +3507,8 @@ int wmain(int argc, wchar_t** argv) {
     {
       static const char* const kDiscFrom[] = {"--rom", "hp2native.ini [game] disc", "<data>\\disc", "<exe>\\..\\rom"};
       static const char* const kCodeFrom[] = {"--code", "<exe dir>", "<data>"};
-      Log("Disc folder: %ls (%s)", rom.c_str(), kDiscFrom[static_cast<int>(discChoice.source)]);
-      Log("Code package: %ls (%s)", dll.c_str(), kCodeFrom[static_cast<int>(codeChoice.source)]);
+      Log("Disc folder: %s (%s)", to_utf8(rom).c_str(), kDiscFrom[static_cast<int>(discChoice.source)]);
+      Log("Code package: %s (%s)", to_utf8(dll).c_str(), kCodeFrom[static_cast<int>(codeChoice.source)]);
     }
     {  // first run without a launcher (no settings in hp2native.ini): the hardware's recommended preset, not the heavy defaults (first_run.h)
       const std::wstring ini = userdata::IniPath().wstring();
@@ -3553,7 +3553,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!g_ram || !g_spr) fail("cannot allocate the game's memory");
     for (const ElfSegment& seg : elf.segments())
       if (seg.loadable() && seg.filesz) memcpy(g_ram + Phys(seg.vaddr), elf.file().data() + seg.offset, seg.filesz);
-    Log("Executable loaded: %ls (entry %08X)", (rom / L"SLUS_203.62").c_str(), elf.entry());
+    Log("Executable loaded: %s (entry %08X)", to_utf8(rom / L"SLUS_203.62").c_str(), elf.entry());
     {  // self-identification: the patches and the fixed-address features are for one executable only (hp2/patch_guard.h)
       Sha256 idh;
       idh.update(file);
@@ -3570,13 +3570,13 @@ int wmain(int argc, wchar_t** argv) {
       if (!g_disc) fail("cannot open the disc from the ROM folder: {}", error);
       Log("Disc: %s", g_disc->Description().c_str());
       {  // memory card: <data root>\saves\mc0 (userdata.h; the executable's folder when portable)
-        Log("Data root: %s%s", userdata::Root().string().c_str(), userdata::Root() == userdata::ExeDir() ? " (portable)" : "");
+        Log("Data root: %s%s", to_utf8(userdata::Root()).c_str(), userdata::Root() == userdata::ExeDir() ? " (portable)" : "");
         std::string migration;
         userdata::MigrateFirstRun(migration);  // an installed build copies the old folder's saves once (never moves them)
         for (std::size_t from = 0, to; (to = migration.find(char(10), from)) != std::string::npos; from = to + 1) Log("%s", migration.substr(from, to - from).c_str());
         const std::filesystem::path saves = userdata::Saves();
         mc::SetRoot(saves);
-        Log("Memory card: %s", (saves / L"mc0").string().c_str());
+        Log("Memory card: %s", to_utf8(saves / L"mc0").c_str());
       }
       if (const char* t = std::getenv("HP2_TURBO")) {  // tests: faster than real time (silent)
         g_turboMax = std::string(t) == "max";

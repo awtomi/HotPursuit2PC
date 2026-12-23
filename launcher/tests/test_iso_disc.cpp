@@ -149,4 +149,20 @@ TEST(cancel_stops_the_extraction) {
   CHECK(img.Extract(d.path() / "out", [](std::uint64_t, std::uint64_t) { return false; }, failed) == IsoError::Cancelled);
 }
 
+TEST(accented_and_non_latin_folders_extract_and_are_named_in_utf8) {
+  testkit::TempDir d("iso");
+  IsoImage img;
+  IsoError e;
+  REQUIRE(img.OpenDisc(Save(d, "a.iso", MakeIso("SLUS_203.62", false)), "SLUS_203.62", e));
+  const fs::path folder = d.path() / L"Jos\u00e9 \u03a0\u03b1\u03b9\u03c7\u03bd\u03af\u03b4\u03b9\u03b1 \u0418\u0433\u0440\u044b";
+  std::string failed;
+  CHECK(img.Extract(folder / "out", nullptr, failed) == IsoError::None);
+  CHECK_EQ(fs::file_size(folder / "out" / "SLUS_203.62"), std::uintmax_t(3000));
+  // a target that cannot be made (it is a file): named in UTF-8, and no exception for letters outside the code page
+  const fs::path blocked = folder / L"\u03b1\u03c1\u03c7\u03b5\u03af\u03bf";
+  std::ofstream(blocked) << "x";
+  CHECK(img.Extract(blocked, nullptr, failed) == IsoError::WriteFailed);
+  CHECK(failed.find("\xce\xb1\xcf\x81\xcf\x87\xce\xb5\xce\xaf\xce\xbf") != std::string::npos);
+}
+
 MINITEST_MAIN()

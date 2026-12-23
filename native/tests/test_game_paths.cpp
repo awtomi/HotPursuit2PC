@@ -78,4 +78,16 @@ TEST(launcher_reads_the_exe_log_and_falls_back_to_native_log) {
   CHECK(LogToRead(kData, L"nfshp2", Has({})) == kData / L"nfshp2.log");  // nothing yet: the new name
 }
 
+TEST(accented_and_non_latin_folders_resolve) {
+  const fs::path data = L"C:\\Users\\Jos\u00e9 \u0141ukasz\\\u0414\u0430\u043d\u043d\u044b\u0435";
+  const std::wstring ini = L"  \"D:\\\u03a0\u03b1\u03b9\u03c7\u03bd\u03af\u03b4\u03b9\u03b1\\disc\"  ";
+  const fs::path disc = L"D:\\\u03a0\u03b1\u03b9\u03c7\u03bd\u03af\u03b4\u03b9\u03b1\\disc";
+  const DiscChoice c = ResolveDisc({}, ini, data, kExe, Has({disc}));
+  CHECK(c.source == DiscSource::Ini);
+  CHECK(c.path == disc);
+  const CodeChoice code = ResolveCode({}, kExe, data, Has({data / L"hp2code.dll"}));
+  CHECK(code.source == CodeSource::DataDir);
+  CHECK(code.path == data / L"hp2code.dll");
+}
+
 MINITEST_MAIN()

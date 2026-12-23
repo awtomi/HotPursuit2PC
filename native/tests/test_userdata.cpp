@@ -227,6 +227,21 @@ TEST(migration_copies_saves_once_and_never_touches_the_original) {
   CHECK_EQ(Get(fresh / "saves" / "mc0" / "settings.bin"), std::string("s"));
 }
 
+TEST(accented_and_non_latin_folders_migrate_export_and_restore) {
+  const fs::path base = Scratch("unicode") / L"Jos\u00e9 \u0141ukasz";
+  const fs::path old = base / L"\u03a0\u03b1\u03bb\u03b9\u03ac", fresh = base / L"\u0414\u0430\u043d\u043d\u044b\u0435";
+  Put(old / "saves" / "mc0" / "BASLUS-20362" / "career.bin", "career");
+  std::string log;
+  CHECK(MigrateFirstRun(fresh, {old}, log));
+  CHECK(log.find("\xce\xa0\xce\xb1\xce\xbb\xce\xb9\xce\xac") != std::string::npos);  // the old folder's name, in UTF-8
+  fs::path zip;
+  std::wstring error, kept;
+  CHECK(ExportCard(fresh / "saves", zip, error));
+  Put(fresh / "saves" / "mc0" / "BASLUS-20362" / "career.bin", "changed");
+  CHECK(RestoreCard(fresh / "saves", zip, kept, error));
+  CHECK_EQ(Get(fresh / "saves" / "mc0" / "BASLUS-20362" / "career.bin"), std::string("career"));
+}
+
 TEST(migration_skips_what_is_not_there) {
   const fs::path base = Scratch("migrate-none");
   std::string log;

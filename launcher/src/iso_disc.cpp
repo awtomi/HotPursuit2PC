@@ -182,7 +182,11 @@ IsoError IsoImage::Extract(const fs::path& to, const std::function<bool(std::uin
   std::error_code ec;
   const std::uint64_t total = TotalBytes();
   fs::create_directories(to, ec);
-  if (ec) return failed = to.string(), IsoError::WriteFailed;
+  // (UTF-8, not to.string(): that throws for a letter the PC's code page does not have)
+  if (ec) {
+    const std::u8string u = to.u8string();
+    return failed.assign(u.begin(), u.end()), IsoError::WriteFailed;
+  }
   const fs::space_info sp = fs::space(to, ec);
   if (!ec && sp.available < total) return IsoError::NoSpace;
   std::uint64_t done = 0;
