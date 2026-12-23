@@ -508,6 +508,7 @@ TEST(unusable_replacements_are_skipped_and_quarantined_once) {
   texpack::QuarantineClear();
   // scratch inside the build tree (per process: parallel ctest runs must not share it)
   const std::filesystem::path dir = std::filesystem::current_path() / (L"texquar-" + std::to_wstring(GetCurrentProcessId()));
+  std::filesystem::remove_all(dir);  // (a reused process id must not find old files)
   std::filesystem::create_directories(dir);
   // 1: bytes that are not a PNG
   const std::filesystem::path bad = dir / L"0123456789ABCDEF-16x8.png";

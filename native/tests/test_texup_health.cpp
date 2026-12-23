@@ -17,6 +17,8 @@ namespace {
 fs::path Scratch() {
   fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "texup-health" / std::to_string(_getpid());
   std::error_code ec;
+  static const bool cleared = (fs::remove_all(dir, ec), true);  // (once: a reused process id must not find old files)
+  (void)cleared;
   fs::create_directories(dir, ec);
   return dir;
 }

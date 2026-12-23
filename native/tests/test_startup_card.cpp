@@ -198,6 +198,7 @@ TEST(placement_is_bottom_right_inside_the_safe_area_at_every_resolution) {
 TEST(the_setting_parses_defaults_to_on_and_the_environment_wins) {
   const fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "startup-card-tests" / std::to_string(_getpid());
   std::error_code ec;
+  fs::remove_all(dir, ec);  // (a reused process id must not find an old ini)
   fs::create_directories(dir, ec);
   const std::wstring ini = (dir / L"hp2native.ini").wstring();
   CHECK_EQ(overlayini::LoadStartupCardFile(ini), 1);  // no file: on

@@ -45,6 +45,7 @@ TEST(face_buttons_and_menu_buttons_are_named_per_style) {
 
 TEST(glyph_style_is_label_only_and_round_trips_through_hp2native_ini) {
   std::filesystem::path dir = std::filesystem::path(HP2_TEST_DATA_DIR) / std::to_string(_getpid());
+  std::filesystem::remove_all(dir);  // (a reused process id must not find an old ini)
   std::filesystem::create_directories(dir);
   const std::wstring ini = (dir / L"hp2native.ini").wstring();
   ctl::Config c;

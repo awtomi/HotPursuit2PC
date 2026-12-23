@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 TEST(framerate_round_trips_0_1_2_and_clamps_unknown_values) {
   const fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "framerate-ui-tests" / std::to_string(_getpid());
   std::error_code ec;
+  fs::remove_all(dir, ec);  // (a reused process id must not find an old ini)
   fs::create_directories(dir, ec);
   const std::wstring ini = (dir / L"hp2native.ini").wstring();
   CHECK_EQ(framerate::LoadFile(ini, 1), 1);  // no file: the fallback
@@ -37,6 +38,7 @@ TEST(framerate_round_trips_0_1_2_and_clamps_unknown_values) {
 TEST(present_cap_defaults_to_4_and_clamps_and_hp2_fps_parses) {
   const fs::path dir = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / "framerate-ui-tests" / (std::to_string(_getpid()) + "c");
   std::error_code ec;
+  fs::remove_all(dir, ec);  // (a reused process id must not find an old ini)
   fs::create_directories(dir, ec);
   const std::wstring ini = (dir / L"hp2native.ini").wstring();
   CHECK_EQ(framerate::LoadCap(ini), 4);  // no key
