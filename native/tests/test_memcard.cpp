@@ -9,7 +9,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -302,6 +304,85 @@ TEST(autosave_is_turned_on_only_when_there_is_no_save) {
   CHECK(autosave::Allowed("1", L"enhanced"));
   CHECK(!autosave::Allowed("0", L""));
   CHECK(!autosave::Allowed(nullptr, L"ps2"));
+}
+
+namespace {
+// The game's words the two autosave rules read, as a map: the Autosave screen open, its saver just done with the card check.
+constexpr std::uint32_t kObject = 0x00500000, kCard = 0x00600000;
+struct Game {
+  std::map<std::uint32_t, std::uint32_t> words;
+  Game() {
+    words[autosave::kScreen] = kObject;
+    words[kObject + 60] = 1;              // the saver runs
+    words[kObject + 24] = 2;              // state: card check done
+    words[kObject + 28] = 1;              // mark
+    words[kObject + 12] = kObject + 32;   // its wrapper
+    words[kObject + 32] = kCard;          // the card object
+    words[kCard + 376] = autosave::kCardVtable;
+    words[kCard + 1460] = 1;              // a save exists
+  }
+  bool Skip(std::uint32_t fn = 0x03) {
+    return autosave::SkipOverwriteQuestion(
+        fn, [this](std::uint32_t a) { return words.count(a) ? words[a] : 0u; }, [this](std::uint32_t a, std::uint32_t v) { words[a] = v; },
+        [](std::uint32_t a, std::uint32_t n) { return static_cast<std::uint64_t>(a) + n <= 0x02000000; });
+  }
+  autosave::Question Question() {
+    return autosave::QuestionShown([this](std::uint32_t a) { return words.count(a) ? words[a] : 0u; },
+                                   [](std::uint32_t a, std::uint32_t n) { return static_cast<std::uint64_t>(a) + n <= 0x02000000; });
+  }
+};
+}  // namespace
+
+TEST(autosave_overwrites_without_the_question) {
+  for (const std::uint32_t fn : {0x03u, 0x72u}) {
+    Game g;
+    CHECK(g.Skip(fn));
+    CHECK_EQ(g.words[kCard + 1460], 0u);
+  }
+}
+
+TEST(the_question_stays_unless_every_check_holds) {
+  const std::pair<std::uint32_t, std::uint32_t> changes[] = {
+      {autosave::kScreen, 0},          {autosave::kScreen, 0x02000000}, {autosave::kScreen, kObject + 2},
+      {kObject + 24, 1},               {kObject + 24, 6},               {kObject + 24, 7},
+      {kObject + 24, 15},              {kObject + 60, 0},               {kObject + 28, 0},
+      {kObject + 12, kObject + 36},    {kObject + 32, 0},               {kObject + 32, 0x01FFFF00},
+      {kObject + 32, kCard + 2},       {kCard + 376, 0x002AD5A0},       {kCard + 1460, 0},
+  };
+  for (const auto& [address, value] : changes) {
+    Game g;
+    g.words[address] = value;
+    const auto before = g.words[kCard + 1460];
+    CHECK(!g.Skip());
+    CHECK_EQ(g.words[kCard + 1460], before);
+  }
+  for (const std::uint32_t fn : {0x02u, 0x05u, 0x0Fu}) {
+    Game g;
+    CHECK(!g.Skip(fn));
+    CHECK_EQ(g.words[kCard + 1460], 1u);
+  }
+}
+
+TEST(saving_by_hand_is_never_touched_and_still_asks) {
+  Game g;  // Options > Save/Load > Save: the other screen's object, the same state, mark and save
+  g.words[autosave::kScreen] = 0;
+  g.words[autosave::kManualScreen] = kObject;
+  g.words[kObject + 20] = 2;
+  CHECK(!g.Skip());
+  CHECK_EQ(g.words[kCard + 1460], 1u);
+  CHECK(g.Question() == autosave::Question::None);
+  g.words[kObject + 20] = 7;
+  CHECK(g.Question() == autosave::Question::Manual);
+  Game a;
+  a.words[kObject + 24] = 7;
+  CHECK(a.Question() == autosave::Question::Autosave);
+}
+
+TEST(when_the_autosave_still_asks) {
+  CHECK(!autosave::AsksBeforeOverwrite(nullptr, L""));  // the default: it does not
+  CHECK(!autosave::AsksBeforeOverwrite("0", L"enhanced"));
+  CHECK(autosave::AsksBeforeOverwrite("1", L""));
+  CHECK(autosave::AsksBeforeOverwrite(nullptr, L"ps2"));  // PlayStation 2 Native Edition: as the console
 }
 
 MINITEST_MAIN()

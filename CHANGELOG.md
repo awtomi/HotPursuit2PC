@@ -10,6 +10,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ### Changed
 - When the memory card holds no save yet, the game's autosave is turned on (not under the PlayStation 2 Native Edition profile). An existing save keeps its own choice. Progress is kept only with autosave on or after a save by hand. Saving a career from start to finish has not been tested.
+- Autosave overwrites the save without asking; the save before it is kept. Saving by hand (Options > Save/Load) still asks, and the PlayStation 2 Native Edition profile asks before every autosave, as the console did.
 - The setup no longer starts HD textures by itself: its last screen asks, with the space they need. Every generation checks the free space first.
 - Reset to Defaults puts back only the Display or Performance page in front; the language and controls stay.
 - Change Disc opens the Disc step (drive, .iso or folder). Without a disc there is no green tick, Play reads Choose your disc, and Skip Setup leaves the setup unfinished.

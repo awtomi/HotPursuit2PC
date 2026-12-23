@@ -1652,13 +1652,37 @@ void LogCardChange(std::uint32_t fn, const std::vector<std::uint32_t>& send, std
   else if (cmd == 0x0F || cmd == 0x79)
     Log("save: Delete %.*s -> %d", length, path, result);
 }
+// [launcher] profile of launcher.ini in the data root ("ps2", "enhanced" or empty).
+std::wstring LauncherProfile() {
+  wchar_t profile[16] = {};
+  GetPrivateProfileStringW(L"launcher", L"profile", L"", profile, 16, (userdata::Root() / L"launcher.ini").c_str());
+  return profile;
+}
+// Autosave overwrites without asking (autosave_default.h).
+void AutosaveOverwrite(std::uint32_t fn) {
+  static const bool asks = autosave::AsksBeforeOverwrite(std::getenv("HP2_AUTOSAVE_ASK"), LauncherProfile().c_str());
+  if (!g_knownElf || asks) return;
+  if (autosave::SkipOverwriteQuestion(
+          fn, [](std::uint32_t a) { return Rd<std::uint32_t>(a); }, [](std::uint32_t a, std::uint32_t v) { Wr<std::uint32_t>(a, v); },
+          [](std::uint32_t a, std::uint32_t n) { return InRam(a, n); }))
+    Log("save: autosave overwrites the save without asking (the older one is kept)");
+}
+// The game's own overwrite question, when a saver starts showing it.
+void LogOverwriteQuestion() {
+  if (!g_knownElf) return;
+  static autosave::Question shown = autosave::Question::None;
+  const autosave::Question now = autosave::QuestionShown([](std::uint32_t a) { return Rd<std::uint32_t>(a); },
+                                                         [](std::uint32_t a, std::uint32_t n) { return InRam(a, n); });
+  if (now == shown) return;
+  shown = now;
+  if (now != autosave::Question::None)
+    Log("save: the game asks before overwriting (%s)", now == autosave::Question::Autosave ? "autosave" : "manual save");
+}
 // Autosave on when the card holds no save (autosave_default.h).
 void DefaultAutosave(std::uint32_t fn, const std::vector<std::uint32_t>& send, std::int32_t result) {
   static autosave::FirstLook look;
   if (!g_knownElf || !look.NoSave(fn, send.data(), send.size(), result)) return;
-  wchar_t profile[16] = {};
-  GetPrivateProfileStringW(L"launcher", L"profile", L"", profile, 16, (userdata::Root() / L"launcher.ini").c_str());
-  if (!autosave::Allowed(std::getenv("HP2_AUTOSAVE"), profile)) {
+  if (!autosave::Allowed(std::getenv("HP2_AUTOSAVE"), LauncherProfile().c_str())) {
     Log("save: no save on the card; autosave left as the game has it (HP2_AUTOSAVE=0 or PS2 profile)");
     return;
   }
@@ -1767,6 +1791,7 @@ void DeliverInterrupts() {
     ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
     ApplyGamePatches();
     LogAutosaveFlag();
+    LogOverwriteQuestion();
     if (g_turboUntil == ~0ull && g_menuMusic && g_turbo != 1.0) g_turboUntil = g_vblanks;  // HP2_TURBO_UNTIL=menu
     if (g_turboUntil && g_vblanks == g_turboUntil) {
       g_turbo = 1.0;
@@ -3330,6 +3355,7 @@ void Hook(NativeState& s) {
         if (const std::string backup = mc::TakeBackupReport(); !backup.empty()) Log("%s", backup.c_str());
         LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
         DefaultAutosave(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
+        AutosaveOverwrite(fn);
       }
       static int logged = 0;
       if (logged++ < 200) {
