@@ -38,6 +38,7 @@
 #include "audio.h"
 #include "streamer_speech.h"
 #include "escape_key.h"
+#include "race_log.h"
 #include "screen_state.h"
 #include "gs.h"
 #include "gs_gpu.h"
@@ -2088,7 +2089,20 @@ int g_movieCount = 0;         // movies started (each one's number tells the win
 std::mutex g_movieMutex;
 std::vector<std::pair<std::uint64_t, std::uint32_t>> g_movieChunks;  // disc offset and size of each sound chunk, in order
 std::vector<std::uint64_t> g_movieStarts;                            // offset of each chunk in the joined sound
+// C3: which track and cars the game reads, by the first sector of their files on the disc (race_log.h).
+racelog::Tracker g_race;
+struct DiscName {
+  std::uint32_t end = 0;  // first sector after the file
+  bool car = false;
+  std::string name;
+};
+std::map<std::uint32_t, DiscName> g_discNames;
+void NoteDiscName(std::uint32_t lsn) {
+  auto it = g_discNames.upper_bound(lsn);
+  if (it != g_discNames.begin() && lsn < (--it)->second.end) g_race.File(it->second.car, it->second.name);
+}
 void NoteDiscRead(std::uint32_t lsn, const std::uint8_t* data) {
+  NoteDiscName(lsn);
   if (std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "AVI ", 4) == 0) {
     g_aviLsn = lsn;
     std::uint32_t w = 0, h = 0;
@@ -2206,6 +2220,21 @@ bool DiscFind(std::string path, std::uint32_t& lsn, std::uint32_t& size) {
   }
   return !parts.empty();
 }
+// Finds the track and car files in the disc's Z fileset (NFSHP2\ZDIR.BIN: hash, sector in ZZDATA.BIN, bytes; 12 bytes each).
+void IndexDiscNames() {
+  std::uint32_t dirLsn = 0, dirSize = 0, dataLsn = 0, dataSize = 0;
+  if (!DiscFind("NFSHP2\\ZDIR.BIN", dirLsn, dirSize) || !DiscFind("NFSHP2\\ZZDATA.BIN", dataLsn, dataSize) || dirSize < 12 || dirSize > 0x100000) return;
+  std::vector<std::uint8_t> dir(dirSize);
+  if (!DiscRead(dirLsn * 2048ull, dir.data(), dirSize)) return;
+  std::unordered_map<std::uint32_t, racelog::Named> names;
+  for (racelog::Named& n : racelog::NamedFiles()) names.emplace(n.hash, std::move(n));
+  for (std::size_t o = 0; o + 12 <= dir.size(); o += 12) {
+    std::uint32_t r[3];
+    std::memcpy(r, &dir[o], 12);
+    const auto it = names.find(r[0]);
+    if (it != names.end() && r[2]) g_discNames[dataLsn + r[1]] = {dataLsn + r[1] + (r[2] + 2047) / 2048, it->second.car, it->second.name};
+  }
+}
 struct OpenFile {
   std::uint32_t lsn = 0, size = 0, pos = 0;
 };
@@ -2238,6 +2267,7 @@ int FileRead(int fd, std::uint32_t buffer, std::uint32_t size) {
   const std::uint32_t n = std::min(size, f.size - f.pos);
   if (n == 0 || !InRam(buffer, n)) return 0;
   if (!DiscRead(f.lsn * 2048ull + f.pos, g_ram + Phys(buffer), n)) return -5;
+  NoteDiscName(f.lsn + f.pos / 2048);
   f.pos += n;
   return static_cast<int>(n);
 }
@@ -3071,12 +3101,20 @@ void PadPoll() {
     gpu::SetScreenName(name);
     memcpy(screenName, name, sizeof screenName);
     g_padScreenKind = !name[0] ? 0 : screenstate::IsPause(name) ? 2 : std::strcmp(name, "Select Car") == 0 ? 3 : 1;  // (CurrentPadContext)
-    static const bool screenLog = getenv("HP2_SCREEN_LOG") != nullptr;
+    static const bool screenLog = [] { const char* e = getenv("HP2_SCREEN_LOG"); return !e || std::strcmp(e, "0") != 0; }();
     static std::string lastName = "?";
-    if (screenLog && lastName != name)
+    static int screenLines = 0;
+    if (screenLog && lastName != name && name[0] && screenLines++ < 500)
       Log("screen: vblank %llu (game second %.1f) \"%s\" (list %08X cur %08X)", static_cast<unsigned long long>(g_vblanks),
           static_cast<double>(g_vblanks) * 1001.0 / 60000.0, name, list, cur);
     lastName = name;
+    if (g_knownElf) {  // C3: the race lines
+      g_race.Screen(name);
+      const std::uint32_t rcState = ptr(0x00330218);
+      const std::string line = g_race.Tick(Rd<std::uint32_t>(0x003305C4), rcState ? Rd<std::uint32_t>(rcState) : 0, g_vblanks,
+                                           gs::GetStats().flips, gs::FrameRate60());
+      if (!line.empty()) Log("%s", line.c_str());
+    }
   }
   {  // Esc: the game's Back in menus, Start in the race / on the pause menu (escape_key.h); HP2_ESC_AT="s,s" for scripts
     static esckey::Pulse esc;
@@ -3625,6 +3663,7 @@ int wmain(int argc, wchar_t** argv) {
       g_disc = hp2::VirtualDisc::Open(rom.wstring(), error);
       if (!g_disc) fail("cannot open the disc from the ROM folder: {}", error);
       Log("Disc: %s", g_disc->Description().c_str());
+      IndexDiscNames();
       {  // memory card: <data root>\saves\mc0 (userdata.h; the executable's folder when portable)
         Log("Data root: %s%s", to_utf8(userdata::Root()).c_str(), userdata::Root() == userdata::ExeDir() ? " (portable)" : "");
         std::string migration;
@@ -3759,6 +3798,7 @@ int wmain(int argc, wchar_t** argv) {
 
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
+    if (const std::string line = g_race.Finish(g_vblanks, gs::GetStats().flips); !line.empty()) Log("%s", line.c_str());
     Log("---");
     Log("Stopped: %s", g_stopReason.c_str());
     Log("Ran %.1f s: %llu refreshes, %llu entries into native game code, %llu kernel calls, %llu I/O calls",

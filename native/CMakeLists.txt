@@ -119,6 +119,8 @@ if(BUILD_TESTING)
   target_include_directories(test_apply_shortcut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_framerate_ui SOURCES tests/test_framerate_ui.cpp LIBS user32)  # [graphics] framerate 0/1/2 round-trip, F1 tab underline slide / reduce_motion snap
   target_include_directories(test_framerate_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_race_log SOURCES tests/test_race_log.cpp)  # race start / end lines, track and car names (header only)
+  target_include_directories(test_race_log PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_cpu_level SOURCES tests/test_cpu_level.cpp)  # hp2code.dll CPU level from CPUID bits, package string, gate message (header only)
