@@ -518,12 +518,14 @@ struct Transfer {
   u32 x = 0, y = 0;            // next pixel
   u32 shift = 0, mask = ~0u;   // T8H / T4HL / T4HH: index bits placed in the alpha byte of a CT32 word
   bool written = false;        // pixels since the last page-version bump
+  bool checked = false;        // `overTarget` was worked out (with the first data)
+  bool overTarget = false;     // a GPU target covers the rectangle: what arrives replaces its picture even if memory held the same bytes
 } g_xfer;
 // The page versions of a transfer's rectangle are bumped when it completes, or before anything decodes texels or a palette
 // while it is still running (bumping them for every chunk of image data cost ~3% of the game's thread).
 void BumpTransferPages();
 inline void FlushTransferPages() {
-  if (g_xfer.written) BumpTransferPages();
+  if (g_xfer.written || g_xfer.overTarget) BumpTransferPages();
 }
 
 // privileged registers
@@ -3208,10 +3210,11 @@ Surf g_xferSurf = {};
 int g_uploadSlowOverride = -1;  // tests: 1 per-pixel upload, 0 block upload, -1 HP2_UPLOAD_SLOW decides
 
 void BumpTransferPages() {  // page versions of the transfer rectangle (texture cache), once per chunk of image data
-  if (!g_xfer.written) return;
-  g_xfer.written = false;
-  BumpRect(g_xferSurf, static_cast<int>(g_xfer.x0), static_cast<int>(g_xfer.x0 + g_xfer.w) - 1, static_cast<int>(g_xfer.y0),
-           static_cast<int>(g_xfer.y0 + g_xfer.h) - 1);
+  if (!g_xfer.written && !g_xfer.overTarget) return;
+  if (g_xfer.written)
+    BumpRect(g_xferSurf, static_cast<int>(g_xfer.x0), static_cast<int>(g_xfer.x0 + g_xfer.w) - 1, static_cast<int>(g_xfer.y0),
+             static_cast<int>(g_xfer.y0 + g_xfer.h) - 1);
+  g_xfer.written = g_xfer.overTarget = false;
   // GPU renderer: a finished upload into a frame buffer the GPU holds goes into its target too (CT32/CT24); any other upload
   // over pages a target covers makes GS memory the truth there again (the target is dropped)
   if (gpu::Enabled() && !(!g_xfer.active && (g_xfer.psm == CT32 || g_xfer.psm == CT24) && gpu::HoldsBuffer(g_xfer.bp, g_xfer.bw))) {
@@ -3251,7 +3254,7 @@ void BeginTransfer() {
   g_xfer.pos = 0;
   g_xfer.x = g_xfer.x0;
   g_xfer.y = g_xfer.y0;
-  g_xfer.written = false;
+  g_xfer.written = g_xfer.checked = g_xfer.overTarget = false;
   const u32 psm = g_xfer.psm;
   const bool high = psm == T8H || psm == T4HL || psm == T4HH;
   g_xfer.shift = psm == T8H || psm == T4HL ? 24 : psm == T4HH ? 28 : 0;
@@ -3472,6 +3475,19 @@ void DoImageData(const std::uint8_t* data, std::size_t bytes) {
   Ticks timer(g_stats.transferTicks);
   if (g_mem.empty()) DoReset();
   g_stats.transferBytes += bytes;
+  if (!g_xfer.checked) {
+    // A game clears a buffer and uploads a picture over it every refresh. The clear is in the GPU's target only, so memory still holds
+    // the picture of the refresh before and nothing changes there; the target must go all the same, or its read-back is stored over
+    // the picture (the title screen flickered between the logo and stripes).
+    g_xfer.checked = true;
+    if (gpu::Enabled()) {
+      static std::vector<u16> pages;
+      pages.clear();
+      ForPages(g_xferSurf, static_cast<int>(g_xfer.x0), static_cast<int>(g_xfer.x0 + g_xfer.w) - 1, static_cast<int>(g_xfer.y0),
+               static_cast<int>(g_xfer.y0 + g_xfer.h) - 1, [](u32 page) { pages.push_back(static_cast<u16>(page)); });
+      g_xfer.overTarget = gpu::CoversPages(pages);
+    }
+  }
   static const bool envSlow = [] { const char* e = getenv("HP2_UPLOAD_SLOW"); return e && *e == '1'; }();
   const bool slow = g_uploadSlowOverride >= 0 ? g_uploadSlowOverride != 0 : envSlow;
   if (!slow) {
