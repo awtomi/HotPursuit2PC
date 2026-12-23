@@ -29,4 +29,12 @@ inline std::uint32_t Pack(std::uint32_t psm, std::uint32_t rgba, bool wide = fal
   }
 }
 
+// FRAME.FBMSK as a mask over the raw value memory stores. The register always masks an 8-8-8-8 pixel; a 16-bit buffer keeps bits
+// 3-7, 11-15, 19-23 and 31 of it. (The game's copies through 16-bit views rely on it: 0x3FFF there leaves exactly the byte that is
+// the alpha of the 32-bit pixel, 0x7FFF its upper seven bits.)
+constexpr std::uint32_t FrameMask(std::uint32_t psm, std::uint32_t fbmsk) {
+  if (psm != 0x02 && psm != 0x0A) return fbmsk;
+  return ((fbmsk >> 3) & 0x1F) | (((fbmsk >> 11) & 0x1F) << 5) | (((fbmsk >> 19) & 0x1F) << 10) | (((fbmsk >> 31) & 1) << 15);
+}
+
 }  // namespace colorpack

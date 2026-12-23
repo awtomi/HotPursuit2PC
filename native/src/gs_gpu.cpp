@@ -7,6 +7,7 @@
 // texel addressing. Blending: the shader computes the source part of ((A - B) * C >> 7) + D and outputs C (0..128 scale ->
 // 0..1) as the second source; the destination part is fixed-function (SRC1_ALPHA factors, add/subtract).
 #include "gs_gpu.h"
+#include "colorpack.h"
 #include "gs_lowres.h"
 #include "present_repeat.h"
 #include "scale_hold.h"
@@ -2611,7 +2612,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     c.dither[2] = 1;
   }
   // frame buffer mask: whole channels only
-  const u32 fbmsk = static_cast<u32>(frame >> 32);
+  const u32 fbmsk = colorpack::FrameMask(fpsm, static_cast<u32>(frame >> 32));
   u32 mask = 0;
   if (is16) {
     if ((fbmsk & 0x001F) != 0x001F) mask |= D3D11_COLOR_WRITE_ENABLE_RED;

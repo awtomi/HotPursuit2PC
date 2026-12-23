@@ -1988,7 +1988,7 @@ Pipe BuildPipe(bool flat, bool direct = false) {
   p.tme = (g_prim >> 4) & 1; p.abe = (g_prim >> 6) & 1; p.fst = (g_prim >> 8) & 1; p.flat = flat;
   const u32 fbp = static_cast<u32>(c.frame & 0x1FF) * 32, fbw = static_cast<u32>((c.frame >> 16) & 63);
   p.fpsm = static_cast<u32>((c.frame >> 24) & 0x3F);
-  p.fbmsk = static_cast<u32>(c.frame >> 32);
+  p.fbmsk = colorpack::FrameMask(p.fpsm, static_cast<u32>(c.frame >> 32));
   p.zpsm = 0x30 | static_cast<u32>((c.zbuf >> 24) & 15);
   p.zmsk = ((c.zbuf >> 32) & 1) != 0;
   p.zte = ((c.test >> 16) & 1) != 0;
