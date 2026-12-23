@@ -41,6 +41,7 @@ include(CTest)   # defines BUILD_TESTING (ON by default) and enables testing
 add_subdirectory(tests/harness)
 add_subdirectory(assets-pipeline)
 add_subdirectory(recomp)
+add_subdirectory(engine/vdisc) # before native/: the game links it; needs no Play! source
 add_subdirectory(native)     # the native runtime: no reference-core code
 add_subdirectory(launcher)   # the player's front end of the native game (ADR 0016)
 add_subdirectory(tools/disc_probe)  # hp2-disc-probe: read-only edition probe

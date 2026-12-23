@@ -68,12 +68,6 @@ if(HP2_ROOT_BUILD_TESTING AND TARGET CodeGenTestSuite)
   set_target_properties(CodeGenTestSuite PROPERTIES EXCLUDE_FROM_ALL FALSE)
 endif()
 
-# ---- virtual disc: the ROM folder as disc sectors (our code, C++20 like hp2core) ----
-add_library(hp2vdisc STATIC vdisc/virtual_disc.cpp vdisc/virtual_disc.h)
-set_target_properties(hp2vdisc PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_include_directories(hp2vdisc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdisc)
-target_link_libraries(hp2vdisc PRIVATE hp2core)
-
 # ---- the reference core's state layout, for translated code (ADR 0009) ----------
 # Used by the launcher (to check a code package) and by the converter (to translate for it).
 add_library(hp2reflayout STATIC src/reference_layout.cpp src/reference_layout.h)
