@@ -100,7 +100,7 @@ game data in git.
 
 ## What is in progress: the native runtime (to become ADR 0012 — not written yet)
 
-`native/` → `nfshp2.exe (HotPursuit2Native.exe before v0.5.6)`: links **none** of the reference core (only `hp2recomp`: ELF reader, helpers).
+`native/` → `nfshp2.exe (HotPursuit2Native.exe up to v0.5.10)`: links **none** of the reference core (only `hp2recomp`: ELF reader, helpers).
 
 - Loads `SLUS_203.62` from the ROM folder into its own 32 MB, loads `hp2code.dll` built for **its own state layout**
   (`recomp/include/hp2/native_state.h`: `NativeState`, `native_code_layout()`, the hook list `kNativeHooks`).

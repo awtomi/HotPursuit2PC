@@ -135,7 +135,7 @@ What's in here:
   THIRD_PARTY_NOTICES.md    the same notices of the optional tools (Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn)
 
 HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results, but it is not included
-and nothing is downloaded: install it yourself if you want it (see the notices), or use the built-in filter.
+and it is never downloaded by itself: install it yourself if you want it (see the notices), or use the built-in filter.
 "@
 Set-Content -LiteralPath (Join-Path $out 'README.txt') -Value $readme -Encoding utf8
 

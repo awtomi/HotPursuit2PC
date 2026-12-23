@@ -89,7 +89,7 @@ release docs (owner tags and publishes).
 - i5-3380M: https://www.intel.com/content/www/us/en/products/sku/71256/intel-core-i53380m-processor-3m-cache-up-to-3-60-ghz/specifications.html
 - Windows 11 25H2 supported Intel CPUs: https://learn.microsoft.com/en-us/windows-hardware/design/minimum/supported/windows-11-25h2-supported-intel-processors
 
-## 9. Migration note v0.5.6 (exe rename)
+## 9. Migration note: exe rename (after v0.5.10)
 The game exe is now `nfshp2.exe` (was `HotPursuit2Native.exe`). The change moves no player data: saves, `hp2native.ini`,
 caches and textures stay where they are (`%LOCALAPPDATA%\HotPursuit2PC` when installed, the folder next to the exe when
 portable). Only two things change: the exe name and the game log, now `<exe stem>.log` (`nfshp2.log`; the launcher still reads

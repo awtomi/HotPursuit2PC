@@ -264,7 +264,7 @@ Name: "{autodesktop}\Hot Pursuit 2 PC"; Filename: "{app}\HotPursuit2Launcher.exe
 Filename: "{app}\HotPursuit2Launcher.exe"; Description: "{cm:LaunchProgram,Hot Pursuit 2 PC}"; Flags: nowait postinstall skipifsilent
 
 [InstallDelete]
-; the game exe was HotPursuit2Native.exe before v0.5.6 (now nfshp2.exe); the player's data folder is untouched
+; the game exe was HotPursuit2Native.exe up to v0.5.10 (now nfshp2.exe); the player's data folder is untouched
 Type: files; Name: "{app}\HotPursuit2Native.exe"
 Type: files; Name: "{app}\native\HotPursuit2Native.exe"
 

@@ -212,7 +212,7 @@ Paths FindPaths() {
     return fs::path();
   };
   const fs::path exeDir = fs::path(buffer).parent_path();
-  // nfshp2.exe is the game's name; HotPursuit2Native.exe (before v0.5.6) is still found for one release.
+  // nfshp2.exe is the game's name; HotPursuit2Native.exe (up to v0.5.10) is still found for one release.
   p.game = first({p.dir / L"nfshp2.exe", exeDir / L"nfshp2.exe", exeDir.parent_path() / L"native" / L"nfshp2.exe",
                   p.dir / L"HotPursuit2Native.exe", exeDir / L"HotPursuit2Native.exe", exeDir.parent_path() / L"native" / L"HotPursuit2Native.exe"});
   if (p.game.empty()) p.game = p.dir / L"nfshp2.exe";

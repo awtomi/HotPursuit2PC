@@ -123,7 +123,7 @@ TEST(the_controls_card_texts_fit_their_budgets_in_every_language) {
   struct Case { const wchar_t* key; int chars; };
   const Case cases[] = {{L"Controls", 12},     {L"Accelerate", 18},   {L"Brake", 18},          {L"Steer", 18},         {L"Nitro", 18},
                         {L"Handbrake", 18},    {L"Look back", 18},    {L"Change view", 18},    {L"Pause", 18},         {L"Settings menu", 18},
-                        {L"Switch tabs", 18},  {L"Screenshot", 18},   {L"Shown at every start - change in System", 48},
+                        {L"Switch tabs", 18},  {L"Screenshot", 18},   {L"Shown at every start - change in Controls", 48},
                         {L"Show controls card", 28}, {L"Controls card at start", 32},
                         {L"Reduce in-game animations", 32}};
   const int saved = i18n::Get();

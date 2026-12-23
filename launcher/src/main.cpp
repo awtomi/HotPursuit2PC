@@ -2493,7 +2493,7 @@ const SettingRow kRows[] = {
     {-13, L"", Page::Audio, L"The loudness of the police radio and the other spoken voices."},
     {-6, L"", Page::Launcher,
      L"Turns off the launcher's background motion, zoom effects and translucency for snappier menus on slow PCs. Applies to the "
-     L"launcher only. Game animations and the 120 FPS mode are set separately in F1 (System)."},
+     L"launcher only. In the game, F1 sets animations (System) and frame rate (Performance)."},
     {-18, L"", Page::Launcher,
      L"How the launcher changes from one page to another. Slide is the subtle default; Game imitates the game's own menus, with the "
      L"rows landing one after another. Off is instant, and Reduce animations and effects turns every transition off."},
@@ -2782,7 +2782,7 @@ void PaintSettings(Graphics& gr) {
   const int left = twoCols ? (n + 1) / 2 : n;
   float top = 150;
   if (g.page == Page::Launcher) {  // its note: these options change only this window
-    const std::wstring sub = T(L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).");
+    const std::wstring sub = T(L"Applies to the launcher only. In the game, F1 sets animations (System) and frame rate (Performance).");
     const float subH = st::PlainHeight(gr, sub, availW - 4, 14);
     Body(gr, sub, RectF(kIn0 + 4, top, availW - 4, subH), pal.dim, 14);
     top += subH + 10;
@@ -3338,8 +3338,8 @@ void PaintTextures(Graphics& gr) {
   Body(gr, scaleGuide, RectF(x, guideY, availW, guideH), pal.dim, 14);  // (the 2x / 4x / 8x guide, under the scale selector)
   Section(gr, L"Upscaler", x, 262 + dyU, std::min(300.0f, w));
   // (the Real-ESRGAN Folder row lives in the Advanced group below Generate)
-  row(kTexGpu, 6, 288 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Safe (Direct3D 12)", true);
-  Body(gr, L"Safe is slower but avoids black textures and GPU errors on some newer graphics cards and drivers.", RectF(x, 320 + dyU, w, 44), pal.dim, 14);  // (two lines of the 16 px floor)
+  row(kTexGpu, 6, 288 + dyU, L"Real-ESRGAN GPU", g.cfg.esrganGpu == 1 ? L"Fast (native Vulkan)" : L"Automatic (recommended)", true);
+  Body(gr, L"Automatic picks the fastest device and redoes black textures or GPU errors on a slower, safer one.", RectF(x, 320 + dyU, w, 44), pal.dim, 14);  // (two lines of the 16 px floor)
   {  // Hardware Usage: the share of this PC the generation may use (threads, video memory per batch)
     const int k = UsageIndex();
     row(kTexUsage, 7, 362 + dyU, L"Hardware Usage", kUsageNames[k], true);
@@ -3567,9 +3567,9 @@ void PaintTextures(Graphics& gr) {
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
   const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. Open the GitHub page, download realesrgan-ncnn-vulkan-20220424-windows.zip "
                                                L"(Releases, v0.2.5.0), then press Import downloaded upscaler and choose the file: the launcher installs it for you. "
-                                               L"Licence: see About. The game and the launcher never download or send anything."
-                                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Nothing is "
-                                               L"downloaded or sent anywhere.";
+                                               L"Licence: see About. Your disc and files are never sent; the launcher checks GitHub for updates."
+                                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Your disc and "
+                                               L"files are never sent; the launcher only checks GitHub for updates.";
   const float footH = st::PlainHeight(gr, foot, textW, 14) + 6.0f;
   Body(gr, foot, RectF(x, footY, textW, footH), pal.faint, 14);
   vw.bottom = footY + footH + 8.0f + vw.dy;
@@ -3619,7 +3619,7 @@ void PaintGuide(Graphics& gr) {
   y += 4;
   text(L"Changed the HD Scale? The button becomes Generate Again at Nx. Clear HD Textures (press twice) removes the HD textures made "
          L"from your disc.", 0, pal.text);
-  text(L"Real-ESRGAN GPU: Safe (Direct3D 12) is slower but avoids black textures; Fast uses the native Vulkan driver.", 0, pal.text);
+  text(L"Real-ESRGAN GPU: Automatic redoes black textures on a slower, safer device; Fast always uses the native Vulkan driver.", 0, pal.text);
   text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, pal.dim);
   Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
 }
@@ -3698,7 +3698,7 @@ void PaintSetup(Graphics& gr) {
       noteY = PaintStorage(gr, sh.GetBottom() + hp2layout::kGapS, storNav + 1) + hp2layout::kGapS;
     }
   }
-  Body(gr, L"Your disc is only ever read. The only thing the launcher asks the internet is the latest release number.", RectF(kIn0, noteY, 900, 22), pal.faint, 14, false);
+  Body(gr, L"Your disc is only ever read. The launcher checks GitHub for updates and downloads only what you ask for.", RectF(kIn0, noteY, 900, 22), pal.faint, 14, false);
   vw.bottom = noteY + 22 + hp2layout::kGapM;
   EndView(gr, view);
 }
@@ -4395,7 +4395,7 @@ void PaintWizard(Graphics& gr) {
     }
     case Step::Look: {
       oheading(L"Reduce animations and effects", L"Smoother on slow PCs — turns off the launcher's animations and effects");
-      Body(gr, L"Applies to the launcher only. Game animations and the 120 FPS mode are set separately in F1 (System).", RectF(x0 + 2, 296, x1 - x0 - 4, 44), pal.dim, 15);
+      Body(gr, L"Applies to the launcher only. In the game, F1 sets animations (System) and frame rate (Performance).", RectF(x0 + 2, 296, x1 - x0 - 4, 44), pal.dim, 15);
       const RectF yes(x0, 360, 640, 60), no(x0, 432, 640, 60);
       const bool fy = Add(kOobeLookYes, yes, 0, 0), fn = Add(kOobeLookNo, no, 1, 0);
       OobeChoice(gr, kOobeLookYes, yes, fy, g.perf);
@@ -5396,7 +5396,7 @@ void ChangeOption(int id, int delta) {
     hdEst.valid = false;
     return;
   }
-  if (id == kTexGpu) {  // Safe (Direct3D 12) <-> Fast (native Vulkan): [textures] esrgan_gpu in launcher.ini
+  if (id == kTexGpu) {  // Automatic <-> Fast (native Vulkan): [textures] esrgan_gpu in launcher.ini
     g.cfg.esrganGpu = g.cfg.esrganGpu == 1 ? 0 : 1;
     SaveConfig(g.paths, g.cfg);
     return;
@@ -5896,7 +5896,7 @@ bool DropFill(int id, Drop& d) {
       if (SlotId(slot) == u.id) cur = static_cast<int>(k);
     }
   } else if (id == kTexGpu) {
-    add(L"Safe (Direct3D 12)");
+    add(L"Automatic (recommended)");
     add(L"Fast (native Vulkan)");
     cur = g.cfg.esrganGpu == 1 ? 1 : 0;
   } else if (id == kTexScale) {

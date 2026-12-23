@@ -164,7 +164,7 @@ bool Render(const Placement& place, glyphs::Device dev, const ctl::Config& cfg, 
       DrawGlyphRow(g, y, rows[i]);
     }
     const float footY = kRowTop + (kRaceRows + kMenuRows) * kRowH + kDividerGap;
-    const st::FitResult foot = st::FitPlain(g, L"Shown at every start - change in System", kCardW - 2 * kLabelX, 13);
+    const st::FitResult foot = st::FitPlain(g, L"Shown at every start - change in Controls", kCardW - 2 * kLabelX, 13);
     st::Plain(g, foot.text, RectF(kLabelX, footY + 4, kCardW - 2 * kLabelX, 22), foot.size, st::col::dim, st::Align::Left);
   }
   return true;

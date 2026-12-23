@@ -249,7 +249,8 @@ through Vulkan (any recent NVIDIA, AMD or Intel GPU with current drivers).
 The built-in filter takes seconds; Real-ESRGAN takes a few minutes, longer at 8x. With Real-ESRGAN, **4x** is the
 recommended HD Scale (8x only for 4K screens; it takes about 17 GB of disk). Licences: Real-ESRGAN BSD 3-Clause (Xintao
 Wang), realesrgan-ncnn-vulkan MIT, ncnn BSD 3-Clause (Tencent); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-Nothing is downloaded or sent anywhere by the game or the launcher.
+Your disc and your files are never sent anywhere, and the game does not use the network. The launcher checks GitHub for updates
+and downloads only what you ask for.
 
 ### Quitting
 
