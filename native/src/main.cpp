@@ -3589,8 +3589,12 @@ int wmain(int argc, wchar_t** argv) {
       crashlog::KeepPreviousLog(stutterFile);
       g_log = _wfopen(logFile.c_str(), L"w");
       g_stutter = _wfopen(stutterFile.c_str(), L"w");
+      // P7: the stutter recorder also drives dynamic resolution and the frame times, so it runs when its file cannot be written
+      const bool noStutterFile = !g_stutter;
+      if (noStutterFile) g_stutter = _wfopen(L"NUL", L"w");
       if (g_verbose || std::getenv("HP2_LOG_UNCAPPED")) g_logLimit.limit = SIZE_MAX;
       SetUnhandledExceptionFilter(&CrashFilter);
+      if (noStutterFile) Log("stutter log: cannot be written; frame timing and automatic resolution go on without it");
     }
     {
       const wchar_t* profile = _wgetenv(L"USERPROFILE");
