@@ -1,6 +1,7 @@
 // The player's input rules (audit wave W1b), with fake pads: which controller is used, its vibration.
 #include "minitest.h"
 
+#include "../src/input_gate.h"
 #include "../src/pad_device.h"
 
 #include <vector>
@@ -97,6 +98,35 @@ TEST(rumble_stops_the_pad_being_left_and_reaches_a_replugged_one) {
   ok = true;
   r.Update(1, 3, {50, 0}, send);  // a failed send is tried again
   CHECK_EQ(static_cast<int>(log.size()), 6);
+}
+
+TEST(no_pad_input_without_focus_and_held_buttons_wait_for_release) {
+  padgate::FocusGate g;
+  ctl::PadState p;
+  p.buttons = 0x1000;
+  p.rt = 255;
+  p.lx = 20000;
+  CHECK_EQ(static_cast<int>(g.Filter(p, true).buttons), 0x1000);
+  const ctl::PadState off = g.Filter(p, false);
+  CHECK(off.buttons == 0 && off.rt == 0 && off.lx == 0);
+  p.buttons = 0x3000;  // pressed while away
+  ctl::PadState back = g.Filter(p, true);
+  CHECK(back.buttons == 0 && back.rt == 0 && back.lx == 20000);
+  p.buttons = 0x1000;
+  p.rt = 0;
+  CHECK_EQ(static_cast<int>(g.Filter(p, true).buttons), 0);
+  p.buttons = 0x3000;  // B pressed again after its release, A still held from before
+  p.rt = 255;
+  back = g.Filter(p, true);
+  CHECK(back.buttons == 0x2000 && back.rt == 255);
+}
+
+TEST(the_sticks_are_centred_while_the_menu_is_open) {
+  std::uint8_t axes[4] = {0x00, 0xFF, 0x12, 0x34};
+  padgate::CentreWhileMenu(false, axes);
+  CHECK_EQ(static_cast<int>(axes[2]), 0x12);
+  padgate::CentreWhileMenu(true, axes);
+  for (std::uint8_t a : axes) CHECK_EQ(static_cast<int>(a), 0x7F);
 }
 
 MINITEST_MAIN()

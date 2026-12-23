@@ -81,6 +81,7 @@
 #include "pacing.h"
 #include "rumble_ini.h"
 #include "pad_device.h"
+#include "input_gate.h"
 
 using namespace hp2;
 
@@ -2793,6 +2794,8 @@ void PadPoll() {
   {
     ctl::PadState ps;
     if (paddev::Pad().Read(ps)) {
+      static padgate::FocusGate gate;
+      ps = gate.Filter(ps, gs::WindowFocused());  // (E2; scripted input is added below and needs no focus)
       ctl::Config c = controls;
       if (ctl::ActivePadLayout() >= 0) c.padLayout = ctl::ActivePadLayout();
       if (ctl::ActiveModernMenuConfirm() >= 0) c.modernMenuConfirm = ctl::ActiveModernMenuConfirm();
@@ -3120,6 +3123,7 @@ void PadPoll() {
     static menurep::Swallow swallow;  // only the buttons held when the menu closed stay hidden; a fresh press is never dropped
     static int confirm = 0;  // vblanks of Cross still to send to the calibration screen
     const bool visible = gs::OverlayVisible();
+    padgate::CentreWhileMenu(visible, axes);  // (E3; the buttons are cleared below)
     if (wasVisible && !visible) {
       swallow.Begin(pressed);  // the buttons held now (the one that closed the settings) must not reach the game
       if (g_calibrateScreen) pendingConfirm = true;

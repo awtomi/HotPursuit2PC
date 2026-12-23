@@ -15,6 +15,7 @@
 #include "mouse_nav.h"
 #include "overlay.h"
 #include "overlay_ini.h"
+#include "input_gate.h"
 #include "pad_device.h"
 #include "perf.h"
 #include "present.h"
@@ -795,6 +796,8 @@ void PollMenuDevices(HWND h) {
   {
     ctl::PadState st;
     if (paddev::Pad().Read(st)) {
+      static padgate::FocusGate gate;
+      st = gate.Filter(st, focused);  // (E2: as the keyboard above)
       held = st.buttons & 0x733Fu;  // D-pad, Start / Back, A / B, LB / RB, X (apply_shortcut.h)
       const int dead = 16000;
       if (std::abs(st.lx) > dead || std::abs(st.ly) > dead) {  // the larger axis picks the direction
