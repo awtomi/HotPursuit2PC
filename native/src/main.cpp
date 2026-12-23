@@ -2787,7 +2787,7 @@ void PadPoll() {
     static keysteer::Ramp ramp;
     std::uint64_t scriptTime = 0;
     if (!keySteerScript.empty() && ScriptTime(scriptTime)) pressed |= keysteer::ScriptedKeys(keySteerScript, static_cast<double>(scriptTime) / 59.94);
-    if (!noInput && !focused) ramp.value = 0;  // (focus lost: released at once)
+    if ((!noInput && !focused) || gs::OverlayVisible()) ramp.value = 0;  // (focus lost: released; the F1 menu's arrows do not wind it up)
     keysteer::Apply(controls.keySteering, racing, 1001.0f / 60000.0f, ramp, pressed, axes[2]);  // (one refresh of game time)
   }
   const int padContext = CurrentPadContext(racing);
