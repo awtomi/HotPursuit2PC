@@ -59,6 +59,7 @@
 #include "controls.h"
 #include "dropdown.h"
 #include "diagnostics.h"
+#include "disk_need.h"
 #include "dropclass.h"
 #include "crash_log.h"
 #include "feedback.h"
@@ -151,6 +152,7 @@ enum : int {
   kOobeLang = 150000,  // + language (0..5)
   kOobeCard = 150010,  // + profile (0..3)
   kOobe120 = 150020, kOobeBack, kOobeSkip, kOobeNext, kOobeLookYes, kOobeLookNo, kOobeSumLang, kOobeSumProfile, kOobeSumLook, kOobePlay, kOobeLauncher, kOobeSumCtl, kOobeStartCard,
+  kOobeHd,
   kHomeSetupAgain, kOobeGlyphXbox, kOobeGlyphPs,  // the Controls step's face-button label style (glyph_style.h)
   kOobeCtl = 150040,  // + controls preset (0..3: Classic, Modern, Keyboard, Custom)
   kDropItem = 200000,                                                                       // + item: the effects of an open list item (not a widget)
@@ -236,6 +238,9 @@ struct App {
   int armed = -1;  // a control waiting for its confirmation press
   bool brandingTried = false;   // the disc artwork job ran (or was skipped) in this session: it runs once, quietly
   bool genAfterBrand = false;   // the HD textures start when the artwork job ends (they were due while it ran)
+  bool oobeHd = false;          // the setup's last screen: HD textures were asked for (off until ticked)
+  bool genAfterGame = false;    // asked for, then Play Now: they are made when the game closes
+  std::uint64_t hdFree = diskneed::kUnknownFree;  // free bytes where the HD textures go (RefreshTextures)
   bool brandManual = false;     // the running artwork job came from Refresh Artwork: it says what it did
   bool permWarn = false;  // the armed delete was told "no Recycle Bin: permanent" and now waits for its second confirmation
   std::vector<SaveEntry> saves, backups;
@@ -1059,6 +1064,29 @@ std::wstring Widen(const std::string& s) {
   return w;
 }
 
+// Free bytes where the HD textures go (HP2_LAUNCHER_DISK_MB: tests pretend).
+std::uint64_t FreeForHd() {
+  if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) return static_cast<std::uint64_t>(mb) << 20;
+  return diskneed::FreeAt(g.paths.textures);
+}
+diskneed::HdAsk HdAskNow() {
+  diskneed::HdAsk a;
+  a.inSetup = g.wizard;
+  a.playAfter = g.playAfter;
+  a.realtimeOnly = g.hd.method == 1;
+  a.generated = g.hd.generated;
+  a.hasDisc = !g.cfg.disc.empty();
+  a.hasTool = !g.paths.texup.empty();
+  a.packUsed = !HdOriginal();
+  a.jobRunning = g.job.running;
+  a.freeBytes = g.hdFree;
+  a.scale = HdScaleSetting();
+  return a;
+}
+std::wstring HdNoSpaceText(std::uint64_t need) {
+  return F(L"Not enough free space for the HD textures: about {0} GB are needed.", {std::to_wstring(std::max<std::uint64_t>(1, need / diskneed::kGB))});
+}
+
 void RefreshTextures() {
   g.esrgan = FindRealesrgan(g.paths, g.cfg);
   g.nomos = NomosInstalled(g.paths);
@@ -1067,6 +1095,7 @@ void RefreshTextures() {
   hdEst.valid = false;
   hdRetry.valid = false;
   g.texCache = texcache::Check(g.paths.textures);
+  g.hdFree = FreeForHd();
   if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) {
     g.freeDisk = static_cast<std::uint64_t>(mb) << 20;
   } else {  // free space where the textures folder is (or will be)
@@ -1118,8 +1147,32 @@ void StartGenerate(bool retryLow = false) {
   g.prepResult.clear();
   g.makeScale = HdScaleSetting();
   const bool bigger = g.hd.generated && g.makeScale > g.hd.scale;
+  if (!retryLow) {  // the whole pack (less what a stopped run already made at this scale) must fit
+    const std::uint64_t present = ScaleChanged() ? 0 : diskneed::BytesIn(g.paths.textures / L"replace");
+    const std::uint64_t need = diskneed::HdStillNeeded(g.makeScale, present);
+    g.hdFree = FreeForHd();
+    if (!diskneed::Fits(g.hdFree, need)) {
+      g.playAfterHd = false;
+      g.texResult = HdNoSpaceText(need);
+      g.texBad = true;
+      g.dirty = true;
+      return Toast(g.texResult);
+    }
+  }
   StartHdGenerate(g.job, g.paths, g.cfg.disc, g.esrgan, static_cast<unsigned>(g.makeScale), ScaleChanged() && !bigger && !retryLow, g.wnd, kJobDone, {},
                   g.cfg.esrganGpu == 1, bigger && !retryLow, retryLow);
+}
+
+// The HD textures asked for on the setup's last screen: now, or right after the artwork job that is reading the disc.
+void StartSetupHd() {
+  g.genAfterGame = false;
+  RefreshTextures();
+  diskneed::HdAsk a = HdAskNow();
+  const bool artwork = g.job.running && g.job.job == Job::Branding;
+  if (artwork) a.jobRunning = false;
+  if (diskneed::OfferHd(a) != diskneed::Hd::Make) return;
+  if (artwork) g.genAfterBrand = true;
+  else StartGenerate();
 }
 
 void Play() {
@@ -1133,6 +1186,10 @@ void Play() {
     g.armed = -1;
     g.playAfterHd = true;
     g.job.cancel = true;
+    return;
+  }
+  if (g.job.running && g.job.job == Job::Branding) {  // a few seconds of artwork: the game starts right after it
+    g.playAfter = true;
     return;
   }
   if (g.job.running && g.job.job != Job::CheckPackage) return;
@@ -4383,6 +4440,7 @@ void PaintWizard(Graphics& gr) {
         y += 31;
       };
       const wchar_t* const names[oobe::kProfileCount] = {L"Recommended", L"Balanced", L"Quality", L"Low-end"};
+      const diskneed::Hd hdOffer = OobeDiscValid() && g.pkg == Pkg::Ok ? diskneed::OfferHd(HdAskNow()) : diskneed::Hd::No;
       choice(kOobeSumLang, F(L"{0}: {1}", {T(L"Language"), i18n::LangName(g.set.language)}));
       choice(kOobeSumProfile, F(L"{0}: {1}", {T(L"Profile"), T(names[std::clamp(g.oobeCard, 0, oobe::kProfileCount - 1)])}));
       choice(kOobeSumLook, T(g.perf ? L"Reduce animations and effects: On" : L"Reduce animations and effects: Off"));
@@ -4394,7 +4452,25 @@ void PaintWizard(Graphics& gr) {
                                                            T(ui::Setting(6).names[g.set.aspect]), T(g.set.fullscreen ? L"full screen" : L"in a window")}),
            true);
       if (OobeDiscValid()) line(L"Disc checked: North America, SLUS-20362", true);
-      if (OobeDiscValid()) line(L"Game prepared for your processor", g.pkg == Pkg::Ok);
+      // The last fact's place asks about the HD textures when they can be made (a large write the player chooses).
+      if (hdOffer == diskneed::Hd::Make) {
+        const RectF r(x0, y, 760, 28);
+        const bool f = Add(kOobeHd, r, row++, 0);
+        FxRow(gr, kOobeHd, r, f);
+        const RectF box(r.X + 12, r.Y + 6, 16, 16);
+        Pen edge(Ca(f ? pal.orange : pal.silver, 255), 1.5f);
+        gr.DrawRectangle(&edge, box);
+        if (g.oobeHd) {
+          SolidBrush on(Color(pal.orange));
+          gr.FillRectangle(&on, box.X + 3, box.Y + 3, 10.0f, 10.0f);
+        }
+        MenuItem(gr, kOobeHd, F(L"Make HD textures while you are not playing (about {0} GB)", {std::to_wstring(diskneed::HdBytes(HdScaleSetting()) / diskneed::kGB)}),
+                 RectF(r.X + 42, r.Y, r.Width - 50, r.Height), 17, f);
+      } else if (hdOffer == diskneed::Hd::NoSpace) {
+        line(HdNoSpaceText(diskneed::HdBytes(HdScaleSetting())), false);
+      } else if (OobeDiscValid()) {
+        line(L"Game prepared for your processor", g.pkg == Pkg::Ok);
+      }
       Button(gr, kOobePlay, RectF(x0, 548, 300, 60), L"Play Now", row, 0, 34, true, Align::Left, Weight::Primary);
       Button(gr, kOobeLauncher, RectF(x0 + 300 + hp2layout::kGapM, 555, 300, 46), L"Open the Launcher", row, 1, 22, true, Align::Left);
       Button(gr, kOobeBack, RectF(x1 - 160, 555, 160, 46), L"Back", row, 2, 22);
@@ -6446,10 +6522,18 @@ void Activate(int id) {
       SetStartupCard(!StartupCardOn());
       g.dirty = true;
       return;
+    case kOobeHd:
+      g.oobeHd = !g.oobeHd;
+      g.dirty = true;
+      return;
     case kOobePlay:
+      g.genAfterGame = g.oobeHd;
       OobeFinish();
       return Play();
-    case kOobeLauncher: return OobeFinish();
+    case kOobeLauncher:
+      OobeFinish();
+      if (g.oobeHd) StartSetupHd();
+      return;
     case kHomeSetupAgain:  // Home: run the first-run setup again (the disc steps are skipped when the disc is fine)
       oobe::Restart(g.cfg.oobe);
       SaveConfig(g.paths, g.cfg);
@@ -6880,10 +6964,14 @@ void JobDone(Job job) {
       StartDiscArt();  // (the Home page picks the files up)
       if (g.genAfterBrand) {  // the HD textures were due when this started
         g.genAfterBrand = false;
-        if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.paths.texup.empty() && !g.job.running) {
-          RefreshTextures();
-          StartGenerate();
-        }
+        RefreshTextures();
+        diskneed::HdAsk a = HdAskNow();
+        a.inSetup = false;  // (asked for, or due outside the setup)
+        if (diskneed::DecideHd(a) == diskneed::Hd::Make) StartGenerate();
+      }
+      if (g.playAfter && !g.job.running) {  // Play was pressed while the artwork was read
+        g.playAfter = false;
+        Play();
       }
       StartMeasure();
       if (manual) Toast(!error.empty() ? error : g.job.result == static_cast<int>(branding::Result::UpToDate) ? std::wstring(L"The artwork is already up to date") : std::wstring(L"The artwork of your disc is ready"));
@@ -6929,26 +7017,32 @@ void JobDone(Job job) {
       g.problem.clear();
       g.hd = ReadHdState(g.paths);
       hdEst.valid = false;
-      // After the disc is prepared the HD textures are made by themselves (ADR 0026) unless the method is real time only; the
-      // job can be stopped, and Play asks once before stopping it.
-      if (!g.playAfter && g.hd.method != 1 && !g.hd.generated && !g.cfg.disc.empty() && !g.paths.texup.empty() && !g.job.running) {
-        RefreshTextures();
-        if (StartBrandingQuiet()) g.genAfterBrand = true;  // (a few seconds: the textures follow it)
-        else StartGenerate();
-      } else if (!g.playAfter) {
-        StartBrandingQuiet();
+      if (g.wizard && g.firstSettings) {  // a new installation: the picture quality this screen can show
+        ApplyRecommended();  // (saves the settings)
+        g.firstSettings = false;
       }
-      if (g.wizard) {
-        if (g.firstSettings) {  // a new installation: the picture quality this screen can show
-          ApplyRecommended();  // (saves the settings)
-          g.firstSettings = false;
+      {
+        // After the disc is prepared the HD textures are made by themselves (ADR 0026), never inside the setup (diskneed::DecideHd);
+        // the job can be stopped, and Play asks once before stopping it.
+        RefreshTextures();
+        const diskneed::Hd hd = diskneed::DecideHd(HdAskNow());
+        const bool artwork = !g.playAfter && StartBrandingQuiet();
+        if (hd == diskneed::Hd::Make) {
+          if (artwork) g.genAfterBrand = true;  // (a few seconds: the textures follow it)
+          else StartGenerate();
+        } else if (hd == diskneed::Hd::NoSpace) {
+          g.texResult = HdNoSpaceText(diskneed::HdBytes(HdScaleSetting()));
+          g.texBad = true;
         }
-        if (g.oobeOn) OobeGo(oobe::NextStep(oobe::kDisc, true));  // the quick profile, effects and summary follow
-        else g.step = Step::Ready;
-      } else if (g.playAfter) {
-        Launch();
-      } else {
-        Toast(L"The game is prepared");
+        if (g.wizard) {
+          if (g.oobeOn) OobeGo(oobe::NextStep(oobe::kDisc, true));  // the quick profile, effects and summary follow
+          else g.step = Step::Ready;
+        } else if (g.playAfter) {
+          g.playAfter = false;
+          Play();
+        } else {
+          Toast(hd == diskneed::Hd::NoSpace ? g.texResult : std::wstring(L"The game is prepared"));
+        }
       }
       return;
     default: return;
@@ -6970,6 +7064,7 @@ void GameEnded() {
   g.set = ui::Load();  // changed in the game with F1
   RefreshLists();
   RefreshTextures();
+  if (g.genAfterGame) StartSetupHd();  // (asked for on the setup's last screen before Play Now)
   // Real time / both: the textures the game made while playing (textures\replace\auto) join the prepared cache, quietly.
   if (g.hd.method != 0 && g.pkg == Pkg::Ok && !g.job.running && !g.paths.texup.empty() && g.texCache.sources > 0 && !g.texCache.upToDate &&
       g.cfg.afterGame != 1)
@@ -7683,6 +7778,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
       {L"oobe-look", true, Step::Look, Page::Home, 0, 8, -1, 0, 1},       {L"oobe-summary", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1},
+      {L"oobe-summary-hd", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-summary-nospace", true, Step::Summary, Page::Home, 0, 8, -1, 0, 1},
       // the Controls step (part 3): no controller found, a controller found, a controller with RT + A held (Modern chosen), a key held (keyboard)
       {L"oobe-controls", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1}, {L"oobe-controls-pad", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1},
       {L"oobe-controls-test", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1}, {L"oobe-controls-keytest", true, Step::Controls, Page::Home, 0, 8, 0, 0, 1}, {L"oobe-controls-ps", true, Step::Controls, Page::Home, 0, 8, 1, 0, 1},
@@ -7718,6 +7814,16 @@ int DrawScreens(const fs::path* outDir) {
     }
     const DiscState disc0 = g.disc.state;
     if (s.oobe) g.disc.state = DiscState::Ok;  // (the first-run flow runs with a disc: the summary lists it)
+    const std::wstring cfgDisc0 = g.cfg.disc;
+    const fs::path texup0 = g.paths.texup;
+    const std::uint64_t hdFree0 = g.hdFree;
+    const std::wstring screenName = s.name;
+    if (screenName == L"oobe-summary-hd" || screenName == L"oobe-summary-nospace") {  // the HD textures question / no room for them
+      g.cfg.disc = L"D:\\disc";
+      g.paths.texup = L"hp2-texup.exe";
+      g.hdFree = screenName == L"oobe-summary-hd" ? 100 * diskneed::kGB : 1 * diskneed::kGB;
+      g.oobeHd = true;
+    }
     g.focusRail = false;
     g.focus = -1;
     g.viewer = -1;
@@ -7824,6 +7930,10 @@ int DrawScreens(const fs::path* outDir) {
     g.oobePadMask = 0;
     g.oobeKey = 0;
     g.disc.state = disc0;
+    g.cfg.disc = cfgDisc0;
+    g.paths.texup = texup0;
+    g.hdFree = hdFree0;
+    g.oobeHd = false;
     g.set.resolution = savedRes;
     g.profile = savedProfile;
     g.rec = savedRec;

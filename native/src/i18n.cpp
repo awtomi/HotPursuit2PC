@@ -1688,6 +1688,13 @@ const Row kRows[] = {
     {L"Rumble", L"Vibración", L"Vibração", L"Vibrations", L"Vibration", L"Vibrazione"},
     {L"Show controls card", L"Mostrar controles", L"Mostrar controles", L"Afficher les commandes", L"Steuerung anzeigen", L"Mostra comandi"},
     {L"Controls card at start", L"Controles al iniciar", L"Controles ao iniciar", L"Commandes au démarrage", L"Steuerung beim Start", L"Comandi all'avvio"},
+    // ---- HD textures: the space they need and the setup's question ----
+    {L"Not enough free space for the HD textures: about {0} GB are needed.", L"No hay espacio libre suficiente para las texturas HD: hacen falta unos {0} GB.",
+     L"Não há espaço livre suficiente para as texturas HD: são necessários cerca de {0} GB.", L"Pas assez d'espace libre pour les textures HD : environ {0} Go sont nécessaires.",
+     L"Nicht genug freier Speicherplatz für die HD-Texturen: etwa {0} GB werden benötigt.", L"Spazio libero insufficiente per le texture HD: servono circa {0} GB."},
+    {L"Make HD textures while you are not playing (about {0} GB)", L"Crear texturas HD mientras no juegas (unos {0} GB)",
+     L"Criar texturas HD enquanto você não joga (cerca de {0} GB)", L"Créer les textures HD quand vous ne jouez pas (environ {0} Go)",
+     L"HD-Texturen erstellen, während nicht gespielt wird (ca. {0} GB)", L"Crea le texture HD quando non giochi (circa {0} GB)"},
     {L"Reduce in-game animations", L"Reducir animaciones del juego", L"Reduzir animações do jogo", L"Réduire les animations du jeu", L"Spielanimationen reduzieren", L"Riduci animazioni di gioco"},
     {L"Also makes the experimental 120 FPS mode run at 60.", L"También hace que el modo experimental de 120 FPS funcione a 60.", L"Também faz o modo experimental de 120 FPS rodar a 60.", L"Fait aussi tourner le mode expérimental 120 IPS à 60.", L"Lässt außerdem den experimentellen 120-FPS-Modus mit 60 laufen.", L"Fa girare anche la modalità sperimentale 120 FPS a 60."},
     // ---- controls card (ADR 0037 C; budgets: row labels 18 characters, footer 48, the launcher row's help text free) ----

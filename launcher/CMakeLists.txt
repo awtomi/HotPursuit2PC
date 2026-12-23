@@ -102,6 +102,9 @@ if(BUILD_TESTING)
   # Shortcut icons: the pure plan and the IShellLink code on .lnk files in a scratch folder.
   hp2_add_test(test_shortcuts SOURCES tests/test_shortcuts.cpp src/shortcuts.cpp LIBS ole32 shell32 user32)
   target_include_directories(test_shortcuts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # Space checks of the large writes and when HD textures are made by themselves.
+  hp2_add_test(test_disk_need SOURCES tests/test_disk_need.cpp)
+  target_include_directories(test_disk_need PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Drag and drop: folder / disc image / unsupported / multiple.
   hp2_add_test(test_dropclass SOURCES tests/test_dropclass.cpp)
   target_include_directories(test_dropclass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
