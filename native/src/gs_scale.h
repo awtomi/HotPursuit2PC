@@ -676,12 +676,14 @@ inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH
   const float k = frameH / 448.f;
   return texW == 64 && texH == 64 && y0 >= 374.f * k && y1 <= 398.f * k;
 }
-// CarouselLogoInside: a logo is kept whole when its PRE-shift range lies in [336*s, 454*s]; otherwise it collapses (no partial cut).
+// The span the carousel's logos show in (pre-shift columns), as in 4:3: from the '<' (194..206) to the '>' (405..416) with the selected
+// brand in the white box (289..314) between them, the outer logos fading under the arrows. The game draws more logos further out.
+constexpr float kCarouselLeft = 188.f, kCarouselRight = 422.f;
+// CarouselLogoInside: a logo with any part inside that span is drawn (the scissor clips it there); the others collapse.
 inline bool CarouselLogoInside(float x0, float x1, float frameW) {
   const float s = frameW / 512.f;
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
-  const float c = 0.5f * (x0 + x1);  // (centre test: a slot quad wider than its logo, or one the game's own scissor clipped, must not vanish)
-  return c >= 336.f * s && c <= 454.f * s;
+  return x1 > kCarouselLeft * s && x0 < kCarouselRight * s;
 }
 // SelectCarSegmentRight: new right edge of the bar segment 187..289: joins the shifted 314..422 segment (314*s + dx) without a gap.
 inline float SelectCarSegmentRight(float dx, float frameW) { return 314.f * (frameW / 512.f) + dx; }

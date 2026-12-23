@@ -3977,18 +3977,17 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const bool logo = ((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH);
     {  // HP2_SELECTCAR_LOG=1: what the bar group does with each piece (pre-shift box, dx, kept / collapsed)
       static const bool barLog = [] { const char* e = std::getenv("HP2_SELECTCAR_LOG"); return e && std::atoi(e) != 0; }();
-      static int barLogged = 0;
-      if (barLog && barLogged < 120) {
-        ++barLogged;
+      static std::set<std::array<int, 5>> barSeen;  // (each piece once, 400 lines at most)
+      if (barLog && barSeen.size() < 400 && barSeen.insert({static_cast<int>(xa), static_cast<int>(xb), static_cast<int>(ya), static_cast<int>(yb), static_cast<int>(tex.w)}).second) {
         DiagNote("selcar-bar: x %.1f..%.1f y %.1f..%.1f tex %ux%u dx %.1f logo %d inside %d n %d", xa, xb, ya, yb, tex.w, tex.h, dx, logo ? 1 : 0, (!logo || gpuscale::CarouselLogoInside(xa, xb, 512.f)) ? 1 : 0, n);
       }
     }
-    const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside [336,454] collapse whole)
+    const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside the carousel's span collapse)
     for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
     if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)
     st.scissor = (st.scissor & ~0x07FF07FFull) | (static_cast<std::uint64_t>(gpuscale::SelectCarShiftedScissorX1(511u, 512.f)) << 16);  // ('>' and the bar draw whole: >= 564)
-    if (logo && inside) {  // logos stay clipped to the shifted window (no overhang over the '<' arrow or past the '>' arrow)
-      const std::uint64_t wl = static_cast<std::uint64_t>(336.f + dx), wr = static_cast<std::uint64_t>(std::min(511.f, 454.f + dx));
+    if (logo && inside) {  // logos stay clipped to the shifted span
+      const std::uint64_t wl = static_cast<std::uint64_t>(gpuscale::kCarouselLeft + dx), wr = static_cast<std::uint64_t>(std::min(511.f, gpuscale::kCarouselRight + dx));
       st.scissor = (st.scissor & ~0x07FF07FFull) | wl | (wr << 16);
     }
     return true;

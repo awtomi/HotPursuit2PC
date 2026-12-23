@@ -539,12 +539,14 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 64, 64, 512.f, 448.f));
   CHECK(!SelectCarBottomSegment(63.f, 187.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
   CHECK(SelectCarBottomLogo(375.f, 397.f, 64, 64, 448.f) && !SelectCarBottomLogo(375.f, 397.f, 16, 16, 448.f));
-  // logo window (pre-shift [336,454]): inside logos stay whole, outside ones collapse
-  CHECK(CarouselLogoInside(337.f, 359.f, 512.f) && CarouselLogoInside(430.f, 453.f, 512.f));
-  CHECK(CarouselLogoInside(360.f, 383.f, 512.f) && CarouselLogoInside(383.f, 406.f, 512.f) && CarouselLogoInside(407.f, 430.f, 512.f));
-  CHECK(CarouselLogoInside(320.f, 383.f, 512.f));  // (slot quad overhanging the window's left edge: kept, clipped by the scissor)
-  CHECK(!CarouselLogoInside(290.f, 336.f, 512.f) &&!CarouselLogoInside(463.f, 575.f, 512.f));
-  CHECK(CarouselLogoInside(672.f, 718.f, 1024.f) && !CarouselLogoInside(580.f, 672.f, 1024.f));
+  // the carousel's span (pre-shift [188,422], '<' to '>' as in 4:3): the selected brand in the white box and its neighbours on both
+  // sides are drawn, logos wholly outside collapse
+  CHECK(CarouselLogoInside(290.f, 313.f, 512.f) && CarouselLogoInside(313.f, 336.f, 512.f));  // the selected brand and the next one
+  CHECK(CarouselLogoInside(198.f, 221.f, 512.f) && CarouselLogoInside(267.f, 290.f, 512.f));  // brands left of the box
+  CHECK(CarouselLogoInside(337.f, 359.f, 512.f) && CarouselLogoInside(383.f, 406.f, 512.f) && CarouselLogoInside(407.f, 430.f, 512.f));
+  CHECK(CarouselLogoInside(180.f, 203.f, 512.f));  // (scrolling: partly under the '<', clipped by the scissor)
+  CHECK(!CarouselLogoInside(165.f, 188.f, 512.f) && !CarouselLogoInside(430.f, 453.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
+  CHECK(CarouselLogoInside(580.f, 626.f, 1024.f) && !CarouselLogoInside(860.f, 906.f, 1024.f));
   // dark bar segment: right edge joins the shifted 314 segment (365)
   CHECK(SelectCarSegmentRight(51.f, 512.f) == 365.f && SelectCarSegmentRight(102.f, 1024.f) == 730.f);
   // podium piece 0..237.5 keeps its X; others do not
