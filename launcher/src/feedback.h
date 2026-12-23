@@ -1,5 +1,5 @@
 // Feedback modal, pure logic (no GUI, no network, no system queries): the opt-in summary text, the sanitising of the game log
-// lines, the last-N-lines tail and the GitHub "new issue" URL. The launcher fills `Sys` and reads the game log; nothing here
+// lines, the choice of log lines and the GitHub "new issue" URL. The launcher fills `Sys` and reads the game log; nothing here
 // touches the machine, so the tests run it on canned input.
 #pragma once
 #include <windows.h>
@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwctype>
+#include <deque>
+#include <map>
 #include <regex>
 #include <string>
 #include <utility>
@@ -91,22 +93,49 @@ inline std::wstring Sanitize(std::wstring line, const std::wstring& user, const 
   return line;
 }
 
-// The last `n` non-empty lines of a text (CR LF or LF), oldest first.
-inline std::vector<std::wstring> TailLines(const std::wstring& text, std::size_t n = kLogLines) {
-  std::vector<std::wstring> all;
-  std::size_t at = 0;
-  while (at <= text.size()) {
-    std::size_t e = text.find(L'\n', at);
-    if (e == std::wstring::npos) e = text.size();
-    std::wstring l = text.substr(at, e - at);
-    while (!l.empty() && (l.back() == L'\r' || l.back() == L' ' || l.back() == L'\t')) l.pop_back();
-    if (!l.empty()) all.push_back(std::move(l));
-    at = e + 1;
-  }
-  if (all.size() > n) all.erase(all.begin(), all.end() - static_cast<std::ptrdiff_t>(n));
-  return all;
-}
+// The lines of the game log worth sending. The game writes hundreds of counters after it stops, so the plain tail never
+// holds the reason: this keeps the header, every error / stop / warning line and the last lines before the reason (or
+// the end of the file, when the game died without writing one). Feed every line of the log, oldest first.
+class ReportPicker {
+ public:
+  static constexpr std::size_t kHead = 15, kNotable = 20;
 
+  void Add(std::wstring line) {
+    while (!line.empty() && (line.back() == L'\r' || line.back() == L' ' || line.back() == L'\t')) line.pop_back();
+    if (line.empty()) return;
+    const bool reason = line.starts_with(L"Stopped: ") || line.starts_with(L"error: ") || line.starts_with(L"crash: ");
+    if (reason && !stopped_) {
+      stopped_ = true;
+      before_ = last_;
+    }
+    const Numbered n{count_++, std::move(line)};
+    if (head_.size() < kHead) head_.push_back(n);
+    if (reason || n.text.find(L"warning") != std::wstring::npos || n.text.find(L"WARNING") != std::wstring::npos) Keep(notable_, n, kNotable);
+    Keep(last_, n, kLogLines);
+  }
+
+  std::vector<std::wstring> Lines() const {
+    std::map<std::size_t, const std::wstring*> picked;  // by position in the log, each once
+    for (const auto* part : {&head_, &notable_, stopped_ ? &before_ : &last_})
+      for (const Numbered& n : *part) picked.emplace(n.at, &n.text);
+    std::vector<std::wstring> out;
+    for (const auto& [at, text] : picked) out.push_back(*text);
+    return out;
+  }
+
+ private:
+  struct Numbered {
+    std::size_t at;
+    std::wstring text;
+  };
+  static void Keep(std::deque<Numbered>& q, const Numbered& n, std::size_t cap) {
+    q.push_back(n);
+    if (q.size() > cap) q.pop_front();
+  }
+  std::deque<Numbered> head_, notable_, before_, last_;
+  std::size_t count_ = 0;
+  bool stopped_ = false;
+};
 // The text of the report. Empty when nothing is included (the preview then shows the "no data" message instead).
 // `logLines` are already sanitised; `logMissing`: the player asked for the log but there is none.
 inline std::wstring Body(bool includeSystem, const std::wstring& systemText, bool includeLog, const std::vector<std::wstring>& logLines,
@@ -115,7 +144,7 @@ inline std::wstring Body(bool includeSystem, const std::wstring& systemText, boo
   if (includeSystem) t += systemText;
   if (includeLog) {
     if (!t.empty()) t += L"\n";
-    t += L"**Game log (last " + std::to_wstring(kLogLines) + L" lines, sanitized)**\n";
+    t += L"**Game log (start, errors and the last lines before the stop, sanitized)**\n";
     if (logMissing || logLines.empty()) {
       t += std::wstring(missingMsg) + L"\n";
     } else {

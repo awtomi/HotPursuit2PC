@@ -219,7 +219,7 @@ KOFI-END -->
 ## Feedback & Bug Reports
 
 Found a bug or want to share feedback? Open an issue at [github.com/awtomi/HotPursuit2PC/issues/new](https://github.com/awtomi/HotPursuit2PC/issues/new).  
-The launcher also includes a **Send Feedback** button that lets you preview and optionally attach an anonymous hardware/settings summary and/or the last 25 sanitized lines of `native.log`—nothing is ever collected or sent without your explicit opt-in.
+The launcher also includes a **Send Feedback** button that lets you preview and optionally attach an anonymous hardware/settings summary and/or sanitized lines of the game's log (its start, errors and the lines before it stopped)—nothing is ever collected or sent without your explicit opt-in.
 
 ## License and credits
 

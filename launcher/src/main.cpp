@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -260,7 +261,7 @@ struct App {
   bool fbSystem = false, fbLog = false, fbMissing = false;
   int fbScroll = 0;
   std::wstring fbSysText, fbUser, fbPc;
-  std::vector<std::wstring> fbLines;  // the last 25 non-empty lines of the game log, sanitised
+  std::vector<std::wstring> fbLines;  // the game log lines the report sends (feedback::ReportPicker), sanitised
   // updates and older versions (updater.h, versions.h): the worker threads only fill these and post a message
   std::mutex updM;
   update::Release rel;     // the release on offer (updM)
@@ -4513,7 +4514,7 @@ void PaintFeedback(Graphics& gr) {
   Body(gr, T(L"Nothing is sent automatically. Review the exact text below before opening GitHub or copying it."),
        RectF(b.X + 28, b.Y + 50, b.Width - 56, 40), pal.body, 16);
   const struct { int id; const wchar_t* label; bool on; } boxes[2] = {
-      {kFbSystem, L"Include anonymous system & settings summary", g.fbSystem}, {kFbLog, L"Include last 25 sanitized lines from the game log", g.fbLog}};
+      {kFbSystem, L"Include anonymous system & settings summary", g.fbSystem}, {kFbLog, L"Include sanitized lines from the game log", g.fbLog}};
   for (int i = 0; i < 2; ++i) {
     const RectF r(b.X + 28, b.Y + 92 + 40.0f * static_cast<float>(i), b.Width - 56, 36);
     const bool f = Add(boxes[i].id, r, i, 0);
@@ -5457,28 +5458,20 @@ feedback::Sys CollectSystem() {
 void ReadFeedbackLog() {
   g.fbLines.clear();
   g.fbMissing = true;
-  FILE* f = nullptr;
-  if (_wfopen_s(&f, GameLogPath(g.paths).c_str(), L"rb") != 0 || !f) return;
+  std::ifstream log(GameLogPath(g.paths), std::ios::binary);  // the whole file: the reason can be far from the end
+  if (!log) return;
+  feedback::ReportPicker picker;
   std::string raw;
-  if (_fseeki64(f, 0, SEEK_END) == 0) {
-    const long long size = _ftelli64(f);
-    const long long from = std::max(0LL, size - 65536);  // the tail is all that is needed (a log can be large)
-    _fseeki64(f, from, SEEK_SET);
-    raw.resize(static_cast<std::size_t>(size - from));
-    raw.resize(fread(raw.data(), 1, raw.size(), f));
-  }
-  fclose(f);
-  std::wstring w;
-  if (!raw.empty()) {
-    w.resize(raw.size());
-    w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
+  while (std::getline(log, raw)) {
+    std::wstring w(raw.size(), L'\0');
+    if (!raw.empty()) w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
+    picker.Add(std::move(w));
   }
   const std::vector<logpath::Root<wchar_t>> roots = {
       {g.paths.data.wstring(), L"<data>"}, {g.cfg.disc, L"<disc>"}, {g.paths.dir.wstring(), L"<exe>"}, {g.paths.game.parent_path().wstring(), L"<exe>"}};
-  for (std::wstring& l : feedback::TailLines(w)) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc, roots));
+  for (std::wstring& l : picker.Lines()) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc, roots));
   g.fbMissing = g.fbLines.empty();
-}
-void OpenFeedback() {
+}void OpenFeedback() {
   g.fbSystem = g.fbLog = false;  // (opt-in: both boxes start unchecked)
   g.fbScroll = 0;
   g.fbUser = EnvVar(L"USERNAME");

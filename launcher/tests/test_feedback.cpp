@@ -78,16 +78,32 @@ TEST(sanitize_names_the_known_folders_and_keeps_what_is_below) {
   CHECK(Sanitize(L"drive E:\\Ann Lee\\x", L"", L"", roots) == L"drive <path>");               // a drive's root is no known folder
 }
 
-TEST(tail_keeps_the_last_25_non_empty_lines) {
-  std::wstring text;
-  for (int i = 1; i <= 40; ++i) text += L"row " + std::to_wstring(i) + (i % 2 ? L"\r\n" : L"\n") + L"\n";  // (blank lines in between)
-  const std::vector<std::wstring> t = feedback::TailLines(text);
-  CHECK(t.size() == 25);
-  CHECK(t.front() == L"row 16" && t.back() == L"row 40");
-  CHECK(feedback::TailLines(L"").empty());
-  CHECK(feedback::TailLines(L"only\n").size() == 1);
+TEST(report_keeps_the_reason_not_the_counters_after_it) {
+  feedback::ReportPicker p;
+  for (int i = 1; i <= 200; ++i) p.Add(i == 40 ? L"warning: early trouble\r" : L"row " + std::to_wstring(i));
+  p.Add(L"---");
+  p.Add(L"Stopped: no native code at 00123456");
+  for (int i = 1; i <= 2000; ++i) p.Add(L"  GS reg " + std::to_wstring(i));
+  p.Add(L"error: late failure");
+  const std::vector<std::wstring> l = p.Lines();
+  CHECK(l.size() == 15 + 1 + 25 + 2);  // header, the warning, the lines before the stop, both reasons
+  CHECK(l.front() == L"row 1" && l[14] == L"row 15" && l[15] == L"warning: early trouble");
+  CHECK(l[16] == L"row 177" && l[40] == L"---");
+  CHECK(l[41] == L"Stopped: no native code at 00123456" && l.back() == L"error: late failure");
 }
 
+TEST(report_of_a_run_that_just_died_ends_with_its_last_lines) {
+  feedback::ReportPicker p;
+  for (int i = 1; i <= 60; ++i) p.Add(L"row " + std::to_wstring(i) + L"\r");
+  p.Add(L"");
+  const std::vector<std::wstring> l = p.Lines();
+  CHECK(l.size() == 15 + 25);
+  CHECK(l[15] == L"row 36" && l.back() == L"row 60");
+  feedback::ReportPicker small;
+  CHECK(small.Lines().empty());
+  small.Add(L"only");
+  CHECK(small.Lines().size() == 1);
+}
 TEST(url_encoding_is_utf8_percent_encoding) {
   CHECK(feedback::UrlEncode(L"AZaz09-._~") == L"AZaz09-._~");
   CHECK(feedback::UrlEncode(L"a b&c=d?e#f/g\n") == L"a%20b%26c%3Dd%3Fe%23f%2Fg%0A");
