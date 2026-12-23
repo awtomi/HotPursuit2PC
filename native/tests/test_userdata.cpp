@@ -266,6 +266,24 @@ TEST(settings_follow_even_when_the_old_card_is_empty) {
   CHECK_EQ(Get(base / "root" / "hp2native.ini"), std::string("old"));
 }
 
+TEST(a_named_data_folder_gets_nothing_from_elsewhere) {
+  const fs::path base = Scratch("migrate-envdir");
+  Put(base / "old" / "saves" / "mc0" / "x.bin", "x");
+  Put(base / "old" / "hp2native.ini", "old");
+  RootInputs in;
+  in.envDir = (base / "named").wstring();
+  in.exeDir = base / "old";
+  std::string log;
+  CHECK(!MigrateFirstRun(in, {base / "old"}, log));
+  CHECK(!fs::exists(base / "named"));
+  CHECK(log.empty());
+  in.envDir.clear();  // an installed build without it still copies
+  in.installedFlag = true;
+  in.localAppData = (base / "local").wstring();
+  CHECK(MigrateFirstRun(in, {base / "old"}, log));
+  CHECK_EQ(Get(base / "local" / "HotPursuit2PC" / "saves" / "mc0" / "x.bin"), std::string("x"));
+}
+
 TEST(bringing_an_older_copys_data_keeps_both_sides) {
   const fs::path base = Scratch("bring");
   const fs::path old = base / "old", fresh = base / "new";

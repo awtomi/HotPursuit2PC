@@ -65,16 +65,24 @@ fs::path ExeDir() {
   return fs::path(buffer).parent_path();
 }
 
-const fs::path& Root() {
-  static const fs::path root = [] {
+namespace {
+// Read once: the launcher sets HP2_DATA_DIR for the game it starts, which must not change what its own process was told.
+const RootInputs& ProcessInputs() {
+  static const RootInputs inputs = [] {
     RootInputs in;
     in.envDir = EnvW(L"HP2_DATA_DIR");
     in.exeDir = ExeDir();
     in.localAppData = EnvW(L"LOCALAPPDATA");
     std::error_code ec;
     in.installedFlag = fs::exists(in.exeDir / L"installed.flag", ec);
-    return ResolveRoot(in);
+    return in;
   }();
+  return inputs;
+}
+}  // namespace
+
+const fs::path& Root() {
+  static const fs::path root = ResolveRoot(ProcessInputs());
   return root;
 }
 fs::path Saves() { return Root() / L"saves"; }
@@ -615,7 +623,13 @@ bool BringData(const fs::path& from, const fs::path& to, std::string& log) {
   return true;
 }
 
+bool MigrateFirstRun(const RootInputs& in, const std::vector<fs::path>& candidates, std::string& log) {
+  if (!in.envDir.empty()) return false;  // a folder named by HP2_DATA_DIR gets nothing from anywhere else
+  return MigrateFirstRun(ResolveRoot(in), candidates, log);
+}
+
 bool MigrateFirstRun(std::string& log) {
+  if (!ProcessInputs().envDir.empty()) return false;  // (not even the registry is read)
   const fs::path& root = Root();
   const fs::path exe = ExeDir();
   std::error_code ec;
@@ -627,7 +641,7 @@ bool MigrateFirstRun(std::string& log) {
     if (RegGetValueW(hive, L"Software\\HotPursuit2PC", L"InstallPath", RRF_RT_REG_SZ, nullptr, v, &size) == ERROR_SUCCESS && v[0]) cands.emplace_back(v);
   }
   cands.push_back(exe);
-  return MigrateFirstRun(root, cands, log);
+  return MigrateFirstRun(ProcessInputs(), cands, log);
 }
 
 }  // namespace userdata

@@ -68,7 +68,7 @@ int RotateAutomatic(const fs::path& backupsDir, int keep);
 // path is returned in `zipOut`.
 bool ExportCard(const fs::path& saves, fs::path& zipOut, std::wstring& error);
 // Restore from a backup folder (holding mc0\) or from a .zip (holding mc0/...). Whatever is on the card now is first kept as
-// <saves>ackups\<stamp> (before restoring) (named in `keptAs`; the oldest automatic backups beyond 10 go), the new card is made
+// <saves>\backups\<stamp> (before restoring) (named in `keptAs`; the oldest automatic backups beyond 10 go), the new card is made
 // aside and swapped in only when complete, and when anything fails the previous card is put back.
 bool RestoreCard(const fs::path& saves, const fs::path& source, std::wstring& keptAs, std::wstring& error);
 constexpr int kKeepAutomaticBackups = 10;
@@ -80,6 +80,8 @@ bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candi
 // The player asked to bring an older copy's data into this one: its card (only onto an empty card, verified, never moved) and its
 // two settings files (this copy's own are kept as <name>.before-import).
 bool BringData(const fs::path& from, const fs::path& to, std::string& log);
+// The same into the data root `in` resolves to. With HP2_DATA_DIR set nothing is looked at or copied: that folder is on its own.
+bool MigrateFirstRun(const RootInputs& in, const std::vector<fs::path>& candidates, std::string& log);
 // The real candidates (registry HKA\Software\HotPursuit2PC\InstallPath, the executable's folder) for Root(); logs through `log`.
 bool MigrateFirstRun(std::string& log);
 
