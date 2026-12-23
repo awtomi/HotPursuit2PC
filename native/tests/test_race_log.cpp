@@ -12,30 +12,21 @@ TEST(name_hash_matches_the_disc_directory) {
   CHECK_EQ(racelog::NameHash("CARS\\F50\\GEOMETRY.LZC"), 0x81524A8Eu);
 }
 
-TEST(a_finished_race_logs_start_and_end) {
+TEST(a_race_logs_start_and_end_and_the_pause_menu_does_not_end_it) {
   racelog::Tracker t;
-  t.Screen("New Main Menu");
-  t.Screen("Pause Menu");
-  CHECK(t.Tick(4, 0, 100, 0, true).empty());
+  CHECK(t.Tick(false, "New Main Menu", 100, 0, true).empty());
   t.File(false, "24");
   t.File(true, "F50");
-  CHECK(t.Tick(6, 2, 200, 10, true).empty());
-  const std::string start = t.Tick(6, 3, 300, 100, true);
+  CHECK(t.Tick(false, "", 200, 10, true).empty());  // loading, countdown
+  const std::string start = t.Tick(true, "", 300, 100, true);
   CHECK(Has(start, "track 24") && Has(start, "[F50]") && Has(start, "[New Main Menu]") && Has(start, "frame rate 60"));
-  CHECK(t.Tick(6, 6, 301, 101, true).empty());  // paused
-  CHECK(t.Tick(6, 7, 302, 102, true).empty());
-  CHECK(Has(t.Tick(3, 0, 900, 700, true), ", finished;"));
+  CHECK(t.Tick(false, "Pause Menu", 301, 101, true).empty());
+  CHECK(t.Tick(false, "", 302, 102, true).empty());
+  CHECK(t.Tick(true, "", 303, 103, true).empty());
+  CHECK(Has(t.Tick(false, "Race Results", 900, 700, true), "ended on screen \"Race Results\""));
   CHECK(t.Finish(901, 701).empty());
-}
-
-TEST(leaving_restarting_and_ending_the_run_are_told_apart) {
-  racelog::Tracker t;
-  t.Tick(6, 3, 10, 0, false);
-  CHECK(Has(t.Tick(7, 0, 20, 5, false), "left before the finish"));
-  t.Tick(6, 3, 30, 0, false);
-  CHECK(Has(t.Tick(6, 1, 40, 5, false), "restarted"));
-  t.Tick(6, 3, 50, 0, false);
-  CHECK(Has(t.Finish(60, 5), "the run ended"));
+  CHECK(Has(t.Tick(true, "", 1000, 800, false), "car files read []"));
+  CHECK(Has(t.Finish(1060, 860), "the run ended during the race"));
 }
 
 MINITEST_MAIN()

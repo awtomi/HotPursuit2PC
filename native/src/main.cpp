@@ -3112,10 +3112,7 @@ void PadPoll() {
           static_cast<double>(g_vblanks) * 1001.0 / 60000.0, name, list, cur);
     lastName = name;
     if (g_knownElf) {  // C3: the race lines
-      g_race.Screen(name);
-      const std::uint32_t rcState = ptr(0x00330218);
-      const std::string line = g_race.Tick(Rd<std::uint32_t>(0x003305C4), rcState ? Rd<std::uint32_t>(rcState) : 0, g_vblanks,
-                                           gs::GetStats().flips, gs::FrameRate60());
+      const std::string line = g_race.Tick(RaceInputActive(), name, g_vblanks, gs::GetStats().flips, gs::FrameRate60());
       if (!line.empty()) Log("%s", line.c_str());
     }
   }
