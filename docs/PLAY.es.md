@@ -22,8 +22,10 @@ En el juego: **F1** ajustes, **F12** captura, **Alt+Intro** pantalla completa.
 
 ## Guardar
 El juego conserva el progreso solo con el autoguardado activado, o si guardas a mano (en el juego: **Options > Save/Load**).
-Guardar y cargar una carrera no se ha probado de principio a fin, así que haz copias de la tarjeta: launcher, página
-**Partidas**, **Copiar ahora**.
+El autoguardado sobrescribe sin preguntar; al guardar a mano pregunta antes, y PlayStation 2 Edición nativa siempre
+pregunta. Cada sesión que guarda conserva antes una copia de la tarjeta tal como estaba (launcher, página **Partidas**).
+Guardar y cargar se ha probado con los ajustes del juego, no con una carrera de principio a fin, así que haz copias de la
+tarjeta: **Copiar ahora**.
 
 ## Actualizar
 El launcher avisa cuando hay una versión nueva.

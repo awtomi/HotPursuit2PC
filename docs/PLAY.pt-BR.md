@@ -22,8 +22,10 @@ No jogo: **F1** configurações, **F12** captura, **Alt+Enter** tela cheia.
 
 ## Salvar
 O jogo mantém o progresso só com o salvamento automático ligado, ou se você salvar à mão (no jogo: **Options > Save/Load**).
-Salvar e carregar uma carreira não foi testado do começo ao fim, então faça backup do cartão: launcher, página
-**Saves**, **Fazer backup**.
+O salvamento automático sobrescreve sem perguntar; o manual pergunta antes, e a PlayStation 2 Edição nativa sempre
+pergunta. Cada sessão que salva guarda antes uma cópia do cartão como estava (launcher, página **Saves**). Salvar e
+carregar foi testado com as configurações do jogo, não com uma carreira do começo ao fim, então faça backup do cartão:
+**Fazer backup**.
 
 ## Atualizar
 O launcher avisa quando há uma versão nova.

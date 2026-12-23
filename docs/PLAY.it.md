@@ -22,8 +22,10 @@ Nel gioco: **F1** impostazioni, **F12** screenshot, **Alt+Invio** schermo intero
 
 ## Salvataggio
 Il gioco conserva i progressi solo con il salvataggio automatico attivo, o se salvi a mano (nel gioco:
-**Options > Save/Load**). Salvare e ricaricare una carriera non è stato provato dall'inizio alla fine: copia la scheda
-ogni tanto (launcher, pagina **Salvataggi**, **Backup ora**).
+**Options > Save/Load**). Il salvataggio automatico sovrascrive senza chiedere; quello manuale chiede prima, e PlayStation 2
+Edizione nativa chiede sempre. Ogni sessione che salva conserva prima una copia della scheda com'era (launcher, pagina
+**Salvataggi**). Salvataggio e caricamento sono stati provati con le impostazioni del gioco, non con una carriera
+dall'inizio alla fine: copia la scheda ogni tanto (**Backup ora**).
 
 ## Aggiornare
 Il launcher segnala le nuove versioni.

@@ -116,7 +116,7 @@ Also handy: **F1** settings menu, **F12** screenshot, **Alt+Enter** or **F11** f
 
 It's an early release, tested on one PC so far.
 
-- **Saving is untested.** The memory card lives in `saves\` next to the game, but saving and loading a career haven't been checked from start to finish. The game keeps your progress only with autosave on, or after you save by hand (in the game: *Options > Save/Load*).
+- **Saving a career is untested.** The memory card lives in `saves\` next to the game; saving and loading have been checked with the game's settings, not with a career from start to finish. The game keeps your progress only with autosave on, or after you save by hand (in the game: *Options > Save/Load*).
 - **Sound:** no reverb and no proper volume envelopes yet.
 - **Graphics:** no depth fog, mipmaps, dithering or lines yet.
 - **Input:** no steering wheel yet; controller vibration has not been tried with real controllers.

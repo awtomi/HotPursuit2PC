@@ -22,8 +22,10 @@ En jeu : **F1** paramètres, **F12** capture, **Alt+Entrée** plein écran.
 
 ## Sauvegarde
 Le jeu garde la progression seulement avec la sauvegarde automatique activée, ou après une sauvegarde manuelle (dans le
-jeu : **Options > Save/Load**). Sauvegarder et recharger une carrière n'a pas été testé de bout en bout : faites des
-copies de la carte (lanceur, page **Sauvegardes**, **Sauvegarder**).
+jeu : **Options > Save/Load**). La sauvegarde automatique écrase sans demander ; la sauvegarde manuelle demande d'abord, et
+PlayStation 2 Édition native demande toujours. Chaque session qui sauvegarde conserve d'abord une copie de la carte telle
+qu'elle était (lanceur, page **Sauvegardes**). La sauvegarde et le chargement ont été testés avec les réglages du jeu, pas
+avec une carrière de bout en bout : faites des copies de la carte (**Sauvegarder**).
 
 ## Mise à jour
 Le lanceur signale les nouvelles versions.

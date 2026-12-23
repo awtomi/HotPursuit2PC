@@ -22,8 +22,9 @@ In the game: **F1** settings, **F12** screenshot, **Alt+Enter** full screen.
 
 ## Saving
 The game keeps your progress only with autosave on, or after you save by hand (in the game: **Options > Save/Load**).
-Saving and loading a career have not been tested from start to finish, so back the card up now and then: launcher,
-**Saves** page, **Back Up Now**.
+Autosave overwrites the save without asking; saving by hand asks first, and PlayStation 2 Native Edition always asks. Each
+session that saves first keeps a copy of the card as it was (launcher, **Saves** page). Saving and loading have been tested
+with the game's settings, not with a career from start to finish, so back the card up now and then: **Back Up Now**.
 
 ## Update
 The launcher tells you when there is a new version.

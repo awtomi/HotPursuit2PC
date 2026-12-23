@@ -22,8 +22,10 @@ Im Spiel: **F1** Einstellungen, **F12** Screenshot, **Alt+Eingabe** Vollbild.
 
 ## Speichern
 Fortschritt bleibt nur mit eingeschaltetem Autosave oder nach dem Speichern von Hand erhalten (im Spiel:
-**Options > Save/Load**). Speichern und Laden einer Karriere wurde nicht von Anfang bis Ende geprüft, sichere die Karte
-daher ab und zu: Launcher, Seite **Spielstände**, **Jetzt sichern**.
+**Options > Save/Load**). Autosave überschreibt ohne Nachfrage; beim Speichern von Hand wird vorher gefragt, und die
+PlayStation 2 Native Edition fragt immer. Jede Sitzung, die speichert, bewahrt vorher eine Kopie der Karte auf (Launcher,
+Seite **Spielstände**). Speichern und Laden wurde mit den Spieleinstellungen geprüft, nicht mit einer Karriere von Anfang
+bis Ende, sichere die Karte daher ab und zu: **Jetzt sichern**.
 
 ## Aktualisieren
 Der Launcher meldet neue Versionen.
