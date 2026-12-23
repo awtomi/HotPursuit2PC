@@ -2,6 +2,7 @@
 #include "minitest.h"
 
 #include "../src/input_gate.h"
+#include "../src/key_steer.h"
 #include "../src/pad_device.h"
 
 #include <vector>
@@ -127,6 +128,42 @@ TEST(the_sticks_are_centred_while_the_menu_is_open) {
   CHECK_EQ(static_cast<int>(axes[2]), 0x12);
   padgate::CentreWhileMenu(true, axes);
   for (std::uint8_t a : axes) CHECK_EQ(static_cast<int>(a), 0x7F);
+}
+
+TEST(keyboard_steering_takes_the_same_game_time_at_any_step) {
+  keysteer::Ramp a, b;
+  for (int i = 0; i < 6; ++i) a.Step(1, 1.0f / 60);
+  for (int i = 0; i < 3; ++i) b.Step(1, 1.0f / 30);
+  CHECK(std::abs(a.value - b.value) < 0.001f);
+  CHECK(a.value > 0.39f && a.value < 0.41f);
+  for (int i = 0; i < 20; ++i) a.Step(1, 1.0f / 60);
+  CHECK_EQ(static_cast<int>(keysteer::Axis(a.value)), 0xFF);
+  CHECK(a.Step(-1, 1.0f / 60) < 0);  // the other way starts from the centre
+  for (int i = 0; i < 10; ++i) a.Step(0, 1.0f / 60);
+  CHECK_EQ(static_cast<int>(keysteer::Axis(a.value)), 0x7F);
+  CHECK_EQ(static_cast<int>(keysteer::Axis(-1.0f)), 0);
+}
+
+TEST(keyboard_steering_modes) {
+  auto run = [](int mode, bool racing, std::uint16_t keys, int& bits, int& x) {
+    keysteer::Ramp r;
+    std::uint16_t pressed = keys;
+    std::uint8_t stick = 0x7F;
+    keysteer::Apply(mode, racing, 1.0f / 60, r, pressed, stick);
+    bits = pressed;
+    x = stick;
+  };
+  int bits = 0, x = 0;
+  run(keysteer::kSmooth, true, keysteer::kRightBit | 0x4000, bits, x);
+  CHECK(bits == 0x4000 && x > 0x7F && x < 0xA0);
+  run(keysteer::kSmooth, false, keysteer::kRightBit, bits, x);  // menus as before
+  CHECK(bits == keysteer::kRightBit && x == 0xFF);
+  run(keysteer::kInstant, true, keysteer::kLeftBit, bits, x);
+  CHECK(bits == keysteer::kLeftBit && x == 0x00);
+  run(keysteer::kButtons, true, keysteer::kLeftBit, bits, x);
+  CHECK(bits == keysteer::kLeftBit && x == 0x7F);
+  CHECK_EQ(static_cast<int>(keysteer::ScriptedKeys("left@1-2,right@3-4", 1.5)), static_cast<int>(keysteer::kLeftBit));
+  CHECK_EQ(static_cast<int>(keysteer::ScriptedKeys("left@1-2,right@3-4", 2.5)), 0);
 }
 
 MINITEST_MAIN()

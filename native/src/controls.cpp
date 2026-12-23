@@ -1,5 +1,6 @@
 // Controls of the native game (ADR 0017). See controls.h.
 #include "controls.h"
+#include "key_steer.h"
 
 #include "deadzone.h"
 #include "glyph_style.h"
@@ -129,6 +130,7 @@ Config Load(const std::wstring& ini) {
   // the controller layout is also an item of the in-game settings menu, so it lives with the others in [graphics]
   c.padLayout = std::clamp(ReadInt(ini, L"graphics", L"controller_layout", kClassic), 0, 2);
   c.keyLayout = std::clamp(ReadInt(ini, L"controls", L"keyboard_layout", kKeyDefault), 0, 1);
+  c.keySteering = std::clamp(ReadInt(ini, L"controls", L"keyboard_steering", keysteer::kSmooth), 0, 2);
   c.modernContextSwitch = std::clamp(ReadInt(ini, L"controls", L"modern_context_switch", 1), 0, 1);
   c.modernMenuConfirm = std::clamp(ReadInt(ini, L"controls", L"modern_menu_confirm", 0), 0, 1);
   c.glyphStyle = glyphstyle::ToInt(glyphstyle::Parse(ReadIni(ini, L"controls", L"glyphs")));  // label-only: Xbox letters or PlayStation symbols
@@ -152,6 +154,7 @@ Config Load(const std::wstring& ini) {
 void Save(const std::wstring& ini, const Config& c) {
   WritePrivateProfileStringW(L"graphics", L"controller_layout", std::to_wstring(c.padLayout).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"keyboard_layout", std::to_wstring(c.keyLayout).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"controls", L"keyboard_steering", std::to_wstring(c.keySteering).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"modern_context_switch", std::to_wstring(c.modernContextSwitch).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"modern_menu_confirm", std::to_wstring(c.modernMenuConfirm).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"controls", L"glyphs", glyphstyle::IniValue(glyphstyle::FromInt(c.glyphStyle)), ini.c_str());

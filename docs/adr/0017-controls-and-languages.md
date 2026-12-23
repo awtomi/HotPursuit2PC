@@ -50,6 +50,13 @@ What the game itself does (measured, not assumed):
 - **Kernel**: 0x4A/0x4B keep a settings word like a console's kernel (English, version 1), so the game takes the
   newer-console path as before.
 
+## Keyboard steering (addendum, 2026-12-23)
+
+Keyboard left / right set the stick to full lock at once. In a race the stick now moves there over 0.25 s of game time (back in
+0.12 s) and the direction button is not sent (`native/src/key_steer.h`); menus are unchanged. `[controls] keyboard_steering`: 1
+this (default), 0 the previous behaviour, 2 buttons only with the stick centred, the audit's first proposal, which relies on the
+game's own digital steering (not measured, and possibly frame-rate dependent).
+
 ## Consequences
 
 - Labels follow the game's Configuration A; a player who picks B, C or D in the game's own menu sees other meanings.

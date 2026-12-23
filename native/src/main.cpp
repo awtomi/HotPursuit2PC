@@ -82,6 +82,7 @@
 #include "rumble_ini.h"
 #include "pad_device.h"
 #include "input_gate.h"
+#include "key_steer.h"
 
 using namespace hp2;
 
@@ -2773,14 +2774,21 @@ void PadPoll() {
       if (bit == (1u << b)) pressure[b] = static_cast<std::uint8_t>(std::max<int>(pressure[b], amount));
   };
   auto key = [&](int vk) { return vk && (GetAsyncKeyState(vk) & 0x8000) != 0; };
-  if (!noInput && gs::WindowFocused()) {
+  const bool focused = !noInput && gs::WindowFocused();
+  if (focused) {
     const auto keys = controls.Keys();
     for (int a = 0; a < ctl::kActionCount; ++a)
       if (key(keys[a][0]) || key(keys[a][1])) press(a, 255);
-    if (pressed & 0x0020) axes[2] = 0xFF;  // keyboard steering: full lock on the left stick too
-    if (pressed & 0x0080) axes[2] = 0x00;
   }
   const bool racing = RaceInputActive();
+  static const std::string keySteerScript = [] { const char* e = getenv("HP2_KEY_STEER"); return std::string(e ? e : ""); }();
+  {  // keyboard steering on the left stick (key_steer.h, E4); the controller's stick overrides it below
+    static keysteer::Ramp ramp;
+    std::uint64_t scriptTime = 0;
+    if (!keySteerScript.empty() && ScriptTime(scriptTime)) pressed |= keysteer::ScriptedKeys(keySteerScript, static_cast<double>(scriptTime) / 59.94);
+    if (!noInput && !focused) ramp.value = 0;  // (focus lost: released at once)
+    keysteer::Apply(controls.keySteering, racing, 1001.0f / 60000.0f, ramp, pressed, axes[2]);  // (one refresh of game time)
+  }
   const int padContext = CurrentPadContext(racing);
   // (the context defaults to the front-end menu before any screen name was read: that is not a menu seen, so it stays "unknown" for the phases)
   g_phaseCtx.store(padContext == ctl::kFrontendMenu && g_padScreenKind == 0 ? ctl::kMovie : padContext, std::memory_order_relaxed);
@@ -3167,6 +3175,13 @@ void PadPoll() {
     for (int i = 0; i < 0x100; ++i) snprintf(hex + i * 3, 4, "%02X ", b[i]);
     Log("pad: vblank %llu game pad-setup states (gp-23776): port0 %d port1 %d", static_cast<unsigned long long>(g_vblanks), static_cast<int>(Rd<std::uint32_t>(0x0032FC10)), static_cast<int>(Rd<std::uint32_t>(0x0032FC14)));
     Log("pad: vblank %llu area of port 0: %s", static_cast<unsigned long long>(g_vblanks), hex);
+  }
+  if (!keySteerScript.empty()) {  // tests: what the game's left stick is given
+    static std::uint8_t lastX = 0x7F;
+    static int lines = 0;
+    if (axes[2] != lastX && lines++ < 200)
+      Log("pad: stick x %02X buttons %04X (vblank %llu, menu %d)", axes[2], pressed, static_cast<unsigned long long>(g_vblanks), gs::OverlayVisible() ? 1 : 0);
+    lastX = axes[2];
   }
   RumbleUpdate(racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused()));
   g_padButtons = static_cast<std::uint16_t>(~pressed);

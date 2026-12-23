@@ -49,6 +49,7 @@ struct Config {
   int modernMenuConfirm = 0;    // modern_menu_confirm: 0 Xbox (A accept, B back), 1 PS2 (A accept, Y back; B = Circle)
   int glyphStyle = 0;           // glyphs (glyph_style.h): 0 xbox, 1 playstation. LABEL-ONLY: the diagrams and legends name the face buttons A B X Y or
                                 // Cross Circle Square Triangle; no mapping changes (a PS pad translated to XInput has A = Cross, ...)
+  int keySteering = 1;  // keyboard_steering (key_steer.h Mode): 0 full lock at once, 1 smooth, 2 buttons only (the game's digital steering)
   // The layout in use.
   const std::uint8_t (*Pad() const)[kBindings];
   const std::uint16_t (*Keys() const)[kBindings];

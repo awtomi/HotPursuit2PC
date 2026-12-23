@@ -8,7 +8,12 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Changed
+- Keyboard steering in a race moves to full lock over a quarter of a second of game time instead of at once. `[controls] keyboard_steering` in hp2native.ini: 1 this (default), 0 the old full lock, 2 direction buttons only (the game's own digital steering). Controller steering is unchanged. How it feels has not been judged.
+
 ### Fixed
+- A controller in any of the four XInput slots works in the game and in the F1 menu, also after unplugging and replugging; the vibration follows it. Not tried with real controllers.
+- The controller is ignored while the game window is not in focus, and the sticks are centred while the F1 menu is open.
 - 120 FPS: the pacing guard no longer drops to 60 because of the GPU timestamp span alone (it includes idle gaps); it needs presents/s below 97 % of the target or a lost tick, and is evaluated only in steady state (race, 3 s after a movie or turbo).
 - Launcher: a Nomos8kSC pair converted locally from the .pth is now recognised as installed in the Upscaler list (the provenance note is named after the model id, which the install check did not look for).
 
