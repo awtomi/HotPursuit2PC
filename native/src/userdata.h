@@ -56,7 +56,10 @@ std::vector<fs::path> TreeFiles(const fs::path& dir);   // regular files, relati
 // Copies a folder tree, then checks every file's size and CRC against the source. `dst` must not exist (it is made as dst.part
 // and renamed when verified).
 bool CopyTreeVerified(const fs::path& src, const fs::path& dst, std::wstring& error);
-bool IsAutomaticBackup(const std::wstring& name);       // "<stamp> (before restoring)"; manual backups and exports never are
+// The tags of the automatic backups' names; each kind is rotated on its own.
+inline constexpr wchar_t kBeforeRestoring[] = L" (before restoring)";
+inline constexpr wchar_t kBeforeSaving[] = L" (before saving)";  // made by the card server before a run's first change (memcard.h)
+bool IsAutomaticBackup(const std::wstring& name);       // "<stamp> (before restoring|saving)"; manual backups and exports never are
 // Removes the oldest automatic backups (folders or .zip files in `backupsDir`) beyond `keep`; returns how many.
 int RotateAutomatic(const fs::path& backupsDir, int keep);
 

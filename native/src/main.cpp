@@ -3327,6 +3327,7 @@ void Hook(NativeState& s) {
       const bool served = mc::Service(fn, mcSend.data(), static_cast<std::uint32_t>(mcSend.size() * 4), reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv)),
                                       rsize, g_ram, kNativeRamSize);
       if (served) {
+        if (const std::string backup = mc::TakeBackupReport(); !backup.empty()) Log("%s", backup.c_str());
         LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
         DefaultAutosave(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
       }

@@ -202,6 +202,88 @@ TEST(a_save_the_player_deletes_is_recovered_whole) {
   }
 }
 
+// The "(before saving)" folders under <saves>\backups, oldest first.
+std::vector<fs::path> RunBackups(const fs::path& saves) {
+  std::vector<fs::path> out;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(saves / "backups", ec))
+    if (e.path().filename().wstring().ends_with(L" (before saving)")) out.push_back(e.path());
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+TEST(one_backup_of_the_card_per_run_holds_it_as_the_run_found_it) {
+  const fs::path saves = Scratch("run-backup");
+  mc::SetRoot(saves);
+  Save("run1 save");  // (records of one length: an open without truncation keeps a longer tail)
+  // on an empty card: nothing to keep
+  CHECK(RunBackups(saves).empty());
+  CHECK(mc::TakeBackupReport().empty());
+  mc::SetRoot(saves);  // the next run
+  Save("run2 save");
+  Save("run2 more");
+  REQUIRE(RunBackups(saves).size() == 1);
+  const fs::path kept = RunBackups(saves)[0] / "mc0" / "BASLUS-20362HP2";
+  CHECK(Get(kept / "BASLUS-20362HP2") == "run1 save");
+  CHECK(Get(kept / "icon.sys") == "icon");  // taken before the game deletes it
+  CHECK(Get(kept / "nfs6.ico") == "ico");
+  CHECK(mc::TakeBackupReport().find("(before saving)") != std::string::npos);
+  CHECK(mc::TakeBackupReport().empty());  // once
+  mc::SetRoot(saves);
+  Save("run3 save");
+  REQUIRE(RunBackups(saves).size() == 2);
+  CHECK(Get(RunBackups(saves)[1] / "mc0" / "BASLUS-20362HP2" / "BASLUS-20362HP2") == "run2 more");
+}
+
+TEST(opening_the_record_for_writing_also_takes_the_backup) {
+  const fs::path saves = Scratch("open-backup");
+  mc::SetRoot(saves);
+  Save("first");
+  mc::SetRoot(saves);
+  const std::int32_t h = Open(kRecord, 1);  // reading changes nothing
+  REQUIRE(h >= 0);
+  Close(h);
+  CHECK(RunBackups(saves).empty());
+  WriteFile(kRecord, "second");
+  REQUIRE(RunBackups(saves).size() == 1);
+  CHECK(Get(RunBackups(saves)[0] / "mc0" / "BASLUS-20362HP2" / "BASLUS-20362HP2") == "first");
+}
+
+TEST(a_failed_backup_does_not_stop_the_save) {
+  const fs::path saves = Scratch("backup-fails");
+  mc::SetRoot(saves);
+  Save("first");
+  std::ofstream(saves / "backups") << "a file where the folder should be";
+  mc::SetRoot(saves);
+  Save("second");
+  CHECK(Get(saves / "mc0" / "BASLUS-20362HP2" / "BASLUS-20362HP2") == "second");
+  CHECK(Get(saves / "_previous" / "BASLUS-20362HP2" / "BASLUS-20362HP2") == "first");
+  CHECK(mc::TakeBackupReport().find("failed") != std::string::npos);
+}
+
+TEST(the_backups_of_the_runs_rotate_apart_from_those_of_restores) {
+  const fs::path saves = Scratch("rotate");
+  mc::SetRoot(saves);
+  Save("first");
+  for (int d = 1; d <= 10; ++d) {
+    char day[32];
+    std::snprintf(day, sizeof day, "2026-01-%02d 10-00-00", d);
+    for (const char* tag : {" (before saving)", " (before restoring)"}) {
+      fs::create_directories(saves / "backups" / (std::string(day) + tag) / "mc0");
+    }
+  }
+  mc::SetRoot(saves);
+  Save("second");
+  CHECK_EQ(RunBackups(saves).size(), 10u);  // the eleventh removed the oldest of its own kind
+  CHECK(!fs::exists(saves / "backups" / "2026-01-01 10-00-00 (before saving)"));
+  CHECK(fs::exists(saves / "backups" / "2026-01-02 10-00-00 (before saving)"));
+  for (int d = 1; d <= 10; ++d) {
+    char name[64];
+    std::snprintf(name, sizeof name, "2026-01-%02d 10-00-00 (before restoring)", d);
+    CHECK(fs::exists(saves / "backups" / name));
+  }
+}
+
 TEST(autosave_is_turned_on_only_when_there_is_no_save) {
   const auto look = [](autosave::FirstLook& first, const std::string& name, std::int32_t result) {
     std::vector<std::uint32_t> send(261);

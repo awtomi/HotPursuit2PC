@@ -6,6 +6,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 namespace mc {
 
@@ -17,5 +18,10 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
 
 // Files put in place after the game wrote them (main.cpp: the close question, E6).
 unsigned CommittedWrites();
+
+// Before the first command of a run that changes a file of the card (a delete, or opening it for writing), the whole card is
+// copied to <saves>\backups\<date time> (before saving)\mc0, the newest 10 of which are kept. A failed copy never stops a save.
+// The line to log about it, once; empty otherwise.
+std::string TakeBackupReport();
 
 }  // namespace mc

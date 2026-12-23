@@ -433,23 +433,34 @@ bool CopyTreeVerified(const fs::path& src, const fs::path& dst, std::wstring& er
   return true;
 }
 
-bool IsAutomaticBackup(const std::wstring& name) {
-  static const std::wstring tag = L" (before restoring)";
+namespace {
+// 0 (before restoring), 1 (before saving), -1 not an automatic backup.
+int AutomaticKind(const std::wstring& name) {
   std::wstring n = name;
   if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".zip") == 0) n.resize(n.size() - 4);
-  return n.size() > tag.size() && n.compare(n.size() - tag.size(), tag.size(), tag) == 0;
+  int kind = 0;
+  for (const std::wstring tag : {std::wstring(kBeforeRestoring), std::wstring(kBeforeSaving)}) {
+    if (n.size() > tag.size() && n.compare(n.size() - tag.size(), tag.size(), tag) == 0) return kind;
+    ++kind;
+  }
+  return -1;
 }
+}  // namespace
+
+bool IsAutomaticBackup(const std::wstring& name) { return AutomaticKind(name) >= 0; }
 
 int RotateAutomatic(const fs::path& backupsDir, int keep) {
   std::error_code ec;
-  std::vector<fs::path> autos;
+  std::vector<fs::path> autos[2];
   for (const auto& e : fs::directory_iterator(backupsDir, ec))
-    if (IsAutomaticBackup(e.path().filename().wstring())) autos.push_back(e.path());
-  std::sort(autos.begin(), autos.end(), [](const fs::path& a, const fs::path& b) { return a.filename() > b.filename(); });  // newest first
+    if (const int kind = AutomaticKind(e.path().filename().wstring()); kind >= 0) autos[kind].push_back(e.path());
   int removed = 0;
-  for (std::size_t i = static_cast<std::size_t>(std::max(keep, 0)); i < autos.size(); ++i) {
-    fs::remove_all(autos[i], ec);
-    if (!ec) ++removed;
+  for (auto& list : autos) {  // a kind that comes every run never pushes out the other
+    std::sort(list.begin(), list.end(), [](const fs::path& a, const fs::path& b) { return a.filename() > b.filename(); });  // newest first
+    for (std::size_t i = static_cast<std::size_t>(std::max(keep, 0)); i < list.size(); ++i) {
+      fs::remove_all(list[i], ec);
+      if (!ec) ++removed;
+    }
   }
   return removed;
 }
@@ -500,8 +511,8 @@ bool RestoreCard(const fs::path& saves, const fs::path& source, std::wstring& ke
   if (fs::exists(card, ec)) {
     if (HasFiles(card)) {
       const std::wstring stamp = Stamp();
-      keptAs = stamp + L" (before restoring)";
-      for (int n = 2; fs::exists(saves / L"backups" / keptAs, ec); ++n) keptAs = stamp + (n < 10 ? L"-0" : L"-") + std::to_wstring(n) + L" (before restoring)";  // (two in a second)
+      keptAs = stamp + kBeforeRestoring;
+      for (int n = 2; fs::exists(saves / L"backups" / keptAs, ec); ++n) keptAs = stamp + (n < 10 ? L"-0" : L"-") + std::to_wstring(n) + kBeforeRestoring;  // (two in a second)
       kept = saves / L"backups" / keptAs;
       fs::create_directories(kept, ec);
       RenameRetry(card, kept / L"mc0", ec);

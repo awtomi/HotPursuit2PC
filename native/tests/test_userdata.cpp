@@ -186,6 +186,7 @@ TEST(rotation_keeps_the_last_ten_automatic_backups_only) {
   CHECK(IsAutomaticBackup(L"2026-11-01 10-00-00 (before restoring)"));
   CHECK(IsAutomaticBackup(L"2026-11-01 10-00-00 (before restoring).zip"));
   CHECK(!IsAutomaticBackup(L"2026-11-01 10-00-00"));
+  CHECK(IsAutomaticBackup(L"2026-11-01 10-00-00 (before saving)"));
   CHECK(!IsAutomaticBackup(L"HP2-saves-2026-09-01 09-00-00.zip"));
   CHECK_EQ(RotateAutomatic(dir, 10), 5);
   int autos = 0, others = 0;

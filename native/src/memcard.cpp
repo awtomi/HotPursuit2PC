@@ -18,6 +18,7 @@
 #include <map>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace mc {
@@ -37,6 +38,8 @@ std::uint32_t g_nextHandle = 1;
 struct Entry { std::string name; bool dir; std::uint64_t size; fs::file_time_type time; };
 std::vector<Entry> g_listing;      // GetDir continuation
 std::size_t g_listPos = 0;
+bool g_backedUp = false;     // the backup before this run's first change was tried
+std::string g_backupReport;  // what to log about it (TakeBackupReport)
 
 constexpr std::int32_t kNoEntry = -4, kDenied = -5, kNotEmpty = -6;
 constexpr wchar_t kTempSuffix[] = L".hp2tmp";  // our own temporary files on the card
@@ -141,6 +144,32 @@ bool Commit(const OpenFile& file) {
   return userdata::ReplaceIfChanged(file.target, file.temp);
 }
 
+// Once per run, before the first change (the game deletes icon.sys before it writes the record, so waiting for the record would
+// lose that file from the copy). `_previous` holds one generation; this holds the card as the run found it.
+void BackupOnce() {
+  if (g_backedUp) return;
+  try {
+    if (userdata::TreeFiles(Card()).empty()) return;  // nothing to keep yet
+    g_backedUp = true;
+    const fs::path backups = g_root / "backups";
+    const std::wstring stamp = userdata::Stamp();
+    std::wstring name = stamp + userdata::kBeforeSaving, error;
+    std::error_code ec;
+    for (int n = 2; fs::exists(backups / name, ec); ++n)  // (two in a second)
+      name = stamp + (n < 10 ? L"-0" : L"-") + std::to_wstring(n) + userdata::kBeforeSaving;
+    if (userdata::CopyTreeVerified(Card(), backups / name / L"mc0", error)) {
+      g_backupReport = "save: the card as it was is kept in backups\\" + FromPath(fs::path(name));
+      userdata::RotateAutomatic(backups, userdata::kKeepAutomaticBackups);
+    } else {
+      fs::remove(backups / name, ec);  // (only when empty: no half backup in the launcher's list)
+      g_backupReport = "save: the backup before saving failed (" + FromPath(fs::path(error)) + "); saving anyway";
+    }
+  } catch (const std::exception& e) {
+    g_backedUp = true;
+    g_backupReport = std::string("save: the backup before saving failed (") + e.what() + "); saving anyway";
+  }
+}
+
 // Closes a handle; false when what was written could not be put in place.
 unsigned g_committed = 0;  // (the game thread only)
 bool CloseFile(OpenFile& file) {
@@ -160,6 +189,8 @@ bool CloseFile(OpenFile& file) {
 
 unsigned CommittedWrites() { return g_committed; }
 
+std::string TakeBackupReport() { return std::exchange(g_backupReport, {}); }
+
 void SetRoot(const fs::path& savesFolder) {
   for (auto& [h, file] : g_files) {  // handles never closed: their writes are dropped
     file.failed = true;
@@ -167,6 +198,8 @@ void SetRoot(const fs::path& savesFolder) {
   }
   g_files.clear();
   g_known = false;
+  g_backedUp = false;
+  g_backupReport.clear();
   g_cwd = "/";
   g_root = savesFolder;
   std::error_code ec;
@@ -226,6 +259,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       file.target = path;
       const bool truncate = !exists || (flags & 0x400);
       if (flags & 0x602) {  // write, create or truncate: work on a copy
+        if (exists) BackupOnce();
         file.temp = path;
         file.temp += L"." + std::to_wstring(h) + kTempSuffix;
         if (!truncate && !fs::copy_file(path, file.temp, fs::copy_options::overwrite_existing, ec)) {
@@ -351,6 +385,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       if (parts.empty() || !fs::exists(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNoEntry); return true; }
       const bool folder = fs::is_directory(path, ec);
       if (folder && !fs::is_empty(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNotEmpty); return true; }
+      BackupOnce();
       // The game deletes icon.sys before every overwrite and writes it again, so a dated folder for each would pile up
       // without end: one copy per save folder is kept in _previous instead (and follows the folder if that goes too).
       if (!folder && _wcsicmp(path.filename().c_str(), kIcon) == 0) {
