@@ -4,14 +4,18 @@
   log, the stutter log and the frame times in <repo>\logs\real-run-<date time>\ and prints a summary.
 .DESCRIPTION
   Same discipline as tools/native-test.ps1 (non-interactive): the window does not take focus, no real keyboard/controller
-  input, no sound; HP2_DISPLAY picks a monitor (non-primary with most pixels, else primary). It opens on a screen: expected.
+  input, no sound (the audio runs, at volume 0); it opens on a monitor, never on a TV (tools/test-env.ps1). Saves, settings
+  and logs are in a new, empty data folder under <repo>\.cache\test-data.
   The exe is copied to <repo>\.cache\native\nfshp2-realrun.exe (a running game is never disturbed; its logs are named after
-  it) and run there, next to hp2code.dll and next to the data the dev tests use. Only the process this script started is
+  it) and run there, next to hp2code.dll. Only the process this script started is
   stopped, by PID, at -Seconds (capped at 120).
 .PARAMETER Exe          the release nfshp2.exe to run (default: <repo>\.cache\build\release\native\nfshp2.exe)
 .PARAMETER Seconds      real-time limit, 1..120 (default 120)
 .PARAMETER NoFastBoot   do not skip the intro/title with scripted Start pulses (HP2_FAST_BOOT)
-.PARAMETER Display      monitor for the window: index or 'auto' (default; $env:HP2_TEST_DISPLAY if set)
+.PARAMETER Display      monitor for the window: 'auto' (default; $env:HP2_TEST_DISPLAY if set), an index or part of its name
+.PARAMETER DataDir      data folder of an earlier run of the same series (under .cache\test-data; default: a new, empty one)
+.PARAMETER Press        HP2_PRESS script (game seconds from the main menu, or from the start with -NoFastBoot)
+.PARAMETER Race         press the scripted Quick Race: into a race without intro, movies or cameras
 .EXAMPLE
   pwsh tools/real-run.ps1
 #>
@@ -20,7 +24,10 @@ param(
   [string]$Exe = '',
   [ValidateRange(1, 120)][int]$Seconds = 120,
   [switch]$NoFastBoot,
-  [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' })
+  [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' }),
+  [string]$DataDir = '',
+  [string]$Press = '',
+  [switch]$Race
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -30,19 +37,24 @@ if (-not $Exe) { $Exe = Join-Path $repo '.cache\build\release\native\nfshp2.exe'
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Not found: $Exe (pwsh tools/build.ps1 -Preset release -NoTest)" }
 if ((Split-Path -Leaf $Exe) -ne 'nfshp2.exe') { throw "Expected nfshp2.exe, got $(Split-Path -Leaf $Exe)" }
 if (-not (Test-Path (Join-Path $native 'hp2code.dll'))) { throw "hp2code.dll missing in $native (tools/native-run.ps1 makes it)" }
+. (Join-Path $PSScriptRoot 'test-env.ps1')
+$screen = Get-TestDisplay $Display
+$data = New-TestData $repo $DataDir
+if ($Race) { $Press = (@($Hp2QuickRacePress, $Press) | Where-Object { $_ }) -join ',' }
 $stem = 'nfshp2-realrun'
 $copy = Join-Path $native "$stem.exe"
 Copy-Item -LiteralPath $Exe -Destination $copy -Force
 $run = Join-Path $repo ('logs\real-run-' + (Get-Date -Format 'yyyy-MM-dd_HHmmss'))
 New-Item -ItemType Directory -Force -Path $run | Out-Null
 $csv = Join-Path $run 'frametimes.csv'
-foreach ($f in "$stem.log", "$stem-stutter.log") { Remove-Item -LiteralPath (Join-Path $native $f) -ErrorAction SilentlyContinue }
 
 $vars = @{
   HP2_FRAMETIMES = $csv; HP2_NO_MESSAGEBOX = '1'; HP2_RES = '5'
   HP2_AUTOSAVE = '0'  # test runs do not turn autosave on
-  HP2_DISPLAY = $Display; HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_MUTE = '1'; HP2_AUDIO_SILENT = '1'
+  HP2_DATA_DIR = $data; HP2_STARTUP_CARD = '0'
+  HP2_DISPLAY = $screen.Id; HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_AUDIO_SILENT = '1'
 }
+if ($Press) { $vars.HP2_PRESS = $Press }
 if (-not $NoFastBoot) { $vars.HP2_FAST_BOOT = '1' }
 $saved = @{}
 foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "env:$k" $vars[$k] }
@@ -111,11 +123,13 @@ try {
 $watch.Stop()
 
 foreach ($f in "$stem.log", "$stem-stutter.log") {
-  $src = Join-Path $native $f
-  if (Test-Path -LiteralPath $src) { Move-Item -LiteralPath $src -Destination $run -Force }
+  $src = Join-Path $data $f
+  if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $run -Force }
 }
 $log = Join-Path $run "$stem.log"
 "run: $run"
+"data: $data"
+if (Test-Path -LiteralPath $log) { Test-RunDisplay $screen $log }
 "exit code: $exit  (real $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s$(if ($killed) { ', killed by this script at the limit' }))"
 if (Test-Path -LiteralPath $log) {
   "log lines: $((Get-Content -LiteralPath $log | Measure-Object).Count)"

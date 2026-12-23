@@ -4,9 +4,9 @@
   a golden set per aspect/resolution, and a per-pixel comparison with a diff heatmap and one PASS/FAIL line per screen.
 .DESCRIPTION
   The game is never run from its install folder: the executable (default: the installed copy) is copied into
-  <repo>\.cache\native\screens\bin\ with a fixed hp2native.ini and a fresh copy of the memory-card fixture
-  (.cache\native\screens\fixture\saves, taken once from the install's saves\), and run with --rom/--code pointing at the
-  install (disc\ and hp2code.dll). Settings menus are untouched, the install folder is only read.
+  <repo>\.cache\native\screens\bin\ and run with --rom/--code pointing at the install (disc\ and hp2code.dll), with a fixed
+  hp2native.ini in a new, empty data folder (.cache\test-data): no save is read or written. It opens on a monitor, never
+  on a TV (tools/test-env.ps1). The install folder is only read.
   Screens are grouped in routes (one game run each, one HP2_PRESS script, several HP2_SHOT_AT pictures):
     title   no fast boot, turbo until the title: title (PRESS START)
     menus   fast boot: main, worldracing, quickrace (Quick Race list), carselect, options
@@ -45,12 +45,13 @@ param(
   [int]$Tolerance = 40,
   [double]$MaxPercent = -1,
   [switch]$Textures,                 # use the install's texture pack (default: none, HP2_TEX_REPLACE=0)
-  [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' }),
+  [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' }),  # a monitor, never a TV (test-env.ps1)
   # explore
   [string]$Press = '', [string]$ShotAt = '', [double]$Until = 30, [switch]$FastBoot, [hashtable]$Env = @{}
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'test-env.ps1')
 $base = Join-Path $repo '.cache\native\screens'
 if (-not $Golden) { $Golden = Join-Path $repo '.cache\golden' }
 
@@ -154,23 +155,16 @@ function Prepare-Bin {
   $bin = Join-Path $base 'bin'
   New-Item -ItemType Directory -Force -Path $bin | Out-Null
   $dst = Join-Path $bin 'nfshp2.exe'
+  $data = New-TestData $repo  # empty: no memory card save is read or written, and the install's saves stay untouched
   if (-not (Test-Path $dst) -or (Get-FileHash $dst).Hash -ne (Get-FileHash $Exe).Hash) { Copy-Item $Exe $dst -Force }
   # fixed settings (the install's own hp2native.ini changes when the person plays)
   @('[graphics]', 'renderer=1', "resolution=$Res", 'framerate=1', 'fullscreen=0', 'vsync=0', 'filter=0', 'aspect_ratio=0',
     'side_bars=1', 'hud_edges=1', 'letterbox_wide=0', 'anisotropic=0', 'sharpen=0', 'scanlines=0', 'antialiasing=0',
-    'controller_layout=0', 'language=0') | Set-Content -Path (Join-Path $bin 'hp2native.ini') -Encoding ascii
-  # memory card: a fixture taken once from the install, copied fresh for every run (a run may write to it)
-  $fixture = Join-Path $base 'fixture\saves'
-  if (-not (Test-Path $fixture)) {
-    New-Item -ItemType Directory -Force -Path $fixture | Out-Null
-    if (Test-Path (Join-Path $exeDir 'saves')) { Copy-Item (Join-Path $exeDir 'saves\*') $fixture -Recurse -Force }
-  }
-  Remove-Item (Join-Path $bin 'saves') -Recurse -Force -ErrorAction SilentlyContinue
-  Copy-Item $fixture (Join-Path $bin 'saves') -Recurse -Force
+    'controller_layout=0', 'language=0') | Set-Content -Path (Join-Path $data 'hp2native.ini') -Encoding ascii
   $rom = Join-Path $exeDir 'disc'
   $li = Join-Path $exeDir 'launcher.ini'
   if (Test-Path $li) { $f = (Get-Content $li | Where-Object { $_ -match '^folder=' } | Select-Object -First 1); if ($f) { $rom = $f.Substring(7) } }
-  @{ Bin = $dst; Rom = $rom; Code = (Join-Path $exeDir 'hp2code.dll'); ExeDir = $exeDir }
+  @{ Bin = $dst; Rom = $rom; Code = (Join-Path $exeDir 'hp2code.dll'); ExeDir = $exeDir; Data = $data }
 }
 
 # one game run: returns the folder holding shot_<t>.png (full size) and native.log
@@ -183,11 +177,12 @@ function Invoke-Game([hashtable]$r, [string]$shots, [string]$aspect, [string]$di
   $vars = [ordered]@{
     HP2_PRESS = $r.Press; HP2_SHOT_AT = $shots; HP2_DUMP_AT = ''; HP2_FAST_BOOT = $(if ($r.FastBoot) { '1' } else { '' })
     HP2_TURBO = $r.Turbo; HP2_TURBO_UNTIL = $r.TurboUntil; HP2_ASPECT = (Aspect-Env $aspect); HP2_RES = [string]$Res
-    HP2_DISPLAY = $Display; HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_MUTE = '1'; HP2_AUDIO_SILENT = '1'
-    HP2_AUTOSAVE = '0'
+    HP2_NO_ACTIVATE = '1'; HP2_NO_INPUT = '1'; HP2_AUDIO_SILENT = '1'; HP2_STARTUP_CARD = '0'; HP2_NO_MESSAGEBOX = '1'
     HP2_TEX_REPLACE = $(if ($Textures) { '' } else { '0' }); HP2_TEX_DIR = $(if ($Textures) { Join-Path $p.ExeDir 'textures' } else { '' })
   }
   foreach ($k in $extra.Keys) { $vars[$k] = [string]$extra[$k] }
+  $screen = Get-TestDisplay $Display  # never a TV
+  $vars.HP2_DISPLAY = $screen.Id; $vars.HP2_DATA_DIR = $p.Data; $vars.HP2_AUTOSAVE = '0'
   $saved = @{}
   foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); if ($vars[$k]) { Set-Item "env:$k" $vars[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -200,8 +195,8 @@ function Invoke-Game([hashtable]$r, [string]$shots, [string]$aspect, [string]$di
     foreach ($k in $saved.Keys) { if ($saved[$k]) { Set-Item "env:$k" $saved[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
   }
   $watch.Stop()
-  $exeLog = Join-Path (Split-Path $p.Bin) ([IO.Path]::GetFileNameWithoutExtension($p.Bin) + '.log')   # the game names its log after its exe (native.log before Wave 3)
-  if (-not (Test-Path $exeLog)) { $exeLog = Join-Path (Split-Path $p.Bin) 'native.log' }
+  $exeLog = Join-Path $p.Data ([IO.Path]::GetFileNameWithoutExtension($p.Bin) + '.log')   # the game names its log after its exe (native.log before Wave 3)
+  if (-not (Test-Path $exeLog)) { $exeLog = Join-Path $p.Data 'native.log' }
   Copy-Item $exeLog (Join-Path $dir 'native.log') -Force
   foreach ($f in Get-ChildItem (Join-Path $dir '.cache\native') -Filter 'shot_*.bmp') {
     $b = [Drawing.Bitmap]::new($f.FullName)

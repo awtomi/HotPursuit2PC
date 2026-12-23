@@ -15,10 +15,12 @@
                       ~150 s); then -Until, -Press, -DumpAt and -ShotAt count from the main menu's arrival
 .PARAMETER Grep       extra log patterns for the summary (regex)
 .PARAMETER Env        extra environment variables for the run, e.g. @{ HP2_GS_THREADS = '0' }
-.PARAMETER Display   monitor for the game window: index (EnumDisplayMonitors order) or 'auto' (default; $env:HP2_TEST_DISPLAY if set):
-                      the non-primary monitor with the most pixels, else the primary
+.PARAMETER Display   monitor for the game window, never a TV (tools/test-env.ps1): 'auto' (default; $env:HP2_TEST_DISPLAY if set), an
+                      index, or part of a monitor's name
+.PARAMETER DataDir    data folder of an earlier run of the same series (under .cache\test-data; default: a new, empty one)
+.PARAMETER Race       -FastBoot and the scripted Quick Race (-Press adds to it): into a race without intro, movies or cameras
 .PARAMETER Res       internal resolution 0..5 = 1x..8x (default 5); -Env @{ HP2_RES = '2' } wins
-.PARAMETER Interactive  for a person testing: the window takes focus, real keyboard/controller work, sound plays, no display choice
+.PARAMETER Interactive  for a person testing: the window takes focus, real keyboard/controller work, sound plays
 .EXAMPLE
   pwsh tools/native-test.ps1 -Until 60 -FastBoot -DumpAt "40,55"
 #>
@@ -38,6 +40,8 @@ param(
   [string]$Code = '',  # another code package (e.g. one built with HP2_TRACE_ENTRIES=1 for function-entry traces)
   [string]$Preset = 'release',  # dev = optimised with debug symbols (HP2_SAMPLE=1 profiles name functions with them)
   [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'auto' }),
+  [string]$DataDir = '',
+  [switch]$Race,
   [int]$Res = 5,
   [switch]$Interactive
 )
@@ -46,6 +50,10 @@ $repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo '.cache\native'
 $rom = Join-Path $repo 'ROM\Need for Speed - Hot Pursuit 2 (USA)'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+. (Join-Path $PSScriptRoot 'test-env.ps1')
+$screen = Get-TestDisplay $Display  # (throws before anything is built or launched)
+$data = New-TestData $repo $DataDir
+if ($Race) { $FastBoot = $true; $Press = (@($Hp2QuickRacePress, $Press) | Where-Object { $_ }) -join ',' }
 
 if (-not $NoBuild) {
   $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset $Preset -NoTest 2>&1
@@ -66,13 +74,16 @@ if ($FastBoot -and -not $TurboUntil) { $TurboUntil = 'menu' }
 if ($Turbo -ne '1') { $vars.HP2_TURBO = $Turbo; if ($TurboUntil -and $TurboUntil -ne 'none') { $vars.HP2_TURBO_UNTIL = $TurboUntil } }
 $vars.HP2_DEV_RUN = '1'  # marks a debug run: the dev HUD (fps / smoothness, top right) shows by itself in builds that have it (ADR 0042)
 $vars.HP2_RES = [string]$Res  # 8x internal resolution by default (-Env HP2_RES wins)
-$vars.HP2_AUTOSAVE = '0'  # test runs do not turn autosave on (autosave_default.h)
+$vars.HP2_STARTUP_CARD = '0'  # (the controls card would eat the first scripted press)
+$vars.HP2_NO_MESSAGEBOX = '1'
 if (-not $Interactive) {
-  # a test run must not disturb the person at the PC: another display, no focus, no real input, no sound
-  $vars.HP2_DISPLAY = $Display; $vars.HP2_NO_ACTIVATE = '1'; $vars.HP2_NO_INPUT = '1'; $vars.HP2_MUTE = '1'
-  if (-not $env:HP2_AUDIO_SILENT) { $vars.HP2_AUDIO_SILENT = '1' }  # (and if sound is on anyway: volume 0)
+  # a test run must not disturb the person at the PC: no focus, no real input, no sound (the audio runs as in play, at volume 0)
+  $vars.HP2_NO_ACTIVATE = '1'; $vars.HP2_NO_INPUT = '1'
+  if (-not $env:HP2_AUDIO_SILENT) { $vars.HP2_AUDIO_SILENT = '1' }
 }
 foreach ($k in $Env.Keys) { $vars[$k] = [string]$Env[$k] }
+# not to be overridden: a monitor (never the TV), this run's own data folder, and no autosave
+$vars.HP2_DISPLAY = $screen.Id; $vars.HP2_DATA_DIR = $data; $vars.HP2_AUTOSAVE = '0'
 $saved = @{}
 # (an empty value removes the variable: the runtime treats a set but empty variable as set, e.g. HP2_FAST_BOOT)
 foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); if ($vars[$k]) { Set-Item "env:$k" $vars[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
@@ -89,7 +100,10 @@ try {
 }
 $watch.Stop()
 
-Copy-Item (Join-Path $out 'nfshp2-test.log') (Join-Path $run 'native.log')
+Copy-Item (Join-Path $data 'nfshp2-test.log') (Join-Path $run 'native.log')
+foreach ($f in 'nfshp2-test-stutter.log', 'frametimes.csv') {
+  if (Test-Path (Join-Path $data $f)) { Copy-Item (Join-Path $data $f) (Join-Path $run $f) }
+}
 Add-Type -AssemblyName System.Drawing
 foreach ($f in Get-ChildItem $out -File | Where-Object { $_.Name -match '^(at|shot)_.*\.bmp$' }) {
   $dest = Join-Path $run $f.Name
@@ -102,6 +116,8 @@ foreach ($f in Get-ChildItem $out -File | Where-Object { $_.Name -match '^(at|sh
 }
 
 $log = Join-Path $run 'native.log'
+"data: $data"
+Test-RunDisplay $screen $log
 "run: $run  (exit $code, $([math]::Round($watch.Elapsed.TotalSeconds)) s real for $Until s of game)"
 $perf = Select-String -Path $log -Pattern '^perf: vblank \d+, ([\d.]+)' | ForEach-Object { [double]$_.Matches[0].Groups[1].Value }
 if ($perf) { "speed: refreshes/s min $([math]::Round(($perf | Measure-Object -Minimum).Minimum,1)) avg $([math]::Round(($perf | Measure-Object -Average).Average,1)) max $([math]::Round(($perf | Measure-Object -Maximum).Maximum,1))" }

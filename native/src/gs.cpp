@@ -583,14 +583,16 @@ char g_displayLine[160] = {};  // HP2_DISPLAY test runs: the "display: monitor .
 std::atomic<bool> g_displayReady{false};
 char g_monitorDesc[200] = "monitor default";  // the chosen monitor, for the always-on "display:" line
 bool g_missingNoted = false;                   // the "saved monitor not found" note was written for the current state
+bool g_displayMissing = false;                 // HP2_DISPLAY names a monitor that is not connected: the window stays hidden
 int g_placedMonitor = 0;                       // the Settings::monitor the window was last placed for
 struct MonitorChoice {
   monenum::Monitor mon;
   bool valid = false;     // false: no monitor could be listed (Windows' default placement stays)
   bool explicitly = false;  // the player (or HP2_DISPLAY) chose one: the window is centred on it; Auto keeps Windows' default placement
 };
-// The monitor the window belongs on. HP2_DISPLAY=<n|auto> (test runs, kept for tools/native-test.ps1: n = EnumDisplayMonitors order, auto = the
-// non-primary monitor with the largest area, else the primary) wins over the player's choice (Settings::monitor, by identity).
+// The monitor the window belongs on. HP2_DISPLAY=<id|n|auto> (test runs: id = the monitor's stable identity, what tools/test-env.ps1 passes;
+// n = EnumDisplayMonitors order; auto = the non-primary monitor with the largest area, else the primary) wins over the player's choice
+// (Settings::monitor, by identity). An id that no connected monitor has keeps the window hidden: a test never lands on another screen.
 MonitorChoice ChooseWindowMonitor(const ui::Settings& s) {
   MonitorChoice c;
   const char* env = std::getenv("HP2_DISPLAY");
@@ -609,12 +611,19 @@ MonitorChoice ChooseWindowMonitor(const ui::Settings& s) {
       }
       if (best < 0)
         for (std::size_t i = 0; i < mons.size(); ++i) if (mons[i].info.primary) pick = i;
-    } else {
+    } else if (std::strspn(env, "0123456789") == std::strlen(env)) {
       pick = std::min<std::size_t>(std::strtoull(env, nullptr, 10), mons.size() - 1);
+    } else {
+      const int found = monpick::FindSaved(monenum::Infos(mons), env, "", 0, 0);
+      g_displayMissing = found < 0;
+      pick = found < 0 ? 0 : static_cast<std::size_t>(found);
     }
     const RECT& rc = mons[pick].rcMonitor;
-    snprintf(g_displayLine, sizeof g_displayLine, "display: monitor %zu %ld,%ld,%ld,%ld (%s)", pick, rc.left, rc.top, rc.right, rc.bottom,
-             mons[pick].info.primary ? "primary" : "secondary");
+    if (g_displayMissing)
+      snprintf(g_displayLine, sizeof g_displayLine, "display: the HP2_DISPLAY monitor is not connected: the window stays hidden");
+    else
+      snprintf(g_displayLine, sizeof g_displayLine, "display: monitor %zu %ld,%ld,%ld,%ld (%s) %s", pick, rc.left, rc.top, rc.right, rc.bottom,
+               mons[pick].info.primary ? "primary" : "secondary", mons[pick].info.name.c_str());
     g_displayReady = true;
   } else {
     const monpick::Saved sv = ui::MonitorSavedFor(s.monitor);
@@ -1099,13 +1108,13 @@ void WindowThread() {
   }
   g_hwnd = CreateWindowExW(g_noActivate ? WS_EX_NOACTIVATE : 0, L"HP2NativeWindow",
                            L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",
-                           WS_OVERLAPPEDWINDOW | (g_noActivate ? 0 : WS_VISIBLE), winX, winY, r.right - r.left, r.bottom - r.top, nullptr,
+                           WS_OVERLAPPEDWINDOW | (g_noActivate || g_displayMissing ? 0 : WS_VISIBLE), winX, winY, r.right - r.left, r.bottom - r.top, nullptr,
                            nullptr, wc.hInstance, nullptr);
   if (g_hwnd) {  // title bar / taskbar icons from the embedded resource (the class only carries the big one)
     if (HICON big = appid::Load(GetSystemMetrics(SM_CXICON))) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
     if (HICON smallIcon = appid::Load(GetSystemMetrics(SM_CXSMICON))) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
   }
-  if (g_noActivate) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
+  if (g_noActivate && !g_displayMissing) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
   if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();
   ApplyDisplayMode(g_hwnd);
