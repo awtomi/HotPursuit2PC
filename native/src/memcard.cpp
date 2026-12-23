@@ -23,7 +23,7 @@ namespace {
 fs::path g_root;                   // <saves>
 std::string g_cwd = "/";           // current card directory (port 0)
 bool g_known = false;              // GetInfo has reported the card once
-std::map<std::uint32_t, FILE*> g_files;
+std::map<std::uint32_t, FILE*> g_files;  // open handles; nullptr = a folder (the game opens its save folder to see it is there)
 std::uint32_t g_nextHandle = 1;
 struct Entry { std::string name; bool dir; std::uint64_t size; fs::file_time_type time; };
 std::vector<Entry> g_listing;      // GetDir continuation
@@ -160,6 +160,13 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       if (!fs::exists(path.parent_path(), ec)) { recv[0] = static_cast<std::uint32_t>(kNoEntry); return true; }
       const bool exists = fs::exists(path, ec);
       if (!exists && !(flags & 0x200)) { recv[0] = static_cast<std::uint32_t>(kNoEntry); return true; }
+      if (exists && fs::is_directory(path, ec)) {  // a handle with no file behind it; a folder is never written
+        if (flags & 0x602) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+        const std::uint32_t h = g_nextHandle++;
+        g_files[h] = nullptr;
+        recv[0] = h;
+        return true;
+      }
       FILE* f = nullptr;
       const bool truncate = !exists || (flags & 0x400);
       if (_wfopen_s(&f, path.c_str(), truncate ? L"w+b" : L"r+b") != 0 || !f) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
@@ -170,15 +177,19 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
     }
     case 0x03: case 0x72: case 0x0A: case 0x7A: {  // Close / Flush: FILECMD {handle, ...}
       const auto it = g_files.find(send ? send[0] : 0);
-      if (it == g_files.end()) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
-      fflush(it->second);
-      if ((fn & 0xFF) == 0x03 || (fn & 0xFF) == 0x72) { fclose(it->second); g_files.erase(it); }
+      const bool close = (fn & 0xFF) == 0x03 || (fn & 0xFF) == 0x72;
+      if (it == g_files.end() || (!it->second && !close)) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
+      if (it->second) fflush(it->second);  // (never fflush(nullptr): that flushes every stream)
+      if (close) {
+        if (it->second) fclose(it->second);
+        g_files.erase(it);
+      }
       recv[0] = 0;
       return true;
     }
     case 0x04: {  // Seek: FILECMD {handle, pad, pad, size, offset, origin}
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end()) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
+      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
       _fseeki64(it->second, static_cast<std::int32_t>(send[4]), send[5] == 1 ? SEEK_CUR : send[5] == 2 ? SEEK_END : SEEK_SET);
       recv[0] = static_cast<std::uint32_t>(_ftelli64(it->second));
       return true;
@@ -186,7 +197,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
     case 0x05: case 0x73: {  // Read: FILECMD {handle, pad, pad, size, offset, origin, buffer, param}
       if (std::uint8_t* param = send[7] ? guest(send[7], 8) : nullptr) std::memset(param, 0, 8);  // no unaligned head/tail
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end()) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
       std::uint8_t* dst = guest(send[6], send[3]);
       if (!dst) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
       const std::size_t n = fread(dst, 1, send[3], it->second);
@@ -196,7 +207,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
     }
     case 0x06: case 0x74: {  // Write: FILECMD {..., size, offset, origin = bytes in `data` first, buffer, param, data[16]}
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end()) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
       std::uint32_t done = 0;
       const std::uint32_t head = std::min<std::uint32_t>(send[5], 16);
       if (head && sendSize >= 48) done += static_cast<std::uint32_t>(fwrite(send + 8, 1, head, it->second));
