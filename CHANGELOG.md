@@ -20,6 +20,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Keyboard steering in a race moves to full lock over a quarter of a second of game time instead of at once. `[controls] keyboard_steering` in hp2native.ini: 1 this (default), 0 the old full lock, 2 direction buttons only (the game's own digital steering). Controller steering is unchanged. How it feels has not been judged.
 
 ### Fixed
+- The road no longer flickers pale and dark in races. One of the two frame buffers could be switched to another alpha format by an ordinary texture, and stayed that way. Every other blend that uses the frame's alpha was affected too.
 - Saving a second time over an existing save works: opening the save folder was answered as denied.
 - The memory card is written safely: an interrupted write leaves the previous save as it was, and the replaced save is kept in `saves\_previous`. Overwriting no longer grows `saves\_deleted`.
 - Logs: the previous run's log is kept, crashes are recorded, the log has no personal paths, and reports remove whole paths. Folders with any letters in their names work.

@@ -18,7 +18,7 @@ security-camera effect writes a 0..255 luma into the alpha byte of a page and sa
 - When the flag flips, the target's cached read-back is dropped so it is read again; the first frame may still show saturated alpha.
   No conversion pass.
 
-## Consequences
+## Consequences (as first decided; the revision below replaces the trigger, the lifetime and the conversion)
 - Only targets that are read as indexed formats change; every other target keeps the a / 128 behaviour.
 - Draws with Ad blending into a wide target lose exact Ad scaling (acceptable for the effect target, which is not blended with Ad).
 - Disable: environment `HP2_WIDE_ALPHA=0` (the flag is never set).
@@ -31,3 +31,27 @@ security-camera effect writes a 0..255 luma into the alpha byte of a page and sa
   (alpha a/255, Ad blends approximated as 1), which is the probable cause of the flicker on ordinary blended content.
 - Fix: `MarkWideAlpha` skips the page-352 scene target; only long-lived BUSTED camera pages (0 / 128) are marked. `HP2_WIDE_ALPHA=0` still
   disables. Not proven in game (no run was made); a settling diagnostic is the absence of `target-wide-alpha: page=352` lines.
+
+## Revision (2026-12-23): the road flicker
+### Finding
+- A 512x512 PSMT4 texture near the end of GS memory (TBP 15986) wraps onto pages 0..3, so it "covered" a race frame buffer and
+  marked it wide for good. Every `Cs*Ad + Cd` layer (the road's gravel) was then drawn with Ad = 1 on that buffer: pale.
+  With one of the two buffers marked, pale and right refreshes alternated.
+- Proven in game: consecutive refreshes of one road patch had luma 67 / 105 / 66 / 104 with the marks active; with
+  `HP2_WIDE_ALPHA=0` they were steady.
+
+### Decision
+- A target blends with its real alpha; the wide encoding lasts only while a PSMT8H read uses it.
+- Only PSMT8H (0x1B) marks. PSMT8 / PSMT4 reads are still read back, but change nothing about the target.
+- A change of encoding converts the pixels the target holds (one full-target pass, alpha only; `SetAlphaRange`), in both
+  directions. Narrowing saturates above 0x80. Counted in the perf line: `alpha-range conversions` (0 in a normal race).
+- A blend with Ad on a wide target converts it back, unless the last PSMT8H read was at most 30 refreshes ago
+  (`kIndexedHold`); within that time Ad is still approximated as 1, as before. Without the hold the camera effect would lose
+  its luma between the draw that writes it and the read, every refresh.
+- The page-352 exception stays.
+
+### Consequences
+- Driving after a BUSTED scene blends correctly again about half a second after the last read.
+- While the effect runs, Ad blends into its targets are still approximate. Whether the BUSTED picture itself is right is a
+  separate, open question; no arrest was checked with this change.
+- Wrapped-around pages still count as covered by a target (needless colour read-backs); not changed.

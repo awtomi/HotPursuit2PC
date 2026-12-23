@@ -16,6 +16,12 @@ TEST(normal_alpha_saturates_at_0x80) {
   for (std::uint32_t a = 0; a <= 0x80; ++a) CHECK_EQ(colorpack::AlphaRaw(colorpack::AlphaStored(a, false), false), a);
   for (std::uint32_t a = 0x81; a <= 255; ++a) CHECK_EQ(colorpack::AlphaRaw(colorpack::AlphaStored(a, false), false), 0x80u);
 }
+TEST(alpha_survives_a_change_of_range_and_back) {  // (what the renderer's conversion passes do, ADR 0043)
+  const auto convert = [](float stored, bool toWide) { return colorpack::AlphaStored(colorpack::AlphaRaw(stored, !toWide), toWide); };
+  for (std::uint32_t a = 0; a <= 0x80; ++a)
+    CHECK_EQ(colorpack::AlphaRaw(convert(convert(colorpack::AlphaStored(a, false), true), false), false), a);
+  for (std::uint32_t a = 0x81; a <= 255; ++a) CHECK_EQ(colorpack::AlphaRaw(convert(colorpack::AlphaStored(a, true), false), false), 0x80u);
+}
 TEST(wide_ct16_alpha_bit_from_half_of_255) {
   CHECK_EQ(colorpack::Pack(0x02, 0x40000000u, true), 0x0000u);
   CHECK_EQ(colorpack::Pack(0x02, 0x80000000u, true), 0x8000u);

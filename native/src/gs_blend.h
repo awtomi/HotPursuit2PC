@@ -56,4 +56,10 @@ inline BlendKey MapAlpha(bool abe, std::uint64_t alpha) {
   return k;
 }
 
+// The fixed-function factors read the target's alpha (Ad).
+inline bool UsesDestAlpha(const BlendKey& k) {
+  const auto ad = [](std::uint32_t f) { return f == D3D11_BLEND_DEST_ALPHA || f == D3D11_BLEND_INV_DEST_ALPHA; };
+  return ad(k.srcBlend) || ad(k.destBlend);
+}
+
 }  // namespace gsblend

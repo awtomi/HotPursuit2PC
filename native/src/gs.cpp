@@ -2654,8 +2654,9 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   // (HP2_COLOR_READBACK=0: off, the draw uses the stale memory as before).
   static const bool colorReadback = [] { const char* e = std::getenv("HP2_COLOR_READBACK"); return !(e && e[0] == '0'); }();
   if (covered && colorReadback) {
-    if (const u32 ipsm = static_cast<u32>((c.tex0 >> 20) & 0x3F); ipsm == 0x1B || ipsm == 0x13 || ipsm == 0x14)
-      gpu::MarkWideAlpha(tcp->pageList);  // indexed read of a target's bytes (ADR 0043): its alpha byte may be an index, keep all 8 bits
+    // T8H only: its index is the alpha byte, so the target keeps all 8 bits (ADR 0043). A T8 / T4 texture whose rows run past the
+    // end of GS memory wraps onto a frame buffer's pages and must not change that buffer.
+    if (((c.tex0 >> 20) & 0x3F) == 0x1B) gpu::MarkWideAlpha(tcp->pageList);
     std::vector<gpu::ColorRead> reads;
     const int got = gpu::ReadColor(tcp->pageList, reads);
     if (got > 0) {

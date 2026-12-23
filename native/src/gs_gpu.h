@@ -94,8 +94,8 @@ bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen);
 // GPU, so only on demand). 0: GS memory is current already; 1: `out` holds pictures to store into GS memory; -1: not possible (no
 // shader, failed, or already read this refresh and drawn into since: the caller keeps the stale memory).
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out);
-// ADR 0043: a draw reads these GS pages as an indexed format (T8H / T8 / T4HH) whose index is the alpha/colour byte of a GPU target. Targets
-// covering them keep alpha as a / 255 from now on (HP2_WIDE_ALPHA=0: never). The target's cached read-back is dropped when the flag flips.
+// ADR 0043: a draw reads these GS pages as PSMT8H, whose index is the alpha byte of a GPU target. Targets covering them keep alpha
+// as a / 255 (HP2_WIDE_ALPHA=0: never), their pixels converted, until a blend with Ad arrives some refreshes after the last such read.
 void MarkWideAlpha(const std::vector<std::uint16_t>& pages);
 // Counts every draw or upload into any target (GS thread): an answer that came from ReadColor holds only while it stays the same.
 std::uint64_t DrawSerial();

@@ -517,7 +517,8 @@ struct Target {
   u64 lastGen = 0;          // generation of lastPx: bumped only when lastPx is assigned from a real read-back (ColorRead::gen)
   std::shared_ptr<const std::vector<u32>> lastPx;  // last successful colour read-back (served again by the same-refresh throttle instead of stale memory); freed with the target
   int lastRows = 0;
-  bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); set once, kept for the target's life
+  bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); SetAlphaRange converts
+  u64 indexedClock = 0;     // g_clock of the last such indexed read (kIndexedHold)
 };
 struct Depth {
   u32 page = 0;
@@ -848,6 +849,19 @@ cbuffer P : register(b0) { uint4 rect; uint4 scale; };  // x, y, w, h (GS pixels
 }
 )";
 ID3D11ComputeShader* g_readColorCs = nullptr;
+// SetAlphaRange (ADR 0043): a pass over a whole target that re-encodes its alpha from a copy of it (colour is masked off).
+// Narrow: a / 255 -> a / 128, saturating above 0x80. Wide: a / 128 -> a / 255.
+const char kAlphaHlsl[] = R"(
+Texture2D<float4> src : register(t0);
+float4 VS(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0, 1); }
+float4 PSNarrow(float4 pos : SV_Position) : SV_Target { return float4(0, 0, 0, saturate(floor(src.Load(int3(pos.xy, 0)).a * 255 + 0.5) / 128)); }
+float4 PSWide(float4 pos : SV_Position) : SV_Target { return float4(0, 0, 0, floor(src.Load(int3(pos.xy, 0)).a * 128 + 0.5) / 255); }
+)";
+ID3D11VertexShader* g_alphaVs = nullptr;
+ID3D11PixelShader *g_alphaNarrowPs = nullptr, *g_alphaWidePs = nullptr;
+// Refreshes a target stays wide after its last indexed read although an Ad blend arrives (about half a second: the two frame
+// buffers take turns, so each is read every few refreshes while the effect runs).
+constexpr u64 kIndexedHold = 30;
 u64 g_drawSerial = 1;  // any draw or upload into any target (a memoised answer that came from a colour read-back is only good while it stays)
 ID3D11ComputeShader* g_readCs = nullptr;
 ID3D11Buffer *g_readCb = nullptr, *g_readBuf = nullptr;
@@ -933,7 +947,7 @@ std::mutex g_pictureMutex;
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
-      readbacks = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
+      readbacks = 0, alphaConversions = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
 } g_count, g_reported;
 std::map<u64, u64> g_approxAlpha;
 std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // ALPHA register values that were approximated (diagnostic)
@@ -985,6 +999,25 @@ bool Init() {
     g_dev->CreateBuffer(&cd, nullptr, &g_readCb);
   }
   Release(cs);
+  if (ok) {  // (SetAlphaRange's; without them the encoding changes with no conversion)
+    const auto blob = [&](const char* entry, const char* model) {
+      ID3DBlob* out = nullptr;
+      if (FAILED(shadercache::Compile(kAlphaHlsl, sizeof kAlphaHlsl - 1, "gs_alpha", entry, model, D3DCOMPILE_OPTIMIZATION_LEVEL3, &out, &err))) Release(out);
+      return out;
+    };
+    if (ID3DBlob* b = blob("VS", "vs_5_0")) {
+      g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &g_alphaVs);
+      Release(b);
+    }
+    if (ID3DBlob* b = blob("PSNarrow", "ps_5_0")) {
+      g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &g_alphaNarrowPs);
+      Release(b);
+    }
+    if (ID3DBlob* b = blob("PSWide", "ps_5_0")) {
+      g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &g_alphaWidePs);
+      Release(b);
+    }
+  }
   Release(err);
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   ok = ok && SUCCEEDED(g_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_vs)) &&
@@ -1834,6 +1867,22 @@ void CheckCtx(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv) {
   Release(rt);
 }
 
+ID3D11ShaderResourceView* CopyForSampling(const Target* t) {  // a copy of the target's picture, to read while it is drawn
+  if (!g_copyTex || g_copyW != t->w || g_copyH != t->rows) {  // (the copy matches the texture: CopyResource)
+    Release(g_copySrv);
+    Release(g_copyTex);
+    D3D11_TEXTURE2D_DESC d = {};
+    t->tex->GetDesc(&d);
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    g_dev->CreateTexture2D(&d, nullptr, &g_copyTex);
+    if (g_copyTex) g_dev->CreateShaderResourceView(g_copyTex, nullptr, &g_copySrv);
+    g_copyW = t->w;
+    g_copyH = t->rows;
+  }
+  if (g_copyTex) g_ctx->CopyResource(g_copyTex, t->tex);
+  return g_copySrv;
+}
+
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
@@ -1844,19 +1893,7 @@ void Flush() {
   ++g_count.batches;
   ID3D11ShaderResourceView* srv = k.srv;
   if (k.srvIsRt && k.rt) {  // the target samples itself: draw from a copy
-    if (!g_copyTex || g_copyW != k.rt->w || g_copyH != k.rt->rows) {  // (the copy matches the texture: CopyResource)
-      Release(g_copySrv);
-      Release(g_copyTex);
-      D3D11_TEXTURE2D_DESC d = {};
-      k.rt->tex->GetDesc(&d);
-      d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      g_dev->CreateTexture2D(&d, nullptr, &g_copyTex);
-      if (g_copyTex) g_dev->CreateShaderResourceView(g_copyTex, nullptr, &g_copySrv);
-      g_copyW = k.rt->w;
-      g_copyH = k.rt->rows;
-    }
-    if (g_copyTex) g_ctx->CopyResource(g_copyTex, k.rt->tex);
-    srv = g_copySrv;
+    srv = CopyForSampling(k.rt);
     ++g_count.feedbackCopies;
     g_count.feedbackPixels += static_cast<u64>(k.rt->w) * static_cast<u64>(k.rt->rows);
   }
@@ -1982,6 +2019,43 @@ void Flush() {
   g_verts.clear();
 }
 
+// ADR 0043: switches a target between the two alpha encodings, converting the pixels it holds (the pending batch is drawn
+// first, in the old encoding). Flush binds all the state it needs itself, so nothing has to be restored here.
+void SetAlphaRange(Target* t, bool wide) {
+  if (t->wideAlpha == wide || t->is16 || !t->tex) return;
+  Flush();
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  ID3D11PixelShader* ps = wide ? g_alphaWidePs : g_alphaNarrowPs;
+  ID3D11ShaderResourceView* copy = g_alphaVs && ps ? CopyForSampling(t) : nullptr;
+  if (copy) {  // (without it only the encoding changes)
+    D3D11_TEXTURE2D_DESC d = {};
+    t->tex->GetDesc(&d);
+    const D3D11_VIEWPORT vp = {0, 0, static_cast<float>(d.Width), static_cast<float>(d.Height), 0, 1};
+    const D3D11_RECT all = {0, 0, static_cast<LONG>(d.Width), static_cast<LONG>(d.Height)};
+    ID3D11ShaderResourceView* none = nullptr;
+    g_ctx->PSSetShaderResources(0, 1, &none);
+    g_ctx->OMSetRenderTargets(1, &t->rtv, nullptr);
+    g_ctx->RSSetViewports(1, &vp);
+    g_ctx->RSSetScissorRects(1, &all);
+    g_ctx->RSSetState(g_raster);
+    g_ctx->IASetInputLayout(nullptr);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_ctx->VSSetShader(g_alphaVs, nullptr, 0);
+    g_ctx->PSSetShader(ps, nullptr, 0);
+    g_ctx->PSSetShaderResources(0, 1, &copy);
+    g_ctx->OMSetBlendState(BlendState(D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALPHA, false), nullptr, 0xFFFFFFFF);
+    g_ctx->OMSetDepthStencilState(DepthState(0, false), 0);
+    g_ctx->Draw(3, 0);
+    g_ctx->PSSetShaderResources(0, 1, &none);
+  }
+  t->wideAlpha = wide;
+  t->lastPx.reset();  // (a cached read-back holds the old encoding; GS memory that is current already stays as it is)
+  t->readClock = ~0ull;
+  t->streak = 0;
+  ++g_targetEpoch;  // (the key and texture memos hold the old encoding)
+  ++g_count.alphaConversions;
+}
+
 // The state of a primitive as a batch key (false: nothing to draw).
 bool MakeKey(const State& st, const Texture& tex, Key& k) {
   const u64 frame = st.frame, test = st.test, tex0 = st.tex0;
@@ -2049,6 +2123,11 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     return v == 2 ? 2.0f : v == 3 ? 1.0f : 0.0f;
   }();
   c.texs[3] = hazeMode;
+  // ADR 0043: a blend with Ad needs the normal encoding (DEST_ALPHA reads alpha / 128), unless an indexed read is in use
+  // (before the sampled target's encoding is read below: it may be this one)
+  if (k.rt->wideAlpha && ((st.prim >> 6) & 1) != 0 && g_clock - k.rt->indexedClock > kIndexedHold &&
+      gsblend::UsesDestAlpha(gsblend::MapAlpha(true, st.alpha)))
+    SetAlphaRange(k.rt, false);
   c.wide[0] = k.rt->wideAlpha ? 1 : 0;
   const bool tme = ((st.prim >> 4) & 1) != 0;
   k.srv = nullptr;
@@ -2252,7 +2331,8 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
     k.destBlend = bk.destBlend;
     k.op = bk.op;
     if (abe && k.rt->wideAlpha) {
-      // ADR 0043: DEST_ALPHA factors assume alpha / 128; a wide target stores a / 255, so Ad is approximated as 1 (0x80 = opaque)
+      // ADR 0043: DEST_ALPHA factors assume alpha / 128; a wide target stores a / 255, so while the indexed read is in use
+      // (kIndexedHold) Ad is approximated as 1 (0x80 = opaque)
       const auto noAd = [](u32 f) { return f == D3D11_BLEND_DEST_ALPHA ? static_cast<u32>(D3D11_BLEND_ONE) : f == D3D11_BLEND_INV_DEST_ALPHA ? static_cast<u32>(D3D11_BLEND_ZERO) : f; };
       if (noAd(k.srcBlend) != k.srcBlend || noAd(k.destBlend) != k.destBlend) Note("wide-alpha target: Ad blend approximated as 1");
       k.srcBlend = noAd(k.srcBlend);
@@ -4245,16 +4325,14 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
 void MarkWideAlpha(const std::vector<std::uint16_t>& pages) {
   if (!WideAlphaEnabled()) return;
   for (Target* t : g_targets) {
-    if (!t->tex || t->is16 || t->wideAlpha || !Covers(t, pages)) continue;
+    if (!t->tex || t->is16 || !Covers(t, pages)) continue;
     // The main scene target (page 352) is dropped by uploads and recreated nearly every refresh (1019 drops / 398 creations in the
     // 2026-12-17 log), so a mark on it never persists: it was re-set each frame (483 marks), flipping blends/alpha scale on the road,
     // the cars and the menu. Only the BUSTED camera pages (0 / 128, long-lived) are marked.
     if (t->page == 352) continue;
-    t->wideAlpha = true;
-    t->lastPx.reset();  // (the cached picture holds alpha saturated at 0x80: read again; the first frame may still show it)
-    t->readSerial = 0;
-    t->readClock = ~0ull;
-    t->streak = 0;
+    t->indexedClock = g_clock;
+    if (t->wideAlpha) continue;
+    SetAlphaRange(t, true);
     if (BustedOn()) BustedLine(0, "target-wide-alpha: page=%u fbw=%u", t->page, t->fbw);
   }
 }
@@ -4549,10 +4627,12 @@ std::string StatsText() {
                 static_cast<unsigned long long>(c.targetsDropped - r.targetsDropped));
   const u64 readbacks = c.readbacks - r.readbacks;
   const u64 fbPixels = c.feedbackPixels - r.feedbackPixels;
+  const u64 conversions = c.alphaConversions - r.alphaConversions;
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   out += "; self-sampling copies " + std::to_string(fbPixels / 1000000) + " MPix";
+  out += "; " + std::to_string(conversions) + " alpha-range conversions";
   if (CtxCheckOn()) out += "; context check: " + std::to_string(g_ctxForeign) + " foreign of " + std::to_string(g_ctxChecks) +
                          (GetModuleHandleW(L"RTSSHooks64.dll") ? " (RTSS hooks loaded)" : "");
   out += "; scale " + std::to_string(g_scale) + "x; " + shadercache::Summary();
