@@ -139,13 +139,11 @@ TEST(guard_step_up_needs_every_second_clearly_calm) {
   dynres::Guard g;
   for (int i = 0; i < 10; ++i) g.Tick(Sec(50, 99, 20, 10));
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
-  CHECK(!g.TickUp(Sec(60, 80, 9, 0.1)));    // GS busy 80 %: not clearly below
+  CHECK(!g.TickUp(Sec(60, 80, 9, 0.1)));    // GS busy 80 %: not below
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(!g.TickUp(Sec(58, 50, 9, 0.1)));    // 58 of 60 = 96.7 %: under 98 %
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(!g.TickUp(Sec(60, 50, 9, 2.0)));    // Present blocked
-  for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
-  CHECK(!g.TickUp(Sec(60, 50, 14, 0.1)));   // GPU 14 ms of 16.7 (84 %)
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
   CHECK(!g.TickUp(Sec(60, 50, 9, 0.1, false)));  // menu open: starts again
   for (int i = 0; i < 19; ++i) CHECK(!g.TickUp(Sec(60, 50, 9, 0.1)));
@@ -203,8 +201,9 @@ TEST(guard_collapse_rule_does_not_oscillate_after_a_step) {
   dynres::Guard g;
   CHECK(!g.Tick(Sec(20, 99, 30, 20)));
   CHECK(g.Tick(Sec(20, 99, 30, 20)));
-  // cooldown: nothing, however bad
-  for (int i = 0; i < dynres::Guard::kCooldown; ++i) CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  // cooldown: nothing, however bad, once the seconds right after the step were not all severe
+  CHECK(!g.Tick(Sec(60, 70, 12, 0.2)));
+  for (int i = 1; i < dynres::Guard::kCooldown; ++i) CHECK(!g.Tick(Sec(20, 99, 30, 20)));
   // the run starts again after the step: one collapse second alone does not step
   CHECK(!g.Tick(Sec(20, 99, 30, 20)));
   CHECK(!g.Tick(Sec(60, 70, 12, 0.2)));
@@ -258,6 +257,50 @@ TEST(an_unchanged_picture_is_sent_only_as_a_keep_alive_or_for_multiple_presents)
   CHECK(!repeat::SendPicture(false, 1, 16.7));
   CHECK(repeat::SendPicture(false, 1, repeat::kKeepAliveMs));
   CHECK(repeat::SendPicture(false, 2, 8.3));
+}
+
+TEST(guard_a_level_that_stays_far_too_slow_steps_down_again_after_3_seconds) {
+  dynres::Guard g;
+  CHECK(!g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(g.Tick(Sec(20, 99, 30, 20)));
+  CHECK(!g.Tick(Sec(40, 99, 30, 20)));
+  CHECK(!g.Tick(Sec(40, 99, 30, 20)));
+  CHECK(g.Tick(Sec(40, 99, 30, 20)));
+  CHECK(g.Lowered() == 2);
+}
+
+TEST(guard_a_gpu_span_of_a_whole_frame_does_not_keep_the_scale_low) {
+  dynres::Guard g;
+  g.Tick(Sec(20, 99, 30, 20));
+  CHECK(g.Tick(Sec(20, 99, 30, 20)));
+  for (int i = 0; i < dynres::Guard::kUpHold - 1; ++i) CHECK(!g.TickUp(Sec(60, 40, 16.5, 0.1)));
+  CHECK(g.TickUp(Sec(60, 40, 16.5, 0.1)));
+}
+
+TEST(guard_a_relapse_after_a_step_up_doubles_the_wait_until_a_new_race) {
+  dynres::Guard g;
+  const auto calm = [&g] {
+    int n = 0;
+    while (n < 1000) {
+      ++n;
+      const dynres::Second s = Sec(60, 40, 9, 0.1);
+      CHECK(!g.Tick(s));
+      if (g.TickUp(s)) break;
+    }
+    return n;
+  };
+  const auto collapse = [&g] {
+    int n = 0;
+    while (n < 100 && !g.Tick(Sec(20, 99, 30, 20))) ++n;
+    return n;
+  };
+  collapse();
+  for (const int hold : {20, 40, 80, 160, 160}) {
+    CHECK(calm() == hold);
+    CHECK(collapse() < dynres::Guard::kRelapse);
+  }
+  g.NewRace();
+  CHECK(g.UpHold() == dynres::Guard::kUpHold);
 }
 
 MINITEST_MAIN()

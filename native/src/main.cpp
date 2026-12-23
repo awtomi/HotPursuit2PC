@@ -702,6 +702,7 @@ void StutterTick() {
     drops = maxGap = 0;
   }
 }
+bool g_dynresNewRace = false;  // a race started: ResolutionGuard forgets the last one's relapses
 // Tests (HP2_TURBO=n or max): refreshes n times faster than real time, or as soon as every game thread waits. The game's
 // logic follows the refresh count, so a scripted run (HP2_PRESS, --until) gives the same result in less time. Silent.
 double g_turbo = 1.0;
@@ -732,6 +733,7 @@ void ResolutionGuard(dynres::Second sec) {
       lastEvicted = evicted;
     }
   }
+  if (std::exchange(g_dynresNewRace, false)) guard.NewRace();
   sec.targetFps = gs::FrameRate60() ? 60.0 : 30.0;
   {  // tests: HP2_DYNRES_FORCE_SLOW=<from>-<to> (game seconds) reports those seconds as slow and render-bound (step down), then the real ones follow
     static const char* force = std::getenv("HP2_DYNRES_FORCE_SLOW");
@@ -747,7 +749,8 @@ void ResolutionGuard(dynres::Second sec) {
   if (!guard.Tick(sec)) {
     if (guard.TickUp(sec)) {
       gs::RequestResolutionStepUp();
-      Log("Auto resolution: 20 s at >= 98%% of %.0f fps with the renderer below 75%%: %dx -> next higher scale (up to the chosen one)", sec.targetFps, scale);
+      Log("Auto resolution: %d s at >= 98%% of %.0f fps with the renderer below %.0f%%: %dx -> next higher scale (up to the chosen one)", guard.UpHold(),
+          sec.targetFps, dynres::Guard::kUpBusy, scale);
       if (g_stutter) fprintf(g_stutter, "%8.2fs auto resolution: step up from %dx\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, scale);
     }
     return;
@@ -3106,6 +3109,7 @@ void PadPoll() {
     if (g_knownElf) {  // C3: the race lines
       const std::string line = g_race.Tick(RaceInputActive(), name, g_vblanks, gs::GetStats().flips, gs::FrameRate60());
       if (!line.empty()) Log("%s", line.c_str());
+      if (line.starts_with("race: start")) g_dynresNewRace = true;
     }
   }
   {  // Esc: the game's Back in menus, Start in the race / on the pause menu (escape_key.h); HP2_ESC_AT="s,s" for scripts

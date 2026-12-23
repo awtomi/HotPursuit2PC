@@ -99,14 +99,19 @@ struct Second {
 // Collapse rule (mid-race GPU saturation bursts at 8x: 60 -> 25, 24, 50, 47, 29 fps, the 3-of-5 rule fired on the 5th second):
 // `kCollapseRun` CONSECUTIVE seconds below 50 % of the target and render-bound step down at once. One such second, or two with
 // >= 50 %, never trigger; a step resets history and cooldown as always, so it cannot oscillate. Also off with `fast` false.
+// Right after a step down, `kRecheck` severe seconds in a row (the new level is nowhere near enough) step down again without
+// waiting for the cooldown.
+// Back up: see TickUp. A step down within `kRelapse` seconds of a step up doubles the calm time the next step up needs (20, 40,
+// 80, 160 s) so the two cannot alternate; NewRace starts from 20 s again.
 class Guard {
  public:
   static constexpr int kWindow = 10, kBad = 8, kCooldown = 20, kUpHold = 20;
+  static constexpr int kRecheck = 3, kRelapse = 15, kUpHoldMax = 160, kUpSettle = 3;
   static constexpr int kFastWindow = 5, kFastBad = 3, kCollapseRun = 2;
   static bool Collapse(const Second& s) { return s.frames < s.targetFps * 0.5 && RenderBound(s); }
   static bool Severe(const Second& s) { return s.frames < s.targetFps * 0.75 && RenderBound(s); }
   bool fast = true;
-  static constexpr double kUpBusy = 75.0;  // % of the second (GS) or of a frame (GPU) under which a step up is considered
+  static constexpr double kUpBusy = 80.0;  // % of the second the GS thread may work for a step up to be considered
   static bool Slow(const Second& s) { return s.frames < s.targetFps * 0.9; }
   static bool RenderBound(const Second& s) {
     const double frameMs = 1000.0 / (s.targetFps > 0 ? s.targetFps : 60.0);
@@ -114,8 +119,21 @@ class Guard {
   }
   // True when this second completes a window that asks for a lower resolution.
   bool Tick(const Second& s) {
+    if (sinceUp_ >= 0 && sinceUp_ <= kRelapse) ++sinceUp_;
     if (cooldown_ > 0) {
       --cooldown_;
+      if (recheck_ > 0) {
+        --recheck_;
+        if (fast && s.eligible && s.canStepDown && Severe(s)) {
+          if (recheck_ == 0) {
+            ++fastSteps_;
+            Lower();
+            return true;
+          }
+        } else {
+          recheck_ = 0;
+        }
+      }
       return false;
     }
     if (!s.eligible) {  // (a pause, a movie at its own rate, turbo: the window starts again)
@@ -137,39 +155,34 @@ class Guard {
     const bool fastStep = fast && (severe >= kFastBad || collapseRun_ >= kCollapseRun);
     if (!fastStep && (n_ < kWindow || bad_ < kBad)) return false;
     if (fastStep) ++fastSteps_;
-    for (bool& h : hist_) h = false;
-    n_ = bad_ = pos_ = 0;
-    sevBits_ = 0;
-    collapseRun_ = 0;
-    cooldown_ = kCooldown;
-    ++steps_;
-    ++lowered_;
-    upStreak_ = 0;
+    Lower();
     return true;
   }
-  // Step back up (hysteresis): after a step down of this guard, `kUpHold` seconds in a row at >= 98 % of the target frame rate with
-  // the GS thread and the GPU clearly below the step-down threshold (< 75 %) and no blocking in Present. True when one level up is
-  // due; at most one per kUpHold seconds. The caller never goes above the user's level (the renderer caps it). Call every second,
-  // after Tick.
+  // Step back up: after a step down of this guard, UpHold() seconds in a row (20, longer after a relapse) at >= 98 % of the target
+  // frame rate (no dropped pictures) with the GS thread below kUpBusy and no blocking in Present. The GPU's frame time is not
+  // asked: the timestamps span idle time and read about a whole frame at any scale. True when one level up is due. The caller
+  // never goes above the user's level (the renderer caps it). Call every second, after Tick.
   bool TickUp(const Second& s) {
     if (lowered_ == 0 || !s.eligible) {
       upStreak_ = 0;
       return false;
     }
-    const double frameMs = 1000.0 / (s.targetFps > 0 ? s.targetFps : 60.0);
-    const bool good = s.frames >= s.targetFps * 0.98 && s.gsBusy < kUpBusy && s.gpuFrameMs < frameMs * kUpBusy / 100.0 && s.swapMs < 1.0;
+    const bool good = s.frames >= s.targetFps * 0.98 && s.gsBusy < kUpBusy && s.swapMs < 1.0;
     upStreak_ = good ? upStreak_ + 1 : 0;
-    if (upStreak_ < kUpHold) return false;
-    upStreak_ = 0;
+    if (upStreak_ < upHold_) return false;
     --lowered_;
-    cooldown_ = kCooldown;
-    for (bool& h : hist_) h = false;
-    n_ = bad_ = pos_ = 0;
-    sevBits_ = 0;
-    collapseRun_ = 0;
+    Reset();
+    cooldown_ = kUpSettle;  // (the targets are recreated; then a relapse is noticed at once)
+    recheck_ = 0;
+    sinceUp_ = 0;
     ++ups_;
     return true;
   }
+  void NewRace() {  // another track or car: a relapse before it says nothing
+    upHold_ = kUpHold;
+    sinceUp_ = -1;
+  }
+  int UpHold() const { return upHold_; }
   int Steps() const { return steps_; }
   int FastSteps() const { return fastSteps_; }  // of Steps(), decided by the severe-stall rule
   int Ups() const { return ups_; }
@@ -177,6 +190,23 @@ class Guard {
   int BadSeconds() const { return bad_; }
 
  private:
+  void Reset() {
+    for (bool& h : hist_) h = false;
+    n_ = bad_ = pos_ = 0;
+    sevBits_ = 0;
+    collapseRun_ = 0;
+    upStreak_ = 0;
+  }
+  void Lower() {
+    Reset();
+    if (sinceUp_ >= 0 && sinceUp_ <= kRelapse) upHold_ = upHold_ * 2 > kUpHoldMax ? kUpHoldMax : upHold_ * 2;
+    sinceUp_ = -1;
+    cooldown_ = kCooldown;
+    recheck_ = kRecheck;
+    ++steps_;
+    ++lowered_;
+  }
+  int upHold_ = kUpHold, sinceUp_ = -1, recheck_ = 0;
   bool hist_[kWindow] = {};
   int pos_ = 0, n_ = 0, bad_ = 0, cooldown_ = 0, steps_ = 0, ups_ = 0, lowered_ = 0, upStreak_ = 0, fastSteps_ = 0;
   int collapseRun_ = 0;  // consecutive collapse seconds

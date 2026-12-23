@@ -108,3 +108,8 @@ settings page; the page keeps the game's look so the flow reads as part of the g
 - The game clears GS memory with sprites one 16-bit page wide. Each page became a target of 512 rows: 256 of them were 2 GB at 8x and stayed until a transfer overwrote the pages.
 - A 16-bit target one page wide now starts at 64 rows (`GrowTarget` adds more when a draw reaches further; `HP2_TARGET_ROWS` overrides).
 - A target one page wide not drawn, sampled or read for 600 refreshes is freed. When GS memory does not hold its picture yet, a read-back is issued and collected in a later refresh (`D3D11_MAP_FLAG_DO_NOT_WAIT`, at most four in flight), stored into GS memory, and only then is the target freed, so nothing waits for the GPU.
+
+## Addendum: automatic resolution (dynres::Guard)
+- Step up no longer asks for a GPU frame below 75 % of a frame: the timestamps span idle time and read about a whole frame at any scale, so the chosen scale was rarely reached again. It needs 98 % of the frame rate, GS busy below 80 % and no blocking in Present.
+- A step down within 15 s of a step up doubles the calm time of the next step up (20, 40, 80, 160 s); a new race starts from 20 s. After a step up the cooldown is 3 s, so a relapse is seen.
+- Three severe seconds directly after a step down step down again without waiting for the 20 s cooldown.
