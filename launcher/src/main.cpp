@@ -27,6 +27,7 @@
 #include <xinput.h>
 #include <emmintrin.h>
 
+#include "game_running.h"
 #include "input_glyphs.h"
 
 #include <algorithm>
@@ -6323,6 +6324,14 @@ bool ShotsKey(WPARAM w) {
   }
 }
 
+// Restoring moves the card aside: not while the game holds it (game_running.h).
+bool RefuseRestoreWhileGameRuns() {
+  if (!hp2::GameRunning(g.game)) return false;
+  g.armed = -1;
+  Toast(L"Close the game before restoring a backup.");
+  return true;
+}
+
 void Activate(int id) {
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
   if (id >= kSetGroup && id < kSetGroup + static_cast<int>(hp2groups::kCount)) return ToggleGroup(id - kSetGroup);
@@ -6331,6 +6340,7 @@ void Activate(int id) {
     return OpenDrop(id);
   }
   if (id >= kSaveRow && id < kSaveRow + 50) {
+    if (RefuseRestoreWhileGameRuns()) return;
     if (g.armed != id) {
       g.armed = id;
       return;
@@ -6429,6 +6439,7 @@ void Activate(int id) {
       return Toast(msg);
     }
     case kSaveImport: {  // a .zip made by Export (or a backup the player has kept elsewhere)
+      if (RefuseRestoreWhileGameRuns()) return;
       const fs::path zip = PickBackupZip();
       if (zip.empty()) return;
       std::wstring msg;
