@@ -114,6 +114,20 @@ function New-TestData([string]$repo, [string]$DataDir = '') {
   $full
 }
 
+# A run that may save (-Autosave) only ever gets a data folder under <repo>\.cache\test-data: a real folder there, not a link that
+# leads elsewhere. Throws otherwise.
+function Assert-IsolatedData([string]$repo, [string]$data) {
+  $root = [IO.Path]::GetFullPath((Join-Path $repo '.cache\test-data'))
+  $full = [IO.Path]::GetFullPath($data, $repo)
+  if (-not $full.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "no test run: saving is allowed only in a data folder under $root, not '$full'" }
+  for ($dir = Get-Item -LiteralPath $full -Force; $dir.FullName.Length -ge $root.Length; $dir = $dir.Parent) {
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "no test run: '$($dir.FullName)' is a link; saving is allowed only in a real folder under $root" }
+  }
+  foreach ($item in Get-ChildItem -LiteralPath $full -Recurse -Force) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "no test run: '$($item.FullName)' is a link; a run that saves must not reach outside its data folder" }
+  }
+}
+
 # Game seconds from the main menu (-FastBoot): Quick Race with a random track and car, then throttle; the crosses also skip the
 # loading screens and the race's opening cameras.
 $Hp2QuickRacePress = ((0..9 | ForEach-Object { $t = 2 + 4 * $_; "cross@$t-$($t + 0.3)" }) + (0..12 | ForEach-Object { $t = 46 + 2 * $_; "cross@$t-$($t + 1.5)" })) -join ','

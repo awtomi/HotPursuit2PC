@@ -18,6 +18,8 @@
 .PARAMETER Display   monitor for the game window, never a TV (tools/test-env.ps1): 'auto' (default; $env:HP2_TEST_DISPLAY if set), an
                       index, or part of a monitor's name
 .PARAMETER DataDir    data folder of an earlier run of the same series (under .cache\test-data; default: a new, empty one)
+.PARAMETER Autosave   let the run turn autosave on and save (HP2_AUTOSAVE=1), only to test saving, restarting and loading: refused
+                      unless the data folder is under .cache\test-data. Every other run keeps autosave off.
 .PARAMETER Race       -FastBoot and the scripted Quick Race (-Press adds to it): into a race without intro, movies or cameras
 .PARAMETER Res       internal resolution 0..5 = 1x..8x (default 5); -Env @{ HP2_RES = '2' } wins
 .PARAMETER Interactive  for a person testing: the window takes focus, real keyboard/controller work, sound plays
@@ -43,7 +45,8 @@ param(
   [string]$DataDir = '',
   [switch]$Race,
   [int]$Res = 5,
-  [switch]$Interactive
+  [switch]$Interactive,
+  [switch]$Autosave
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -53,6 +56,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 . (Join-Path $PSScriptRoot 'test-env.ps1')
 $screen = Get-TestDisplay $Display  # (throws before anything is built or launched)
 $data = New-TestData $repo $DataDir
+if ($Autosave) { Assert-IsolatedData $repo $data }
 if ($Race) { $FastBoot = $true; $Press = (@($Hp2QuickRacePress, $Press) | Where-Object { $_ }) -join ',' }
 
 if (-not $NoBuild) {
@@ -82,8 +86,8 @@ if (-not $Interactive) {
   if (-not $env:HP2_AUDIO_SILENT) { $vars.HP2_AUDIO_SILENT = '1' }
 }
 foreach ($k in $Env.Keys) { $vars[$k] = [string]$Env[$k] }
-# not to be overridden: a monitor (never the TV), this run's own data folder, and no autosave
-$vars.HP2_DISPLAY = $screen.Id; $vars.HP2_DATA_DIR = $data; $vars.HP2_AUTOSAVE = '0'
+# not to be overridden: a monitor (never the TV), this run's own data folder, and no autosave (but for -Autosave, checked above)
+$vars.HP2_DISPLAY = $screen.Id; $vars.HP2_DATA_DIR = $data; $vars.HP2_AUTOSAVE = $(if ($Autosave) { '1' } else { '0' })
 $saved = @{}
 # (an empty value removes the variable: the runtime treats a set but empty variable as set, e.g. HP2_FAST_BOOT)
 foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); if ($vars[$k]) { Set-Item "env:$k" $vars[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
