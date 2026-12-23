@@ -47,6 +47,7 @@
 #include "game_paths.h"
 #include "hp2_version.h"
 #include "hw_budget.h"
+#include "i18n.h"
 #include "hwinfo.h"
 #include "memcard.h"
 #include "autosave_default.h"
@@ -787,6 +788,20 @@ void Stop(const char* format, ...) {
   va_end(args);
   if (!g_stop) g_stopReason = text;
   g_stop = true;
+}
+
+// R4: a lost D3D11 device (driver stopped or reset) leaves a frozen picture, and the runtime cannot rebuild it: the run ends with
+// the reason in the log, and a message once the window is gone. HP2_DEVICE_LOST_AT=<game s> acts as if it happened (tests).
+bool g_deviceLostStop = false;
+void CheckDeviceLost() {
+  static const double fakeAt = [] { const char* e = std::getenv("HP2_DEVICE_LOST_AT"); return e ? atof(e) : 0.0; }();
+  const bool fake = fakeAt > 0 && static_cast<double>(g_vblanks) * 1001.0 / 60000.0 >= fakeAt;
+  if (g_deviceLostStop || !(present::DeviceLost() || fake)) return;
+  g_deviceLostStop = true;
+  const std::string vram = gpu::VideoMemoryText();
+  Log("gpu: the graphics device was lost%s at refresh %llu, draw scale %dx. %s", fake ? " (simulated, HP2_DEVICE_LOST_AT)" : "",
+      static_cast<unsigned long long>(g_vblanks), gs::DrawScale(), vram.c_str());
+  Stop("the graphics device was lost (the driver stopped or was reset)");
 }
 
 // ---- DMA ---------------------------------------------------------------------------------
@@ -1770,6 +1785,7 @@ void DeliverInterrupts() {
     StutterTick();
     PadPoll();
     if (gs::WindowClosed()) Stop("the window was closed");
+    CheckDeviceLost();
     if (g_vsyncFlag1) Wr<std::uint32_t>(g_vsyncFlag1, 1);
     if (g_vsyncFlag2) Wr<std::uint64_t>(g_vsyncFlag2, (g_vblanks & 1) << 13);
     for (std::uint32_t cause : {2u, 3u}) {  // vertical blank start, end
@@ -3824,6 +3840,9 @@ int wmain(int argc, wchar_t** argv) {
     FrameStatsFinish();
     gs::Shutdown();
     if (g_log) fclose(g_log);
+    if (g_deviceLostStop && !std::getenv("HP2_NO_MESSAGEBOX") && !std::getenv("HP2_NO_ACTIVATE"))  // (test runs keep the log line only)
+      MessageBoxW(nullptr, i18n::T(L"The graphics device was lost (the driver stopped or was reset), so the game has closed. The reason is in the game's log."),
+                  i18n::T(L"Need for Speed: Hot Pursuit 2 - graphics"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 0;
   } catch (const std::exception& e) {
     Log("error: %s", e.what());

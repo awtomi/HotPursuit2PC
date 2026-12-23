@@ -1009,6 +1009,12 @@ const Row kRows[] = {
      L"Ein Update des Grafiktreibers kann helfen.",
      L"Non è stato trovato nessun dispositivo grafico Direct3D 11. Il gioco userà il renderer software alla risoluzione originale, che può essere lento. "
      L"Aggiornare il driver della scheda video può aiutare."},
+    {L"The graphics device was lost (the driver stopped or was reset), so the game has closed. The reason is in the game's log.",
+     L"Se ha perdido el dispositivo gráfico (el controlador se detuvo o se reinició), así que el juego se ha cerrado. El motivo está en el registro del juego.",
+     L"O dispositivo gráfico foi perdido (o driver parou ou foi reiniciado), por isso o jogo foi fechado. O motivo está no registro do jogo.",
+     L"Le périphérique graphique a été perdu (le pilote s'est arrêté ou a été réinitialisé), le jeu s'est donc fermé. La raison figure dans le journal du jeu.",
+     L"Das Grafikgerät ging verloren (der Treiber wurde angehalten oder zurückgesetzt), daher wurde das Spiel beendet. Der Grund steht im Protokoll des Spiels.",
+     L"Il dispositivo grafico è andato perso (il driver si è fermato o è stato reimpostato), quindi il gioco è stato chiuso. Il motivo è nel registro del gioco."},
     {L"This PC's graphics card only supports Direct3D {0}; the game needs Direct3D 11.0. It will run on the software renderer at the original "
      L"resolution, which can be slow. Updating the graphics driver may help.",
      L"La tarjeta gráfica de este PC solo admite Direct3D {0}; el juego necesita Direct3D 11.0. Usará el renderizador por software a la resolución "
