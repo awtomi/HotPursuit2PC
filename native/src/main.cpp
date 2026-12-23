@@ -114,6 +114,10 @@ void Log(const char* format, ...) {
     fflush(g_log);
   }
 }
+void StartAudio() {
+  audio::SetLog([](const char* line) { Log("%s", line); });
+  Log("Audio: %s", audio::Init() ? "XAudio2 ready" : audio::LastError());
+}
 std::set<std::string> g_once;
 void LogOnce(const std::string& key, const char* format, ...) {
   if (!g_once.insert(key).second) return;
@@ -1798,7 +1802,7 @@ void DeliverInterrupts() {
       g_turboMax = false;
       Log("Turbo: real time from game second %.0f", static_cast<double>(g_vblanks) * 1001.0 / 60000.0);
       // sound from here on (tests: HP2_AUDIO_SILENT plays it at volume 0, HP2_AUDIO_DUMP records it)
-      if (!std::getenv("HP2_MUTE") && !audio::Available()) Log("Audio: %s", audio::Init() ? "XAudio2 ready" : audio::LastError());
+      if (!std::getenv("HP2_MUTE") && !audio::Available()) StartAudio();
       StartPendingMenuMusic();
     }
     std::uint64_t scriptTime = 0;
@@ -3758,7 +3762,7 @@ int wmain(int argc, wchar_t** argv) {
           g_turboUntil = std::string(u) == "menu" ? ~0ull : static_cast<std::uint64_t>(atof(u) * 60000.0 / 1001.0);
         Log("Turbo: refreshes x%.0f%s (no audio)", g_turbo, g_turboMax ? " and as soon as the game waits" : "");
       }
-      if (!std::getenv("HP2_MUTE") && g_turbo == 1.0) Log("Audio: %s", audio::Init() ? "XAudio2 ready" : audio::LastError());
+      if (!std::getenv("HP2_MUTE") && g_turbo == 1.0) StartAudio();
     }
 
     // ---- the translated code ----
@@ -3776,6 +3780,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::wstring text(message.begin(), message.end());
         MessageBoxW(nullptr, text.c_str(), L"Need for Speed Hot Pursuit 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
       }
+      audio::Shutdown();
       if (g_log) fclose(g_log);
       return kExitCpuTooOld;
     }
@@ -3803,6 +3808,7 @@ int wmain(int argc, wchar_t** argv) {
         Log("fill test%s: flat %.0f, bilinear %.0f, bilinear + blend %.0f million pixels/s", round ? "" : " (warm-up)",
             gs::FillTest(60, false, false), gs::FillTest(60, true, false), gs::FillTest(60, true, true));
       gs::Shutdown();
+      audio::Shutdown();
       if (g_log) fclose(g_log);
       return 0;
     }

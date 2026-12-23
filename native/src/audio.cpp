@@ -5,11 +5,13 @@
 
 #include "audio_gain.h"
 #include "audio_ini.h"
+#include "audio_recovery.h"
 #include "hwinfo.h"
 #include "perf.h"
 #include "userdata.h"
 
 #include <windows.h>
+#include <mmdeviceapi.h>
 #include <xaudio2.h>
 
 #include <algorithm>
@@ -17,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,10 +41,21 @@ constexpr std::uint32_t kRate = 48000, kFrames = 256, kQueued = 8;
 constexpr std::uint32_t kSpuSize = 2u << 20, kVoices = 48, kStreams = 8;
 constexpr std::size_t kDecodedAhead = 24000;  // source samples kept decoded per stream
 
+// The device objects belong to whoever runs: Init before the threads exist, then the mixing thread alone.
+CreateFn g_create = nullptr;
 IXAudio2* g_xa = nullptr;
 IXAudio2MasteringVoice* g_master = nullptr;
 IXAudio2SourceVoice* g_out = nullptr;
+std::wstring g_openedOn;  // the default device when the output was opened
 HANDLE g_event = nullptr;
+std::atomic<bool> g_running{false};           // the mixer runs (with or without an output)
+std::atomic<const char*> g_lost{nullptr};     // set by the device's callbacks: why the output has to be opened again
+std::atomic<std::uint64_t> g_ended{0};        // buffers the device has finished
+audiorec::Output g_output;
+audiorec::Simulated g_simulated;
+std::uint64_t g_startMs = 0;
+LogFn g_log = nullptr;
+char g_error[128] = "";
 std::thread g_thread, g_feeder;
 std::atomic<bool> g_quit{false};
 std::mutex g_mutex;
@@ -272,10 +286,109 @@ class Callback : public IXAudio2VoiceCallback {
   void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() noexcept override {}
   void STDMETHODCALLTYPE OnStreamEnd() noexcept override {}
   void STDMETHODCALLTYPE OnBufferStart(void*) noexcept override {}
-  void STDMETHODCALLTYPE OnBufferEnd(void*) noexcept override { SetEvent(g_event); }
+  void STDMETHODCALLTYPE OnBufferEnd(void*) noexcept override {
+    ++g_ended;
+    SetEvent(g_event);
+  }
   void STDMETHODCALLTYPE OnLoopEnd(void*) noexcept override {}
-  void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) noexcept override {}
+  void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) noexcept override {
+    g_lost = "the output voice failed";
+    SetEvent(g_event);
+  }
 } g_callback;
+
+class EngineCallback : public IXAudio2EngineCallback {
+ public:
+  void STDMETHODCALLTYPE OnProcessingPassStart() noexcept override {}
+  void STDMETHODCALLTYPE OnProcessingPassEnd() noexcept override {}
+  void STDMETHODCALLTYPE OnCriticalError(HRESULT) noexcept override {  // the device is gone
+    g_lost = "the device was lost";
+    SetEvent(g_event);
+  }
+} g_engineCallback;
+
+void Note(const char* format, ...) {
+  if (!g_log) return;
+  char line[256];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(line, sizeof line, format, args);
+  va_end(args);
+  g_log(line);
+}
+
+std::wstring DefaultDevice() {  // "" when there is none or it cannot be asked
+  std::wstring id;
+  IMMDeviceEnumerator* all = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&all))))
+    return id;
+  IMMDevice* device = nullptr;
+  if (SUCCEEDED(all->GetDefaultAudioEndpoint(eRender, eConsole, &device))) {
+    LPWSTR text = nullptr;
+    if (SUCCEEDED(device->GetId(&text))) {
+      id = text;
+      CoTaskMemFree(text);
+    }
+    device->Release();
+  }
+  all->Release();
+  return id;
+}
+
+void CloseDevice() {
+  if (g_out) g_out->DestroyVoice();
+  g_out = nullptr;
+  if (g_master) g_master->DestroyVoice();
+  g_master = nullptr;
+  if (g_xa) {
+    g_xa->UnregisterForCallbacks(&g_engineCallback);
+    g_xa->Release();
+  }
+  g_xa = nullptr;
+}
+
+bool OpenDevice() {  // false: g_error says why, nothing is left open
+  const auto failed = [](const char* what, HRESULT hr) {
+    snprintf(g_error, sizeof g_error, "%s failed (%08lX)", what, static_cast<unsigned long>(hr));
+    CloseDevice();
+    return false;
+  };
+  g_lost = nullptr;  // (anything reported belongs to the device before)
+  HRESULT hr = g_create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
+  if (FAILED(hr)) return failed("XAudio2Create", hr);
+  g_xa->RegisterForCallbacks(&g_engineCallback);
+  hr = g_xa->CreateMasteringVoice(&g_master);
+  if (FAILED(hr)) return failed("CreateMasteringVoice", hr);
+  if (const char* q = std::getenv("HP2_AUDIO_SILENT"); q && *q && *q != '0') g_master->SetVolume(0.0f);  // tests: everything runs, nothing is heard
+  WAVEFORMATEX wf = {};
+  wf.wFormatTag = WAVE_FORMAT_PCM;
+  wf.nChannels = 2;
+  wf.nSamplesPerSec = kRate;
+  wf.wBitsPerSample = 16;
+  wf.nBlockAlign = 4;
+  wf.nAvgBytesPerSec = kRate * 4;
+  hr = g_xa->CreateSourceVoice(&g_out, &wf, 0, 2.0f, &g_callback);
+  if (FAILED(hr)) return failed("CreateSourceVoice", hr);
+  hr = g_out->Start();
+  if (FAILED(hr)) return failed("starting the output", hr);
+  g_openedOn = DefaultDevice();
+  return true;
+}
+
+// One attempt, at most every audiorec::kRetryMs.
+bool Attempt(std::uint64_t nowMs) {
+  bool ok = false;
+  if (g_simulated.Refuses(static_cast<double>(nowMs - g_startMs) / 1000.0))
+    snprintf(g_error, sizeof g_error, "no device (simulated, HP2_AUDIO_LOSE_AT)");
+  else
+    ok = OpenDevice();
+  g_output.Attempted(ok, nowMs);
+  return ok;
+}
+
+std::uint64_t Microseconds() {
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 void Feeder() {  // keeps every playing disc stream decoded ahead (Refill releases the lock while it reads the disc)
   hw::NameThread(L"audio-feed");
@@ -311,6 +424,7 @@ void Limit(std::vector<float>& mix) {
 
 void Worker() {
   hw::NameThread(L"audio");
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   std::vector<std::int16_t> bufs[kQueued + 2];
   for (auto& b : bufs) b.resize(kFrames * 2);
   std::vector<float> mix(kFrames * 2);
@@ -319,12 +433,61 @@ void Worker() {
   FILE* dump = nullptr;
   std::uint64_t dumped = 0;
   if (std::getenv("HP2_AUDIO_DUMP") && fopen_s(&dump, ".cache/native/audio.raw", "wb") != 0) dump = nullptr;
+  audiorec::Stall stall;
+  audiorec::SilentClock silent;
+  std::uint64_t checked = GetTickCount64(), lostAt = checked;
+  stall.Reset(checked);
+  silent.Start(Microseconds());
+  // what the device did in the first two seconds after it came back (for the log: sound, not only an open device)
+  std::uint64_t proofAt = 0, proofFrom = 0;
+  int proofPeak = 0;
   while (!g_quit) {
+    const std::uint64_t now = GetTickCount64();
+    if (g_output.Open()) {
+      const char* why = g_lost.exchange(nullptr);
+      if (g_simulated.LosesNow(static_cast<double>(now - g_startMs) / 1000.0)) why = "simulated loss (HP2_AUDIO_LOSE_AT)";
+      if (!why && now - checked >= audiorec::kCheckMs) {
+        checked = now;
+        if (audiorec::DefaultMoved(g_openedOn, DefaultDevice())) why = "the default output device changed";
+      }
+      if (why) {
+        CloseDevice();  // (what was queued on it is gone with it: no old sound later)
+        g_output.Closed();
+        lostAt = now;
+        proofAt = 0;
+        silent.Start(Microseconds());
+        Note("Audio: output closed, %s", why);
+      }
+    }
+    if (g_output.TryNow(now)) {
+      const std::uint64_t before = Microseconds();
+      if (Attempt(now)) {
+        checked = now;
+        stall.Reset(now);
+        proofAt = now + 2000;
+        proofFrom = g_ended;
+        proofPeak = 0;
+        Note("Audio: output open again after %.1f s (opening took %.1f ms)", static_cast<double>(now - lostAt) / 1000.0,
+             static_cast<double>(Microseconds() - before) / 1000.0);
+      }
+    }
+    if (!g_output.Open()) {
+      WaitForSingleObject(g_event, 10);
+      for (std::uint32_t due = silent.Due(Microseconds(), kRate, kFrames); due > 0 && !g_quit; --due) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        Mix(mix.data());
+      }
+      continue;
+    }
     WaitForSingleObject(g_event, 20);
-    for (;;) {
+    bool full = false;
+    while (!g_quit) {
       XAUDIO2_VOICE_STATE st{};
       g_out->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-      if (st.BuffersQueued >= kQueued || g_quit) break;
+      if (st.BuffersQueued >= kQueued) {
+        full = true;
+        break;
+      }
       {
         std::lock_guard<std::mutex> lock(g_mutex);
         Mix(mix.data());
@@ -333,6 +496,8 @@ void Worker() {
       std::vector<std::int16_t>& pcm = bufs[next];
       next = (next + 1) % (kQueued + 2);
       for (std::size_t i = 0; i < mix.size(); ++i) pcm[i] = static_cast<std::int16_t>(std::clamp(mix[i], -1.0f, 1.0f) * 32767.0f);
+      if (proofAt)
+        for (const std::int16_t x : pcm) proofPeak = std::max(proofPeak, std::abs(static_cast<int>(x)));
       if (dump && dumped < static_cast<std::uint64_t>(kRate) * 600) {
         fwrite(pcm.data(), 4, kFrames, dump);
         dumped += kFrames;
@@ -341,11 +506,28 @@ void Worker() {
       XAUDIO2_BUFFER xb = {};
       xb.AudioBytes = kFrames * 4;
       xb.pAudioData = reinterpret_cast<const BYTE*>(pcm.data());
-      g_out->SubmitSourceBuffer(&xb);
+      if (FAILED(g_out->SubmitSourceBuffer(&xb))) {
+        g_lost = "the output refused a buffer";
+        break;
+      }
+    }
+    if (stall.Dead(full, g_ended, GetTickCount64())) g_lost = "the device stopped taking sound";
+    if (proofAt && now >= proofAt) {
+      proofAt = 0;
+      Note("Audio: 2 s after reopening the device had played %llu buffers, peak %d of 32767",
+           static_cast<unsigned long long>(g_ended - proofFrom), proofPeak);
     }
   }
+  CloseDevice();  // here, while the buffers it may still be reading exist
+  g_output.Closed();
   if (dump) fclose(dump);
+  if (SUCCEEDED(com)) CoUninitialize();
 }
+
+// A process that ends without Shutdown (an error path) must not find the threads still running.
+struct AtExit {
+  ~AtExit() { Shutdown(); }
+} g_atExit;
 
 }  // namespace
 
@@ -359,48 +541,28 @@ void SetVolumes(const Volumes& v) {
   g_percent[3] = audiogain::Clamp(v.radio);
 }
 
-char g_error[128] = "";
 const char* LastError() { return g_error; }
+void SetLog(LogFn log) { g_log = log; }
 
 bool Init() {
-  if (g_out) return true;
+  if (g_running) return true;
   SetVolumes(LoadVolumes());
   HMODULE dll = LoadLibraryW(L"xaudio2_9.dll");
   if (!dll) dll = LoadLibraryW(L"xaudio2_8.dll");
-  const auto create = dll ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(dll, "XAudio2Create"))) : nullptr;
-  if (!create) {
+  g_create = dll ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(dll, "XAudio2Create"))) : nullptr;
+  if (!g_create) {
     snprintf(g_error, sizeof g_error, "XAudio2 DLL or XAudio2Create missing (error %lu)", GetLastError());
     return false;
   }
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  HRESULT hr = create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
-  if (FAILED(hr)) {
-    snprintf(g_error, sizeof g_error, "XAudio2Create failed (%08lX)", static_cast<unsigned long>(hr));
-    return false;
-  }
-  hr = g_xa->CreateMasteringVoice(&g_master);
-  if (FAILED(hr)) {
-    snprintf(g_error, sizeof g_error, "CreateMasteringVoice failed (%08lX)", static_cast<unsigned long>(hr));
-    Shutdown();
-    return false;
-  }
-  if (const char* q = std::getenv("HP2_AUDIO_SILENT"); q && *q && *q != '0') g_master->SetVolume(0.0f);  // tests: everything runs, nothing is heard
-  WAVEFORMATEX wf = {};
-  wf.wFormatTag = WAVE_FORMAT_PCM;
-  wf.nChannels = 2;
-  wf.nSamplesPerSec = kRate;
-  wf.wBitsPerSample = 16;
-  wf.nBlockAlign = 4;
-  wf.nAvgBytesPerSec = kRate * 4;
   g_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  hr = g_xa->CreateSourceVoice(&g_out, &wf, 0, 2.0f, &g_callback);
-  if (FAILED(hr)) {
-    snprintf(g_error, sizeof g_error, "CreateSourceVoice failed (%08lX)", static_cast<unsigned long>(hr));
-    Shutdown();
-    return false;
-  }
-  g_out->Start();
+  g_simulated = audiorec::Simulated::Parse(std::getenv("HP2_AUDIO_LOSE_AT"));
+  g_startMs = GetTickCount64();
+  g_output = {};
+  if (!Attempt(g_startMs)) Note("Audio: no output (%s), trying again every 2 s", g_error);
+  g_simulated.lost = g_simulated.Refuses(0);  // (started without one: there is nothing to lose later)
   g_quit = false;
+  g_running = true;
   g_thread = std::thread(Worker);
   g_feeder = std::thread(Feeder);
   return true;
@@ -415,15 +577,12 @@ void Shutdown() {
   if (g_event) SetEvent(g_event);
   if (g_thread.joinable()) g_thread.join();
   if (g_feeder.joinable()) g_feeder.join();
-  if (g_out) g_out->DestroyVoice();
-  g_out = nullptr;
-  if (g_master) g_master->DestroyVoice();
-  g_master = nullptr;
-  if (g_xa) g_xa->Release();
-  g_xa = nullptr;
+  g_running = false;
+  if (g_event) CloseHandle(g_event);
+  g_event = nullptr;
 }
 
-bool Available() { return g_out != nullptr; }
+bool Available() { return g_running; }
 
 void SpuWrite(std::uint32_t address, const void* data, std::uint32_t bytes) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -450,7 +609,7 @@ void VoiceSetup(int voice, std::uint32_t address, std::uint16_t pitch, std::uint
 }
 
 void VoiceKeyOn(int voice) {
-  if (voice < 0 || voice >= static_cast<int>(kVoices) || !g_out) return;
+  if (voice < 0 || voice >= static_cast<int>(kVoices) || !g_running) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   Voice& v = g_voice[voice];
   if (v.on) {
@@ -497,7 +656,7 @@ bool VoicePlaying(int voice, std::uint32_t* address, std::uint32_t* start) {
 
 void StreamStart(int stream, Reader read, std::uint64_t start, std::uint32_t bytes, int channels, std::uint32_t interleave,
                  std::uint16_t pitch, std::uint16_t left, std::uint16_t right) {
-  if (stream < 0 || stream >= static_cast<int>(kStreams) || !g_out) return;
+  if (stream < 0 || stream >= static_cast<int>(kStreams) || !g_running) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   Stream& s = g_stream[stream];
   s.on = true;

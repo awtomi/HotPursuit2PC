@@ -1,7 +1,9 @@
 // Audio output of the native runtime: XAudio2 (xaudio2_9.dll / xaudio2_8.dll, Windows system DLLs, loaded at run time).
 // A mixer modelled on the PS2's SPU2 at 48 kHz: 2 MiB of sound memory, 48 voices playing PS-ADPCM from it (pitch 0x1000 =
 // 48 kHz, loops from the blocks' flags), and disc streams (the EA streamer's music and speech) decoded from the disc.
-// All functions are thread-safe; without an audio device (Init failed or not called) voices and streams do not play.
+// All functions are thread-safe; before Init (or when it failed) voices and streams do not play. Without an output device (none
+// at the start, or lost later) the mixer runs on unheard, so voices and streams end in time, and the device is tried again every
+// 2 s; a change of the default device is followed (audio_recovery.h).
 #pragma once
 #include "audio_gain.h"
 
@@ -18,10 +20,12 @@ Volumes LoadVolumes();
 void SaveVolumes(const Volumes& v);  // writes only what changed
 void SetVolumes(const Volumes& v);   // thread-safe, takes effect within one buffer (ramped)
 
-bool Init();  // false: no audio device or XAudio2 missing (the runtime stays silent)
+bool Init();  // false: XAudio2 missing (the runtime stays silent)
 void Shutdown();
-bool Available();
-const char* LastError();  // why Init failed
+bool Available();  // Init worked (there need not be a device right now)
+const char* LastError();  // why Init failed, or why no device is open
+using LogFn = void (*)(const char* line);  // loss and recovery, one line each; called from the mixing thread
+void SetLog(LogFn log);
 
 // sound memory (filled whether or not a device is open)
 void SpuWrite(std::uint32_t address, const void* data, std::uint32_t bytes);
