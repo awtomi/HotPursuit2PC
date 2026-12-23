@@ -972,7 +972,7 @@ scalehold::Hold g_hold;       // after a change of scale: that picture stays unt
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
-      readbacks = 0, alphaConversions = 0, channelCopies = 0, lowresBatches = 0, lowresAlphaBlend = 0, lowresAlphaSampled = 0, lowresAlphaRead = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
+      readbacks = 0, alphaConversions = 0, channelCopies = 0, lowresBatches = 0, lowresTriangles = 0, lowresSkipped = 0, lowresAlphaBlend = 0, lowresAlphaSampled = 0, lowresAlphaRead = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
 } g_count, g_reported;
 std::map<u64, u64> g_approxAlpha;
 std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // ALPHA register values that were approximated (diagnostic)
@@ -2099,6 +2099,17 @@ void Flush() {
     g_count.feedbackPixels += static_cast<u64>(k.rt->w) * static_cast<u64>(k.rt->rows);
   }
   D3D11_MAPPED_SUBRESOURCE m = {};
+  // (decided before the vertices are uploaded: the low-resolution pass leaves out the triangles nobody can see; the rectangle and
+  // the layer count come from the whole batch)
+  lowres::Rect box;
+  const bool low = LowResCandidate(k, box) && PrepareLowRes((k.rt->w * g_scale + 1) / 2, (k.rt->rows * g_scale + 1) / 2);
+  static const bool skipInvisible = [] { const char* e = std::getenv("HP2_LOWRES_DUST_SKIP"); return !e || std::atoi(e) != 0; }();  // (=0: A/B)
+  if (low && skipInvisible && lowres::AlphaFollowsVertex(k.c.texi[0] != 0, k.c.texi[2], k.c.texi[3])) {
+    const std::size_t whole = g_verts.size();
+    g_verts.resize(lowres::DropInvisible(g_verts.data(), whole));
+    g_count.lowresTriangles += whole / 3;
+    g_count.lowresSkipped += (whole - g_verts.size()) / 3;
+  }
   const std::size_t nVerts = g_verts.size();
   const std::size_t vbCapacity = g_ringVb ? kVbRingVertices : kMaxVertices;
   std::size_t vbStart = 0;
@@ -2182,8 +2193,6 @@ void Flush() {
   const bool blendOn = k.c.blend[0] != 0;
   Consts c = k.c;
   if (k.failPass) c.atest[3] = 1;  // first the passing pixels, as configured
-  lowres::Rect box;
-  const bool low = LowResCandidate(k, box) && PrepareLowRes((k.rt->w * g_scale + 1) / 2, (k.rt->rows * g_scale + 1) / 2);
   if (!low) {
     AlphaReadLater(k);
     NotePso(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn, k.depthFunc, k.depthWrite);
@@ -5150,7 +5159,8 @@ std::string StatsText() {
   out += "; " + std::to_string(conversions) + " alpha-range conversions";
   if (copies) out += "; " + std::to_string(copies) + " channel copies";
   if (c.lowresBatches)  // (heavy dust at half resolution; then what read the unwritten alpha in the same refresh, since start)
-    out += "; low-resolution dust batches " + std::to_string(c.lowresBatches) + " (alpha read after: blends " + std::to_string(c.lowresAlphaBlend) + ", sampled " +
+    out += "; low-resolution dust batches " + std::to_string(c.lowresBatches) + " (triangles " + std::to_string(c.lowresTriangles) + ", of them invisible and left out " + std::to_string(c.lowresSkipped) +
+           "; alpha read after: blends " + std::to_string(c.lowresAlphaBlend) + ", sampled " +
            std::to_string(c.lowresAlphaSampled) + ", read-backs " + std::to_string(c.lowresAlphaRead) + ")";
   if (CtxCheckOn()) out += "; context check: " + std::to_string(g_ctxForeign) + " foreign of " + std::to_string(g_ctxChecks) +
                          (GetModuleHandleW(L"RTSSHooks64.dll") ? " (RTSS hooks loaded)" : "");

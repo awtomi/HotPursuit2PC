@@ -335,4 +335,17 @@ TEST(low_resolution_dust_measures_the_overdraw_inside_the_scissor) {
   CHECK(o.box.left == 2 && o.box.top == 4 && o.box.right == 12 && o.box.bottom == 14);
 }
 
+TEST(invisible_dust_triangles_are_left_out_of_the_low_resolution_pass) {
+  struct V { float x, a; };
+  V v[12] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 1}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {9, 128}, {10, 128}, {11, 128}};
+  CHECK_EQ(lowres::DropInvisible(v, 12), std::size_t{6});  // one corner with any alpha keeps a triangle; order kept
+  CHECK(v[0].x == 3 && v[1].x == 4 && v[2].x == 5 && v[3].x == 9 && v[5].x == 11);
+  V all[3] = {{0, 0}, {1, 0}, {2, 0}};
+  CHECK_EQ(lowres::DropInvisible(all, 3), std::size_t{0});
+  CHECK(lowres::AlphaFollowsVertex(false, 1, 1) && lowres::AlphaFollowsVertex(true, 0, 1) && lowres::AlphaFollowsVertex(true, 2, 0));
+  CHECK(!lowres::AlphaFollowsVertex(true, 1, 1));  // decal: the texel's alpha
+  CHECK(!lowres::AlphaFollowsVertex(true, 2, 1));  // highlight: the texel's alpha plus the vertex's
+  CHECK(!lowres::AlphaFollowsVertex(true, 3, 1));
+}
+
 MINITEST_MAIN()

@@ -21,10 +21,15 @@ batch qualifies.
   composite `out = low + T * (full - lowBackground)`, bilinear. Where nothing was drawn the pixel comes out unchanged.
 
 ## Dust is never replaced by an HD copy
-The dust sheet (texture hash `F2CF26028A5E2E6C`, 256x256, sixteen puffs) is kept at the game's own texels whatever the HD setting
-(`texpack::KeepOriginal`). It is recognised by its texels, not by how it is drawn, so light and heavy dust, every track and a
-pack made earlier are covered alike; the disc holds one such sheet. With a 4x copy a dust run had about 310 frames over 33 ms
+The two dust sheets (texture hashes `F2CF26028A5E2E6C`, 256x256, and `42023A0B4E5F21BD`, 128x128, sixteen puffs each) are kept
+at the game's own texels whatever the HD setting (`texpack::KeepOriginal`). They are recognised by their texels, not by how they
+are drawn, so light and heavy dust, every track and a pack made earlier are covered alike; a search of the disc's textures for
+puff sheets found these two. With a 4x copy a dust run had about 310 frames over 33 ms
 (8x, automatic resolution off), with the original about 70, with the original and the threshold of 8 layers 2 to 5.
+
+- Triangles whose three vertex alphas are 0 are left out of this pass (about one in seven of the dust's), when the pixel's alpha
+  follows the vertex's (modulate, or no texture alpha). With this blend they add nothing, and the pass writes neither depth nor
+  the frame's alpha, so the picture is the same; the full-size path draws them. `HP2_LOWRES_DUST_SKIP=0` draws them here too.
 
 ## Consequences
 - The picture changes: dust edges against nearer objects are softer or blockier, and the cloud's rounding differs slightly.

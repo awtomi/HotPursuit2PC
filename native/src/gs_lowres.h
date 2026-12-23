@@ -52,4 +52,23 @@ Cover Measure(std::size_t vertices, const Rect& clip, XY xy) {
   return c;
 }
 
+// Whether a pixel's alpha is its vertex alpha, or that scaled by the texel's (TEX0.TCC 0, or TFX 0 = modulate): then a triangle
+// whose three vertex alphas are 0 has alpha 0 on every pixel.
+inline bool AlphaFollowsVertex(bool textured, unsigned tfx, unsigned tcc) { return !textured || tcc == 0 || tfx == 0; }
+
+// Removes from the triangle list the triangles whose three vertex alphas are 0 (in place, the order of the others kept); returns
+// the new vertex count. Only for a batch of the low-resolution pass with AlphaFollowsVertex: there they add nothing to the colour
+// ((Cs - Cd) * As + Cd with As = 0) nor to the background's share, and nothing else is written (no depth, no frame alpha). Not for
+// a batch drawn at full size, which writes the frame's alpha.
+template <class Vertex>
+std::size_t DropInvisible(Vertex* v, std::size_t vertices) {
+  std::size_t out = 0;
+  for (std::size_t i = 0; i + 2 < vertices; i += 3) {
+    if (v[i].a == 0 && v[i + 1].a == 0 && v[i + 2].a == 0) continue;
+    for (std::size_t k = 0; k < 3; ++k) v[out + k] = v[i + k];
+    out += 3;
+  }
+  return out;
+}
+
 }  // namespace lowres
