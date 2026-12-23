@@ -1128,7 +1128,7 @@ void WindowThread() {
   } else {
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());  // (Windows places it on the primary monitor)
   }
-  g_hwnd = CreateWindowExW(g_noActivate ? WS_EX_NOACTIVATE : 0, L"HP2NativeWindow",
+  g_hwnd = CreateWindowExW(g_noActivate ? WS_EX_NOACTIVATE | WS_EX_TOPMOST : 0, L"HP2NativeWindow",  // (test runs: above what would cover them)
                            L"Need for Speed: Hot Pursuit 2 - native runtime (development)   [F1 settings]",
                            WS_OVERLAPPEDWINDOW | (g_noActivate || g_displayMissing ? 0 : WS_VISIBLE), winX, winY, r.right - r.left, r.bottom - r.top, nullptr,
                            nullptr, wc.hInstance, nullptr);
