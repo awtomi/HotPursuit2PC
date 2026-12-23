@@ -51,6 +51,33 @@ TEST(sanitize_removes_paths_names_and_disc_images) {
   CHECK(!Has(Sanitize(L"D:\\Claude Files\\ROM\\game.iso", L"", L""), L"ROM"));
 }
 
+TEST(sanitize_takes_whole_paths_with_spaces_accents_and_quotes) {
+  CHECK(Sanitize(L"Data root: C:\\Users\\John Smith\\AppData\\Local\\HotPursuit2PC", L"John Smith", L"PC1") == L"Data root: <path>");
+  CHECK(Sanitize(L"Memory card: D:\\Claude Files\\WIP\\hp2\\saves\\mc0", L"", L"") == L"Memory card: <path>");
+  CHECK(Sanitize(L"dir E:\\Juegos de Jos\u00e9 \u0141ukasz\\(mis copias)\\x", L"", L"") == L"dir <path>");
+  CHECK(Sanitize(L"cannot open 'D:\\My Games\\O'Brien Jr\\a b.dat' for reading", L"", L"") == L"cannot open '<path>' for reading");
+  CHECK(Sanitize(L"run \"C:\\Program Files (x86)\\My HP2\\x\" ok", L"", L"") == L"run \"<path>\" ok");
+  CHECK(Sanitize(L"slashes D:/My Stuff/hp2/code.dll done", L"", L"") == L"slashes <path> done");
+  CHECK(!Has(Sanitize(L"error: C:\\Ann Lee\\a b\\c: access denied", L"", L""), L"Lee"));
+}
+
+TEST(sanitize_handles_several_paths_and_network_folders) {
+  CHECK(Sanitize(L"copy C:\\Users\\John Smith\\a.ini to D:\\My Stuff\\b.ini", L"", L"") == L"copy <path> to <path>");
+  CHECK(Sanitize(L"C:\\One Two\\x D:\\Three Four\\y", L"", L"") == L"<path> <path>");
+  CHECK(Sanitize(L"disc \\\\Home NAS\\Public Games\\Hot Pursuit 2 (USA)", L"", L"") == L"disc <path>");
+  CHECK(Sanitize(L"from \\\\?\\C:\\Ann Lee\\x", L"", L"") == L"from <path>");
+  CHECK(Sanitize(L"a/b and cdrom0:\\SLUS_203.62 stay", L"", L"") == L"a/b and cdrom0:\\SLUS_203.62 stay");
+}
+
+TEST(sanitize_names_the_known_folders_and_keeps_what_is_below) {
+  const std::vector<logpath::Root<wchar_t>> roots = {
+      {L"D:\\My Games\\HP2", L"<exe>"}, {L"D:\\My Games\\HP2\\data\\", L"<data>"}, {L"E:\\", L"<disc>"}};
+  CHECK(Sanitize(L"card d:/my games/hp2/data/saves/mc0", L"", L"", roots) == L"card <data>/saves/mc0");
+  CHECK(Sanitize(L"Data root: D:\\My Games\\HP2 (portable)", L"", L"", roots) == L"Data root: <exe> (portable)");
+  CHECK(Sanitize(L"other D:\\My Games\\HP2 of Ann\\x", L"", L"", roots) == L"other <path>");  // a sibling is not the folder
+  CHECK(Sanitize(L"drive E:\\Ann Lee\\x", L"", L"", roots) == L"drive <path>");               // a drive's root is no known folder
+}
+
 TEST(tail_keeps_the_last_25_non_empty_lines) {
   std::wstring text;
   for (int i = 1; i <= 40; ++i) text += L"row " + std::to_wstring(i) + (i % 2 ? L"\r\n" : L"\n") + L"\n";  // (blank lines in between)

@@ -5473,7 +5473,9 @@ void ReadFeedbackLog() {
     w.resize(raw.size());
     w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
   }
-  for (std::wstring& l : feedback::TailLines(w)) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc));
+  const std::vector<logpath::Root<wchar_t>> roots = {
+      {g.paths.data.wstring(), L"<data>"}, {g.cfg.disc, L"<disc>"}, {g.paths.dir.wstring(), L"<exe>"}, {g.paths.game.parent_path().wstring(), L"<exe>"}};
+  for (std::wstring& l : feedback::TailLines(w)) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc, roots));
   g.fbMissing = g.fbLines.empty();
 }
 void OpenFeedback() {
@@ -5526,7 +5528,13 @@ void CopyDiagnostics() {
   const wchar_t* modes[] = {L"auto", L"light", L"dark"};
   d.settings.emplace_back(L"Launcher theme", std::wstring(looks[std::clamp(g.cfg.theme, 0, 2)]) + L" / " + modes[std::clamp(g.cfg.systemMode, 0, 2)]);
   d.settings.emplace_back(L"Language", i18n::LangName(i18n::Get()));
-  d.dataRoot = g.paths.data.wstring();
+  {  // which kind of data folder, never where it is (its parents can hold personal names)
+    std::error_code e1, e2;
+    const std::wstring local = EnvVar(L"LOCALAPPDATA");
+    d.dataRoot = fs::equivalent(g.paths.data, g.paths.dir, e1) ? L"portable (next to the program)"
+                 : !local.empty() && fs::equivalent(g.paths.data, fs::path(local) / L"HotPursuit2PC", e2) ? L"%LOCALAPPDATA%\\HotPursuit2PC"
+                                                                                                        : L"a folder of the player's choice";
+  }
   {
     std::lock_guard l(g.stor.m);
     d.cacheMeasured = g.stor.have;

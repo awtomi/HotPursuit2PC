@@ -4,6 +4,8 @@
 #pragma once
 #include <windows.h>
 
+#include "log_path.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -73,19 +75,18 @@ inline std::wstring ReplaceNoCase(std::wstring s, const std::wstring& needle, co
   }
 }
 
-// One log line with the user's name, the PC's name, every path and every disc-image name removed.
-inline std::wstring Sanitize(std::wstring line, const std::wstring& user, const std::wstring& pc) {
-  static const std::wregex drive(LR"([A-Za-z]:\\[^\s"'<>|]+)");
-  static const std::wregex unc(LR"(\\\\[^\s"'<>|]+)");
+// One log line with the user's name, the PC's name, every path and every disc-image name removed. `roots` are folders the
+// launcher knows (<data>, <disc>, <exe>): what is below them stays readable.
+inline std::wstring Sanitize(std::wstring line, const std::wstring& user, const std::wstring& pc,
+                             const std::vector<logpath::Root<wchar_t>>& roots = {}) {
   static const std::wregex users(LR"(/Users/[^\s"'<>|]+)");
   static const std::wregex home(LR"(/home/[^\s"'<>|]+)");
   static const std::wregex image(LR"([^\s"'<>|]*\.(iso|bin|img)\b)", std::regex_constants::icase);
-  line = std::regex_replace(line, drive, L"<path>");
-  line = std::regex_replace(line, unc, L"<path>");
+  line = logpath::HidePaths(logpath::ScrubRoots(std::move(line), roots));  // (folder names with spaces included)
   line = std::regex_replace(line, users, L"<path>");
   line = std::regex_replace(line, home, L"<path>");
   line = std::regex_replace(line, image, L"<redacted>");
-  line = ReplaceNoCase(std::move(line), user, L"<user>");  // (after the paths: "<" ends a path match)
+  line = ReplaceNoCase(std::move(line), user, L"<user>");  // (after the paths, so a name never splits one)
   line = ReplaceNoCase(std::move(line), pc, L"<pc>");
   return line;
 }
