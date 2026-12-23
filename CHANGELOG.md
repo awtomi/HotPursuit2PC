@@ -9,6 +9,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Changed
+- Closing the window (X, Alt+F4) after a race that has not been followed by a save shows the "Quit to Windows?" question first; closing a second time quits. A Windows shutdown is not held up.
 - Keyboard steering in a race moves to full lock over a quarter of a second of game time instead of at once. `[controls] keyboard_steering` in hp2native.ini: 1 this (default), 0 the old full lock, 2 direction buttons only (the game's own digital steering). Controller steering is unchanged. How it feels has not been judged.
 
 ### Fixed

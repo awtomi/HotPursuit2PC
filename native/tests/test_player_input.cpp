@@ -1,6 +1,7 @@
 // The player's input rules (audit wave W1b), with fake pads: which controller is used, its vibration.
 #include "minitest.h"
 
+#include "../src/close_ask.h"
 #include "../src/input_gate.h"
 #include "../src/key_steer.h"
 #include "../src/pad_device.h"
@@ -164,6 +165,23 @@ TEST(keyboard_steering_modes) {
   CHECK(bits == keysteer::kLeftBit && x == 0x7F);
   CHECK_EQ(static_cast<int>(keysteer::ScriptedKeys("left@1-2,right@3-4", 1.5)), static_cast<int>(keysteer::kLeftBit));
   CHECK_EQ(static_cast<int>(keysteer::ScriptedKeys("left@1-2,right@3-4", 2.5)), 0);
+}
+
+TEST(closing_asks_only_while_a_driven_race_is_unsaved) {
+  closeask::Progress p;
+  p.Tick(false, 0);
+  CHECK(!p.AtRisk());
+  p.Tick(true, 0);
+  p.Tick(false, 0);
+  CHECK(p.AtRisk());
+  p.Tick(false, 1);  // the game saved
+  CHECK(!p.AtRisk());
+  p.Tick(false, 1);
+  CHECK(!p.AtRisk());
+  CHECK(closeask::Ask(true, true, false));
+  CHECK(!closeask::Ask(true, true, true));    // a second request closes
+  CHECK(!closeask::Ask(true, false, false));  // nothing to lose
+  CHECK(!closeask::Ask(false, true, false));  // no menu to ask with
 }
 
 MINITEST_MAIN()

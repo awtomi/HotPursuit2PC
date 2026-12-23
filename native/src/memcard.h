@@ -15,4 +15,7 @@ void SetRoot(const std::filesystem::path& savesFolder);
 bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize, std::uint32_t* recv, std::uint32_t recvSize,
              std::uint8_t* ram, std::uint32_t ramSize);
 
+// Files put in place after the game wrote them (main.cpp: the close question, E6).
+unsigned CommittedWrites();
+
 }  // namespace mc

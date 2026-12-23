@@ -142,6 +142,7 @@ bool Commit(const OpenFile& file) {
 }
 
 // Closes a handle; false when what was written could not be put in place.
+unsigned g_committed = 0;  // (the game thread only)
 bool CloseFile(OpenFile& file) {
   if (!file.f) return true;
   bool ok = !file.failed;
@@ -151,10 +152,13 @@ bool CloseFile(OpenFile& file) {
   ok = ok && Commit(file);
   std::error_code ec;
   fs::remove(file.temp, ec);  // (already gone after a successful replace)
+  if (ok) ++g_committed;
   return ok;
 }
 
 }  // namespace
+
+unsigned CommittedWrites() { return g_committed; }
 
 void SetRoot(const fs::path& savesFolder) {
   for (auto& [h, file] : g_files) {  // handles never closed: their writes are dropped

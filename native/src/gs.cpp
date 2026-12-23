@@ -3,6 +3,7 @@
 
 #include "app_identity.h"
 #include "apply_shortcut.h"
+#include "close_ask.h"
 #include "audio.h"
 #include "colorpack.h"
 #include "pacing.h"
@@ -827,6 +828,7 @@ void PollMenuDevices(HWND h) {
 // Mouse pointer: hidden after 3 s without moving (it comes back on the next move); the F1 menu keeps it visible (it is clickable).
 bool g_cursorHidden = false;
 std::atomic<int> g_escape{0};  // an Esc press waiting for the game's pad poll
+std::atomic<bool> g_progressAtRisk{false};  // (SetProgressAtRisk, close_ask.h)
 POINT g_lastMouse = {-1, -1};
 ULONGLONG g_lastMouseMove = 0;
 constexpr ULONGLONG kCursorHideMs = 3000;
@@ -880,6 +882,18 @@ void ToggleMenu() {
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
+    case WM_SYSCOMMAND:
+      // E6: only the player's own close (X, Alt+F4, taskbar) may be asked about. WM_CLOSE itself (the game's ending, F1 Quit,
+      // scripts, device lost) and a Windows shutdown never come here.
+      if ((w & 0xFFF0) == SC_CLOSE && closeask::Ask(g_d3dActive && !present::DeviceLost(), g_progressAtRisk, ui::QuitQuestionShowing())) {
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        if (!ui::Visible()) ToggleMenu();
+        ui::AskQuit();
+        present::Note("close: progress may be unsaved, asking first");
+        g_overlayDirty = g_redraw = true;
+        return 0;
+      }
+      break;
     case WM_CLOSE: g_closed = true; DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_ERASEBKGND: return 1;
@@ -3766,6 +3780,10 @@ const char* TakeDisplayLine() { return g_displayReady.exchange(false) ? g_displa
 bool WindowFocused() { return g_hwnd && GetForegroundWindow() == g_hwnd; }
 bool OverlayVisible() { return ui::Visible(); }
 bool TakeEscape() { return g_escape.exchange(0) != 0; }
+void SetProgressAtRisk(bool atRisk) { g_progressAtRisk = atRisk; }
+void RequestUserClose() {
+  if (g_hwnd) PostMessageW(g_hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+}
 void RequestWindowShot(const char* path) {
   std::lock_guard<std::mutex> lock(g_frameMutex);
   g_windowShot.push_back(path);

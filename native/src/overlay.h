@@ -92,6 +92,9 @@ constexpr int kTabCount = 5;
 bool TakeShowCard();
 // True once after "Quit to Windows" was confirmed in the menu (the caller closes the window: the game ends as on Alt+F4).
 bool TakeQuit();
+// The window's close button with progress at risk (close_ask.h): the open menu shows the same question; "Keep playing" closes the menu.
+void AskQuit();
+bool QuitQuestionShowing();
 // The game runs with its widescreen patches (decided at start): a change between 16:9 and 4:3 shows "(restart)".
 void SetWidescreenActive(bool wide);
 // Tests / screenshots: show the controls legend of the pad (1) or the keyboard (0) whatever is connected; -1 detects it (default).

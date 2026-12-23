@@ -83,6 +83,7 @@
 #include "pad_device.h"
 #include "input_gate.h"
 #include "key_steer.h"
+#include "close_ask.h"
 
 using namespace hp2;
 
@@ -3182,6 +3183,27 @@ void PadPoll() {
     if (axes[2] != lastX && lines++ < 200)
       Log("pad: stick x %02X buttons %04X (vblank %llu, menu %d)", axes[2], pressed, static_cast<unsigned long long>(g_vblanks), gs::OverlayVisible() ? 1 : 0);
     lastX = axes[2];
+  }
+  {  // E6: closing the window asks first while a driven race has not been followed by a save
+    static closeask::Progress progress;
+    progress.Tick(racing, mc::CommittedWrites());
+    gs::SetProgressAtRisk(progress.AtRisk());
+    static const std::vector<double> closeAt = [] {  // tests: HP2_CLOSE_AT="s,s" closes like the title bar's X (game seconds)
+      std::vector<double> list;
+      for (const char* e = getenv("HP2_CLOSE_AT"); e && *e;) {
+        list.push_back(atof(e));
+        e = strchr(e, ',');
+        if (e) ++e;
+      }
+      return list;
+    }();
+    static std::size_t nextClose = 0;
+    std::uint64_t scriptTime = 0;
+    if (nextClose < closeAt.size() && ScriptTime(scriptTime) && static_cast<double>(scriptTime) / 59.94 >= closeAt[nextClose]) {
+      ++nextClose;
+      Log("close: scripted close request (vblank %llu, progress at risk %d)", static_cast<unsigned long long>(g_vblanks), progress.AtRisk() ? 1 : 0);
+      gs::RequestUserClose();
+    }
   }
   RumbleUpdate(racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused()));
   g_padButtons = static_cast<std::uint16_t>(~pressed);

@@ -38,6 +38,7 @@ int g_choice = 0;                   // the selected button of a confirmation pan
 bool g_fromGame = false;            // opened from the game's Options > Display entry
 bool g_sync = true;                 // copy the current settings into g_pend at the next use
 std::atomic<bool> g_quit{false};    // quit to Windows confirmed (TakeQuit)
+bool g_closeAsked = false;          // the quit question was opened by the window's close button (AskQuit)
 std::atomic<bool> g_wideActive{false};  // the game runs with its widescreen patches (chosen at start)
 std::atomic<int> g_legendOverride{-1};  // SetLegendDevice
 
@@ -324,8 +325,16 @@ void Toggle() {
   g_underline.Reset();  // (the underline starts under the first tab, no slide on opening)
   g_splitRow = -1;  // the value text's middle is measured again by the next Render
   g_fromGame = false;
+  g_closeAsked = false;
   g_sync = true;  // the pending values start equal to the current ones (Sync)
 }
+void AskQuit() {
+  if (!g_visible) return;
+  g_mode = Mode::ConfirmQuit;
+  g_choice = 0;  // Keep playing
+  g_closeAsked = true;
+}
+bool QuitQuestionShowing() { return g_visible && g_mode == Mode::ConfirmQuit; }
 void SetOpenedFromGame(bool fromGame) { g_fromGame = fromGame; }
 
 bool TakeQuit() { return g_quit.exchange(false); }
@@ -401,12 +410,16 @@ bool Navigate(Input in, Settings& s) {
     // (the Apply shortcut is off while a dialog is open: the dialog uses its own keys)
     if (in == Input::Back) {  // Cancel / Keep playing
       g_mode = Mode::List;
+      if (g_closeAsked) Close();
+      g_closeAsked = false;
       return false;
     }
     if (in != Input::Accept) return false;
     if (g_mode == Mode::ConfirmQuit) {
       if (g_choice == 1) g_quit = true;
       g_mode = Mode::List;
+      if (g_closeAsked && g_choice == 0) Close();
+      g_closeAsked = false;
       return false;
     }
     if (g_choice == 2) {  // Cancel

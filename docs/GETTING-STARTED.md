@@ -253,7 +253,8 @@ Nothing is downloaded or sent anywhere by the game or the launcher.
 
 ### Quitting
 
-**F1 → Quit game** (press it twice to confirm), or **Alt+F4**.
+**F1 → Quit game** (press it twice to confirm), or **Alt+F4**. If you have driven a race since the game last saved, Alt+F4 and
+the window's X ask first; press them again to quit at once.
 
 ## Updating
 
