@@ -3719,6 +3719,14 @@ void DoPresent() {
   if (gpu::Enabled()) {  // the GPU renderer's target, copied on the GPU (no read-back)
     bool fresh = true;
     const bool shown = gpu::Present(fb, static_cast<int>(dbx), static_cast<int>(dby), static_cast<int>(w), static_cast<int>(h), &fresh);
+    {  // small targets the game has stopped using: their pictures back into GS memory
+      static std::vector<gpu::ColorRead> idle;
+      gpu::FreeIdleTargets(idle);
+      if (!idle.empty()) {
+        DrawBarrier();
+        for (const gpu::ColorRead& r : idle) StoreTargetColor(r);
+      }
+    }
     {
       std::lock_guard<std::mutex> lock(g_frameMutex);
       g_gpuPicture = shown;

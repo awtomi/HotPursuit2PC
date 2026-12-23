@@ -27,6 +27,17 @@ inline int Fit(int want, int fbw, int height, int limit) {
   return best;
 }
 
+// Rows a new target's texture starts with (GrowTarget adds more when a draw reaches further). The game clears GS memory with
+// sprites one 16-bit page wide (64 rows): 256 such targets at 512 rows were 2 GB at 8x.
+constexpr int kSmallRows = 64;
+inline int InitialTargetRows(unsigned fbw, bool is16, int usual) { return is16 && fbw <= 1 ? kSmallRows : usual; }
+
+// Small targets not drawn, sampled or read for this many refreshes are freed (their picture written back to GS memory first).
+constexpr std::uint64_t kIdleTargetRefreshes = 600;
+inline bool IdleSmallTarget(unsigned fbw, std::uint64_t now, std::uint64_t lastUsed) {
+  return fbw <= 1 && now >= lastUsed + kIdleTargetRefreshes;
+}
+
 // The next lower scale in kScales than `scale` (1 stays 1): after a failed allocation.
 inline int Lower(int scale) {
   int best = 1;

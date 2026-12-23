@@ -520,6 +520,8 @@ struct Target {
   int lastRows = 0;
   bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); SetAlphaRange converts
   u64 indexedClock = 0;     // g_clock of the last such indexed read (kIndexedHold)
+  u64 lastUsed = 0;         // g_clock of the last draw, sample, upload, read or picture (FreeIdleTargets)
+  bool idleRead = false;    // FreeIdleTargets: its write-back is on the way
 };
 struct Depth {
   u32 page = 0;
@@ -1300,7 +1302,10 @@ bool WideAlphaEnabled() {  // HP2_WIDE_ALPHA=0 disables ADR 0043
 }
 Target* FindTarget(u32 page, u32 fbw, bool is16) {
   for (Target* t : g_targets)
-    if (t->page == page && t->fbw == fbw && t->is16 == is16) return t;
+    if (t->page == page && t->fbw == fbw && t->is16 == is16) {
+      t->lastUsed = g_clock;
+      return t;
+    }
   return nullptr;
 }
 int TextureLimit() { return g_dev && g_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? gpuscale::kLimit11 : gpuscale::kLimit10; }
@@ -1351,7 +1356,9 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   t->is16 = is16;
   t->w = w;
   t->h = kTargetHeight;
-  t->rows = InitialRows();
+  static const bool rowsForced = std::getenv("HP2_TARGET_ROWS") != nullptr;
+  t->rows = rowsForced ? InitialRows() : gpuscale::InitialTargetRows(fbw, is16, InitialRows());
+  t->lastUsed = g_clock;
   for (;;) {  // (a failed allocation steps the scale down; at 1x the target stays empty: the caller draws nothing)
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = static_cast<UINT>(t->w * g_scale);
@@ -2576,6 +2583,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
     ++g_targetEpoch;
   }
   ++k.rt->drawSerial;
+  k.rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
   ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
@@ -4353,6 +4361,7 @@ bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) 
   if (!g_readColorCs || !g_readCb) return false;
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
+    t->lastUsed = g_clock;
     if (t->readSerial == t->drawSerial) continue;
     if (t->readClock == g_clock && t->lastPx && !t->lastPx->empty()) {
       gen = t->lastGen;
@@ -4370,12 +4379,153 @@ bool CachedReadGen(const std::vector<std::uint16_t>& pages, std::uint64_t& gen) 
   return false;
 }
 
+// The rows of a target that stand for GS memory: whole pages of those drawn or uploaded.
+int ReadRows(const Target* t) {
+  const int pageRows = t->is16 ? 64 : 32;
+  return std::min((t->usedRows + pageRows - 1) / pageRows * pageRows, t->rows);
+}
+// Gathers `rows` of a target, one sample per GS pixel, into a new staging buffer (nullptr: failed). The caller maps and releases it.
+ID3D11Buffer* DispatchColorRead(Target* t, int rows) {  // (gfx lock held)
+  const UINT count = static_cast<UINT>(t->w * rows);
+  ID3D11Buffer *buf = nullptr, *staging = nullptr;
+  ID3D11UnorderedAccessView* uav = nullptr;
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = count * 4;
+  bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  bool ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &buf));
+  if (ok) {
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = DXGI_FORMAT_R32_UINT;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = count;
+    ok = SUCCEEDED(g_dev->CreateUnorderedAccessView(buf, &ud, &uav));
+  }
+  if (ok) {
+    bd.BindFlags = 0;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &staging));
+  }
+  D3D11_MAPPED_SUBRESOURCE m = {};
+  ok = ok && SUCCEEDED(g_ctx->Map(g_readCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
+  if (ok) {
+    const u32 p[8] = {0, 0, static_cast<u32>(t->w), static_cast<u32>(rows), static_cast<u32>(g_scale), t->wideAlpha ? 1u : 0u, 0, 0};
+    std::memcpy(m.pData, p, sizeof p);
+    g_ctx->Unmap(g_readCb, 0);
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);  // (each batch binds its targets again)
+    g_ctx->CSSetShader(g_readColorCs, nullptr, 0);
+    g_ctx->CSSetConstantBuffers(0, 1, &g_readCb);
+    g_ctx->CSSetShaderResources(0, 1, &t->srv);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    g_ctx->Dispatch(static_cast<UINT>((t->w + 7) / 8), static_cast<UINT>((rows + 7) / 8), 1);
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    ID3D11UnorderedAccessView* noUav = nullptr;
+    g_ctx->CSSetShaderResources(0, 1, &noSrv);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+    g_ctx->CopyResource(staging, buf);
+    if (prof::Enabled()) {
+      prof::Info pi;
+      pi.cat = prof::kReadback;
+      prof::Mark(pi);
+    }
+  }
+  Release(uav);
+  Release(buf);
+  if (!ok) Release(staging);
+  return staging;
+}
+ColorRead TakeColorRead(Target* t, int rows, const D3D11_MAPPED_SUBRESOURCE& m) {
+  ColorRead r;
+  r.page = t->page;
+  r.fbw = t->fbw;
+  r.is16 = t->is16;
+  r.wide = t->wideAlpha;
+  r.w = t->w;
+  r.h = rows;
+  r.px = std::make_shared<const std::vector<std::uint32_t>>(static_cast<const std::uint32_t*>(m.pData),
+                                                            static_cast<const std::uint32_t*>(m.pData) + static_cast<std::size_t>(t->w) * rows);
+  static u64 s_readGen = 0;
+  r.gen = t->lastGen = ++s_readGen;
+  t->lastPx = r.px;
+  t->lastRows = rows;
+  BustedLogRead(r, t->usedRows, t->drawSerial);
+  return r;
+}
+void EraseTarget(std::size_t i) {  // (gfx lock held)
+  Target* t = g_targets[i];
+  Release(t->srv);
+  Release(t->rtv);
+  Release(t->tex);
+  delete t;
+  g_targets.erase(g_targets.begin() + static_cast<std::ptrdiff_t>(i));
+  ++g_targetEpoch;
+  ++g_count.targetsDropped;
+}
+
+// Small targets nobody has used for a while (gpuscale::IdleSmallTarget). One that GS memory does not hold yet is read back first,
+// without waiting: the read is issued in one refresh and collected, when the GPU is done, in a later one; only then is it freed.
+void FreeIdleTargets(std::vector<ColorRead>& out) {
+  out.clear();
+  if (!g_readColorCs || !g_readCb) return;
+  struct Pending {
+    Target* t;
+    u64 serial, used;
+    int rows;
+    ID3D11Buffer* staging;
+  };
+  static std::vector<Pending> pending;
+  constexpr std::size_t kInFlight = 4;
+  if (g_targets.empty() && pending.empty()) return;
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  for (std::size_t i = 0; i < pending.size();) {
+    Pending p = pending[i];
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    const HRESULT hr = g_ctx->Map(p.staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+      ++i;
+      continue;
+    }
+    const auto it = std::find(g_targets.begin(), g_targets.end(), p.t);  // (it may be gone, its address taken by a new one)
+    const bool same = it != g_targets.end() && p.t->idleRead && p.t->drawSerial == p.serial && p.t->lastUsed == p.used;
+    if (SUCCEEDED(hr)) {
+      if (same) {
+        out.push_back(TakeColorRead(p.t, p.rows, m));
+        EraseTarget(static_cast<std::size_t>(it - g_targets.begin()));
+      }
+      g_ctx->Unmap(p.staging, 0);
+    }
+    if (!same && it != g_targets.end()) p.t->idleRead = false;
+    Release(p.staging);
+    pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+  for (std::size_t i = 0; i < g_targets.size() && pending.size() < kInFlight;) {
+    Target* t = g_targets[i];
+    if (t->idleRead || !gpuscale::IdleSmallTarget(t->fbw, g_clock, t->lastUsed)) {
+      ++i;
+      continue;
+    }
+    const int rows = ReadRows(t);
+    if (t->readSerial == t->drawSerial || rows <= 0) {  // GS memory holds its picture already (or it never had one)
+      EraseTarget(i);
+      continue;
+    }
+    if (ID3D11Buffer* staging = DispatchColorRead(t, rows)) {
+      t->idleRead = true;
+      pending.push_back({t, t->drawSerial, t->lastUsed, rows, staging});
+    } else {
+      t->lastUsed = g_clock;  // (tried again later)
+    }
+    ++i;
+  }
+}
+
 int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& out) {
   out.clear();
   if (!g_readColorCs || !g_readCb) return -1;
   std::vector<Target*> need;
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
+    t->lastUsed = g_clock;
     if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
     if (t->readClock == g_clock) {  // already read once this refresh and drawn into since: not again (the earlier picture stays)
       const bool serve = t->lastPx && !t->lastPx->empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
@@ -4438,74 +4588,16 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
   std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
   const auto t0 = std::chrono::steady_clock::now();
   for (Target* t : need) {
-    const int pageRows = t->is16 ? 64 : 32;
-    const int rows = std::min((t->usedRows + pageRows - 1) / pageRows * pageRows, t->rows);
+    const int rows = ReadRows(t);
     if (rows <= 0) continue;
-    const UINT count = static_cast<UINT>(t->w * rows);
-    ID3D11Buffer *buf = nullptr, *staging = nullptr;
-    ID3D11UnorderedAccessView* uav = nullptr;
-    D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = count * 4;
-    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    bool ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &buf));
-    if (ok) {
-      D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-      ud.Format = DXGI_FORMAT_R32_UINT;
-      ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-      ud.Buffer.NumElements = count;
-      ok = SUCCEEDED(g_dev->CreateUnorderedAccessView(buf, &ud, &uav));
-    }
-    if (ok) {
-      bd.BindFlags = 0;
-      bd.Usage = D3D11_USAGE_STAGING;
-      bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      ok = SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &staging));
-    }
+    ID3D11Buffer* staging = DispatchColorRead(t, rows);
     D3D11_MAPPED_SUBRESOURCE m = {};
-    ok = ok && SUCCEEDED(g_ctx->Map(g_readCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
+    const bool ok = staging && SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
     if (ok) {
-      const u32 p[8] = {0, 0, static_cast<u32>(t->w), static_cast<u32>(rows), static_cast<u32>(g_scale), t->wideAlpha ? 1u : 0u, 0, 0};
-      std::memcpy(m.pData, p, sizeof p);
-      g_ctx->Unmap(g_readCb, 0);
-      g_ctx->OMSetRenderTargets(0, nullptr, nullptr);  // (each batch binds its targets again)
-      g_ctx->CSSetShader(g_readColorCs, nullptr, 0);
-      g_ctx->CSSetConstantBuffers(0, 1, &g_readCb);
-      g_ctx->CSSetShaderResources(0, 1, &t->srv);
-      g_ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-      g_ctx->Dispatch(static_cast<UINT>((t->w + 7) / 8), static_cast<UINT>((rows + 7) / 8), 1);
-      ID3D11ShaderResourceView* noSrv = nullptr;
-      ID3D11UnorderedAccessView* noUav = nullptr;
-      g_ctx->CSSetShaderResources(0, 1, &noSrv);
-      g_ctx->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-      g_ctx->CopyResource(staging, buf);
-      if (prof::Enabled()) {
-        prof::Info pi;
-        pi.cat = prof::kReadback;
-        prof::Mark(pi);
-      }
-      ok = SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
-      if (ok) {
-        ColorRead r;
-        r.page = t->page;
-        r.fbw = t->fbw;
-        r.is16 = t->is16;
-        r.wide = t->wideAlpha;
-        r.w = t->w;
-        r.h = rows;
-        r.px = std::make_shared<const std::vector<std::uint32_t>>(static_cast<const std::uint32_t*>(m.pData),
-                                                                  static_cast<const std::uint32_t*>(m.pData) + count);
-        g_ctx->Unmap(staging, 0);
-        static u64 s_readGen = 0;
-        r.gen = t->lastGen = ++s_readGen;
-        t->lastPx = r.px;
-        t->lastRows = rows;
-        BustedLogRead(r, t->usedRows, t->drawSerial);
-        out.push_back(std::move(r));
-      }
+      out.push_back(TakeColorRead(t, rows, m));
+      g_ctx->Unmap(staging, 0);
     }
     Release(staging);
-    Release(uav);
-    Release(buf);
     if (!ok) {
       out.clear();
       return -1;

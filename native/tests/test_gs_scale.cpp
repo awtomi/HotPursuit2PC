@@ -723,6 +723,16 @@ TEST(fit_and_lower_step_through_6x_and_8x) {
   CHECK_EQ(gpuscale::Fit(7, 10, 448, kL), 6);                 // between listed: next one down
 }
 
+TEST(one_page_16_bit_targets_start_small_and_are_freed_when_idle) {
+  CHECK_EQ(gpuscale::InitialTargetRows(1, true, 512), 64);
+  CHECK_EQ(gpuscale::InitialTargetRows(0, true, 512), 64);
+  CHECK_EQ(gpuscale::InitialTargetRows(1, false, 512), 512);
+  CHECK_EQ(gpuscale::InitialTargetRows(8, true, 512), 512);
+  CHECK(!gpuscale::IdleSmallTarget(1, 700, 101));
+  CHECK(gpuscale::IdleSmallTarget(1, 701, 101));
+  CHECK(!gpuscale::IdleSmallTarget(8, 100000, 0));
+}
+
 TEST(hud_far_z_is_not_a_halo) {
   CHECK(gpuscale::IsHudFarZ(1.0f));
   CHECK(gpuscale::IsHudFarZ(0.99f));

@@ -103,3 +103,8 @@ settings page; the page keeps the game's look so the flow reads as part of the g
 - The GS thread presents once per refresh. While one heavy frame is being drawn (full-screen dust at 8x) the same target is shown several times, and every repeat copied the whole picture and reached `IDXGISwapChain::Present`. With a Present hook the swap chain presents inside the graphics lock, so each repeat that waited for the GPU also stopped the GS thread.
 - `gpu::Present` skips the copy when target, draw serial, target epoch, DISPFB, rectangle and scale are those of the last copy. The window thread sends such a refresh to the swap chain only every 250 ms (`present_repeat.h`), or every time in the plans with more than one present per tick (ADR 0038), whose pacing counts them.
 - The refresh counters are unchanged; the swap-chain present count now follows the game's pictures. A VRR display gets fewer presents where the game makes fewer pictures. `HP2_PRESENT_REPEAT=1` restores the old behaviour.
+
+## Addendum: small targets
+- The game clears GS memory with sprites one 16-bit page wide. Each page became a target of 512 rows: 256 of them were 2 GB at 8x and stayed until a transfer overwrote the pages.
+- A 16-bit target one page wide now starts at 64 rows (`GrowTarget` adds more when a draw reaches further; `HP2_TARGET_ROWS` overrides).
+- A target one page wide not drawn, sampled or read for 600 refreshes is freed. When GS memory does not hold its picture yet, a read-back is issued and collected in a later refresh (`D3D11_MAP_FLAG_DO_NOT_WAIT`, at most four in flight), stored into GS memory, and only then is the target freed, so nothing waits for the GPU.
