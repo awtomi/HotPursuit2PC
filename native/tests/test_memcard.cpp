@@ -118,4 +118,49 @@ TEST(a_folder_handle_only_closes) {
   CHECK(Close(h) < 0);
 }
 
+TEST(an_interrupted_write_keeps_the_save) {
+  const fs::path saves = Scratch("cut");
+  mc::SetRoot(saves);
+  const fs::path dir = saves / "mc0" / "BASLUS-20362HP2", file = dir / "BASLUS-20362HP2";
+  Save("first");
+  const std::int32_t h = Open(kRecord, 0x203);
+  REQUIRE(h >= 0);
+  CHECK_EQ(Write(h, "XX"), 2);
+  CHECK(Get(file) == "first");  // not touched before Close
+  mc::SetRoot(saves);           // the run ends here: the handle is never closed
+  CHECK(Get(file) == "first");
+  for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().extension() != ".hp2tmp");
+  // a run that was killed leaves its temporary file: the next start drops it
+  std::ofstream(dir / "BASLUS-20362HP2.7.hp2tmp") << "half";
+  mc::SetRoot(saves);
+  CHECK(!fs::exists(dir / "BASLUS-20362HP2.7.hp2tmp"));
+  CHECK(Get(file) == "first");
+}
+
+TEST(a_failed_write_keeps_the_save) {
+  const fs::path saves = Scratch("fail");
+  mc::SetRoot(saves);
+  const fs::path file = saves / "mc0" / "BASLUS-20362HP2" / "BASLUS-20362HP2";
+  Save("first");
+  const std::int32_t h = Open(kRecord, 0x203);
+  REQUIRE(h >= 0);
+  FileCmd(0x06, h, 64, static_cast<std::uint32_t>(g_guest.size()));  // a buffer outside the guest's memory
+  CHECK(Close(h) < 0);
+  CHECK(Get(file) == "first");
+}
+
+TEST(the_previous_save_is_kept) {
+  const fs::path saves = Scratch("previous");
+  mc::SetRoot(saves);
+  const fs::path kept = saves / "_previous" / "BASLUS-20362HP2" / "BASLUS-20362HP2";
+  Save("first");
+  CHECK(!fs::exists(kept));  // nothing before the first save
+  Save("second");
+  CHECK(Get(kept) == "first");
+  Save("second");  // the same bytes again: the older save stays
+  CHECK(Get(kept) == "first");
+  Save("third");
+  CHECK(Get(kept) == "second");
+}
+
 MINITEST_MAIN()

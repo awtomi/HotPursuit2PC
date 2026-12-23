@@ -2,9 +2,13 @@
 // Commands: 01 GetInfo, 02 Open, 03 Close, 04 Seek, 05 Read, 06 Write, 0A Flush, 0C ChDir, 0D GetDir, 0E SetFileInfo,
 // 0F Delete, 12 GetEntSpace (and their 0x7x aliases). Paths are card paths ("/BASLUS-20362.../FILE"); a name is kept as is
 // on disk except the characters Windows does not allow, which are written as %XX.
+// Safe writes: a file opened for writing is a temporary copy beside it, which replaces it on Close only when every write
+// succeeded; the content it had before is then kept in <saves>\_previous\<card path>. A write cut short changes nothing.
 #include "memcard.h"
+#include "userdata.h"
 
 #include <windows.h>
+#include <io.h>
 
 #include <algorithm>
 #include <chrono>
@@ -23,13 +27,19 @@ namespace {
 fs::path g_root;                   // <saves>
 std::string g_cwd = "/";           // current card directory (port 0)
 bool g_known = false;              // GetInfo has reported the card once
-std::map<std::uint32_t, FILE*> g_files;  // open handles; nullptr = a folder (the game opens its save folder to see it is there)
+struct OpenFile {
+  FILE* f = nullptr;    // nullptr = a folder (the game opens its save folder to see it is there)
+  fs::path target, temp;  // temp is empty for a read-only handle
+  bool failed = false;  // a write did not complete: the target is left as it is
+};
+std::map<std::uint32_t, OpenFile> g_files;
 std::uint32_t g_nextHandle = 1;
 struct Entry { std::string name; bool dir; std::uint64_t size; fs::file_time_type time; };
 std::vector<Entry> g_listing;      // GetDir continuation
 std::size_t g_listPos = 0;
 
 constexpr std::int32_t kNoEntry = -4, kDenied = -5, kNotEmpty = -6;
+constexpr wchar_t kTempSuffix[] = L".hp2tmp";  // our own temporary files on the card
 constexpr std::uint16_t kAttrDir = 0x8427, kAttrFile = 0x8497;
 
 fs::path Card() { return g_root / "mc0"; }
@@ -115,12 +125,51 @@ std::string Name(const std::uint32_t* send, std::uint32_t sendSize) {  // CMD.na
   return std::string(p, strnlen(p, std::min<std::size_t>(0x400, sendSize - 20)));
 }
 
+bool IsTemp(const fs::path& p) { return p.extension() == kTempSuffix; }
+
+// Puts the written copy in place of the file, keeping what the file held before. False: the file is unchanged.
+bool Commit(const OpenFile& file) {
+  std::error_code ec;
+  if (fs::is_regular_file(file.target, ec)) {
+    std::vector<std::uint8_t> before, after;
+    if (!userdata::ReadWholeFile(file.target, before) || !userdata::ReadWholeFile(file.temp, after)) return false;
+    if (!before.empty() && before != after &&
+        !userdata::AtomicWrite(g_root / "_previous" / file.target.lexically_relative(Card()), before.data(), before.size()))
+      return false;
+  }
+  return userdata::ReplaceIfChanged(file.target, file.temp);
+}
+
+// Closes a handle; false when what was written could not be put in place.
+bool CloseFile(OpenFile& file) {
+  if (!file.f) return true;
+  bool ok = !file.failed;
+  if (!file.temp.empty()) ok = ok && std::fflush(file.f) == 0 && _commit(_fileno(file.f)) == 0;
+  ok = (std::fclose(file.f) == 0) && ok;
+  if (file.temp.empty()) return true;
+  ok = ok && Commit(file);
+  std::error_code ec;
+  fs::remove(file.temp, ec);  // (already gone after a successful replace)
+  return ok;
+}
+
 }  // namespace
 
 void SetRoot(const fs::path& savesFolder) {
+  for (auto& [h, file] : g_files) {  // handles never closed: their writes are dropped
+    file.failed = true;
+    CloseFile(file);
+  }
+  g_files.clear();
+  g_known = false;
+  g_cwd = "/";
   g_root = savesFolder;
   std::error_code ec;
   fs::create_directories(Card(), ec);
+  std::vector<fs::path> stale;  // our own temporary files, left by a run that ended during a write
+  for (const auto& e : fs::recursive_directory_iterator(Card(), ec))
+    if (IsTemp(e.path())) stale.push_back(e.path());
+  for (const fs::path& p : stale) fs::remove(p, ec);
 }
 
 bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize, std::uint32_t* recv, std::uint32_t recvSize,
@@ -163,56 +212,74 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       if (exists && fs::is_directory(path, ec)) {  // a handle with no file behind it; a folder is never written
         if (flags & 0x602) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
         const std::uint32_t h = g_nextHandle++;
-        g_files[h] = nullptr;
+        g_files[h] = {};
         recv[0] = h;
         return true;
       }
-      FILE* f = nullptr;
-      const bool truncate = !exists || (flags & 0x400);
-      if (_wfopen_s(&f, path.c_str(), truncate ? L"w+b" : L"r+b") != 0 || !f) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
       const std::uint32_t h = g_nextHandle++;
-      g_files[h] = f;
+      OpenFile file;
+      file.target = path;
+      const bool truncate = !exists || (flags & 0x400);
+      if (flags & 0x602) {  // write, create or truncate: work on a copy
+        file.temp = path;
+        file.temp += L"." + std::to_wstring(h) + kTempSuffix;
+        if (!truncate && !fs::copy_file(path, file.temp, fs::copy_options::overwrite_existing, ec)) {
+          recv[0] = static_cast<std::uint32_t>(kDenied);
+          return true;
+        }
+      }
+      const wchar_t* mode = file.temp.empty() ? L"rb" : truncate ? L"w+b" : L"r+b";
+      if (_wfopen_s(&file.f, file.temp.empty() ? path.c_str() : file.temp.c_str(), mode) != 0 || !file.f) {
+        if (!file.temp.empty()) fs::remove(file.temp, ec);
+        recv[0] = static_cast<std::uint32_t>(kDenied);
+        return true;
+      }
+      g_files[h] = std::move(file);
       recv[0] = h;
       return true;
     }
     case 0x03: case 0x72: case 0x0A: case 0x7A: {  // Close / Flush: FILECMD {handle, ...}
       const auto it = g_files.find(send ? send[0] : 0);
       const bool close = (fn & 0xFF) == 0x03 || (fn & 0xFF) == 0x72;
-      if (it == g_files.end() || (!it->second && !close)) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
-      if (it->second) fflush(it->second);  // (never fflush(nullptr): that flushes every stream)
+      if (it == g_files.end() || (!it->second.f && !close)) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
       if (close) {
-        if (it->second) fclose(it->second);
+        recv[0] = CloseFile(it->second) ? 0u : static_cast<std::uint32_t>(kDenied);
         g_files.erase(it);
+      } else {
+        if (std::fflush(it->second.f) != 0) it->second.failed = true;  // (never fflush(nullptr): that flushes every stream)
+        recv[0] = it->second.failed ? static_cast<std::uint32_t>(kDenied) : 0u;
       }
-      recv[0] = 0;
       return true;
     }
     case 0x04: {  // Seek: FILECMD {handle, pad, pad, size, offset, origin}
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
-      _fseeki64(it->second, static_cast<std::int32_t>(send[4]), send[5] == 1 ? SEEK_CUR : send[5] == 2 ? SEEK_END : SEEK_SET);
-      recv[0] = static_cast<std::uint32_t>(_ftelli64(it->second));
+      if (it == g_files.end() || !it->second.f) { recv[0] = static_cast<std::uint32_t>(-1); return true; }
+      FILE* f = it->second.f;
+      _fseeki64(f, static_cast<std::int32_t>(send[4]), send[5] == 1 ? SEEK_CUR : send[5] == 2 ? SEEK_END : SEEK_SET);
+      recv[0] = static_cast<std::uint32_t>(_ftelli64(f));
       return true;
     }
     case 0x05: case 0x73: {  // Read: FILECMD {handle, pad, pad, size, offset, origin, buffer, param}
       if (std::uint8_t* param = send[7] ? guest(send[7], 8) : nullptr) std::memset(param, 0, 8);  // no unaligned head/tail
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      if (it == g_files.end() || !it->second.f) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
       std::uint8_t* dst = guest(send[6], send[3]);
       if (!dst) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
-      const std::size_t n = fread(dst, 1, send[3], it->second);
-      _fseeki64(it->second, _ftelli64(it->second), SEEK_SET);  // allows a write after the read
+      FILE* f = it->second.f;
+      const std::size_t n = fread(dst, 1, send[3], f);
+      _fseeki64(f, _ftelli64(f), SEEK_SET);  // allows a write after the read
       recv[0] = static_cast<std::uint32_t>(n);
       return true;
     }
     case 0x06: case 0x74: {  // Write: FILECMD {..., size, offset, origin = bytes in `data` first, buffer, param, data[16]}
       const auto it = g_files.find(send[0]);
-      if (it == g_files.end() || !it->second) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      if (it == g_files.end() || !it->second.f || it->second.temp.empty()) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      FILE* f = it->second.f;
       std::uint32_t done = 0;
       const std::uint32_t head = std::min<std::uint32_t>(send[5], 16);
-      if (head && sendSize >= 48) done += static_cast<std::uint32_t>(fwrite(send + 8, 1, head, it->second));
-      if (const std::uint8_t* src = guest(send[6], send[3])) done += static_cast<std::uint32_t>(fwrite(src, 1, send[3], it->second));
-      fflush(it->second);
+      if (head && sendSize >= 48) done += static_cast<std::uint32_t>(fwrite(send + 8, 1, head, f));
+      if (const std::uint8_t* src = guest(send[6], send[3])) done += static_cast<std::uint32_t>(fwrite(src, 1, send[3], f));
+      if (fflush(f) != 0 || done != head + send[3]) it->second.failed = true;
       recv[0] = done;
       return true;
     }
@@ -244,6 +311,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
           if (Match(pattern.c_str(), "..")) g_listing.push_back({"..", true, 0, t});
         }
         for (const auto& e : fs::directory_iterator(dir, ec)) {
+          if (IsTemp(e.path())) continue;
           const std::string name = Unescape(FromPath(e.path().filename()));
           if (!Match(pattern.c_str(), name.c_str())) continue;
           const bool isDir = e.is_directory(ec);
