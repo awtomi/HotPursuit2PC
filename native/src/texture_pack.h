@@ -50,12 +50,13 @@ enum class Found { None, Pending, Ready };
 // column (so that the replacement covers what the GS texture covers; UVs never leave the real picture).
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
            std::unique_ptr<Image>& out, std::uint32_t padW = 0, std::uint32_t padH = 0);
-// The game's dust / smoke puff sheet (256 x 256, sixteen 64 x 64 puffs; the only such sheet on the disc, used by every track, tinted
-// by the vertex colour). It is drawn magnified, in up to hundreds of layers: a replacement adds no detail and makes heavy dust cost
-// several times as much (ADR 0046), so it is always drawn from the game's own texels. Recognised by its texels (the same identity
-// replacements are found by), whatever the draw: Has is false, Find answers None and the real-time method does not make one.
-inline constexpr std::uint64_t kDustSheetHash = 0xF2CF26028A5E2E6Cull;
-inline bool KeepOriginal(std::uint64_t hash) { return hash == kDustSheetHash; }
+// The game's dust / smoke puff sheets (sixteen puffs each; the only two such sheets on the disc, used on every track, tinted by the
+// vertex colour). They are drawn magnified, in up to hundreds of layers: a replacement adds no detail and makes heavy dust cost
+// several times as much (ADR 0046), so they are always drawn from the game's own texels. Recognised by their texels (the same
+// identity replacements are found by), whatever the draw: Has is false, Find answers None and the real-time method makes none.
+inline constexpr std::uint64_t kDustSheetHash = 0xF2CF26028A5E2E6Cull;       // 256 x 256
+inline constexpr std::uint64_t kSmallDustSheetHash = 0x42023A0B4E5F21BDull;  // 128 x 128
+inline bool KeepOriginal(std::uint64_t hash) { return hash == kDustSheetHash || hash == kSmallDustSheetHash; }
 // A replacement file exists for the hash (it may still be loading or have failed to load).
 bool Has(std::uint64_t hash);
 // Glyph list (ADR 0027): hp2-texup writes the hashes of the anti-aliased font / UI-text textures it found to glyphs.txt in the replace

@@ -401,6 +401,7 @@ TEST(hd_methods_at_run_time) {
     CHECK(texpack::Find(texpack::kDustSheetHash, 104, 40, nullptr, dust) == texpack::Found::None);
     CHECK(!dust);
     CHECK(texpack::AutoRequest(texpack::kDustSheetHash, 104, 40, nullptr, 0));  // nothing to do, at first sight
+    CHECK(texpack::KeepOriginal(texpack::kSmallDustSheetHash) && !texpack::KeepOriginal(key));
     CHECK(texpack::Has(key));  // the other replacements are found as before
   }
   CHECK(!texpack::Has(texpack::Hash(gs.data(), 128, 64)));  // (the whole GS texture has no file)
