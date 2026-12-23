@@ -74,6 +74,9 @@ constexpr int kKeepAutomaticBackups = 10;
 // COPY it (never moves or deletes), verified by size and CRC; hp2native.ini and launcher.ini are copied too when absent.
 // Returns true when something was copied. Every step is described in `log` (one line each).
 bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candidates, std::string& log);
+// The player asked to bring an older copy's data into this one: its card (only onto an empty card, verified, never moved) and its
+// two settings files (this copy's own are kept as <name>.before-import).
+bool BringData(const fs::path& from, const fs::path& to, std::string& log);
 // The real candidates (registry HKA\Software\HotPursuit2PC\InstallPath, the executable's folder) for Root(); logs through `log`.
 bool MigrateFirstRun(std::string& log);
 

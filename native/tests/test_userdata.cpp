@@ -257,6 +257,31 @@ TEST(migration_skips_what_is_not_there) {
   CHECK_EQ(Get(base / "dest" / "saves" / "mc0" / "x.bin"), std::string("x"));
 }
 
+TEST(settings_follow_even_when_the_old_card_is_empty) {
+  const fs::path base = Scratch("migrate-settings");
+  Put(base / "old" / "hp2native.ini", "old");
+  std::string log;
+  CHECK(MigrateFirstRun(base / "root", {base / "old"}, log));
+  CHECK_EQ(Get(base / "root" / "hp2native.ini"), std::string("old"));
+}
+
+TEST(bringing_an_older_copys_data_keeps_both_sides) {
+  const fs::path base = Scratch("bring");
+  const fs::path old = base / "old", fresh = base / "new";
+  Put(old / "saves" / "mc0" / "career.bin", "career");
+  Put(old / "launcher.ini", "theirs");
+  Put(fresh / "launcher.ini", "mine");
+  std::string log;
+  CHECK(BringData(old, fresh, log));
+  CHECK_EQ(Get(fresh / "saves" / "mc0" / "career.bin"), std::string("career"));
+  CHECK_EQ(Get(fresh / "launcher.ini"), std::string("theirs"));
+  CHECK_EQ(Get(fresh / "launcher.ini.before-import"), std::string("mine"));
+  CHECK_EQ(Get(old / "saves" / "mc0" / "career.bin"), std::string("career"));
+  Put(fresh / "saves" / "mc0" / "career.bin", "newer");
+  CHECK(BringData(old, fresh, log));  // a card with saves is never written over
+  CHECK_EQ(Get(fresh / "saves" / "mc0" / "career.bin"), std::string("newer"));
+}
+
 TEST(copy_tree_verified_refuses_an_existing_destination) {
   const fs::path base = Scratch("copytree");
   Put(base / "s" / "a" / "b.bin", "bb");

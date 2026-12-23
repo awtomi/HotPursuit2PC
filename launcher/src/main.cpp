@@ -145,7 +145,7 @@ enum : int {
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizBack, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
-  kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep,                                       // the update prompt, the older-versions prompt
+  kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep, kOldBring,                            // the update prompt, the older-versions prompt
   kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
@@ -531,7 +531,7 @@ void Chevrons(Graphics& gr, float x, float y, float h, ARGB c, int count, float 
 
 // A control: registered for input, drawn by the caller with its state.
 bool Add(int id, RectF r, int row, int c, bool option = false, RectF value = RectF(), float listMinX = 0) {
-  if (g.prompt && (id < kPromptOn || id > kOldKeep) && (id < kFbSystem || id > kFbClose)) return false;  // (the first-start prompt takes every input)
+  if (g.prompt && (id < kPromptOn || id > kOldBring) && (id < kFbSystem || id > kFbClose)) return false;  // (the first-start prompt takes every input)
   RectF clip;
   if (vw.active) {  // a scrolled page: page units -> window units (scale about the origin, then the scroll)
     const auto tr = [](const RectF& a) {
@@ -4560,9 +4560,20 @@ void PaintDrop(Graphics& gr) {
 }
 
 // The update prompt (three buttons) and the older-versions prompt (two), stacked in a themed box over the dimmed page.
+// The older copy whose saves, settings and disc this one can take: the newest with saves, while this one has none of its own.
+const versions::Installed* BringSource() {
+  std::error_code ec;
+  const fs::path card = g.paths.data / L"saves" / L"mc0";
+  if (fs::exists(card, ec) && !fs::is_empty(card, ec)) return nullptr;
+  for (auto it = g.older.rbegin(); it != g.older.rend(); ++it)
+    if (it->hasSaves) return &*it;
+  return nullptr;
+}
+
 void PaintUpdatePrompt(Graphics& gr) {
   const bool isUpdate = g.promptKind == 1;
-  const RectF b(330, isUpdate ? 190.0f : 214.0f, 620, isUpdate ? 340.0f : 292.0f);
+  const bool tall = isUpdate || BringSource();  // (a third button)
+  const RectF b(330, tall ? 190.0f : 214.0f, 620, tall ? 340.0f : 292.0f);
   st::Popup(gr, b);
   if (hp2style::look.kind != hp2style::LookKind::System) {
     SolidBrush top{Color(pal.orange)};
@@ -4584,9 +4595,13 @@ void PaintUpdatePrompt(Graphics& gr) {
     Section(gr, L"Older versions found", b.X + 28, b.Y + 20, b.Width - 56);
     Body(gr, F(L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.",
                {std::to_wstring(g.older.size()), FormatBytes(versions::TotalBytes(g.older)), FormatBytes(versions::FreeSpace(g.paths.dir))}),
-         RectF(b.X + 28, b.Y + 58, b.Width - 56, 90), pal.body, 18);
+         RectF(b.X + 28, b.Y + 54, b.Width - 56, 72), pal.body, 17);
+    if (std::any_of(g.older.begin(), g.older.end(), [](const versions::Installed& v) { return v.hasSaves; }))
+      Body(gr, L"They hold saved games: a folder that is moved takes its saves with it.", RectF(b.X + 28, b.Y + 126, b.Width - 56, 44), pal.orangeHi, 16);
     Button(gr, kOldMove, RectF(b.X + 28, b.Y + 172, 564, 44), L"Move them", 0, 0, 22);
     Button(gr, kOldKeep, RectF(b.X + 28, b.Y + 222, 564, 44), L"Keep them", 1, 0, 22);
+    if (const versions::Installed* from = BringSource())
+      Button(gr, kOldBring, RectF(b.X + 28, b.Y + 272, 564, 44), F(L"Bring my saves, settings and disc from {0}", {L"v" + Widen(from->version)}).c_str(), 2, 0, 19);
   }
 }
 
@@ -5686,10 +5701,12 @@ void StartUpdateCheck(bool manual) {
   g.updCancel = false;
   g.updManual = manual;
   const HWND wnd = g.wnd;
-  g.updWorker = std::thread([wnd] {
+  std::error_code installedEc;
+  const bool installed = fs::exists(g.paths.dir / L"installed.flag", installedEc);
+  g.updWorker = std::thread([wnd, installed] {
     std::string json, err;
     update::Release r;
-    const bool ok = update::FetchLatest(json, err) && update::ParseRelease(json, r, err);
+    const bool ok = update::FetchLatest(json, err) && update::ParseRelease(json, r, err, installed);
     {
       std::lock_guard l(g.updM);
       g.updError = err;
@@ -5762,7 +5779,7 @@ void OnUpdateInstalled(int code) {
     return Toast(F(L"Update verified: the installer {0} is starting.", {name}));
   }
   OpenFolder(file.parent_path());
-  Toast(F(L"Update verified: unzip {0} next to this folder.", {name}));
+  Toast(F(L"Update verified: unzip {0} next to this folder, then start the new copy and choose to bring your saves.", {name}));
 }
 // After an update (a different version than the last run): older versions next to this one are offered for archiving.
 void OfferOlderVersions(bool manual) {
@@ -5790,7 +5807,47 @@ void UpdateAnswer(int id) {
   }
   CloseKindPrompt();
 }
+// Copies the older copy's card, settings and disc here; the old folder is only read.
+void BringFromOlder() {
+  const versions::Installed* found = BringSource();
+  if (!found || (g.job.running && g.job.job != Job::CheckPackage)) return;
+  const fs::path from = found->folder;
+  CloseKindPrompt();
+  std::string log;
+  if (!userdata::BringData(from, g.paths.data, log)) return Toast(L"The older copy's data could not be copied. Nothing of it was changed.");
+  g.cfg = LoadConfig(g.paths);
+  g.cfg.lastVersion = kVersion;
+  g.set = ui::Load();
+  g.ctl = ctl::Load(g.ini);
+  i18n::Set(g.set.language);
+  IniDirty();
+  ReadSpeedUnits();
+  ApplyTheme();
+  g.firstSettings = false;
+  g.wizard = g.oobeOn = false;
+  GoPage(Page::Home, false);
+  RefreshLists();
+  // Its disc: a copy inside the old folder is copied here; a disc elsewhere is used where it is.
+  const fs::path theirs = from / L"disc";
+  std::error_code ec;
+  const fs::path set = g.cfg.disc;
+  const bool inside = set.empty() || set.wstring().rfind(from.wstring() + L"\\", 0) == 0;
+  if (inside && QuickCheck(theirs).state == DiscState::Ok && !fs::equivalent(theirs, g.paths.copiedDisc, ec)) {
+    g.cfg.disc.clear();
+    SaveConfig(g.paths, g.cfg);
+    RefreshDisc();
+    StartWizard(Step::Copy);
+    StartCopy(g.job, theirs, g.paths.copiedDisc, g.wnd, kJobDone);
+    return;
+  }
+  SaveConfig(g.paths, g.cfg);
+  RefreshDisc();
+  if (g.disc.state == DiscState::Ok && !g.job.running) CheckPackage();
+  Toast(L"Your saves and settings are here now. The old folder was not changed.");
+}
+
 void OlderAnswer(int id) {
+  if (id == kOldBring) return BringFromOlder();
   if (id == kOldMove) {
     std::wstring problem;
     const std::uint64_t bytes = versions::TotalBytes(g.older);
@@ -6441,7 +6498,7 @@ void Activate(int id) {
     case kTexOmdb: return OpenNomosPage();
     case kPromptOn: case kPromptKeep: return PromptChoose(id == kPromptOn);
     case kUpdNow: case kUpdLater: case kUpdSkip: return UpdateAnswer(id);
-    case kOldMove: case kOldKeep: return OlderAnswer(id);
+    case kOldMove: case kOldKeep: case kOldBring: return OlderAnswer(id);
     case kSetupCaches: return CleanCaches();
     case kStorFolder: return OpenFolder(g.paths.data);
     case kStorRefresh: return StartMeasure();
@@ -7794,6 +7851,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"home-pad", false, Step::Welcome, Page::Home, 0, 8, 1}, {L"controls-pad", false, Step::Welcome, Page::Controls, 0, 8, 1},
       {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
       {L"home-nodisc", false, Step::Welcome, Page::Home}, {L"setup-nodisc", false, Step::Welcome, Page::Setup},
+      {L"prompt-older-saves", false, Step::Welcome, Page::Home},
       // the first-run experience (OOBE part 2): language, quick profile (normal / 120 Hz display / a weak PC), effects, summary, the disc screens' Back / Skip
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
@@ -7840,6 +7898,11 @@ int DrawScreens(const fs::path* outDir) {
     const fs::path texup0 = g.paths.texup;
     const std::uint64_t hdFree0 = g.hdFree;
     const std::wstring screenName = s.name;
+    if (screenName == L"prompt-older-saves") {  // the older-versions question, with the offer to bring the saves
+      g.older.assign(1, versions::Installed{L"HotPursuit2PC-v0.4.2-win64", "0.4.2", 3ull << 30, true});
+      g.prompt = true;
+      g.promptKind = 2;
+    }
     if (screenName == L"home-nodisc" || screenName == L"setup-nodisc") g.disc.state = DiscState::Missing;
     if (screenName == L"oobe-summary-hd" || screenName == L"oobe-summary-nospace") {  // the HD textures question / no room for them
       g.cfg.disc = L"D:\\disc";
@@ -7952,6 +8015,11 @@ int DrawScreens(const fs::path* outDir) {
     g.oobeCtlChosen = false;
     g.oobePadMask = 0;
     g.oobeKey = 0;
+    if (screenName == L"prompt-older-saves") {
+      g.older.clear();
+      g.prompt = false;
+      g.promptKind = 0;
+    }
     g.disc.state = disc0;
     g.cfg.disc = cfgDisc0;
     g.paths.texup = texup0;

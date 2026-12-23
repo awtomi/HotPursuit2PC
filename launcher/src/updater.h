@@ -34,10 +34,11 @@ struct Release {
   std::string notes;    // the release body
   bool prerelease = false, draft = false;
 };
-// Reads a releases/latest answer. The asset is the "-setup.exe" when there is one, else the "-win64.zip". The SHA-256 comes from the
+// Reads a releases/latest answer. The asset is the "-setup.exe" for an installed copy and the "-win64.zip" for a
+// portable one (the other one when the release has only that). The SHA-256 comes from the
 // asset's "digest" ("sha256:<hex>"), else from the release notes' "SHA-256 (`<asset>`): `<hex>`" line. False (with `error`) when it
 // is not a usable release (bad JSON, no tag, draft, no asset, a download URL that is not https).
-bool ParseRelease(std::string_view json, Release& out, std::string& error);
+bool ParseRelease(std::string_view json, Release& out, std::string& error, bool installed = true);
 
 // ---- network (WinHTTP) ----
 bool FetchLatest(std::string& json, std::string& error);  // 10 s timeouts, https, status 200 only

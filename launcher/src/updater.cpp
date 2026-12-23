@@ -296,7 +296,7 @@ bool IsNewer(std::string_view latestTag, std::string_view current) {
   return ParseVersion(latestTag, a) && ParseVersion(current, b) && Compare(a, b) > 0;
 }
 
-bool ParseRelease(std::string_view json, Release& out, std::string& error) {
+bool ParseRelease(std::string_view json, Release& out, std::string& error, bool installed) {
   Json root;
   if (!Reader(json).Parse(root) || root.t != Json::T::Obj) { error = "The answer is not valid JSON."; return false; }
   Release r;
@@ -315,7 +315,8 @@ bool ParseRelease(std::string_view json, Release& out, std::string& error) {
       if (!setup && EndsWith(n, "-setup.exe")) setup = &a;
       if (!zip && EndsWith(n, "-win64.zip")) zip = &a;
     }
-  const Json* pick = setup ? setup : zip;
+  // A portable copy updates with the zip (the setup would make a second, installed copy with none of its saves).
+  const Json* pick = installed ? (setup ? setup : zip) : (zip ? zip : setup);
   if (!pick) { error = "The release has no installer or zip."; return false; }
   r.name = pick->Str("name");
   r.url = pick->Str("browser_download_url");

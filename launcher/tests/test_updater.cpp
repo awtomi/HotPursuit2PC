@@ -51,6 +51,15 @@ TEST(release_parse_prefers_setup_and_reads_digest) {
   CHECK(r.url.rfind("https://", 0) == 0);
 }
 
+TEST(a_portable_copy_updates_with_the_zip) {
+  Release r;
+  std::string err;
+  CHECK(ParseRelease(Canned("v0.6.0", true, "", ""), r, err, false));
+  CHECK_EQ(r.name, std::string("HotPursuit2PC-v0.6.0-win64.zip"));
+  CHECK(ParseRelease(Canned("v0.6.0", true, "", ""), r, err, true));
+  CHECK_EQ(r.name, std::string("HotPursuit2PC-v0.6.0-setup.exe"));
+}
+
 TEST(release_parse_zip_with_notes_hash) {
   const std::string notes = "Changes\\n\\nSHA-256 (`HotPursuit2PC-v0.6.0-win64.zip`): `" + std::string(kHex) + "`";
   Release r;

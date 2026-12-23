@@ -534,6 +534,23 @@ bool RestoreCard(const fs::path& saves, const fs::path& source, std::wstring& ke
 }
 
 // ---- migration ----
+namespace {
+const wchar_t* const kSettingsFiles[] = {L"hp2native.ini", L"launcher.ini"};
+bool CopySettingsIfAbsent(const fs::path& from, const fs::path& to, std::string& log) {  // never overwrites
+  std::error_code ec;
+  bool copied = false;
+  for (const wchar_t* ini : kSettingsFiles) {
+    if (!fs::exists(from / ini, ec) || fs::exists(to / ini, ec)) continue;
+    fs::create_directories(to, ec);
+    fs::copy_file(from / ini, to / ini, ec);
+    if (ec) continue;
+    copied = true;
+    log += std::string("migration: copied ") + Narrow(ini) + "\n";
+  }
+  return copied;
+}
+}  // namespace
+
 bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candidates, std::string& log) {
   std::error_code ec;
   if (HasFiles(newRoot / L"saves" / L"mc0")) return false;  // the data root already has its saves
@@ -553,15 +570,38 @@ bool MigrateFirstRun(const fs::path& newRoot, const std::vector<fs::path>& candi
     }
     log += "migration: copied " + std::to_string(TreeFiles(to).size()) + " file(s) of saves/mc0 from " + Narrow(c.wstring()) +
            " (verified by size and CRC; the originals are untouched)\n";
-    for (const wchar_t* ini : {L"hp2native.ini", L"launcher.ini"}) {  // settings follow, never overwriting
-      if (fs::exists(c / ini, ec) && !fs::exists(newRoot / ini, ec)) {
-        fs::copy_file(c / ini, newRoot / ini, ec);
-        if (!ec) log += std::string("migration: copied ") + Narrow(ini) + "\n";
-      }
-    }
+    CopySettingsIfAbsent(c, newRoot, log);
     return true;
   }
-  return false;
+  bool settings = false;  // a player with an empty card still keeps the settings
+  for (const fs::path& c : candidates)
+    if (!c.empty() && !fs::equivalent(c, newRoot, ec)) settings |= CopySettingsIfAbsent(c, newRoot, log);
+  return settings;
+}
+
+bool BringData(const fs::path& from, const fs::path& to, std::string& log) {
+  std::error_code ec;
+  const fs::path card = from / L"saves" / L"mc0", mine = to / L"saves" / L"mc0";
+  if (HasFiles(card) && !HasFiles(mine)) {
+    fs::remove_all(mine, ec);  // only an empty tree can be here
+    std::wstring error;
+    if (!CopyTreeVerified(card, mine, error)) {
+      log += "import: copy from " + Narrow(from.wstring()) + " failed: " + Narrow(error) + "\n";
+      return false;
+    }
+    log += "import: copied saves/mc0 from " + Narrow(from.wstring()) + "\n";
+  }
+  for (const wchar_t* ini : kSettingsFiles) {
+    if (!fs::exists(from / ini, ec)) continue;
+    fs::create_directories(to, ec);
+    if (fs::exists(to / ini, ec)) fs::rename(to / ini, fs::path(to / ini) += L".before-import", ec);  // this copy's own file is kept
+    fs::copy_file(from / ini, to / ini, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      log += "import: " + Narrow(ini) + " could not be copied\n";
+      return false;
+    }
+  }
+  return true;
 }
 
 bool MigrateFirstRun(std::string& log) {
