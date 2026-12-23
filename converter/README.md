@@ -5,6 +5,10 @@ user's ROM folder, organises everything inside one `game/` folder next to its
 own `.exe`, converts, and (from Milestone 1 on) leaves a build that runs
 without the converter. GUI framework decision: [ADR 0003](../docs/adr/0003-gui-framework.md).
 
+`hp2core` is always built (the native game's virtual disc links it). The two
+programs and the embedded launcher are part of the reference build only:
+`pwsh tools/build.ps1 -Preset release -Reference`.
+
 | Piece | Output | Status |
 |---|---|---|
 | `core/` — `hp2core` library: `check_rom`, `inspect_game_folder`, `convert` | — | v0 done |

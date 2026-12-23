@@ -37,6 +37,17 @@ target_include_directories(hp2core
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(hp2core PUBLIC hp2assets)
 
+if(BUILD_TESTING)
+  hp2_add_test(test_core SOURCES tests/test_core.cpp LIBS hp2core)
+  hp2_add_test(test_core_dump SOURCES tests/test_core_dump.cpp LIBS hp2core)
+  hp2_add_test(test_iso SOURCES tests/test_iso.cpp LIBS hp2core)
+endif()
+
+# Everything below is the converter program itself: only in the reference build (root CMakeLists.txt).
+if(NOT HP2_BUILD_REFERENCE)
+  return()
+endif()
+
 # --- runtime payload: the launcher travels inside the converter ---------------------
 # The converter is a single .exe (C6), so the game launcher and the license
 # notices of what it is built from are embedded as resources and written
@@ -138,9 +149,6 @@ endif()
 
 # --- tests -----------------------------------------------------------------------
 if(BUILD_TESTING)
-  hp2_add_test(test_core SOURCES tests/test_core.cpp LIBS hp2core)
-  hp2_add_test(test_core_dump SOURCES tests/test_core_dump.cpp LIBS hp2core)
-  hp2_add_test(test_iso SOURCES tests/test_iso.cpp LIBS hp2core)
   # The GUI can check itself without anyone clicking: creates the window,
   # verifies its controls and exits (ADR 0003 §3).
   add_test(NAME gui_selftest COMMAND hp2pc-gui --selftest)

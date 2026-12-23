@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-test:
-    name: Build + test (Windows x64)
+    name: Build + test (Windows x64, translator not covered - no LLVM here)
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -25,9 +25,6 @@ jobs:
           if ($bad) { Write-Error "Forbidden files are tracked:`n$($bad -join "`n")"; exit 1 }
           Write-Host "OK: no game data tracked."
 
-      - name: Fetch the pinned Play! core (BSD-2, not part of this repository)
-        shell: pwsh
-        run: pwsh tools/fetch-play.ps1
 
       - name: Configure
         shell: pwsh
@@ -46,13 +43,14 @@ jobs:
         continue-on-error: true
         run: pwsh tools/check-low-end-target.ps1
 
-      - name: Upload converter binaries
+      - name: Upload the product binaries
         if: success()
         uses: actions/upload-artifact@v7
         with:
           name: hotpursuit2pc-windows-x64
-          # The converter carries the launcher inside it; no game data is involved.
+          # The programs a player runs, except hp2recomp.exe (the translator needs LLVM). No game data is involved.
           path: |
-            build/converter/Release/HotPursuit2PC.exe
-            build/converter/Release/hp2pc-cli.exe
+            build/launcher/Release/HotPursuit2Launcher.exe
+            build/native/Release/nfshp2.exe
+            build/native/Release/hp2-texup.exe
           if-no-files-found: error

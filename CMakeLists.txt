@@ -27,6 +27,10 @@ if(HP2_DEV_HUD)
   add_compile_definitions(HP2_DEV_HUD)
 endif()
 
+# The reference build: the Play!-based launcher in engine/ (needs tools/fetch-play.ps1) and the converter's CLI and window.
+# A development oracle for the translator; nothing of it is in the package or the installer, so it is off by default.
+option(HP2_BUILD_REFERENCE "Also build the Play! reference launcher and the converter programs" OFF)
+
 # Common compile settings for every first-party target.
 add_library(hp2_build_flags INTERFACE)
 target_compile_definitions(hp2_build_flags INTERFACE
@@ -45,8 +49,10 @@ add_subdirectory(engine/vdisc) # before native/: the game links it; needs no Pla
 add_subdirectory(native)     # the native runtime: no reference-core code
 add_subdirectory(launcher)   # the player's front end of the native game (ADR 0016)
 add_subdirectory(tools/disc_probe)  # hp2-disc-probe: read-only edition probe
-add_subdirectory(engine)      # before converter/: the converter embeds the launcher when it exists
-add_subdirectory(converter)
+if(HP2_BUILD_REFERENCE)
+  add_subdirectory(engine)    # before converter/: the converter embeds the launcher when it exists
+endif()
+add_subdirectory(converter)   # hp2core always (the virtual disc links it); CLI and window only in the reference build
 if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()

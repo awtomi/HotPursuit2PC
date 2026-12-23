@@ -32,7 +32,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo ".cache\build\$Preset\engine\HotPursuit2.exe"
-if (-not (Test-Path $exe)) { throw "Launcher not built: $exe (run tools/build.ps1 -Preset $Preset)" }
+if (-not (Test-Path $exe)) { throw "Launcher not built: $exe (run tools/build.ps1 -Preset $Preset -Reference)" }
 if ($Rom) {
   if (-not (Test-Path -LiteralPath $Rom)) { throw "ROM folder not found: $Rom" }
 } else {

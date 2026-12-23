@@ -11,12 +11,14 @@
 .EXAMPLE
   pwsh tools/build.ps1                 # configure + build + test, preset "dev"
   pwsh tools/build.ps1 -Preset release -NoTest
+  pwsh tools/build.ps1 -Preset release -Reference   # also the Play! reference launcher and the converter
 #>
 [CmdletBinding()]
 param(
   [ValidateSet('dev', 'release', 'dist', 'profile')] [string]$Preset = 'dev',
   [switch]$NoTest,
   [switch]$Fresh,
+  [switch]$Reference,   # HP2_BUILD_REFERENCE=ON; the Play! launcher also needs tools/fetch-play.ps1
   [string]$TestFilter = '',
   [int]$Jobs = [Math]::Min(16, [Environment]::ProcessorCount)   # ctest parallelism (tests use per-pid scratch dirs)
 )
@@ -55,6 +57,7 @@ Push-Location $repo
 try {
   $cfg = @('--preset', $Preset)
   if ($Fresh) { $cfg += '--fresh' }
+  if ($Reference) { $cfg += '-DHP2_BUILD_REFERENCE=ON' }   # a command line value wins over the preset's OFF
   & cmake @cfg
   if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
   & cmake --build --preset $Preset

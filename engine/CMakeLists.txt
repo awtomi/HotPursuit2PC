@@ -4,6 +4,8 @@
 # the Play! PS2 core (BSD 2-Clause), linked statically. Play!'s source is not
 # in this repository; tools/fetch-play.ps1 downloads the pinned revision into
 # .cache/third_party/Play-. Without it the launcher is simply not built.
+# This directory is only added with HP2_BUILD_REFERENCE=ON; vdisc/ is added by
+# the root on its own, because the native game links it.
 
 set(HP2_PLAY_DIR "${PROJECT_SOURCE_DIR}/.cache/third_party/Play-" CACHE PATH
     "Play! source tree (fetched by tools/fetch-play.ps1)")

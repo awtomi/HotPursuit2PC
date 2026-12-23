@@ -176,14 +176,14 @@ pwsh tools/native-test.ps1 -Until 60 -FastBoot -ShotAt "40"   # scripted run wit
 pwsh tools/package-release.ps1 -Version 0.5.10    # the download: programs, licenses, changelog (no game files)
 ```
 
-The recompiler needs LLVM (`tools/fetch-llvm.ps1` + `tools/build-llvm.ps1`; Apache 2.0 with LLVM Exceptions); without it everything else still builds and the translator and its tests are skipped. The reference launcher needs the Play! source (`tools/fetch-play.ps1`, BSD 2-Clause). Tests that need a real dump look for it in `ROM\Need for Speed - Hot Pursuit 2 (USA)\` or in the `HP2_ROM_DIR` environment variable, and are skipped otherwise. Debugging switches for the native game are listed in [`CONTRIBUTING.md`](CONTRIBUTING.md#development-switches).
+The recompiler needs LLVM (`tools/fetch-llvm.ps1` + `tools/build-llvm.ps1`; Apache 2.0 with LLVM Exceptions); without it everything else still builds and the translator and its tests are skipped. The reference launcher and the converter are not built by default: add `-Reference` to `tools/build.ps1` (the launcher also needs the Play! source, `tools/fetch-play.ps1`, BSD 2-Clause). Tests that need a real dump look for it in `ROM\Need for Speed - Hot Pursuit 2 (USA)\` or in the `HP2_ROM_DIR` environment variable, and are skipped otherwise. Debugging switches for the native game are listed in [`CONTRIBUTING.md`](CONTRIBUTING.md#development-switches).
 
 <details>
 <summary><b>The reference launcher (emulator-based)</b> — where the project started, kept for comparison</summary>
 
 Before the native game existed, the project's first build ran the original PS2 program inside the open-source [Play!](https://github.com/jpd002/Play-) emulator core. It's kept as the *reference* the native game is checked against — not the goal — and its window title says it's emulator-based.
 
-1. Build it: `pwsh tools/fetch-play.ps1`, then `pwsh tools/build.ps1 -Preset release`.
+1. Build it: `pwsh tools/fetch-play.ps1`, then `pwsh tools/build.ps1 -Preset release -Reference`.
 2. Run `HotPursuit2PC.exe` (or `hp2pc-cli.exe`) from `.cache\build\release\converter\` in an empty folder, select your disc folder and choose *portable* or *installed*.
 3. Convert. You get a `game\` folder (your verified disc files, the unpacked archive, logs) with `game\build\HotPursuit2.exe`, which plays the game: movies, menus, races, pause, and saves on a virtual memory card.
 
