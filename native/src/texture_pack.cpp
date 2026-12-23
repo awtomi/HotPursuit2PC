@@ -649,7 +649,7 @@ std::vector<std::uint64_t> ParseGlyphList(const std::string& text) {
 }
 
 bool Has(std::uint64_t hash) {
-  if (g_hdOff) return false;
+  if (g_hdOff || KeepOriginal(hash)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_entries.count(hash) != 0;
 }
@@ -665,7 +665,7 @@ bool AutoWanted() {
 }
 
 bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh) {
-  if (!g_auto || g_hdOff) return true;
+  if (!g_auto || g_hdOff || KeepOriginal(hash)) return true;
   if (g_suspended) return false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -746,7 +746,7 @@ void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH) {
 
 Found Find(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original,
            std::unique_ptr<Image>& out, std::uint32_t padW, std::uint32_t padH) {
-  if (g_hdOff) return Found::None;
+  if (g_hdOff || KeepOriginal(hash)) return Found::None;
   std::wstring path;
   u64 stamp = 0;
   bool remake = false;

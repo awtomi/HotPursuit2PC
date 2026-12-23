@@ -390,9 +390,19 @@ TEST(hd_methods_at_run_time) {
       big[y * 208 + x] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | 0xFF000000u;
     }
   REQUIRE(texpack::WritePng((root / L"replace" / L"disc" / texpack::DumpName(key, 104, 40)).wstring(), 208, 80, big));
+  // the dust sheet keeps the game's own texels although the pack has a file for it (ADR 0046)
+  REQUIRE(texpack::WritePng((root / L"replace" / L"disc" / texpack::DumpName(texpack::kDustSheetHash, 104, 40)).wstring(), 208, 80, big));
 
   REQUIRE(texpack::Active());
   CHECK(texpack::CurrentMethod() == texpack::Method::Hybrid);
+  {
+    std::unique_ptr<texpack::Image> dust;
+    CHECK(!texpack::Has(texpack::kDustSheetHash));
+    CHECK(texpack::Find(texpack::kDustSheetHash, 104, 40, nullptr, dust) == texpack::Found::None);
+    CHECK(!dust);
+    CHECK(texpack::AutoRequest(texpack::kDustSheetHash, 104, 40, nullptr, 0));  // nothing to do, at first sight
+    CHECK(texpack::Has(key));  // the other replacements are found as before
+  }
   CHECK(!texpack::Has(texpack::Hash(gs.data(), 128, 64)));  // (the whole GS texture has no file)
   texpack::CropKey c;
   REQUIRE(texpack::FindCropKey(gs.data(), 128, 64, c));

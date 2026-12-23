@@ -14,10 +14,17 @@ the launcher's Performance page; an existing explicit 0 is kept. The PlayStation
 batch qualifies.
 
 - Qualifies: scale 4x or more (even), blend (Cs - Cd) * As + Cd, no depth write, no AFAIL second pass, 32-bit frame, RGB all
-  written, not sampling a target, and more than 30 layers of its scissor rectangle (`gs_lowres.h`; `HP2_LOWRES_DUST_LAYERS`).
+  written, not sampling a target, and more than 8 layers of its scissor rectangle (`lowres::kMinLayers` in `gs_lowres.h`;
+  `HP2_LOWRES_DUST_LAYERS`). It was 30 until 2026-12-23: batches of 10 to 27 layers (wheel dust) still overran the frame.
 - Passes (`gs_gpu.cpp`): depth shrunk keeping the nearest sample of each 2x2; background shrunk to the 2x2 average; the batch drawn
   over it with the same shader and constants while the alpha channel collects T, the share of the background still visible;
   composite `out = low + T * (full - lowBackground)`, bilinear. Where nothing was drawn the pixel comes out unchanged.
+
+## Dust is never replaced by an HD copy
+The dust sheet (texture hash `F2CF26028A5E2E6C`, 256x256, sixteen puffs) is kept at the game's own texels whatever the HD setting
+(`texpack::KeepOriginal`). It is recognised by its texels, not by how it is drawn, so light and heavy dust, every track and a
+pack made earlier are covered alike; the disc holds one such sheet. With a 4x copy a dust run had about 310 frames over 33 ms
+(8x, automatic resolution off), with the original about 70, with the original and the threshold of 8 layers 2 to 5.
 
 ## Consequences
 - The picture changes: dust edges against nearer objects are softer or blockier, and the cloud's rounding differs slightly.

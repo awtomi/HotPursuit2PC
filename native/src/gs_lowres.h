@@ -1,5 +1,5 @@
 // Heavy dust at half internal resolution (ADR 0046, on by default): which batches qualify, and the rectangle they cover.
-// Pure logic; the passes are in gs_gpu.cpp (DrawLowRes).
+// Pure logic; the passes are in gs_gpu.cpp (Flush).
 #pragma once
 
 #include <algorithm>
@@ -9,7 +9,7 @@
 namespace lowres {
 
 inline constexpr int kMinScale = 4;           // below this the fill is cheap and half resolution would show
-inline constexpr double kMinLayers = 30.0;    // screens of overdraw (of the batch's scissor rectangle) that make a batch heavy
+inline constexpr double kMinLayers = 8.0;     // screens of overdraw (of the batch's scissor rectangle) that make a batch heavy (HP2_LOWRES_DUST_LAYERS)
 
 // The player's setting ([graphics] lowres_dust, on unless the ini says 0); HP2_LOWRES_DUST=0/1 wins over it.
 inline bool Wanted(const char* env, bool setting) { return env && (env[0] == '0' || env[0] == '1') ? env[0] == '1' : setting; }
