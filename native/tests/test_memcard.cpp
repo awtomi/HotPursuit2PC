@@ -2,6 +2,7 @@
 // Everything happens under the project's own scratch folder (.cache\scratch\memcard-tests) - never on a real save folder.
 #include "minitest.h"
 #include <process.h>
+#include "autosave_default.h"
 #include "memcard.h"
 
 #include <cstring>
@@ -161,6 +162,26 @@ TEST(the_previous_save_is_kept) {
   CHECK(Get(kept) == "first");
   Save("third");
   CHECK(Get(kept) == "second");
+}
+
+TEST(autosave_is_turned_on_only_when_there_is_no_save) {
+  const auto look = [](autosave::FirstLook& first, const std::string& name, std::int32_t result) {
+    std::vector<std::uint32_t> send(261);
+    send[2] = 1;
+    std::memcpy(send.data() + 5, name.c_str(), name.size() + 1);
+    return first.NoSave(0x02, send.data(), send.size(), result);
+  };
+  autosave::FirstLook empty;
+  CHECK(!look(empty, kFolder, -4));  // not the record
+  CHECK(look(empty, kRecord, -4));
+  CHECK(!look(empty, kRecord, -4));  // once per run: switching it off before the first save stays off
+  autosave::FirstLook saved;
+  CHECK(!look(saved, kRecord, 3));
+  CHECK(!look(saved, kRecord, -4));
+  CHECK(autosave::Allowed(nullptr, L""));
+  CHECK(autosave::Allowed("1", L"enhanced"));
+  CHECK(!autosave::Allowed("0", L""));
+  CHECK(!autosave::Allowed(nullptr, L"ps2"));
 }
 
 MINITEST_MAIN()

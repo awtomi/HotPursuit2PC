@@ -48,6 +48,7 @@
 #include "hw_budget.h"
 #include "hwinfo.h"
 #include "memcard.h"
+#include "autosave_default.h"
 #include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
@@ -1593,12 +1594,11 @@ void PatchSpeedUnits() {
 
 bool RaceInputActive();  // (defined with the pad code below)
 
-// The saved settings record's autosave word (record 0x002FC050 + 4), logged at the first refresh and whenever it changes.
-constexpr std::uint32_t kAutosaveFlag = 0x002FC054;
+// The saved settings record's autosave word, logged at the first refresh and whenever it changes.
 void LogAutosaveFlag() {
   if (!g_knownElf) return;
   static std::uint32_t shown = ~0u;
-  const std::uint32_t flag = Rd<std::uint32_t>(kAutosaveFlag);
+  const std::uint32_t flag = Rd<std::uint32_t>(autosave::kFlagAddress);
   if (flag == shown) return;
   shown = flag;
   Log("save: autosave flag %u (vblank %llu)", flag, static_cast<unsigned long long>(g_vblanks));
@@ -1617,6 +1617,19 @@ void LogCardChange(std::uint32_t fn, const std::vector<std::uint32_t>& send, std
     Log("save: Close handle %u -> %d", send[0], result);
   else if (cmd == 0x0F || cmd == 0x79)
     Log("save: Delete %.*s -> %d", length, path, result);
+}
+// Autosave on when the card holds no save (autosave_default.h).
+void DefaultAutosave(std::uint32_t fn, const std::vector<std::uint32_t>& send, std::int32_t result) {
+  static autosave::FirstLook look;
+  if (!g_knownElf || !look.NoSave(fn, send.data(), send.size(), result)) return;
+  wchar_t profile[16] = {};
+  GetPrivateProfileStringW(L"launcher", L"profile", L"", profile, 16, (userdata::Root() / L"launcher.ini").c_str());
+  if (!autosave::Allowed(std::getenv("HP2_AUTOSAVE"), profile)) {
+    Log("save: no save on the card; autosave left as the game has it (HP2_AUTOSAVE=0 or PS2 profile)");
+    return;
+  }
+  Wr<std::uint32_t>(autosave::kFlagAddress, 1u);
+  Log("save: no save on the card; autosave turned on (Options > Save/Load turns it off)");
 }
 
 void ApplyGamePatches() {
@@ -3214,7 +3227,10 @@ void Hook(NativeState& s) {
     if (!mcSend.empty() && recv && rsize >= 4 && InRam(recv, rsize)) {
       const bool served = mc::Service(fn, mcSend.data(), static_cast<std::uint32_t>(mcSend.size() * 4), reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv)),
                                       rsize, g_ram, kNativeRamSize);
-      if (served) LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
+      if (served) {
+        LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
+        DefaultAutosave(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
+      }
       static int logged = 0;
       if (logged++ < 200) {
         const std::string name = mcSend.size() > 5 ? GuestString(A(s, 3) + 20, 64) : std::string();
