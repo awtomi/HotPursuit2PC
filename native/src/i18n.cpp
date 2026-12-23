@@ -1751,6 +1751,7 @@ const Row kRows[] = {
     {L"total size", L"tamaño total", L"tamanho total", L"taille totale", L"Gesamtgröße", L"dimensione totale"},
     {L"install folder", L"carpeta de instalación", L"pasta de instalação", L"dossier d'installation", L"Installationsordner", L"cartella di installazione"},
     {L"data folder", L"carpeta de datos", L"pasta de dados", L"dossier des données", L"Datenordner", L"cartella dei dati"},
+    {L"The game keeps progress only with autosave on, or after you save by hand (Options > Save/Load).", L"El juego conserva el progreso solo con el autoguardado activado o si guardas a mano (Options > Save/Load).", L"O jogo mantém o progresso só com o salvamento automático ligado ou se você salvar à mão (Options > Save/Load).", L"Le jeu garde la progression seulement avec la sauvegarde auto ou après une sauvegarde manuelle (Options > Save/Load).", L"Fortschritt bleibt nur mit Autosave oder nach dem Speichern von Hand erhalten (Options > Save/Load).", L"Il gioco conserva i progressi solo con il salvataggio automatico o se salvi a mano (Options > Save/Load)."},
     // ---- HD textures: the space they need and the setup's question ----
     {L"Not enough free space for the HD textures: about {0} GB are needed.", L"No hay espacio libre suficiente para las texturas HD: hacen falta unos {0} GB.",
      L"Não há espaço livre suficiente para as texturas HD: são necessários cerca de {0} GB.", L"Pas assez d'espace libre pour les textures HD : environ {0} Go sont nécessaires.",

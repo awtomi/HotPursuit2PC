@@ -77,6 +77,8 @@ emulatore in mezzo.
 
 Cosa è cambiato in ogni versione: [CHANGELOG.md](CHANGELOG.md) (in inglese).
 
+Vuoi solo giocare? Tutto in una pagina: **[Giocare](docs/PLAY.it.md)**.
+
 > [!TIP]
 > **Prima volta che fai una cosa del genere?** Nessun problema: la guida **[Per iniziare](docs/GETTING-STARTED.it.md)** ti
 > accompagna passo passo: cosa ti serve, installare gli strumenti, compilare, le impostazioni migliori e cosa fare se
@@ -132,11 +134,11 @@ gioco* nel menu impostazioni per uscire.
 È una delle prime versioni, provata finora su un solo PC. Ecco cosa potresti trovare:
 
 - **Il salvataggio non è testato.** Il gioco ha una memory card (file in `game-native\saves`), ma salvare e caricare una
-  carriera non è ancora stato verificato dall'inizio alla fine.
+  carriera non è ancora stato verificato dall'inizio alla fine. Il gioco conserva i progressi solo con il salvataggio automatico attivo, o se salvi a mano (nel gioco: *Options > Save/Load*).
 - **Audio:** ancora senza riverbero e senza vere curve di volume, quindi alcuni suoni si interrompono un po' di colpo.
 - **Grafica:** ancora senza nebbia di profondità, mipmap, dithering e linee; la nebbia in lontananza in gara per ora è
   saltata.
-- **Comandi:** ancora senza vibrazione e senza volante. Il gioco legge acceleratore e freno come pulsanti acceso/spento,
+- **Comandi:** ancora senza volante; la vibrazione non è stata provata con controller veri. Il gioco legge acceleratore e freno come pulsanti acceso/spento,
   quindi anche i grilletti funzionano come pulsanti.
 - **Lingua:** i testi del gioco restano in inglese (così è fatto questo disco nordamericano); il launcher e il menu
   impostazioni seguono la tua lingua.

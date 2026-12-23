@@ -77,6 +77,8 @@ manette — et aucun émulateur entre les deux.
 
 Les nouveautés de chaque version : [CHANGELOG.md](CHANGELOG.md) (en anglais).
 
+Vous voulez juste jouer ? Tout sur une page : **[Jouer](docs/PLAY.fr.md)**.
+
 > [!TIP]
 > **C'est la première fois que vous faites ce genre de chose ?** Pas de souci : le guide **[Bien démarrer](docs/GETTING-STARTED.fr.md)**
 > vous accompagne pas à pas : ce qu'il vous faut, installer les outils, compiler, les meilleurs réglages et quoi faire
@@ -132,11 +134,11 @@ personnalisée reste enregistrée. La disposition de la manette se change aussi 
 C'est l'une des premières versions, testée sur un seul PC pour l'instant. Voici ce que vous pourriez rencontrer :
 
 - **La sauvegarde n'est pas testée.** Le jeu a une carte mémoire (fichiers dans `game-native\saves`), mais sauvegarder
-  et recharger une carrière n'a pas encore été vérifié du début à la fin.
+  et recharger une carrière n'a pas encore été vérifié du début à la fin. Le jeu garde la progression seulement avec la sauvegarde automatique activée, ou après une sauvegarde manuelle (dans le jeu : *Options > Save/Load*).
 - **Son :** pas encore de réverbération ni de vraies enveloppes de volume, donc certains sons s'arrêtent un peu net.
 - **Graphismes :** pas encore de brouillard de profondeur, de mipmaps, de tramage ni de lignes ; le brouillard au loin
   en course est ignoré pour l'instant.
-- **Commandes :** pas encore de vibration ni de volant. Le jeu lit l'accélérateur et le frein comme des boutons tout ou
+- **Commandes :** pas encore de volant ; la vibration n'a pas été essayée avec de vraies manettes. Le jeu lit l'accélérateur et le frein comme des boutons tout ou
   rien, donc les gâchettes fonctionnent aussi comme des boutons.
 - **Langue :** les textes du jeu lui-même restent en anglais (c'est ainsi qu'est livré ce disque nord-américain) ; le
   lanceur et le menu des paramètres suivent votre langue.

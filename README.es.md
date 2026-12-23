@@ -77,6 +77,8 @@ juego de PS2, convertido en un programa de Windows de verdad: código x64 nativo
 
 Qué cambió en cada versión: [CHANGELOG.md](CHANGELOG.md) (en inglés).
 
+¿Solo quieres jugar? Todo en una página: **[Jugar](docs/PLAY.es.md)**.
+
 > [!TIP]
 > **¿Primera vez que haces algo así?** Tranquilidad: la guía **[Primeros pasos](docs/GETTING-STARTED.es.md)** te lleva paso
 > a paso: qué necesitas, cómo instalar las herramientas, compilar, los mejores ajustes y qué hacer si algo falla.
@@ -131,11 +133,11 @@ del juego* en el menú de ajustes para salir.
 Es una de las primeras versiones y por ahora solo se ha probado en un PC. Esto es lo que te puedes encontrar:
 
 - **Guardar partida no está probado.** El juego tiene una tarjeta de memoria (archivos en `game-native\saves`), pero
-  todavía no se ha comprobado de principio a fin guardar y cargar una carrera profesional.
+  todavía no se ha comprobado de principio a fin guardar y cargar una carrera profesional. El juego conserva el progreso solo con el autoguardado activado, o si guardas a mano (en el juego: *Options > Save/Load*).
 - **Sonido:** aún sin reverberación ni envolventes de volumen reales, así que algunos sonidos se cortan un poco de golpe.
 - **Gráficos:** aún sin niebla de profundidad, mipmaps, tramado ni líneas; la niebla de distancia en carrera se omite por
   ahora.
-- **Controles:** aún sin vibración ni volante. El juego lee el acelerador y el freno como botones de encendido/apagado,
+- **Controles:** aún sin volante; la vibración no se ha probado con mandos reales. El juego lee el acelerador y el freno como botones de encendido/apagado,
   así que los gatillos también funcionan como botones.
 - **Idioma:** los textos propios del juego siguen en inglés (así viene este disco norteamericano); el launcher y el menú
   de ajustes siguen tu idioma.

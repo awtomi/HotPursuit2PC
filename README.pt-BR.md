@@ -77,6 +77,8 @@ nenhum emulador no meio.
 
 O que mudou em cada versão: [CHANGELOG.md](CHANGELOG.md) (em inglês).
 
+Só quer jogar? Tudo em uma página: **[Jogar](docs/PLAY.pt-BR.md)**.
+
 > [!TIP]
 > **Primeira vez fazendo algo assim?** Sem problema: o guia **[Primeiros passos](docs/GETTING-STARTED.pt-BR.md)** te
 > leva passo a passo: o que você precisa, instalar as ferramentas, compilar, as melhores configurações e o que fazer se
@@ -132,11 +134,11 @@ jogo* no menu de configurações para sair.
 É uma das primeiras versões e até agora só foi testada em um PC. Eis o que você pode encontrar:
 
 - **Salvar não foi testado.** O jogo tem um cartão de memória (arquivos em `game-native\saves`), mas salvar e carregar
-  uma carreira ainda não foi verificado do começo ao fim.
+  uma carreira ainda não foi verificado do começo ao fim. O jogo mantém o progresso só com o salvamento automático ligado, ou se você salvar à mão (no jogo: *Options > Save/Load*).
 - **Som:** ainda sem reverberação e sem envelopes de volume de verdade, então alguns sons param meio de repente.
 - **Gráficos:** ainda sem névoa de profundidade, mipmaps, dithering ou linhas; a névoa de distância nas corridas é pulada
   por enquanto.
-- **Controles:** ainda sem vibração e sem volante. O jogo lê acelerador e freio como botões liga/desliga, então os
+- **Controles:** ainda sem volante; a vibração não foi testada com controles de verdade. O jogo lê acelerador e freio como botões liga/desliga, então os
   gatilhos também funcionam como botões.
 - **Idioma:** os textos do próprio jogo continuam em inglês (é assim que este disco norte-americano vem); o launcher e o
   menu de configurações seguem o seu idioma.

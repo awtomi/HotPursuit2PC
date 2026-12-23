@@ -77,6 +77,8 @@ und kein Emulator dazwischen.
 
 Was sich in jeder Version geändert hat: [CHANGELOG.md](CHANGELOG.md) (auf Englisch).
 
+Nur spielen? Alles auf einer Seite: **[Spielen](docs/PLAY.de.md)**.
+
 > [!TIP]
 > **Zum ersten Mal so etwas?** Kein Problem: Die Anleitung **[Erste Schritte](docs/GETTING-STARTED.de.md)** führt dich
 > Schritt für Schritt durch alles: was du brauchst, die Werkzeuge installieren, bauen, die besten Einstellungen und was
@@ -132,11 +134,11 @@ beenden* im Einstellungsmenü zum Beenden.
 Es ist eine der ersten Versionen und bisher nur auf einem PC getestet. Darauf kannst du stoßen:
 
 - **Speichern ist ungetestet.** Das Spiel hat eine Memory Card (Dateien in `game-native\saves`), aber Speichern und Laden
-  einer Karriere wurde noch nicht von Anfang bis Ende geprüft.
+  einer Karriere wurde noch nicht von Anfang bis Ende geprüft. Fortschritt bleibt nur mit eingeschaltetem Autosave oder nach dem Speichern von Hand erhalten (im Spiel: *Options > Save/Load*).
 - **Sound:** noch kein Hall und keine echten Lautstärkehüllkurven, daher hören manche Geräusche etwas abrupt auf.
 - **Grafik:** noch kein Tiefennebel, keine Mipmaps, kein Dithering und keine Linien; der Entfernungsnebel im Rennen fehlt
   vorerst.
-- **Steuerung:** noch keine Vibration und kein Lenkrad. Das Spiel liest Gas und Bremse als An/Aus-Knöpfe, daher
+- **Steuerung:** noch kein Lenkrad; die Vibration wurde nicht mit echten Controllern erprobt. Das Spiel liest Gas und Bremse als An/Aus-Knöpfe, daher
   arbeiten auch die Trigger wie Knöpfe.
 - **Sprache:** die Texte des Spiels selbst bleiben Englisch (so kommt diese nordamerikanische Disc); Launcher und
   Einstellungsmenü folgen deiner Sprache.

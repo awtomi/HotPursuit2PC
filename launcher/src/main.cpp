@@ -2964,12 +2964,14 @@ void PaintSaves(Graphics& gr) {
   float y = 182;
   if (g.saves.empty())
     Body(gr, L"Nothing yet. Saves show up here once the game has saved (career progress, settings).", RectF(kIn0, y, lw, 60), pal.dim);
-  for (std::size_t i = 0; i < g.saves.size() && i < 7; ++i, y += 40) {
+  for (std::size_t i = 0; i < g.saves.size() && i < 6; ++i, y += 40) {
     const SaveEntry& s = g.saves[i];
     st::Cell(gr, RectF(kIn0, y, lw, 38), false);
     st::Plain(gr, s.name, RectF(kIn0 + 14, y, lw - 180, 38), 16, pal.text, Align::Left, false, true);
     st::Plain(gr, FormatBytes(s.bytes) + L" · " + FormatAgo(s.time), RectF(kIn0 + lw - 180, y, 166, 38), 14, pal.dim, Align::Right);
   }
+  Body(gr, L"The game keeps progress only with autosave on, or after you save by hand (Options > Save/Load).",
+       RectF(kIn0, 426, lw, 44), pal.dim, 14);  // (under six rows at most)
   // the buttons: a backup (folder) or an export (.zip) now, the two folders, a restore from a file
   const float gap = static_cast<float>(hp2layout::kGapS), bh = 34;  // (kGapS between every pair of buttons)
   const float bw = (lw - gap) / 2, y1 = 472, y2 = y1 + bh + gap, y3 = y2 + bh + gap;

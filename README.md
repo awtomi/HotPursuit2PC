@@ -70,6 +70,8 @@
 
 What's new in each version: [CHANGELOG.md](CHANGELOG.md).
 
+Just want to play? Everything on one page: **[Play](docs/PLAY.md)**.
+
 > [!TIP]
 > **First time doing something like this?** The **[Getting started](docs/GETTING-STARTED.md)** guide walks you through every step.
 
@@ -114,10 +116,10 @@ Also handy: **F1** settings menu, **F12** screenshot, **Alt+Enter** or **F11** f
 
 It's an early release, tested on one PC so far.
 
-- **Saving is untested.** The memory card lives in `saves\` next to the game, but saving and loading a career haven't been checked from start to finish.
+- **Saving is untested.** The memory card lives in `saves\` next to the game, but saving and loading a career haven't been checked from start to finish. The game keeps your progress only with autosave on, or after you save by hand (in the game: *Options > Save/Load*).
 - **Sound:** no reverb and no proper volume envelopes yet.
 - **Graphics:** no depth fog, mipmaps, dithering or lines yet.
-- **Input:** no rumble and no steering wheel yet.
+- **Input:** no steering wheel yet; controller vibration has not been tried with real controllers.
 - **Language:** the game's own text stays in English (as on the North American disc); the launcher and settings menu follow your language.
 - Switching between 16:9 and 4:3 only takes effect after a restart.
 - Not tried yet on AMD or Intel graphics, on a fresh Windows install, or in really long sessions.
