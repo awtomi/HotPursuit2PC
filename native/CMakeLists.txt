@@ -29,6 +29,8 @@ if(BUILD_TESTING)
   target_include_directories(test_patch_guard PRIVATE ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_camera_orbit SOURCES tests/test_camera_orbit.cpp)  # orbit camera: stick shaping, clamps, recentring, pose turn, matrix rows
   target_include_directories(test_camera_orbit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_player_input SOURCES tests/test_player_input.cpp)  # pad slot choice and vibration (fake pads)
+  target_include_directories(test_player_input PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_controls SOURCES tests/test_controls.cpp src/controls.cpp LIBS user32)  # which Modern-layout bindings a race drops
   hp2_add_test(test_streamer_speech SOURCES tests/test_streamer_speech.cpp)  # narrator clip length fallback, 1B clip list
   target_include_directories(test_streamer_speech PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

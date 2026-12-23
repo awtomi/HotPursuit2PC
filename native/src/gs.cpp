@@ -15,6 +15,7 @@
 #include "mouse_nav.h"
 #include "overlay.h"
 #include "overlay_ini.h"
+#include "pad_device.h"
 #include "perf.h"
 #include "present.h"
 #include "startup_card_draw.h"
@@ -772,14 +773,7 @@ void ResetMenuRepeaters(bool tabsToo) {
 }
 bool g_menuPrimed = false;               // the first poll after opening only learns what is already held
 void PollMenuDevices(HWND h) {
-  using MenuXInputFn = DWORD(WINAPI*)(DWORD, void*);
   static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
-  static MenuXInputFn xin = [] {
-    if (noInput) return static_cast<MenuXInputFn>(nullptr);
-    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
-    return m ? reinterpret_cast<MenuXInputFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
-  }();
-  static double nextProbe = 0;
   static unsigned padPrev = 0;
   const double now = MenuNowMs();
   const bool primed = g_menuPrimed;
@@ -795,20 +789,18 @@ void PollMenuDevices(HWND h) {
     const bool down = focused && !modifier && (GetAsyncKeyState(i == 0 ? 'Q' : 'E') & 0x8000) != 0;
     if (g_navTabKey[i].Step(now, down) && primed) MenuInput(h, i == 0 ? ui::Input::PrevTab : ui::Input::NextTab);
   }
-  // the controller (raw XInput, so any controller layout works): D-pad / left stick move and change, A accepts, B goes back,
+  // the controller in use (pad_device.h; raw XInput, so any controller layout works): D-pad / left stick move and change, A accepts, B goes back,
   // Start applies (not together with Back: that pair is the menu's open / close chord)
   unsigned held = 0;
-  if (xin && now >= nextProbe) {
-    struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
-    if (xin(0, &st) == 0) {
+  {
+    ctl::PadState st;
+    if (paddev::Pad().Read(st)) {
       held = st.buttons & 0x733Fu;  // D-pad, Start / Back, A / B, LB / RB, X (apply_shortcut.h)
       const int dead = 16000;
       if (std::abs(st.lx) > dead || std::abs(st.ly) > dead) {  // the larger axis picks the direction
         if (std::abs(st.ly) >= std::abs(st.lx)) held |= st.ly > 0 ? 0x0001u : 0x0002u;
         else held |= st.lx < 0 ? 0x0004u : 0x0008u;
       }
-    } else {
-      nextProbe = now + 500;  // (no controller: not asked at every pass)
     }
   }
   static const unsigned kPadBit[8] = {0x0001, 0x0002, 0x0004, 0x0008, 0x1000, 0x2000, 0x0010, applyshortcut::kPadMask};

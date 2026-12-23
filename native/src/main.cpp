@@ -80,6 +80,7 @@
 #include "controls.h"
 #include "pacing.h"
 #include "rumble_ini.h"
+#include "pad_device.h"
 
 using namespace hp2;
 
@@ -2717,29 +2718,17 @@ int CurrentPadContext(bool racing) {
   last = ctx;
   return ctx;
 }
-// Vibration: the game's actuator data (g_padActData, set through libpad) -> the first XInput controller's motors (the one PadPoll reads).
+// Vibration: the game's actuator data (g_padActData, set through libpad) -> the motors of the XInput controller in use (pad_device.h).
 // `active` is false in menus, the pause screen, the F1 overlay and when the window lost focus: the motors stop there.
 // [controls] rumble (percent, launcher Settings) / HP2_RUMBLE scale them; HP2_RUMBLE_LOG=1 logs each change of the computed values.
-using XInputSetStateFn = DWORD(WINAPI*)(DWORD, void*);
-XInputSetStateFn g_xinputSet = nullptr;
-void RumbleStopAtExit() {
-  if (!g_xinputSet) return;
-  struct { WORD left, right; } zero = {0, 0};
-  g_xinputSet(0, &zero);
-}
+void RumbleStopAtExit() { paddev::Pad().StopRumble(); }
 void RumbleUpdate(bool active) {
   static const int filePercent = rumble::Load(userdata::IniPath().wstring());
   const int live = rumble::Live().load(std::memory_order_relaxed);  // (the F1 menu's Rumble row changes it at once)
   const int percent = live >= 0 ? live : filePercent;
   static const bool log = std::getenv("HP2_RUMBLE_LOG") != nullptr;
-  static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
-  static const bool loaded = [] {
-    if (noInput) return false;
-    if (HMODULE m = LoadLibraryW(L"xinput1_4.dll")) g_xinputSet = reinterpret_cast<XInputSetStateFn>(GetProcAddress(m, "XInputSetState"));
-    if (g_xinputSet) atexit(RumbleStopAtExit);
-    return g_xinputSet != nullptr;
-  }();
-  (void)loaded;
+  static const bool atExit = std::atexit(RumbleStopAtExit) == 0;
+  (void)atExit;
   if (log) {  // the game's side: pad ids it stored (gp-21920) and the per-player Vibration option byte (player record + 1605); logged on change
     static std::uint32_t seen = ~0u;
     const std::uint32_t now = Rd<std::uint8_t>(0x00330350) | Rd<std::uint8_t>(0x00330351) << 8 | Rd<std::uint8_t>(0x0030CDCD) << 16 |
@@ -2755,6 +2744,7 @@ void RumbleUpdate(bool active) {
   static rumble::XInputSpeeds last;
   const rumble::Motors m = rumble::Pick(g_padActData[0], g_padActAlign[0]);
   const rumble::XInputSpeeds sp = rumble::ToXInput(m, percent, active);
+  paddev::Pad().Rumble(sp);  // (pad_device.h: sent on change, to the slot in use)
   if (sp.left == last.left && sp.right == last.right) return;
   last = sp;
   if (log) {
@@ -2763,21 +2753,11 @@ void RumbleUpdate(bool active) {
       Log("rumble: light %u heavy %u strength %d%% active %d -> xinput left %u right %u (vblank %llu)", m.light, m.heavy, percent, active ? 1 : 0,
           sp.left, sp.right, static_cast<unsigned long long>(g_vblanks));
   }
-  if (g_xinputSet) {
-    struct { WORD left, right; } v = {sp.left, sp.right};
-    g_xinputSet(0, &v);
-  }
 }
-// Keyboard and the first XInput controller, read at every vertical blank.
-using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
+// Keyboard and the XInput controller in use (pad_device.h), read at every vertical blank.
 void PadPoll() {
   // HP2_NO_INPUT=1 (test runs): the real keyboard and controller are ignored; HP2_PRESS / HP2_MENU_KEYS still work.
   static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
-  static XInputGetStateFn xinput = [] {
-    if (noInput) return static_cast<XInputGetStateFn>(nullptr);
-    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
-    return m ? reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
-  }();
   // The layouts (controls.h, hp2native.ini next to the executable): read once; the F1 menu switches the controller's.
   static const ctl::Config controls = [] {
     return ctl::Load(userdata::IniPath().wstring());
@@ -2810,13 +2790,12 @@ void PadPoll() {
       if (racingLogs++ < 12) Log("pad: race input %s (vblank %llu)", racing ? "active" : "inactive", static_cast<unsigned long long>(g_vblanks));
     }
   }
-  if (xinput) {
-    struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } st = {};
-    if (xinput(0, &st) == 0) {
+  {
+    ctl::PadState ps;
+    if (paddev::Pad().Read(ps)) {
       ctl::Config c = controls;
       if (ctl::ActivePadLayout() >= 0) c.padLayout = ctl::ActivePadLayout();
       if (ctl::ActiveModernMenuConfirm() >= 0) c.modernMenuConfirm = ctl::ActiveModernMenuConfirm();
-      const ctl::PadState ps{st.buttons, st.lt, st.rt, st.lx, st.ly, st.rx, st.ry};
       static ctl::TranslatorState translator;  // (the Modern scheme's boundary latch)
       ctl::PadFrame frame;  // the keyboard's part so far, then the controller's (controls.h TranslatePad)
       frame.pressed = pressed;
@@ -2826,9 +2805,9 @@ void PadPoll() {
       {  // the orbit camera's right stick (host side, ADR 0041): only in a race, never while the F1 menu is open
         static bool r3Was = false;
         const bool live = racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused());
-        const bool r3 = (st.buttons & 0x0080) != 0;  // XINPUT_GAMEPAD_RIGHT_THUMB
-        g_camStickX = live ? std::clamp(static_cast<float>(st.rx) / 32767.0f, -1.0f, 1.0f) : 0.0f;
-        g_camStickY = live ? std::clamp(static_cast<float>(st.ry) / 32767.0f, -1.0f, 1.0f) : 0.0f;
+        const bool r3 = (ps.buttons & 0x0080) != 0;  // XINPUT_GAMEPAD_RIGHT_THUMB
+        g_camStickX = live ? std::clamp(static_cast<float>(ps.rx) / 32767.0f, -1.0f, 1.0f) : 0.0f;
+        g_camStickY = live ? std::clamp(static_cast<float>(ps.ry) / 32767.0f, -1.0f, 1.0f) : 0.0f;
         if (live && r3 && !r3Was) g_camRecenter = true;
         r3Was = r3;
       }
