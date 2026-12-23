@@ -2617,12 +2617,40 @@ void StoreTargetColor(const gpu::ColorRead& r) {
     for (int x = 0; x < r.w; ++x)
       WritePixel(psm, r.page * 32, r.fbw, static_cast<u32>(x), static_cast<u32>(y), colorpack::Pack(psm, (*r.px)[static_cast<std::size_t>(y) * r.w + x], r.wide));
 }
+// The 256 colours of the palette as context `c` reads them (RGBA; the same buffer again while the palette stays).
+std::shared_ptr<const u32[]> PaletteColours(const Ctx& c) {
+  static u64 version = ~0ull, texa = 0;
+  static std::shared_ptr<const u32[]> last;
+  if (!last || version != g_clutVersion || texa != g_texa) {
+    auto pal = std::make_shared<u32[]>(256);
+    for (u32 i = 0; i < 256; ++i) {
+      const Rgba e = ClutLookup(c, i);
+      pal[i] = static_cast<u32>(e.r) | (static_cast<u32>(e.g) << 8) | (static_cast<u32>(e.b) << 16) | (static_cast<u32>(e.a) << 24);
+    }
+    last = std::move(pal);
+    version = g_clutVersion;
+    texa = g_texa;
+  }
+  return last;
+}
+void ReadBufferRows(u32 bp, u32 bw, int y, int h, std::vector<u32>& rgba) {  // (gpu::ReadMemory)
+  DrawBarrier();
+  const u32 w = bw * 64;
+  rgba.resize(static_cast<std::size_t>(w) * static_cast<u32>(h));
+  for (u32 r = 0; r < static_cast<u32>(h); ++r)
+    for (u32 x = 0; x < w; ++x) rgba[static_cast<std::size_t>(r) * w + x] = ReadPixel(CT32, bp, bw, x, static_cast<u32>(y) + r);
+}
 gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
   gpu::Texture t;
   if (!((g_prim >> 4) & 1)) return t;
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
   if (gpu::IsTarget(c.tex0)) {
     t.target = true;
+    return t;
+  }
+  if (gpu::IsIndexedTarget(c.tex0)) {
+    t.target = true;
+    t.palette = PaletteColours(c);
     return t;
   }
   // A primitive that uses the texture state of the one before it (the same TEX0 and TEXA, no write into local memory, no palette load,
@@ -3045,6 +3073,7 @@ void DrawSprite(const Vertex& a, const Vertex& b) {
   }
   if (gpu::Enabled()) {
     const gpu::State st = GpuState();
+    if (gpu::CopyChannel(st, GpuVertex(a, b), GpuVertex(b, b), ReadBufferRows)) return;
     const gpu::Texture tex = GpuTexture();
     LogGpuDraw("sprite", st, tex, static_cast<float>(b.x - a.x) / 16.0f, static_cast<float>(b.y - a.y) / 16.0f, b);
     gpu::Sprite(st, tex, GpuVertex(a, b), GpuVertex(b, b));

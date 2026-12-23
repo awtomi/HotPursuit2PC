@@ -7,11 +7,12 @@
 // texel addressing. Blending: the shader computes the source part of ((A - B) * C >> 7) + D and outputs C (0..128 scale ->
 // 0..1) as the second source; the destination part is fixed-function (SRC1_ALPHA factors, add/subtract).
 #include "gs_gpu.h"
-#include "colorpack.h"
 #include "gs_lowres.h"
 #include "present_repeat.h"
 #include "scale_hold.h"
 
+#include "channel_copy.h"
+#include "colorpack.h"
 #include "gfx_device.h"
 #include "gs_blend.h"
 #include "gs_scale.h"
@@ -77,7 +78,7 @@ const char kHlsl[] = R"(
 cbuffer C : register(b0) {
   float4 target;  // target width, height (internal pixels), internal scale, blending rounds down (0 no, 1 yes, 2 right half)
   uint4 texi;     // tme, fst, tfx, tcc
-  uint4 wrap;     // wms, wmt, bilinear, source conversion (1 CT16 target, 2 CT24 view of a CT32 target)
+  uint4 wrap;     // wms, wmt, bilinear, source conversion (1 CT16 target, 2 CT24 view of a CT32 target, 3 T8H view: alpha through Pal, 4..7 channel copy)
   uint4 region;   // minu, maxu, minv, maxv
   float4 texs;    // texture width, height, scale of the source (targets: internal scale), haze cut (0 no, 1 yes, 2 right half)
   uint4 atest;    // ate, atst, aref, passed (0 every pixel, 1 passing only, 2 failing only)
@@ -91,6 +92,7 @@ cbuffer C : register(b0) {
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
 };
 Texture2D<float4> T : register(t0);
+Texture2D<float4> Pal : register(t1);  // 256 x 1: the palette of a T8H view of a target (ADR 0047)
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
 struct VOut { float4 pos : SV_Position; noperspective float4 c : COLOR; noperspective float3 stq : TEXCOORD0; noperspective float2 uv : TEXCOORD1; nointerpolation float4 lim : TEXCOORD2; };
 VOut VS(VIn i) {
@@ -122,6 +124,11 @@ float4 Converted(float4 t) {  // CT16 / CT24 views
     t.a = t.a >= 128 ? blendf.z : ((blendf.w != 0 && all(t.rgb == 0)) ? 0 : blendf.y);
   } else if (wrap.w == 2) {  // CT24: alpha from TEXA
     t.a = (blendf.w != 0 && all(t.rgb == 0)) ? 0 : blendf.y;
+  } else if (wrap.w == 3) {
+    t = floor(Pal.Load(int3(int(t.a), 0, 0)) * 255.0 + 0.5);
+  } else if (wrap.w >= 4) {  // two channels of the source (bit 0: B and A) as two of the drawn target (bit 1)
+    const float2 v = (wrap.w & 1) != 0 ? t.ba : t.rg;
+    t = (wrap.w & 2) != 0 ? float4(0, 0, v) : float4(v, 0, 0);
   }
   return t;
 }
@@ -515,6 +522,7 @@ struct Target {
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   u64 drawSerial = 1;       // bumped by each draw / upload into it (ReadColor: what GS memory holds is current when readSerial equals it)
+  u64 lastDraw = 0;         // g_drawSerial of the last one: which of two targets over the same GS memory is newer
   u64 readSerial = 0;
   u64 readClock = ~0ull;    // g_clock of the last colour read-back (one per target per refresh)
   unsigned streak = 0;      // read-backs in a row at most 4 refreshes apart (ReadColor throttles a picture drawn anew every refresh)
@@ -523,6 +531,7 @@ struct Target {
   int lastRows = 0;
   bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); SetAlphaRange converts
   u64 indexedClock = 0;     // g_clock of the last such indexed read (kIndexedHold)
+  bool alphaCopied = false; // its alpha bytes came from CopyChannel: complete before the indexed read, so no hold is needed (ADR 0047)
   u64 lowresClock = 0;      // g_clock + 1 of the last low-resolution batch (its alpha was not written: AlphaReadLater)
   u64 lastUsed = 0;         // g_clock of the last draw, sample, upload, read or picture (FreeIdleTargets)
   bool idleRead = false;    // FreeIdleTargets: its write-back is on the way
@@ -572,6 +581,7 @@ struct Key {
   Target* rt = nullptr;
   Depth* ds = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
+  bool palette = false;  // (Pal is g_palSrv: a change of palette flushes)
   bool srvIsRt = false;  // (sampling the target being drawn: copied first)
   Consts c = {};
   u32 srcBlend = 0, destBlend = 0, op = 0, writeMask = 0;
@@ -585,7 +595,7 @@ struct Key {
   bool tme = false, fromTarget = false;
 };
 bool SameKey(const Key& a, const Key& b) {
-  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.srvIsRt == b.srvIsRt && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
+  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.palette == b.palette && a.srvIsRt == b.srvIsRt && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
          a.srcBlend == b.srcBlend && a.destBlend == b.destBlend && a.op == b.op && a.writeMask == b.writeMask && a.depthFunc == b.depthFunc &&
          a.depthWrite == b.depthWrite && a.failPass == b.failPass && a.scissor.left == b.scissor.left && a.scissor.top == b.scissor.top &&
          a.scissor.right == b.scissor.right && a.scissor.bottom == b.scissor.bottom;
@@ -935,6 +945,12 @@ struct SlotTrace {
 std::unordered_map<u64, SlotTrace> g_slotTrace;
 u64 g_nearFlips = 0;
 std::string g_traceNotes;
+// The palette of the T8H views of targets (ADR 0047): 256 x 1, rewritten when a draw brings another one.
+ID3D11Texture2D* g_palTex = nullptr;
+ID3D11ShaderResourceView* g_palSrv = nullptr;
+std::shared_ptr<const u32[]> g_palNow;
+// State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
+constexpr u64 kChannelCopy = 1ull << 60, kChannelFromHigh = 1ull << 59, kChannelToHigh = 1ull << 58;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
 ID3D11ShaderResourceView* g_copySrv = nullptr;
 int g_copyW = 0, g_copyH = 0;
@@ -956,7 +972,7 @@ scalehold::Hold g_hold;       // after a change of scale: that picture stays unt
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
-      readbacks = 0, alphaConversions = 0, lowresBatches = 0, lowresAlphaBlend = 0, lowresAlphaSampled = 0, lowresAlphaRead = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
+      readbacks = 0, alphaConversions = 0, channelCopies = 0, lowresBatches = 0, lowresAlphaBlend = 0, lowresAlphaSampled = 0, lowresAlphaRead = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
 } g_count, g_reported;
 std::map<u64, u64> g_approxAlpha;
 std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // ALPHA register values that were approximated (diagnostic)
@@ -2119,6 +2135,7 @@ void Flush() {
     g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
+  if (k.palette) g_ctx->PSSetShaderResources(1, 1, &g_palSrv);
   if (k.c.hd[2] < 0) BindHdSamplers();  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
@@ -2305,11 +2322,34 @@ void SetAlphaRange(Target* t, bool wide) {
     g_ctx->PSSetShaderResources(0, 1, &none);
   }
   t->wideAlpha = wide;
+  t->alphaCopied = false;
   t->lastPx.reset();  // (a cached read-back holds the old encoding; GS memory that is current already stays as it is)
   t->readClock = ~0ull;
   t->streak = 0;
   ++g_targetEpoch;  // (the key and texture memos hold the old encoding)
   ++g_count.alphaConversions;
+}
+
+// Makes `pal` (256 colours) the palette the shader reads (the pending batch, which may use the one before, is drawn first).
+bool UsePalette(const std::shared_ptr<const u32[]>& pal) {
+  if (g_palTex && (pal == g_palNow || (g_palNow && std::memcmp(pal.get(), g_palNow.get(), 256 * 4) == 0))) return true;
+  Flush();
+  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  if (!g_palTex) {
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = 256;
+    d.Height = d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_palTex)) || FAILED(g_dev->CreateShaderResourceView(g_palTex, nullptr, &g_palSrv))) {
+      Release(g_palTex);
+      return false;
+    }
+  }
+  g_ctx->UpdateSubresource(g_palTex, 0, nullptr, pal.get(), 256 * 4, 0);
+  g_palNow = pal;
+  return true;
 }
 
 // The state of a primitive as a batch key (false: nothing to draw).
@@ -2388,6 +2428,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   const bool tme = ((st.prim >> 4) & 1) != 0;
   k.srv = nullptr;
   k.srvIsRt = false;
+  k.palette = false;
   k.tme = tme;
   k.tex0 = tex0;
   k.test = test;
@@ -2445,6 +2486,12 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       c.wide[1] = src->wideAlpha ? 1 : 0;
       c.texs[2] = static_cast<float>(g_scale);
       c.wrap[3] = t16 ? 1 : (tpsm == 0x01 ? 2 : 0);
+      if (tpsm == 0x1B) {
+        if (!tex.palette || !UsePalette(tex.palette)) return false;
+        k.palette = true;
+        c.wrap[3] = 3;
+      }
+      if (test & kChannelCopy) c.wrap[3] = 4 | ((test & kChannelFromHigh) ? 1 : 0) | ((test & kChannelToHigh) ? 2 : 0);
       c.misc[3] = 1;
     } else {
       if (!tex.pix) return false;
@@ -2770,6 +2817,7 @@ struct KeyMemo {
   bool valid = false;
   State st = {};
   const u32* pix = nullptr;
+  std::shared_ptr<const u32[]> palette;
   u32 w = 0, h = 0;
   bool target = false;
   int scale = 0, aniso = 0;
@@ -2783,7 +2831,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;
   Key k;
   KeyMemo& m = g_keyMemo;
-  const bool hit = !noMemo && m.valid && std::memcmp(&m.st, &st, sizeof st) == 0 && m.pix == tex.pix.get() && m.w == tex.w && m.h == tex.h &&
+  const bool hit = !noMemo && m.valid && std::memcmp(&m.st, &st, sizeof st) == 0 && m.pix == tex.pix.get() && m.palette == tex.palette && m.w == tex.w && m.h == tex.h &&
                    m.target == tex.target && m.scale == g_scale && m.aniso == g_aniso.load() && m.targetEpoch == g_targetEpoch &&
                    m.texturesEpoch == g_texturesEpoch && m.clock == g_clock;
   if (hit) {
@@ -2806,6 +2854,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
         m.valid = true;
         m.st = st;
         m.pix = tex.pix.get();
+        m.palette = tex.palette;
         m.w = tex.w;
         m.h = tex.h;
         m.target = tex.target;
@@ -2831,6 +2880,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
     ++g_targetEpoch;
   }
   ++k.rt->drawSerial;
+  k.rt->lastDraw = g_drawSerial + 1;
   k.rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
   ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
@@ -2867,9 +2917,14 @@ void DropAll() {  // every target and depth buffer (a new internal resolution, o
   ReleaseLowRes();
 }
 
-bool Covers(const Target* t, const std::vector<std::uint16_t>& pages) {
+u32 PageCount(const Target* t) {  // GS pages it stands for, from t->page on
   const int pageRows = t->is16 ? 64 : 32;  // (CT32 pages are 64x32 pixels, CT16 64x64)
-  const u32 count = t->fbw * static_cast<u32>((t->usedRows + pageRows - 1) / pageRows);
+  return t->fbw * static_cast<u32>((t->usedRows + pageRows - 1) / pageRows);
+}
+bool Overlap(const Target* t, u32 page, u32 count) { return page < t->page + PageCount(t) && t->page < page + count; }
+bool CoversPage(const Target* t, u32 page) { return Overlap(t, page, 1); }
+bool Covers(const Target* t, const std::vector<std::uint16_t>& pages) {
+  const u32 count = PageCount(t);
   for (std::uint16_t p : pages)
     if (p >= t->page && p < t->page + count) return true;
   return false;
@@ -3103,8 +3158,13 @@ std::atomic<bool> g_feShown{false};
 bool g_feBgPhase = true;  // no other primitive was drawn before this frame's background layers: later full-height layers are not mirrored
 std::uint64_t g_gridSeen = 0; // the drawn frame the front end's blueprint grid was last drawn out to the frame's edges
 std::atomic<bool> g_gridShown{false};
+// The arrest camera (ADR 0047): the frame's picture is a target's alpha drawn through a palette. It has text and a scan line layer over
+// the band, but it is neither the race HUD nor a menu: the layer fills the frame, the text keeps the game's places (placed glyph by
+// glyph, "S" went to the left edge, away from "eptember").
+u64 g_recodedClock = 0;  // g_clock + 1 of the last such picture
+bool RecodedFrame() { return g_recodedClock != 0 && g_clock + 1 - g_recodedClock <= 1; }  // (one refresh may start between the picture and its text)
 bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presents (pause, its pages, Starting Grid), or a front-end screen is up
-  return g_screenPause || (g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive();  // (the game's own pause screen is authoritative)
+  return g_screenPause || (!RecodedFrame() && ((g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive()));  // (the game's own pause screen is authoritative)
 }
 bool FeActive() { return g_feCur >= 10 || (g_feSeen != 0 && g_frames <= g_feSeen + 3); }
 // Mouse control of the game's menus (mouse_nav.h): the text glyphs of a menu frame (small textured sprites in the front end's
@@ -3515,7 +3575,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
                  vmax, static_cast<unsigned long long>(st.clamp & 0xF), static_cast<unsigned long long>(st.scissor & 0x7FF), static_cast<unsigned long long>((st.scissor >> 16) & 0x7FF), n);
     std::fflush(HudLogFile());
   }
-  if (zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f)) g_menuPanelClock = g_frames + 1;
+  if (zlo >= 0.99f && ((st.zbuf >> 32) & 1) && gpuscale::IsBandPanel(xa, xb, ya, yb, 512.f) && !RecodedFrame()) g_menuPanelClock = g_frames + 1;
   if (!tex.target && zlo < 0.99f && (st.scissor & 0x7FF) >= 62 && (st.scissor & 0x7FF) <= 66 && xb - xa >= 8.f) ++g_feCur;  // a front-end screen
   if (tex.target || !UiFrameNow() || (st.scissor & 0x7FF) > 66) return false;
   using gpuscale::UiMode;
@@ -3735,11 +3795,11 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   float ya2 = g[0].y, yb2 = g[0].y;
   for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
   if (gpuscale::IsBandPanel(xa, xb, ya2, yb2, 512.f)) {
-    g_menuPanelClock = g_frames + 1;  // (a menu screen: until a few presents after the last panel)
+    if (!RecodedFrame()) g_menuPanelClock = g_frames + 1;  // (a menu screen: until a few presents after the last panel)
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
     return;
   }
-  if (UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
+  if (RecodedFrame() || UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
   if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
   if (gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
@@ -4144,6 +4204,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
+  if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
   const char* path = "hud";
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
   else if (SelectCarWide(s2, tex, g, 6)) { path = "selcar";
@@ -4207,8 +4268,92 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
     ++g_targetEpoch;
   }
   ++t->drawSerial;
-  ++g_drawSerial;
+  t->lastDraw = ++g_drawSerial;
   ++g_count.uploads;
+}
+
+namespace {
+// The target that holds GS page `page`: of those covering it, the one drawn last (nullptr: none, GS memory does).
+Target* Newest(u32 page) {
+  Target* best = nullptr;
+  for (Target* t : g_targets)
+    if (t->tex && CoversPage(t, page) && (!best || t->lastDraw > best->lastDraw)) best = t;
+  return best;
+}
+// The 32-bit target that holds the page. A page in the row just below a target that nothing on the GPU holds comes from GS memory:
+// the target takes that row over (a game copies whole buffers, down to rows it never drew into).
+Target* HoldPage(u32 page, ReadMemory read) {
+  if (Target* t = Newest(page)) return t->is16 ? nullptr : t;
+  for (Target* t : g_targets) {
+    const u32 row = static_cast<u32>((t->usedRows + 31) / 32);
+    if (!t->tex || t->is16 || row == 0 || page < t->page + row * t->fbw || page >= t->page + (row + 1) * t->fbw || static_cast<int>(row) * 32 >= t->h) continue;
+    const u32 first = t->page + row * t->fbw;
+    bool taken = first + t->fbw > 512;
+    for (u32 p = first; p < first + t->fbw && !taken; ++p) taken = Newest(p) != nullptr;
+    for (const Depth* z : g_depthBuffers) taken = taken || (z->tex && first + t->fbw > z->page && first < z->page + static_cast<u32>(z->w / 64 * ((z->rows + 31) / 32)));
+    if (taken) continue;
+    std::vector<u32> px;
+    read(t->page * 32, t->fbw, static_cast<int>(row) * 32, 32, px);
+    if (!t->wideAlpha)  // (Uploaded stores the bytes as they are)
+      for (u32& v : px) v = (v & 0xFFFFFF) | static_cast<u32>(colorpack::AlphaStored(v >> 24, false) * 255.0f + 0.5f) << 24;
+    Uploaded(t->page * 32, t->fbw, 0, static_cast<int>(row) * 32, t->w, 32, px);
+    Target* now = Newest(page);
+    return now && !now->is16 ? now : nullptr;
+  }
+  return nullptr;
+}
+}  // namespace
+
+bool CopyChannel(const State& st, const Vertex& a, const Vertex& b, ReadMemory read) {
+  const auto byte = [](float v) { return static_cast<u32>(v) & 0xFF; };
+  channelcopy::Strip c;
+  if (!channelcopy::Parse({st.prim, st.frame, st.zbuf, st.test, st.tex0, st.tex1, st.clamp, st.scissor, st.texa, st.fba, st.dthe}, {a.x, a.y, a.u, a.v},
+                          {b.x, b.y, b.u, b.v}, byte(b.r) | (byte(b.g) << 8) | (byte(b.b) << 16) | (byte(b.a) << 24), c))
+    return false;
+  Target* src = HoldPage(c.srcPage, read);
+  Target* dst = src ? HoldPage(c.dstPage, read) : nullptr;
+  if (!dst || !dst->rtv) return false;
+  const bool alpha = c.dstHigh && c.writeSecond;
+  if (alpha && WideAlphaEnabled()) SetAlphaRange(dst, true);  // (any byte may arrive, not just 0..0x80)
+  State s = {};
+  s.prim = 6 | 0x10 | 0x100;
+  const u32 lo = c.writeFirst ? 0 : 0xFF, hi = c.writeSecond ? 0 : 0xFF;
+  const u32 mask = c.dstHigh ? 0xFFFFu | (lo << 16) | (hi << 24) : 0xFFFF0000u | lo | (hi << 8);
+  s.frame = dst->page | (static_cast<u64>(dst->fbw) << 16) | (static_cast<u64>(mask) << 32);
+  s.zbuf = 1ull << 32;
+  s.test = kChannelCopy | (c.srcHigh ? kChannelFromHigh : 0) | (c.dstHigh ? kChannelToHigh : 0);
+  s.tex0 = static_cast<u64>(src->page) * 32 | (static_cast<u64>(src->fbw) << 14) | (10ull << 26) | (10ull << 30) | (1ull << 34) | (1ull << 35);
+  s.scissor = (0x7FFull << 16) | (static_cast<u64>((dst->usedRows + 31) / 32 * 32 - 1) << 48);  // (Add counts rows from it: none beyond the page)
+  Texture tex;
+  tex.target = true;
+  const auto corner = [](const Target* t, u32 page, int column, float& x, float& y) {
+    x = static_cast<float>((page - t->page) % t->fbw * 64);
+    y = static_cast<float>((page - t->page) / t->fbw * 32 + static_cast<u32>(channelcopy::RowOf(column)));
+  };
+  float x = 0, y = 0, u = 0, v = 0;
+  corner(dst, c.dstPage, c.dstColumn, x, y);
+  corner(src, c.srcPage, c.srcColumn, u, v);
+  const auto vertex = [&](float dx, float dy) {  // (u = x + 0.5: an exact copy at any internal resolution)
+    return Gv({x + dx, y + dy, 0, 128, 128, 128, 128, 0, 0, 1, u + dx + 0.5f, v + dy + 0.5f});
+  };
+  const GpuVertex g[6] = {vertex(0, 0), vertex(64, 0), vertex(0, 8), vertex(64, 0), vertex(64, 8), vertex(0, 8)};
+  Add(s, tex, g, 6);
+  if (alpha) dst->alphaCopied = true;
+  src->lastUsed = g_clock;
+  ++g_count.channelCopies;
+  return true;
+}
+
+bool IsIndexedTarget(std::uint64_t tex0) {
+  const u32 tbp = static_cast<u32>(tex0 & 0x3FFF), tbw = static_cast<u32>((tex0 >> 14) & 63), th = 1u << ((tex0 >> 30) & 15);
+  if (((tex0 >> 20) & 0x3F) != 0x1B || tbp % 32 || !WideAlphaEnabled()) return false;
+  Target* t = FindTarget(tbp / 32, tbw, false);
+  if (!t || !t->tex || t->usedRows < static_cast<int>(th)) return false;
+  for (const Target* o : g_targets)  // (a newer picture over a part of it: the read-back sorts that out)
+    if (o != t && o->lastDraw > t->lastDraw && Overlap(o, t->page, t->fbw * ((th + 31) / 32))) return false;
+  if (!t->alphaCopied) t->indexedClock = g_clock;  // (drawn alpha: kept whole from now on, as MarkWideAlpha does)
+  SetAlphaRange(t, true);
+  return true;
 }
 
 // GPU time per frame (development, stutter.log): a disjoint + two timestamp queries around the work between two presents, read
@@ -4995,11 +5140,13 @@ std::string StatsText() {
   const u64 readbacks = c.readbacks - r.readbacks;
   const u64 fbPixels = c.feedbackPixels - r.feedbackPixels;
   const u64 conversions = c.alphaConversions - r.alphaConversions;
+  const u64 copies = c.channelCopies - r.channelCopies;
   g_reported = g_count;
   std::string out = line;
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   out += "; self-sampling copies " + std::to_string(fbPixels / 1000000) + " MPix";
   out += "; " + std::to_string(conversions) + " alpha-range conversions";
+  if (copies) out += "; " + std::to_string(copies) + " channel copies";
   if (c.lowresBatches)  // (heavy dust at half resolution; then what read the unwritten alpha in the same refresh, since start)
     out += "; low-resolution dust batches " + std::to_string(c.lowresBatches) + " (alpha read after: blends " + std::to_string(c.lowresAlphaBlend) + ", sampled " +
            std::to_string(c.lowresAlphaSampled) + ", read-backs " + std::to_string(c.lowresAlphaRead) + ")";

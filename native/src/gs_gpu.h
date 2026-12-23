@@ -25,6 +25,7 @@ struct Texture {
   std::shared_ptr<const std::uint32_t[]> pix;
   std::uint32_t w = 0, h = 0;
   bool target = false;
+  std::shared_ptr<const std::uint32_t[]> palette;  // `target` read as PSMT8H (IsIndexedTarget): its 256 colours (RGBA)
   bool noPack = false;  // never dumped or replaced (ADR 0018): drawn by the GPU (stale in GS memory)
   std::uint64_t slot = 0;  // TEX0 (without CLD) and TEXA it was decoded for (texture pack diagnostics)
 };
@@ -63,6 +64,13 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]);
 void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& b);
 // TEX0's texture is a GPU target (same base, width and a format the target holds): sample it instead of GS memory.
 bool IsTarget(std::uint64_t tex0);
+// TEX0 reads a GPU target's alpha as PSMT8H indices and the target can give them (ADR 0047): draw with `target` and the palette.
+bool IsIndexedTarget(std::uint64_t tex0);
+// A sprite that copies a channel between 32-bit buffers through 16-bit views of a page (channel_copy.h), done on the targets that
+// hold them; false: not such a sprite, or no target holds the pages. `read` gives rows [y, y + h) of a CT32 buffer in GS memory
+// (bw * 64 pixels each), for rows no target has drawn.
+using ReadMemory = void (*)(std::uint32_t bp, std::uint32_t bw, int y, int h, std::vector<std::uint32_t>& rgba);
+bool CopyChannel(const State& st, const Vertex& a, const Vertex& b, ReadMemory read);
 // A host-to-local transfer wrote this rectangle (GS pixels) of a buffer: when a GPU target holds that buffer, its pixels
 // (RGBA, w x h) go into the target.
 bool HoldsBuffer(std::uint32_t bp, std::uint32_t bw);
