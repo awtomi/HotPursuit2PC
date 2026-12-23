@@ -3537,6 +3537,7 @@ void SetGuestFpMode() { _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x6000u | 0x8040u
 
 void CALLBACK ThreadFiber(void* param) {
   Thread* t = static_cast<Thread*>(param);
+  crashlog::PrepareStack();
   const unsigned before = _mm_getcsr();
   SetGuestFpMode();
   Log("fp mode: fiber %p mxcsr %08X -> %08X", static_cast<void*>(t), before, _mm_getcsr());
@@ -3561,19 +3562,18 @@ bool CpuBelowPackage(const Hp2CodeTable* table, std::string& message) {
   return true;
 }
 
-// An unhandled exception ends the process as before; the log first gets what happened and where the game was.
-LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
-  static char state[160], line[4096];
+// A crash ends the process as before (crash_log.h); the log first gets what happened and where the game was.
+void CrashState(char* out, std::size_t size) {
   const Thread* t = g_current;
-  snprintf(state, sizeof state, "game thread %d, last entered %08X, return address %08X, refresh %llu", t ? t->id : 0, g_lastEntry,
+  snprintf(out, size, "game thread %d, last entered %08X, return address %08X, refresh %llu", t ? t->id : 0, g_lastEntry,
            t ? static_cast<std::uint32_t>(t->s.gpr[31][0]) : 0, static_cast<unsigned long long>(g_vblanks));
-  crashlog::CrashLine(*info->ExceptionRecord, state, line, sizeof line);
+}
+void CrashWrite(const char* line) {
   fprintf(stderr, "%s\n", line);
   if (g_log) {
     fprintf(g_log, "%s\n", line);
     fflush(g_log);
   }
-  return EXCEPTION_CONTINUE_SEARCH;
 }
 
 int CheckPackage(const fs::path& rom, const fs::path& dll) {
@@ -3662,7 +3662,7 @@ int wmain(int argc, wchar_t** argv) {
       const bool noStutterFile = !g_stutter;
       if (noStutterFile) g_stutter = _wfopen(L"NUL", L"w");
       if (g_verbose || std::getenv("HP2_LOG_UNCAPPED")) g_logLimit.limit = SIZE_MAX;
-      SetUnhandledExceptionFilter(&CrashFilter);
+      crashlog::Install(&CrashWrite, &CrashState);
       if (noStutterFile) Log("stutter log: cannot be written; frame timing and automatic resolution go on without it");
     }
     {
@@ -3801,6 +3801,7 @@ int wmain(int argc, wchar_t** argv) {
     QueryPerformanceCounter(&g_nextVblank);
     LARGE_INTEGER start = g_nextVblank;
     g_mainFiber = ConvertThreadToFiber(nullptr);
+    crashlog::PrepareStack();
     if (std::getenv("HP2_SAMPLE")) StartSampler();
     if (std::getenv("HP2_GS_FILLTEST")) {  // development: GS fill rate, then exit (no game)
       gs::Reset();

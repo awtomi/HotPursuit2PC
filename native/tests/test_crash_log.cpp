@@ -4,8 +4,11 @@
 #include "minitest.h"
 #include "testkit.h"
 
+#include <cstdlib>
+#include <exception>
 #include <map>
 #include <string>
+#include <thread>
 
 namespace {
 namespace fs = std::filesystem;
@@ -14,7 +17,116 @@ std::string Get(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
+
+// ---- the failing child processes ----
+std::FILE* g_childLog = nullptr;
+void ChildWrite(const char* line) {
+  std::fprintf(g_childLog, "%s\n", line);
+  std::fflush(g_childLog);
+}
+void ChildState(char* out, std::size_t size) { std::snprintf(out, size, "child state"); }
+
+volatile int g_depth = 1 << 30;
+__declspec(noinline) int Recurse(int n) {
+  volatile char frame[512];
+  frame[n & 511] = static_cast<char>(n);
+  if (n >= g_depth) return 0;
+  return Recurse(n + 1) + frame[0];
+}
+struct Base {
+  Base() { Indirect(); }
+  virtual void Pure() = 0;
+  __declspec(noinline) void Indirect() { Pure(); }
+};
+struct Derived : Base {
+  void Pure() override {}
+};
+void CALLBACK OverflowFiber(void*) {
+  crashlog::PrepareStack();
+  Recurse(0);
+}
+void Named(const wchar_t* name, void (*what)()) {
+  std::thread([&] {
+    crashlog::PrepareThread(name);
+    what();
+  }).join();
+}
+void Fail(const std::string& how) {
+  if (how == "terminate") std::terminate();
+  if (how == "terminate-thread") Named(L"worker", [] { std::terminate(); });
+  if (how == "throw-thread") Named(L"worker", [] { throw 1; });
+  if (how == "abort") std::abort();
+  if (how == "purecall") {
+    Derived d;
+    (void)d;
+  }
+  if (how == "invalid") {
+    std::FILE* volatile none = nullptr;
+    std::fclose(none);
+  }
+  if (how == "overflow") Recurse(0);
+  if (how == "overflow-thread") Named(L"worker", [] { Recurse(0); });
+  if (how == "overflow-fiber") {
+    ConvertThreadToFiber(nullptr);
+    SwitchToFiber(CreateFiber(1 << 20, &OverflowFiber, nullptr));
+  }
+  if (how == "access-thread") Named(L"worker", [] { *static_cast<volatile int*>(nullptr) = 1; });
+}
+int Child(const char* how, const char* log) {
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);  // no dialog and no error report from a test
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+  if (fopen_s(&g_childLog, log, "w") != 0) return 0;
+  crashlog::Install(&ChildWrite, &ChildState);
+  crashlog::g_reporter.invalidEnd = [] { TerminateProcess(GetCurrentProcess(), 0xC0000409); };
+  Fail(how);
+  return 0;  // (reached only when the case did not fail: the parent expects a failure)
+}
+
+// Runs one case in a child; returns its log.
+std::string Crash(const char* how, const fs::path& dir, DWORD& code) {
+  char self[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, self, MAX_PATH);
+  const fs::path log = dir / (std::string(how) + ".log");
+  std::string command = "\"" + std::string(self) + "\" --crash " + how + " \"" + log.string() + "\"";
+  STARTUPINFOA si = {sizeof si};
+  PROCESS_INFORMATION pi = {};
+  code = 0;
+  if (!CreateProcessA(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return "not started";
+  if (WaitForSingleObject(pi.hProcess, 60000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 0);  // (our own child, hung)
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return Get(log);
+}
 }  // namespace
+
+TEST(every_kind_of_crash_writes_one_line_and_still_fails) {
+  testkit::TempDir d("crashcases");
+  const struct {
+    const char* how;
+    const char* begins;
+    const char* holds;
+  } cases[] = {
+      {"terminate", "crash: std::terminate; ", "'game'; child state; stack "},
+      {"terminate-thread", "crash: std::terminate; ", "'worker' (not the game thread); child state"},
+      {"throw-thread", "crash: std::terminate; ", "'worker' (not the game thread)"},
+      {"abort", "crash: abort; ", "'game'; child state; stack "},
+      {"purecall", "crash: pure virtual call; ", "child state"},
+      {"invalid", "crash: invalid parameter in a runtime call; ", "child state"},
+      {"overflow", "crash: exception C00000FD at test_crash_log.exe+0x", "'game'; child state"},
+      {"overflow-thread", "crash: exception C00000FD at test_crash_log.exe+0x", "'worker' (not the game thread)"},
+      {"overflow-fiber", "crash: exception C00000FD at test_crash_log.exe+0x", "'game'; child state"},
+      {"access-thread", "crash: exception C0000005 at test_crash_log.exe+0x", "'worker' (not the game thread)"},
+  };
+  for (const auto& c : cases) {
+    DWORD code = 0;
+    const std::string log = Crash(c.how, d.path(), code);
+    const bool ok = log.starts_with(c.begins) && log.find(c.holds) != std::string::npos && log.find("crash:", 1) == std::string::npos &&
+                    log.find('\\') == std::string::npos && code != 0 && code != STILL_ACTIVE;
+    if (!ok) std::printf("case %s: exit %08lX, log: %s\n", c.how, code, log.c_str());
+    CHECK(ok);
+  }
+}
 
 TEST(the_previous_log_is_kept_once) {
   testkit::TempDir d("crashlog");
@@ -83,4 +195,7 @@ TEST(log_lines_name_folders_by_tag_and_hide_the_rest) {
   CHECK_EQ(p("io: sceOpen(\"cdrom0:\\NFSHP2\\X.BIN;1\") -> fd 3"), std::string("io: sceOpen(\"cdrom0:\\NFSHP2\\X.BIN;1\") -> fd 3"));
 }
 
-MINITEST_MAIN()
+int main(int argc, char** argv) {
+  if (argc == 4 && std::string(argv[1]) == "--crash") return Child(argv[2], argv[3]);
+  return ::minitest::run_all(argc, argv);
+}

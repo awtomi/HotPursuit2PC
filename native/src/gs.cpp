@@ -1080,6 +1080,7 @@ void ReportNoDirect3D11() {
 }
 
 void WindowThread() {
+  hw::NameThread(L"window");
   hw::NameThread(L"window");  // (the presenter runs here too)
   WNDCLASSW wc = {};
   wc.lpfnWndProc = WndProc;

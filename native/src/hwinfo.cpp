@@ -1,4 +1,5 @@
 #include "hwinfo.h"
+#include "crash_log.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -110,6 +111,7 @@ void NameThread(const wchar_t* name) {
   using SetDesc = HRESULT(WINAPI*)(HANDLE, PCWSTR);
   static const SetDesc set = reinterpret_cast<SetDesc>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));
   if (set) set(GetCurrentThread(), name);
+  crashlog::PrepareThread(name);  // (the names are string literals)
   HANDLE h = nullptr;
   if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
   std::lock_guard<std::mutex> lock(g_mutex);

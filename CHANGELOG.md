@@ -22,6 +22,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- More kinds of crash leave their line in the game's log (abort, std::terminate, pure virtual call, invalid parameter, stack overflow), with the thread that failed.
 - Sound comes back by itself after the output device is lost or when one is plugged in later, and follows a change of the default device. Tested with a simulated loss only, not by unplugging a device.
 - A second controller with a stuck or drifting input no longer takes over from the one in use; it takes a new press or a clear movement. Not tried with real controllers.
 - Bringing saves and settings from an older copy: when it fails, this copy's settings stay as they were, and a second time no longer replaces the settings kept from the first.
