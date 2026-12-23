@@ -180,11 +180,12 @@ SamplerState HdCR : register(s2);
 SamplerState HdCC : register(s3);
 float4 HdHardware(float2 st, float2 dx, float2 dy) {  // mipmapped (anisotropic) sampling of the replacement; REPEAT/CLAMP only
   const float2 n = 1.0 / texs.xy;
+  const float2 gx = dx * exp2(ink0.x) * n, gy = dy * exp2(ink0.x) * n;  // (the asphalt LOD bias, as in HdSample)
   float4 h;
-  if (wrap.x == 0 && wrap.y == 0) h = T.SampleGrad(HdRR, st * n, dx * n, dy * n);
-  else if (wrap.x == 0) h = T.SampleGrad(HdRC, st * n, dx * n, dy * n);
-  else if (wrap.y == 0) h = T.SampleGrad(HdCR, st * n, dx * n, dy * n);
-  else h = T.SampleGrad(HdCC, st * n, dx * n, dy * n);
+  if (wrap.x == 0 && wrap.y == 0) h = T.SampleGrad(HdRR, st * n, gx, gy);
+  else if (wrap.x == 0) h = T.SampleGrad(HdRC, st * n, gx, gy);
+  else if (wrap.y == 0) h = T.SampleGrad(HdCR, st * n, gx, gy);
+  else h = T.SampleGrad(HdCC, st * n, gx, gy);
   return floor(h * 255.0 + 0.5);
 }
 float4 HdSample(float2 st, float2 dx, float2 dy) {
@@ -2536,11 +2537,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
       // (8x: 2 taps, 4x: 4, 1x: 16); HP2_ANISO_FULL=1 keeps the setting as it is.
       c.hd[2] = static_cast<float>(HdTaps());
-      if (c.hd[0] > 0) {
-        if (g_hdHardware) c.hd[2] = -c.hd[2];  // L10: the GPU's sampler (its anisotropy: BindHdSamplers)
-        // 3D meshes (triangles, e.g. the road): always the shader's 16 taps along the long axis (the grazing asphalt keeps its grain)
-        if (const unsigned pt3 = static_cast<unsigned>(st.prim & 7); pt3 >= 3 && pt3 <= 5 && c.hd[1] > 0) c.hd[2] = 16.f;
-      }
+      if (c.hd[0] > 0) c.hd[2] = gpuscale::HdTapsForDraw(g_hdHardware, HdTaps(), static_cast<unsigned>(st.prim & 7), c.hd[1] > 0);
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
       // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)

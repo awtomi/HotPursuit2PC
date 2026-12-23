@@ -742,6 +742,15 @@ TEST(hud_far_z_is_not_a_halo) {
   CHECK(!gpuscale::IsHudFarZ(0.0039f));
 }
 
+TEST(the_hardware_hd_filter_also_applies_to_triangles) {
+  using gpuscale::HdTapsForDraw;
+  for (unsigned prim = 0; prim < 7; ++prim) CHECK_EQ(HdTapsForDraw(true, 2, prim, true), -2.f);  // negative: the GPU's sampler
+  CHECK_EQ(HdTapsForDraw(false, 2, 3, true), 16.f);  // the shader's filter: 3D meshes keep 16 taps
+  CHECK_EQ(HdTapsForDraw(false, 2, 4, true), 16.f);
+  CHECK_EQ(HdTapsForDraw(false, 2, 6, true), 2.f);   // sprites
+  CHECK_EQ(HdTapsForDraw(false, 2, 3, false), 2.f);  // no mip levels
+}
+
 TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups) {
   using gpuscale::HudBox;
   // 1000 small scene triangles drawn before the logo (depth written, nearer), then the logo's flat pieces; the list holds 768

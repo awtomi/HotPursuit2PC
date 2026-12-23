@@ -444,6 +444,14 @@ inline UiMode UiCornerMode(float x0, float x1, float y0, float y1, float frameW,
 // the far end of depth, depth not written.
 inline bool UiGroupPiece(bool paused, float zlo, bool zmsk) { return !paused || (zlo >= 0.99f && zmsk); }
 
+// The shader's hd.z for a draw of an HD replacement. Its size is the anisotropic taps; negative selects the GPU's own sampler
+// ([graphics] hd_filter = hardware). With the shader's filter, 3D meshes (triangles with mip levels, e.g. the road) always get 16
+// taps along the long axis (the grazing asphalt keeps its grain); the hardware filter is left in place for them too.
+inline float HdTapsForDraw(bool hardware, int taps, unsigned primType, bool mipped) {
+  if (hardware) return -static_cast<float>(taps);
+  return primType >= 3 && primType <= 5 && mipped ? 16.f : static_cast<float>(taps);
+}
+
 // The corner groups among `n` boxes (boxes up to 150 x 100 columns take part): the group's box and direction (-1 left, +1 right)
 // for those that shift. At most `maxOut`; returns the count.
 inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int maxOut, float frameW, float frameH) {
