@@ -92,6 +92,15 @@ TEST(report_keeps_the_reason_not_the_counters_after_it) {
   CHECK(l[41] == L"Stopped: no native code at 00123456" && l.back() == L"error: late failure");
 }
 
+TEST(failures_of_the_previous_run_are_recognised) {
+  CHECK(feedback::FailureLine(L"crash: exception C0000005 at nfshp2.exe+0x1"));
+  CHECK(feedback::FailureLine(L"error: no disc"));
+  CHECK(feedback::FailureLine(L"Stopped: no native code at 00250AB0"));
+  CHECK(feedback::FailureLine(L"Stopped by the watchdog: game code did not return"));
+  CHECK(!feedback::FailureLine(L"Stopped: the window was closed"));
+  CHECK(!feedback::FailureLine(L"  GS: 10 frames"));
+}
+
 TEST(report_of_a_run_that_just_died_ends_with_its_last_lines) {
   feedback::ReportPicker p;
   for (int i = 1; i <= 60; ++i) p.Add(L"row " + std::to_wstring(i) + L"\r");

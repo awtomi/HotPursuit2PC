@@ -19,6 +19,8 @@ set_target_properties(hp2-native PROPERTIES OUTPUT_NAME nfshp2)
 if(BUILD_TESTING)
   hp2_add_test(test_userdata SOURCES tests/test_userdata.cpp src/userdata.cpp)  # data root order, migration copy, zip, rotation, atomic writes
   target_include_directories(test_userdata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_crash_log SOURCES tests/test_crash_log.cpp)  # previous log kept, size limit, crash line (header only)
+  target_include_directories(test_crash_log PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_memcard SOURCES tests/test_memcard.cpp src/memcard.cpp src/userdata.cpp)  # card server: save twice, folder handles, safe writes and backup
   target_include_directories(test_memcard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_units SOURCES tests/test_units.cpp src/units.cpp)  # speed units: region table, parsing, auto detection, patch words

@@ -60,6 +60,7 @@
 #include "dropdown.h"
 #include "diagnostics.h"
 #include "dropclass.h"
+#include "crash_log.h"
 #include "feedback.h"
 #include "file_version.h"
 #include "hp2_version.h"
@@ -5460,18 +5461,28 @@ feedback::Sys CollectSystem() {
 void ReadFeedbackLog() {
   g.fbLines.clear();
   g.fbMissing = true;
-  std::ifstream log(GameLogPath(g.paths), std::ios::binary);  // the whole file: the reason can be far from the end
-  if (!log) return;
+  const auto eachLine = [](const fs::path& file, const auto& use) {
+    std::ifstream log(file, std::ios::binary);
+    std::string raw;
+    while (std::getline(log, raw)) {
+      std::wstring w(raw.size(), L'\0');
+      if (!raw.empty()) w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
+      if (!w.empty() && w.back() == L'\r') w.pop_back();
+      use(std::move(w));
+    }
+    return log.eof();
+  };
   feedback::ReportPicker picker;
-  std::string raw;
-  while (std::getline(log, raw)) {
-    std::wstring w(raw.size(), L'\0');
-    if (!raw.empty()) w.resize(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), w.data(), static_cast<int>(w.size()))));
-    picker.Add(std::move(w));
-  }
+  const fs::path current = GameLogPath(g.paths);
+  if (!eachLine(current, [&](std::wstring w) { picker.Add(std::move(w)); })) return;
+  std::vector<std::wstring> lines;
+  eachLine(crashlog::PreviousLog(current), [&](std::wstring w) {
+    if (feedback::FailureLine(w) && lines.size() < 5) lines.push_back(L"previous run: " + w);
+  });
+  for (std::wstring& l : picker.Lines()) lines.push_back(std::move(l));
   const std::vector<logpath::Root<wchar_t>> roots = {
       {g.paths.data.wstring(), L"<data>"}, {g.cfg.disc, L"<disc>"}, {g.paths.dir.wstring(), L"<exe>"}, {g.paths.game.parent_path().wstring(), L"<exe>"}};
-  for (std::wstring& l : picker.Lines()) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc, roots));
+  for (std::wstring& l : lines) g.fbLines.push_back(feedback::Sanitize(std::move(l), g.fbUser, g.fbPc, roots));
   g.fbMissing = g.fbLines.empty();
 }void OpenFeedback() {
   g.fbSystem = g.fbLog = false;  // (opt-in: both boxes start unchecked)

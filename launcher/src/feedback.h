@@ -103,7 +103,7 @@ class ReportPicker {
   void Add(std::wstring line) {
     while (!line.empty() && (line.back() == L'\r' || line.back() == L' ' || line.back() == L'\t')) line.pop_back();
     if (line.empty()) return;
-    const bool reason = line.starts_with(L"Stopped: ") || line.starts_with(L"error: ") || line.starts_with(L"crash: ");
+    const bool reason = line.starts_with(L"Stopped") || line.starts_with(L"error: ") || line.starts_with(L"crash: ");
     if (reason && !stopped_) {
       stopped_ = true;
       before_ = last_;
@@ -136,6 +136,12 @@ class ReportPicker {
   std::size_t count_ = 0;
   bool stopped_ = false;
 };
+// A line of the previous run's log that says it failed: a player often starts the game again before reporting.
+inline bool FailureLine(const std::wstring& line) {
+  if (line.starts_with(L"crash: ") || line.starts_with(L"error: ") || line.starts_with(L"Stopped by")) return true;
+  return line.starts_with(L"Stopped: ") && !line.starts_with(L"Stopped: the window was closed");
+}
+
 // The text of the report. Empty when nothing is included (the preview then shows the "no data" message instead).
 // `logLines` are already sanitised; `logMissing`: the player asked for the log but there is none.
 inline std::wstring Body(bool includeSystem, const std::wstring& systemText, bool includeLog, const std::vector<std::wstring>& logLines,

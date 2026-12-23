@@ -1417,13 +1417,15 @@ fs::path GameLogPath(const Paths& p) {
 
 std::wstring GameEndProblem(const Paths& p) {
   std::ifstream log(GameLogPath(p));
-  std::string l, stopped, error;
+  std::string l, stopped, error, crash;
   while (std::getline(log, l)) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
     if (l.rfind("Stopped: ", 0) == 0) stopped = l.substr(9);
     if (l.rfind("error: ", 0) == 0) error = l.substr(7);
+    if (l.rfind("crash: ", 0) == 0) crash = l.substr(0, l.find("; "));  // what and where; the log has the rest
   }
   if (!error.empty()) return Widen(error);
+  if (!crash.empty()) return Widen(crash);
   if (stopped.empty()) return L"The game ended without a message (it may have crashed).";
   if (stopped == "the window was closed") return L"";
   return Widen(stopped);

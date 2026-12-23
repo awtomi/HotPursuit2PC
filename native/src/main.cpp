@@ -50,6 +50,7 @@
 #include "hwinfo.h"
 #include "memcard.h"
 #include "autosave_default.h"
+#include "crash_log.h"
 #include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
@@ -89,6 +90,7 @@ using EeCode = void (*)(std::uint8_t* state, std::uint8_t* ram, std::uint8_t* sp
 
 FILE* g_log = nullptr;
 bool g_verbose = false;
+crashlog::LogLimit g_logLimit;
 void Log(const char* format, ...) {
   char text[1024];
   va_list args;
@@ -96,7 +98,7 @@ void Log(const char* format, ...) {
   vsnprintf(text, sizeof text, format, args);
   va_end(args);
   printf("%s\n", text);
-  if (g_log) {
+  if (g_log && g_logLimit.Allow(text)) {
     fprintf(g_log, "%s\n", text);
     fflush(g_log);
   }
@@ -3424,6 +3426,21 @@ bool CpuBelowPackage(const Hp2CodeTable* table, std::string& message) {
   return true;
 }
 
+// An unhandled exception ends the process as before; the log first gets what happened and where the game was.
+LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
+  static char state[160], line[4096];
+  const Thread* t = g_current;
+  snprintf(state, sizeof state, "game thread %d, last entered %08X, return address %08X, refresh %llu", t ? t->id : 0, g_lastEntry,
+           t ? static_cast<std::uint32_t>(t->s.gpr[31][0]) : 0, static_cast<unsigned long long>(g_vblanks));
+  crashlog::CrashLine(*info->ExceptionRecord, state, line, sizeof line);
+  fprintf(stderr, "%s\n", line);
+  if (g_log) {
+    fprintf(g_log, "%s\n", line);
+    fflush(g_log);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int CheckPackage(const fs::path& rom, const fs::path& dll) {
   if (!fs::exists(dll) || !fs::exists(rom / L"SLUS_203.62")) return 5;
   HMODULE module = LoadLibraryW(dll.c_str());
@@ -3501,8 +3518,13 @@ int wmain(int argc, wchar_t** argv) {
       const std::wstring stem = std::filesystem::path(self).stem().wstring();
       std::error_code dataEc;
       fs::create_directories(userdata::Root(), dataEc);  // the player's data root (userdata.h): logs, settings, saves, screenshots, textures
-      g_log = _wfopen((userdata::Root() / gamepaths::LogFileName(stem)).c_str(), L"w");
-      g_stutter = _wfopen((userdata::Root() / gamepaths::StutterFileName(stem)).c_str(), L"w");
+      const fs::path logFile = userdata::Root() / gamepaths::LogFileName(stem), stutterFile = userdata::Root() / gamepaths::StutterFileName(stem);
+      crashlog::KeepPreviousLog(logFile);  // the log of a run that crashed survives the next start
+      crashlog::KeepPreviousLog(stutterFile);
+      g_log = _wfopen(logFile.c_str(), L"w");
+      g_stutter = _wfopen(stutterFile.c_str(), L"w");
+      if (g_verbose || std::getenv("HP2_LOG_UNCAPPED")) g_logLimit.limit = SIZE_MAX;
+      SetUnhandledExceptionFilter(&CrashFilter);
     }
     Log("nfshp2 " HP2_VERSION " - native runtime, no emulator code.");
     {
