@@ -2,6 +2,10 @@
 #include "adapter_pick.h"
 #include "first_run.h"
 
+#include <filesystem>
+#include <process.h>
+#include <string>
+
 #include "minitest.h"
 
 static hw::HwProfile Celeron() {  // 2 cores, 4 GB, integrated GPU, 768p screen
@@ -74,6 +78,17 @@ TEST(a_first_run_without_the_launcher_reads_the_card) {
   old.level = 110;
   gpuadapter::Apply(old, p);
   CHECK(firstrun::Decide(false, p).preset == hw::Preset::Low);
+}
+
+TEST(the_no_direct3d_11_message_shows_once_per_card) {
+  const std::filesystem::path dir = std::filesystem::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / ("test-gpu-msg-" + std::to_string(_getpid()));
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir);
+  const std::wstring ini = (dir / "hp2native.ini").wstring();
+  CHECK(gpuadapter::FirstNoDirect3D11(ini.c_str(), L"Old card 101"));
+  CHECK(!gpuadapter::FirstNoDirect3D11(ini.c_str(), L"Old card 101"));
+  CHECK(gpuadapter::FirstNoDirect3D11(ini.c_str(), L"Other card 100"));
 }
 
 MINITEST_MAIN()

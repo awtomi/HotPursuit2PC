@@ -1,6 +1,7 @@
 #include "gs.h"
 #include <map>
 
+#include "adapter_pick.h"
 #include "app_identity.h"
 #include "apply_shortcut.h"
 #include "close_ask.h"
@@ -1059,6 +1060,9 @@ void ReportNoDirect3D11() {
   gpu::NoteForLog(note);
   static const bool quiet = std::getenv("HP2_NO_GPU_MESSAGE") != nullptr || g_noActivate;
   if (quiet || level < 0) return;
+  gpuadapter::Card card;  // once per card: the launcher's Play page says it from then on
+  const std::wstring seen = (gpuadapter::Read(card) ? card.name : L"none") + L" " + std::to_wstring(level);
+  if (!gpuadapter::FirstNoDirect3D11(userdata::IniPath().c_str(), seen)) return;
   const std::wstring text =
       level == 0 ? std::wstring(i18n::T(L"No Direct3D 11 graphics device was found. The game will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help."))
                  : i18n::F(L"This PC's graphics card only supports Direct3D {0}; the game needs Direct3D 11.0. It will run on the software renderer at the original resolution, which can be slow. Updating the graphics driver may help.",

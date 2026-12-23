@@ -1713,6 +1713,9 @@ const Row kRows[] = {
      L"{0}: {1} erreicht Direct3D 11 nicht", L"{0}: {1} non arriva a Direct3D 11"},
     {L"{0}: {1} has {2} MB of video memory", L"{0}: {1} tiene {2} MB de memoria de vídeo", L"{0}: {1} tem {2} MB de memória de vídeo",
      L"{0} : {1} a {2} Mo de mémoire vidéo", L"{0}: {1} hat {2} MB Grafikspeicher", L"{0}: {1} ha {2} MB di memoria video"},
+    {L"No Direct3D 11 graphics card: the game uses the slower software renderer.", L"Sin tarjeta gráfica Direct3D 11: el juego usa el renderizador por software, más lento.",
+     L"Sem placa de vídeo Direct3D 11: o jogo usa o renderizador por software, mais lento.", L"Pas de carte Direct3D 11 : le jeu utilise le rendu logiciel, plus lent.",
+     L"Keine Direct3D-11-Grafikkarte: Das Spiel nutzt den langsameren Software-Renderer.", L"Nessuna scheda Direct3D 11: il gioco usa il renderer software, più lento."},
     // ---- HD textures: the space they need and the setup's question ----
     {L"Not enough free space for the HD textures: about {0} GB are needed.", L"No hay espacio libre suficiente para las texturas HD: hacen falta unos {0} GB.",
      L"Não há espaço livre suficiente para as texturas HD: são necessários cerca de {0} GB.", L"Pas assez d'espace libre pour les textures HD : environ {0} Go sont nécessaires.",

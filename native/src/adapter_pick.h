@@ -43,6 +43,15 @@ inline std::wstring ShortName(std::wstring name) {
   return name.size() <= 18 ? name : std::wstring();
 }
 
+// The "no Direct3D 11" message is shown once for a card: true the first time `card` is seen, remembered in the ini.
+inline bool FirstNoDirect3D11(const wchar_t* ini, const std::wstring& card) {
+  wchar_t seen[256] = {};
+  GetPrivateProfileStringW(L"overlay", L"d3d11_message_card", L"", seen, 256, ini);
+  if (card == seen) return false;
+  WritePrivateProfileStringW(L"overlay", L"d3d11_message_card", card.c_str(), ini);
+  return true;
+}
+
 // HP2_ADAPTER=default: Windows' first adapter, whatever else there is.
 inline bool UseDefault() {
   const char* want = std::getenv("HP2_ADAPTER");

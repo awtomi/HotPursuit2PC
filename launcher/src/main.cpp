@@ -2054,6 +2054,8 @@ void PaintTicker(Graphics& gr) {
   else if (g.page == Page::Textures) s = L"Choose how HD textures are made: from your disc (before playing), in real time, or both.";
   else if (g.disc.state != DiscState::Ok) s = L"Choose your disc to play.";
   else if (g.pkg == Pkg::Checking) s = L"Checking the game files...";
+  else if (g.page == Page::Home && g.profile.featureLevel > 0 && g.profile.featureLevel < 110)  // (the game's message shows only once)
+    s = L"No Direct3D 11 graphics card: the game uses the slower software renderer.";
   else if (g.pkg == Pkg::Stale || g.pkg == Pkg::Missing) s = L"The game needs preparing (about a minute) - press Play.";
   else s = L"Ready to race! In the game: F1 settings, F12 screenshot, Alt+Enter full screen.";
   st::Outlined(gr, s, RectF(270, kTickerY, kW - 300, kTickerH), st::HeaderFamily(), FontStyleBold, 19, pal.silver, Align::Left, 0.2f, 2.4f);
@@ -7833,6 +7835,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
       {L"home-nodisc", false, Step::Welcome, Page::Home}, {L"setup-nodisc", false, Step::Welcome, Page::Setup},
       {L"prompt-older-saves", false, Step::Welcome, Page::Home},
+      {L"home-oldgpu", false, Step::Welcome, Page::Home, 0, 8, -1, 2},
       // the first-run experience (OOBE part 2): language, quick profile (normal / 120 Hz display / a weak PC), effects, summary, the disc screens' Back / Skip
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
       {L"oobe-profile-120", true, Step::Profile, Page::Home, 0, 8, -1, 0, 2}, {L"oobe-profile-lowend", true, Step::Profile, Page::Home, 0, 8, -1, 1, 1},
