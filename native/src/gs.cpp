@@ -2926,7 +2926,17 @@ void ProbeTextures(const gpu::State& st, const gpu::Texture& tex, const gpu::Ver
   }
 }
 
+// R6, N2: counts, per emitted triangle or sprite, two kinds of state the renderers do not draw as the GS does.
+inline void CountRareState() {
+  g_stats.foggedPrims += (g_prim >> 5) & 1;
+  if ((g_prim >> 4) & 1) {
+    const u64 tex0 = g_ctx[(g_prim >> 9) & 1].tex0;
+    g_stats.highlight2Prims += ((tex0 >> 34) & 7) == 7;  // TCC = 1 (bit 34), TFX = 3 (bits 35-36)
+  }
+}
+
 void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool flat) {
+  CountRareState();
   static const bool skip = getenv("HP2_NOGS") != nullptr;  // development: measure the rest of the runtime without rasterising
   if (skip) return;
   if (gpu::Enabled()) {
@@ -2976,6 +2986,7 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
 
 // An axis-aligned sprite: corners (a = upper left, b = lower right) with the texture coordinates of each, flat colour.
 void DrawSprite(const Vertex& a, const Vertex& b) {
+  CountRareState();
   static const bool skip = getenv("HP2_NOGS") != nullptr;
   if (skip) return;
   {  // The race's depth fog: the frame buffer read as T8H (its alpha, filled with depth bits through 16-bit views of the
@@ -2986,6 +2997,11 @@ void DrawSprite(const Vertex& a, const Vertex& b) {
     if (!keepFog && ((g_prim >> 4) & 1) && ((g_prim >> 6) & 1) && ((c.tex0 >> 20) & 0x3F) == T8H) {
       static bool noted = false;
       if (!noted) { noted = true; ++g_stats.skippedDepthFog; }
+      ++g_stats.depthFogSprites;
+      const u64 kind = (((c.tex0 >> 37) & 0x3FFF) << 32) | (c.alpha & 0xFF000000FFull);
+      u32 k = 0;
+      while (k < g_stats.depthFogKindCount && g_stats.depthFogKinds[k] != kind) ++k;
+      if (k == g_stats.depthFogKindCount && k < 8) g_stats.depthFogKinds[g_stats.depthFogKindCount++] = kind;
       return;
     }
     // ... and its preparation: 8-pixel strips that read the depth buffer as a texture and copy depth bits into the frame

@@ -105,6 +105,12 @@ struct Stats {
   std::uint64_t shaded = 0;  // pixels shaded (written or rejected by the depth/alpha tests)
   std::uint64_t directTextures = 0;  // buffer copies that read GS memory directly (no wait, no decode)
   std::uint64_t skippedDepthFog = 0;  // 1 once the race's depth-fog pass has been skipped
+  // Counters for rarely used GS state (summarised at the end of the log):
+  std::uint64_t depthFogSprites = 0;      // R5: every sprite the depth-fog rule skipped ...
+  std::uint64_t depthFogKinds[8] = {};    // ... and the distinct (CLUT base << 32 | ALPHA) among them, the first eight
+  std::uint32_t depthFogKindCount = 0;
+  std::uint64_t highlight2Prims = 0;      // R6: textured triangles / sprites with TFX = HIGHLIGHT2 and TCC = 1
+  std::uint64_t foggedPrims = 0;          // N2: triangles / sprites with PRIM.FGE (vertex fog, not drawn)
   std::uint64_t flips = 0;            // changes of DISPFB1: frames the game finished
   std::uint64_t textureStale = 0, textureSame = 0;  // cached textures whose pages changed; of those, same bytes (not decoded)
 };

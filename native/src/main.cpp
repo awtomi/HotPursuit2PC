@@ -812,6 +812,7 @@ void RaiseGsInterrupt();  // INTC cause 0 (GS), used by GS SIGNAL/FINISH
 std::uint32_t g_intcPending = 0;  // INTC causes raised, waiting for the scheduler to deliver them
 std::uint32_t g_vifCycle = 0x0101;  // CL | WL << 8 (STCYCL)
 std::uint64_t g_vifCodes = 0, g_vifInterrupts = 0, g_vifStarts = 0;
+std::uint64_t g_vifUnpacks = 0, g_vifUnmaskedWithMask = 0;  // K2: UNPACKs that did not ask for the mask while STMASK was set
 std::uint32_t g_vifMark = 0;
 std::uint8_t g_vu1Micro[0x4000], g_vu1Data[0x4000], g_vu0Micro[0x1000], g_vu0Data[0x1000];  // vector unit memories
 
@@ -1056,6 +1057,8 @@ void RunVu1(std::uint32_t pc) {
 void VifUnpack(std::uint32_t cmd, std::uint32_t num, std::uint32_t imm, const std::vector<std::uint8_t>& d, std::size_t& pos) {
   const std::uint32_t cl = g_vifCycle & 0xFF, wl = (g_vifCycle >> 8) & 0xFF, vn = (cmd >> 2) & 3, vl = cmd & 3;
   const bool usn = (imm & 0x4000) != 0;
+  ++g_vifUnpacks;
+  g_vifUnmaskedWithMask += !(cmd & 0x10) && g_vifMask != 0;  // (the mask applies to them all the same, below)
   std::uint32_t dest = imm & 0x3FF;
   if (imm & 0x8000) dest += g_vifTops;
   const std::uint32_t total = num ? num : 256;
@@ -3880,6 +3883,21 @@ int wmain(int argc, wchar_t** argv) {
           if (InRam(o2 + 1200)) Log("    obj380=%08X +1160=%08X +1168=%08X", o2, Rd<std::uint32_t>(o2 + 1160), Rd<std::uint32_t>(o2 + 1168));
         }
       }
+    }
+    {  // the last lines: how often the run met the cases still to be fixed, to compare before and after
+      const gs::Stats& g = gs::GetStats();
+      std::string kinds;
+      for (std::uint32_t k = 0; k < g.depthFogKindCount; ++k) {
+        char t[40];
+        snprintf(t, sizeof t, "%s%04X/%llX", k ? " " : "", static_cast<std::uint32_t>(g.depthFogKinds[k] >> 32),
+                 static_cast<unsigned long long>(g.depthFogKinds[k] & 0xFFFFFFFFull));
+        kinds += t;
+      }
+      Log("counters: K2 unmasked UNPACK with STMASK set %llu of %llu; R5 depth-fog sprites skipped %llu, kinds (CLUT/ALPHA) %u%s [%s]; "
+          "R6 HIGHLIGHT2 primitives %llu; N2 vertex-fogged primitives %llu",
+          static_cast<unsigned long long>(g_vifUnmaskedWithMask), static_cast<unsigned long long>(g_vifUnpacks),
+          static_cast<unsigned long long>(g.depthFogSprites), g.depthFogKindCount, g.depthFogKindCount == 8 ? "+" : "", kinds.c_str(),
+          static_cast<unsigned long long>(g.highlight2Prims), static_cast<unsigned long long>(g.foggedPrims));
     }
     FrameStatsFinish();
     gs::Shutdown();
