@@ -4274,8 +4274,10 @@ void PaintWizard(Graphics& gr) {
       Button(gr, kWizStart, RectF(x0, 500, 320, 60), L"Let's Go", 0, 0, 34, true, Align::Left, Weight::Primary);
       break;
     case Step::Disc: {
-      heading(L"Your Disc", L"Insert your disc and it shows up here by itself. Already have an image of it? Select the .iso file: "
-                            L"it is read as it is, with no need to mount it.");
+      st::Outlined(gr, L"Your Disc", RectF(x0, ty, x1 - x0, 50), st::HeaderFamily(), FontStyleBold, 40, pal.text, Align::Left, 0.12f);
+      Body(gr, L"Insert your disc and it shows up here by itself. Already have an image of it? Select the .iso file: "
+               L"it is read as it is, with no need to mount it.", RectF(x0 + 2, ty + 50, x1 - x0 - 120, 46), pal.dim, 16.5f);
+      Body(gr, L"The game needs about 4 GB on this drive, or about 8 GB with HD textures.", RectF(x0 + 2, ty + 94, x1 - x0 - 4, 22), pal.text, 16);
       float y = 326;
       int row = 0;
       for (std::size_t i = 0; i < g.drives.size() && i < 3; ++i, y += 72, ++row) {

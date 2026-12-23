@@ -29,8 +29,8 @@ Desde la versión 0.2.0 hay una descarga lista para usar, así que puedes saltar
    programas no están firmados): haz clic en **Más información** y luego en **Ejecutar de todas formas**.
 4. Después sigue el **paso 2** (tu disco) y el **paso 5** (la preparación en el launcher) de más abajo.
 
-Necesitas unos 4 GB libres, casi todo para la copia de tu disco. ¿Prefieres compilarlo tú o quieres los últimos
-cambios? Sigue todos los pasos de abajo.
+Necesitas unos 4 GB libres sin texturas HD, casi todo para la copia de tu disco, y unos 8 GB con ellas.
+¿Prefieres compilarlo tú o quieres los últimos cambios? Sigue todos los pasos de abajo.
 
 ## Qué necesitas
 

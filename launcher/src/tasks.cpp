@@ -17,6 +17,7 @@
 #include "settings_groups.h"
 #include "storage.h"
 #include "iso_disc.h"
+#include "disk_need.h"
 #include "page_transition.h"
 #include "overlay.h"
 #include "overlay_ini.h"
@@ -463,8 +464,33 @@ bool StartCopy(Progress& pr, const fs::path& from, const fs::path& to, void* win
     std::uint64_t total = 0;
     for (const auto& f : files) total += f.second;
     pr.total = total;
+    // What an earlier, stopped run already copied whole is kept: the disc's files are told by the manifest's SHA-256.
+    std::vector<char> have(files.size(), 0);
+    std::uint64_t need = 0;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+      const auto& [file, size] = files[i];
+      const fs::path rel = fs::relative(file, from, ec), target = to / rel;
+      std::error_code e2;
+      if (fs::file_size(target, e2) == size && !e2) {
+        pr.SetStatus(i18n::F(L"Checking {0}", {rel.wstring()}));
+        const std::wstring name = rel.generic_wstring();
+        const auto m = std::find_if(std::begin(kManifest), std::end(kManifest), [&](const ManifestEntry& x) { return _wcsicmp(x.path, name.c_str()) == 0; });
+        std::string hex;
+        have[i] = m != std::end(kManifest) ? m->size == size && HashFile(target, hex, [&](DWORD) { return !pr.cancel.load(); }) && hex == m->sha256
+                                           : diskneed::SameBytes(file, target);
+      }
+      if (pr.cancel) return Finish(pr, L"Copy cancelled.", window, done);
+      if (!have[i]) need += size;
+    }
+    if (!diskneed::Fits(diskneed::FreeAt(to), need))
+      return Finish(pr, i18n::F(L"Not enough free space in the game folder: {0} are needed.", {FormatBytes(need)}), window, done);
     std::uint64_t base = 0;
-    for (const auto& [file, size] : files) {
+    for (std::size_t i = 0; i < files.size(); ++i) {
+      const auto& [file, size] = files[i];
+      if (have[i]) {
+        base += size;
+        continue;
+      }
       const fs::path target = to / fs::relative(file, from, ec);
       fs::create_directories(target.parent_path(), ec);
       pr.SetStatus(i18n::F(L"Copying {0}", {fs::relative(file, from, ec).wstring()}));

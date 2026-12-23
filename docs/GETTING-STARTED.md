@@ -28,8 +28,8 @@ and 4):
    aren't signed): click **More info**, then **Run anyway**.
 4. Then follow **step 2** (your disc) and **step 5** (the launcher's setup) below.
 
-You'll need about 4 GB of free space, most of it for the copy of your disc. Prefer to build it yourself, or want the
-very latest changes? Follow all the steps below.
+You'll need about 4 GB of free space without HD textures, mostly for the copy of your disc, and about 8 GB with them.
+Prefer to build it yourself, or want the very latest changes? Follow all the steps below.
 
 ## What you need
 

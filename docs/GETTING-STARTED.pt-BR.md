@@ -29,8 +29,8 @@ compilação (passos 1, 3 e 4):
    programas não são assinados): clique em **Mais informações** e depois em **Executar assim mesmo**.
 4. Depois siga o **passo 2** (seu disco) e o **passo 5** (a preparação no launcher) mais abaixo.
 
-Você vai precisar de uns 4 GB livres, quase tudo para a cópia do seu disco. Prefere compilar você mesmo ou quer as
-mudanças mais recentes? Siga todos os passos abaixo.
+Você vai precisar de uns 4 GB livres sem as texturas HD, quase tudo para a cópia do seu disco, e uns 8 GB com elas.
+Prefere compilar você mesmo ou quer as mudanças mais recentes? Siga todos os passos abaixo.
 
 ## O que você precisa
 

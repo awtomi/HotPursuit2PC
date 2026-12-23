@@ -29,8 +29,8 @@ compilation (étapes 1, 3 et 4) :
    (les programmes ne sont pas signés) : cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 4. Suivez ensuite l'**étape 2** (votre disque) et l'**étape 5** (la préparation dans le lanceur) ci-dessous.
 
-Il vous faut environ 4 Go libres, surtout pour la copie de votre disque. Vous préférez compiler vous-même, ou vous
-voulez les toutes dernières modifications ? Suivez toutes les étapes ci-dessous.
+Il vous faut environ 4 Go libres sans les textures HD, surtout pour la copie de votre disque, et environ 8 Go avec.
+Vous préférez compiler vous-même, ou vous voulez les toutes dernières modifications ? Suivez toutes les étapes ci-dessous.
 
 ## Ce qu'il vous faut
 

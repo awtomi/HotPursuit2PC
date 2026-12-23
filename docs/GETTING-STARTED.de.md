@@ -29,8 +29,8 @@ Seit Version 0.2.0 gibt es einen fertigen Download, du kannst also die Installat
    ausführen**.
 4. Mach dann mit **Schritt 2** (deine Disc) und **Schritt 5** (die Einrichtung im Launcher) weiter unten weiter.
 
-Du brauchst etwa 4 GB freien Platz, das meiste für die Kopie deiner Disc. Lieber selbst bauen oder die allerneuesten
-Änderungen? Dann folge allen Schritten unten.
+Du brauchst etwa 4 GB freien Platz ohne HD-Texturen, das meiste für die Kopie deiner Disc, und etwa 8 GB mit ihnen.
+Lieber selbst bauen oder die allerneuesten Änderungen? Dann folge allen Schritten unten.
 
 ## Was du brauchst
 

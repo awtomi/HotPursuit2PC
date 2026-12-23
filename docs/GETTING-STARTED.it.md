@@ -29,8 +29,8 @@ compilazione (passi 1, 3 e 4):
    (i programmi non sono firmati): fai clic su **Ulteriori informazioni** e poi su **Esegui comunque**.
 4. Poi segui il **passo 2** (il tuo disco) e il **passo 5** (la preparazione nel launcher) più sotto.
 
-Ti servono circa 4 GB liberi, quasi tutti per la copia del disco. Preferisci compilarlo tu o vuoi le ultimissime
-modifiche? Segui tutti i passi qui sotto.
+Ti servono circa 4 GB liberi senza le texture HD, quasi tutti per la copia del disco, e circa 8 GB con esse.
+Preferisci compilarlo tu o vuoi le ultimissime modifiche? Segui tutti i passi qui sotto.
 
 ## Cosa ti serve
 

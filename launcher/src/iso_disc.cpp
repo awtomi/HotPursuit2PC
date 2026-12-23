@@ -187,8 +187,16 @@ IsoError IsoImage::Extract(const fs::path& to, const std::function<bool(std::uin
     const std::u8string u = to.u8string();
     return failed.assign(u.begin(), u.end()), IsoError::WriteFailed;
   }
+  // Files a stopped run left here are written over, so they count as room.
+  std::uint64_t present = 0;
+  for (const IsoEntry& e : entries_) {
+    std::error_code e2;
+    if (e.dir) continue;
+    const std::uint64_t size = fs::file_size(to / fs::path(e.path), e2);
+    if (!e2) present += size < e.size ? size : e.size;
+  }
   const fs::space_info sp = fs::space(to, ec);
-  if (!ec && sp.available < total) return IsoError::NoSpace;
+  if (!ec && sp.available < total - present) return IsoError::NoSpace;
   std::uint64_t done = 0;
   std::vector<unsigned char> buffer(1 << 20);
   for (const IsoEntry& e : entries_) {

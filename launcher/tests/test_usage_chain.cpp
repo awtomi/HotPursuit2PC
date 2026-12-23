@@ -9,7 +9,9 @@
 #include <windows.h>
 
 #include <process.h>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 
 namespace {
 // This process's own data folder in the build tree (per pid: parallel ctest runs never share files); removed when the process ends.
@@ -357,6 +359,28 @@ TEST(launcher_reduce_animations_is_not_mirrored_into_the_games_reduce_motion) {
   c.performance = 1;
   launcher::SaveConfig(p, c);
   CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"overlay", L"reduce_motion", 99, game.c_str())), 0);
+}
+
+TEST(a_retried_disc_copy_keeps_the_files_already_copied) {
+  namespace fs = std::filesystem;
+  const fs::path from = TestPaths().data / L"drive", to = TestPaths().data / L"disc";
+  fs::create_directories(from);
+  std::ofstream(from / "ONE.BIN", std::ios::binary) << "first file";
+  std::ofstream(from / "TWO.BIN", std::ios::binary) << "second file";
+  const auto copy = [&] {
+    launcher::Progress pr;
+    CHECK(launcher::StartCopy(pr, from, to, nullptr, 0));
+    launcher::JoinWorker();
+    CHECK(pr.Error().empty());
+    CHECK_EQ(pr.bytes.load(), 21ull);
+  };
+  copy();
+  const auto old = fs::last_write_time(to / "ONE.BIN") - std::chrono::hours(48);
+  fs::last_write_time(to / "ONE.BIN", old);                     // left alone by the retry
+  std::ofstream(to / "TWO.BIN", std::ios::binary) << "second ...";  // cut short: copied again
+  copy();
+  CHECK(fs::last_write_time(to / "ONE.BIN") == old);
+  CHECK_EQ(fs::file_size(to / "TWO.BIN"), 11ull);
 }
 
 MINITEST_MAIN()
