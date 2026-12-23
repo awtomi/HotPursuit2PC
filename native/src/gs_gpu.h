@@ -42,6 +42,8 @@ int Scale();
 // HD texture filter (perf round 3, L10): false the shader's own filter (ADR 0023: anisotropic taps, trilinear), true the
 // GPU's sampler (mipmapped anisotropic filtering, cheaper on weak GPUs; REPEAT/CLAMP wraps only, others keep the shader's).
 void SetHdHardwareFilter(bool on);
+// Heavy blended batches (full-screen dust) at half the internal resolution per side (ADR 0046; off by default).
+void SetLowResDust(bool on);
 // 16:9 race HUD at the screen's edges (gpuscale::HudEdgeShift); `on` only for a 16:9 picture with the setting on.
 void SetHudEdges(bool on);
 // 16:9 pictures: the game's own black letterbox bars (pre-race camera, countdown) are drawn out to both screen edges (ADR 0021).

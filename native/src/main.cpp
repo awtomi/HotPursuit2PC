@@ -2887,6 +2887,19 @@ void PadPoll() {
     static const int dumpEvery = [] { const char* e = getenv("HP2_DUMP_EVERY"); return e ? atoi(e) : 0; }();
     if (dumpEvery > 0 && g_vblanks % static_cast<std::uint64_t>(dumpEvery * 60) == 0) gs::DumpFrame((".cache/native/frame_" + std::to_string(g_vblanks / 60) + ".bmp").c_str());
   }
+  {  // tests: HP2_LOWRES_DUST_WINDOWS="105-110,125-130": low-resolution dust on inside those game seconds, off outside
+    static const char* windows = std::getenv("HP2_LOWRES_DUST_WINDOWS");
+    std::uint64_t t = 0;
+    if (windows && ScriptTime(t)) {
+      const double now = static_cast<double>(t) * 1001.0 / 60000.0;
+      bool on = false;
+      for (const char* e = windows; e && *e; e = std::strchr(e, ','), e = e ? e + 1 : nullptr) {
+        double from = 0, to = 0;
+        if (std::sscanf(e, "%lf-%lf", &from, &to) == 2 && now >= from && now < to) on = true;
+      }
+      gs::OverrideLowResDust(on ? 1 : 0);
+    }
+  }
   {  // tests: HP2_DUMP_AT="130,176.5" game frame at those game seconds (at_<s>.bmp); HP2_SHOT_AT: the window picture (shot_<s>.bmp)
     struct At { std::uint64_t vblank; std::string name; bool window; };
     static const std::vector<At> at = [] {

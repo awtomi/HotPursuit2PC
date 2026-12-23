@@ -5,6 +5,7 @@
 
 #include "minitest.h"
 #include "perf_guard.h"
+#include "gs_lowres.h"
 #include "present_repeat.h"
 
 namespace {
@@ -301,6 +302,30 @@ TEST(guard_a_relapse_after_a_step_up_doubles_the_wait_until_a_new_race) {
   }
   g.NewRace();
   CHECK(g.UpHold() == dynres::Guard::kUpHold);
+}
+
+TEST(low_resolution_dust_measures_the_overdraw_inside_the_scissor) {
+  struct P { float x, y; };
+  const lowres::Rect clip{0, 0, 100, 100};
+  // 40 full-screen quads (two triangles each), one of them reaching far outside
+  const auto xy = [](std::size_t i) {
+    static const P quad[6] = {{0, 0}, {100, 0}, {0, 100}, {100, 0}, {100, 100}, {0, 100}};
+    return quad[i % 6];
+  };
+  const lowres::Cover c = lowres::Measure(240, clip, xy);
+  CHECK(c.layers > 39.9 && c.layers < 40.1);
+  CHECK(c.box.left == 0 && c.box.top == 0 && c.box.right == 100 && c.box.bottom == 100);
+  const auto outside = [](std::size_t i) {
+    static const P tri[3] = {{-100, -100}, {-50, -100}, {-100, -50}};
+    return tri[i % 3];
+  };
+  CHECK(lowres::Measure(3, clip, outside).box.Empty());
+  const auto odd = [](std::size_t i) {
+    static const P tri[3] = {{3, 5}, {11, 5}, {3, 13}};
+    return tri[i % 3];
+  };
+  const lowres::Cover o = lowres::Measure(3, clip, odd);  // even edges
+  CHECK(o.box.left == 2 && o.box.top == 4 && o.box.right == 12 && o.box.bottom == 14);
 }
 
 MINITEST_MAIN()

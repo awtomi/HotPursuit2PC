@@ -74,6 +74,8 @@ void RequestResolutionStepDown();
 void RequestResolutionStepUp();  // one level back up (never above the chosen one)
 int DrawScale();
 bool AutoResolution();
+// Tests (HP2_LOWRES_DUST_WINDOWS): overrides the low-resolution dust setting (-1: the setting).
+void OverrideLowResDust(int on);
 // The game draws its picture for 16:9 (the widescreen patches are in place, decided at start): the window shows it at 16:9.
 void SetWidePicture(bool wide);
 // A full-screen movie plays (its sound started): at 16:9 the window enlarges the picture 4/3 so the movie, drawn by the

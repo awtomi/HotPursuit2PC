@@ -7,6 +7,7 @@
 // texel addressing. Blending: the shader computes the source part of ((A - B) * C >> 7) + D and outputs C (0..128 scale ->
 // 0..1) as the second source; the destination part is fixed-function (SRC1_ALPHA factors, add/subtract).
 #include "gs_gpu.h"
+#include "gs_lowres.h"
 #include "present_repeat.h"
 
 #include "gfx_device.h"
@@ -520,6 +521,7 @@ struct Target {
   int lastRows = 0;
   bool wideAlpha = false;   // ADR 0043: alpha stored as a / 255 (a draw read its alpha byte as a palette index); SetAlphaRange converts
   u64 indexedClock = 0;     // g_clock of the last such indexed read (kIndexedHold)
+  u64 lowresClock = 0;      // g_clock + 1 of the last low-resolution batch (its alpha was not written: AlphaReadLater)
   u64 lastUsed = 0;         // g_clock of the last draw, sample, upload, read or picture (FreeIdleTargets)
   bool idleRead = false;    // FreeIdleTargets: its write-back is on the way
 };
@@ -950,7 +952,7 @@ std::mutex g_pictureMutex;
 
 struct Counters {
   u64 targetsDropped = 0, prims = 0, batches = 0, textureUploads = 0, targetsCreated = 0, feedbackCopies = 0, approximations = 0, uploads = 0, presents = 0,
-      readbacks = 0, alphaConversions = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
+      readbacks = 0, alphaConversions = 0, lowresBatches = 0, lowresAlphaBlend = 0, lowresAlphaSampled = 0, lowresAlphaRead = 0, feedbackPixels = 0;  // feedbackPixels: pixels copied by the self-sampling copies (fill/bandwidth cost estimate)
 } g_count, g_reported;
 std::map<u64, u64> g_approxAlpha;
 std::map<std::string, u64> g_notes;  // unimplemented features met (Note)  // ALPHA register values that were approximated (diagnostic)
@@ -1891,6 +1893,173 @@ ID3D11ShaderResourceView* CopyForSampling(const Target* t) {  // a copy of the t
   return g_copySrv;
 }
 
+// ---- heavy dust at half internal resolution (ADR 0046) ------------------------------------------------------------------------
+// The batch is drawn into an image at half the internal resolution per side, over a shrunk copy of the background, with its own
+// alpha collecting the share of the background still visible (T); the result is laid back over the full picture:
+// out = low + T * (full background - low background). Where nothing was drawn T is 1 and low equals its background, so the
+// pixel is unchanged. The target's alpha is not written by such a batch.
+const char kLowResHlsl[] = R"(
+Texture2D<float> Depth : register(t0);
+Texture2D<float4> Full : register(t1);
+Texture2D<float4> Low : register(t2);
+Texture2D<float4> LowBg : register(t3);
+SamplerState Linear : register(s0);
+float4 VS(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0, 1); }
+float PSDepth(float4 pos : SV_Position) : SV_Depth {  // the sample nearest the camera (GS: a larger z is nearer)
+  int2 p = int2(pos.xy) * 2;
+  return max(max(Depth.Load(int3(p, 0)), Depth.Load(int3(p + int2(1, 0), 0))), max(Depth.Load(int3(p + int2(0, 1), 0)), Depth.Load(int3(p + int2(1, 1), 0))));
+}
+float4 PSBackground(float4 pos : SV_Position) : SV_Target {
+  int2 p = int2(pos.xy) * 2;
+  float3 c = Full.Load(int3(p, 0)).rgb + Full.Load(int3(p + int2(1, 0), 0)).rgb + Full.Load(int3(p + int2(0, 1), 0)).rgb + Full.Load(int3(p + int2(1, 1), 0)).rgb;
+  return float4(c * 0.25, 1);
+}
+float4 PSComposite(float4 pos : SV_Position) : SV_Target {
+  float2 size;
+  Low.GetDimensions(size.x, size.y);
+  float2 uv = pos.xy * 0.5 / size;
+  float4 low = Low.SampleLevel(Linear, uv, 0);
+  return float4(low.rgb + low.a * (Full.Load(int3(pos.xy, 0)).rgb - LowBg.SampleLevel(Linear, uv, 0).rgb), 1);
+}
+)";
+struct LowImage {
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+};
+struct LowRes {
+  bool tried = false, ok = false;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader *psDepth = nullptr, *psBg = nullptr, *psComposite = nullptr;
+  ID3D11BlendState* blend = nullptr;
+  ID3D11SamplerState* linear = nullptr;
+  int w = 0, h = 0;  // the low images' size; `full` is twice that
+  LowImage colour, bg, full;
+  ID3D11Texture2D* depth = nullptr;
+  ID3D11DepthStencilView* dsv = nullptr;
+} g_low;
+std::atomic<bool> g_lowResDust{false};  // SetLowResDust
+constexpr u32 kRgbMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+
+void ReleaseLowImage(LowImage& i) {
+  Release(i.srv);
+  Release(i.rtv);
+  Release(i.tex);
+}
+void ReleaseLowRes() {  // the images (DropAll); shaders and states stay
+  ReleaseLowImage(g_low.colour);
+  ReleaseLowImage(g_low.bg);
+  ReleaseLowImage(g_low.full);
+  Release(g_low.dsv);
+  Release(g_low.depth);
+  g_low.w = g_low.h = 0;
+}
+bool MakeLowImage(LowImage& i, int w, int h) {
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = static_cast<UINT>(w);
+  d.Height = static_cast<UINT>(h);
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  d.SampleDesc.Count = 1;
+  d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  return SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &i.tex)) && SUCCEEDED(g_dev->CreateRenderTargetView(i.tex, nullptr, &i.rtv)) &&
+         SUCCEEDED(g_dev->CreateShaderResourceView(i.tex, nullptr, &i.srv));
+}
+// Shaders and states once, images at least w x h (low pixels). False: the batch is drawn the usual way.
+bool PrepareLowRes(int w, int h) {
+  if (!g_low.tried) {
+    g_low.tried = true;
+    ID3DBlob* err = nullptr;
+    const auto blob = [&](const char* entry, const char* model) {
+      ID3DBlob* out = nullptr;
+      if (FAILED(shadercache::Compile(kLowResHlsl, sizeof kLowResHlsl - 1, "gs_lowres", entry, model, D3DCOMPILE_OPTIMIZATION_LEVEL3, &out, &err))) Release(out);
+      Release(err);
+      return out;
+    };
+    if (ID3DBlob* b = blob("VS", "vs_5_0")) {
+      g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &g_low.vs);
+      Release(b);
+    }
+    const auto pixel = [&](const char* entry, ID3D11PixelShader** ps) {
+      if (ID3DBlob* b = blob(entry, "ps_5_0")) {
+        g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, ps);
+        Release(b);
+      }
+    };
+    pixel("PSDepth", &g_low.psDepth);
+    pixel("PSBackground", &g_low.psBg);
+    pixel("PSComposite", &g_low.psComposite);
+    D3D11_BLEND_DESC bd = {};
+    D3D11_RENDER_TARGET_BLEND_DESC& rt = bd.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D11_BLEND_ONE;
+    rt.DestBlend = D3D11_BLEND_INV_SRC1_ALPHA;
+    rt.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    rt.DestBlendAlpha = D3D11_BLEND_INV_SRC1_ALPHA;  // alpha collects T
+    rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    g_dev->CreateBlendState(&bd, &g_low.blend);
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dev->CreateSamplerState(&sd, &g_low.linear);
+    g_low.ok = g_low.vs && g_low.psDepth && g_low.psBg && g_low.psComposite && g_low.blend && g_low.linear;
+  }
+  if (!g_low.ok) return false;
+  if (w <= g_low.w && h <= g_low.h) return true;
+  w = std::max(w, g_low.w);
+  h = std::max(h, g_low.h);
+  ReleaseLowRes();
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = static_cast<UINT>(w);
+  d.Height = static_cast<UINT>(h);
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_D32_FLOAT;
+  d.SampleDesc.Count = 1;
+  d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  if (!MakeLowImage(g_low.colour, w, h) || !MakeLowImage(g_low.bg, w, h) || !MakeLowImage(g_low.full, w * 2, h * 2) ||
+      FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_low.depth)) || FAILED(g_dev->CreateDepthStencilView(g_low.depth, nullptr, &g_low.dsv))) {
+    ReleaseLowRes();
+    g_low.ok = false;  // (out of memory: not tried again)
+    return false;
+  }
+  g_low.w = w;
+  g_low.h = h;
+  return true;
+}
+// Whether the pending batch is heavy dust that may go to half resolution; `box` receives the pixels it covers.
+bool LowResCandidate(const Key& k, lowres::Rect& box) {
+  static const double minLayers = [] { const char* e = std::getenv("HP2_LOWRES_DUST_LAYERS"); return e ? std::atof(e) : lowres::kMinLayers; }();
+  constexpr u32 kRgb = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+  if (!g_lowResDust || g_scale < lowres::kMinScale || (g_scale & 1) || k.rt->is16 || k.srvIsRt || k.fromTarget || k.depthWrite ||
+      (k.writeMask & kRgb) != kRgb)
+    return false;
+  // (Cs - Cd) * As + Cd only: T is then the product of (1 - As)
+  if (k.c.blend[0] != 1 || k.c.blend[1] != 1 || k.c.blend[3] != 0 || k.srcBlend != D3D11_BLEND_ONE || k.destBlend != D3D11_BLEND_INV_SRC1_ALPHA ||
+      k.op != D3D11_BLEND_OP_ADD || k.c.misc[0] != 0 || (k.depthFunc && (!k.ds || !k.ds->srv)))
+    return false;
+  const float s = static_cast<float>(g_scale);
+  const lowres::Rect clip = {static_cast<int>(k.scissor.left), static_cast<int>(k.scissor.top), std::min(static_cast<int>(k.scissor.right), k.rt->w * g_scale),
+                             std::min(static_cast<int>(k.scissor.bottom), k.rt->rows * g_scale)};
+  struct P { float x, y; };
+  const lowres::Cover cover = lowres::Measure(g_verts.size(), clip, [&](std::size_t i) { return P{g_verts[i].x * s, g_verts[i].y * s}; });
+  if (cover.layers <= minLayers) return false;
+  if (k.failPass) {  // (a second pass for failing pixels is not reproduced)
+    Note("low-resolution dust: a heavy batch with AFAIL stays at full resolution");
+    return false;
+  }
+  box = cover.box;
+  return !box.Empty();
+}
+// Counts later readers of the alpha a low-resolution batch did not write (same refresh).
+void AlphaReadLater(const Key& k) {
+  if (!k.rt || k.rt->lowresClock != g_clock + 1) return;
+  const auto ad = [](u32 f) { return f == D3D11_BLEND_DEST_ALPHA || f == D3D11_BLEND_INV_DEST_ALPHA; };
+  if (ad(k.srcBlend) || ad(k.destBlend)) ++g_count.lowresAlphaBlend;
+  if (k.fromTarget && k.srv == k.rt->srv) ++g_count.lowresAlphaSampled;
+}
+
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
@@ -1988,8 +2157,79 @@ void Flush() {
   const bool blendOn = k.c.blend[0] != 0;
   Consts c = k.c;
   if (k.failPass) c.atest[3] = 1;  // first the passing pixels, as configured
-  NotePso(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn, k.depthFunc, k.depthWrite);
-  draw(c, BlendState(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn), DepthState(k.depthFunc, k.depthWrite));
+  lowres::Rect box;
+  const bool low = LowResCandidate(k, box) && PrepareLowRes((k.rt->w * g_scale + 1) / 2, (k.rt->rows * g_scale + 1) / 2);
+  if (!low) {
+    AlphaReadLater(k);
+    NotePso(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn, k.depthFunc, k.depthWrite);
+    draw(c, BlendState(k.srcBlend, k.destBlend, k.op, k.writeMask, blendOn), DepthState(k.depthFunc, k.depthWrite));
+  } else {
+    // the low rectangle, one pixel wider than the composite reads (bilinear)
+    const D3D11_RECT half = {std::max(0L, static_cast<LONG>(box.left / 2 - 1)), std::max(0L, static_cast<LONG>(box.top / 2 - 1)),
+                             std::min<LONG>(g_low.w, box.right / 2 + 1), std::min<LONG>(g_low.h, box.bottom / 2 + 1)};
+    const D3D11_BOX fullBox = {static_cast<UINT>(half.left * 2), static_cast<UINT>(half.top * 2), 0,
+                               static_cast<UINT>(std::min<LONG>(half.right * 2, k.rt->w * g_scale)),
+                               static_cast<UINT>(std::min<LONG>(half.bottom * 2, k.rt->rows * g_scale)), 1};
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    g_ctx->CopySubresourceRegion(g_low.full.tex, 0, fullBox.left, fullBox.top, 0, k.rt->tex, 0, &fullBox);
+    const D3D11_VIEWPORT lowVp = {0, 0, static_cast<float>(g_low.w), static_cast<float>(g_low.h), 0, 1};
+    ID3D11ShaderResourceView* nones[4] = {};
+    g_ctx->IASetInputLayout(nullptr);
+    g_ctx->VSSetShader(g_low.vs, nullptr, 0);
+    g_ctx->RSSetViewports(1, &lowVp);
+    g_ctx->RSSetScissorRects(1, &half);
+    g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    if (k.depthFunc) {
+      g_ctx->OMSetRenderTargets(0, nullptr, g_low.dsv);
+      g_ctx->OMSetDepthStencilState(DepthState(D3D11_COMPARISON_ALWAYS, true), 0);
+      g_ctx->PSSetShader(g_low.psDepth, nullptr, 0);
+      g_ctx->PSSetShaderResources(0, 1, &k.ds->srv);
+      g_ctx->Draw(3, 0);
+      g_ctx->PSSetShaderResources(0, 4, nones);
+    }
+    g_ctx->OMSetRenderTargets(1, &g_low.bg.rtv, nullptr);
+    g_ctx->OMSetDepthStencilState(DepthState(0, false), 0);
+    g_ctx->PSSetShader(g_low.psBg, nullptr, 0);
+    g_ctx->PSSetShaderResources(1, 1, &g_low.full.srv);
+    g_ctx->Draw(3, 0);
+    g_ctx->PSSetShaderResources(0, 4, nones);
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    const D3D11_BOX lowBox = {static_cast<UINT>(half.left), static_cast<UINT>(half.top), 0, static_cast<UINT>(half.right), static_cast<UINT>(half.bottom), 1};
+    g_ctx->CopySubresourceRegion(g_low.colour.tex, 0, lowBox.left, lowBox.top, 0, g_low.bg.tex, 0, &lowBox);
+    // the batch itself, same shader and constants, on the half grid: low pixel i stands for full pixels 2i, 2i + 1
+    g_ctx->OMSetRenderTargets(1, &g_low.colour.rtv, k.depthFunc ? g_low.dsv : nullptr);
+    const D3D11_VIEWPORT drawVp = {-0.25f, -0.25f, static_cast<float>(g_low.w), static_cast<float>(g_low.h), 0, 1};
+    const D3D11_RECT drawScissor = {static_cast<LONG>(box.left / 2), static_cast<LONG>(box.top / 2), static_cast<LONG>(box.right / 2), static_cast<LONG>(box.bottom / 2)};
+    g_ctx->RSSetViewports(1, &drawVp);
+    g_ctx->RSSetScissorRects(1, &drawScissor);
+    g_ctx->IASetInputLayout(g_layout);
+    g_ctx->VSSetShader(g_vs, nullptr, 0);
+    g_ctx->PSSetShader(g_ps, nullptr, 0);
+    if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
+    Consts lc = c;
+    lc.target[0] = static_cast<float>(g_low.w);
+    lc.target[1] = static_cast<float>(g_low.h);
+    lc.target[2] = static_cast<float>(g_scale / 2);
+    draw(lc, g_low.blend, DepthState(k.depthFunc, false));
+    g_ctx->PSSetShaderResources(0, 4, nones);
+    // laid back over the full picture; its alpha stays
+    g_ctx->OMSetRenderTargets(1, &k.rt->rtv, nullptr);
+    g_ctx->RSSetViewports(1, &vp);
+    const D3D11_RECT over = {box.left, box.top, box.right, box.bottom};
+    g_ctx->RSSetScissorRects(1, &over);
+    g_ctx->IASetInputLayout(nullptr);
+    g_ctx->VSSetShader(g_low.vs, nullptr, 0);
+    g_ctx->PSSetShader(g_low.psComposite, nullptr, 0);
+    ID3D11ShaderResourceView* in[3] = {g_low.full.srv, g_low.colour.srv, g_low.bg.srv};
+    g_ctx->PSSetShaderResources(1, 3, in);
+    g_ctx->PSSetSamplers(0, 1, &g_low.linear);
+    g_ctx->OMSetBlendState(BlendState(D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, kRgbMask, false), nullptr, 0xFFFFFFFF);
+    g_ctx->OMSetDepthStencilState(DepthState(0, false), 0);
+    g_ctx->Draw(3, 0);
+    g_ctx->PSSetShaderResources(0, 4, nones);
+    k.rt->lowresClock = g_clock + 1;
+    ++g_count.lowresBatches;
+  }
   if (k.failPass) {  // then the failing ones, with what AFAIL still lets them update
     c.atest[3] = 2;
     u32 mask = k.writeMask;
@@ -2616,6 +2856,7 @@ void DropAll() {  // every target and depth buffer (a new internal resolution, o
   Release(g_copySrv);
   Release(g_copyTex);
   g_copyW = g_copyH = 0;
+  ReleaseLowRes();
 }
 
 bool Covers(const Target* t, const std::vector<std::uint16_t>& pages) {
@@ -2725,6 +2966,7 @@ void StepUp(const char* why) {
 int Scale() { return g_scale; }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }
+void SetLowResDust(bool on) { g_lowResDust = on; }
 void SetAnisotropy(int taps) { g_aniso = std::clamp(taps, 1, 16); }
 void SetHdHardwareFilter(bool on) {
   if (on == g_hdHardware) return;
@@ -4526,6 +4768,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
   for (Target* t : g_targets) {
     if (!t->tex || !Covers(t, pages)) continue;
     t->lastUsed = g_clock;
+    if (t->lowresClock == g_clock + 1) ++g_count.lowresAlphaRead;
     if (t->readSerial == t->drawSerial) continue;  // GS memory already holds its current picture
     if (t->readClock == g_clock) {  // already read once this refresh and drawn into since: not again (the earlier picture stays)
       const bool serve = t->lastPx && !t->lastPx->empty();  // (HP2_COLOR_READBACK=0 never reaches ReadColor)
@@ -4737,6 +4980,9 @@ std::string StatsText() {
   out += "; " + std::to_string(readbacks) + " depth read-backs";
   out += "; self-sampling copies " + std::to_string(fbPixels / 1000000) + " MPix";
   out += "; " + std::to_string(conversions) + " alpha-range conversions";
+  if (c.lowresBatches)  // (heavy dust at half resolution; then what read the unwritten alpha in the same refresh, since start)
+    out += "; low-resolution dust batches " + std::to_string(c.lowresBatches) + " (alpha read after: blends " + std::to_string(c.lowresAlphaBlend) + ", sampled " +
+           std::to_string(c.lowresAlphaSampled) + ", read-backs " + std::to_string(c.lowresAlphaRead) + ")";
   if (CtxCheckOn()) out += "; context check: " + std::to_string(g_ctxForeign) + " foreign of " + std::to_string(g_ctxChecks) +
                          (GetModuleHandleW(L"RTSSHooks64.dll") ? " (RTSS hooks loaded)" : "");
   out += "; scale " + std::to_string(g_scale) + "x; " + shadercache::Summary();
