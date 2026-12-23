@@ -19,6 +19,10 @@ struct Shown {
 // An unchanged picture still goes to the swap chain this often (a covered window, a lost device).
 inline constexpr double kKeepAliveMs = 250.0;
 
+// GS thread: whether the GPU renderer's picture of this refresh is a new one for the window. `fresh` compares with the last GPU
+// picture only: after a refresh shown from GS memory the window holds that one, so the GPU's picture is new to it even unchanged.
+inline bool NewPicture(bool shown, bool fresh, bool windowHadGpuPicture) { return shown && (fresh || !windowHadGpuPicture); }
+
 // Window thread: whether this refresh's picture goes to the swap chain. Plans with more than one present per game tick
 // (ADR 0038) keep every refresh: their pacing counts them.
 inline bool SendPicture(bool fresh, int presentsPerTick, double msSinceSent) {

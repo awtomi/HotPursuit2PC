@@ -260,6 +260,13 @@ TEST(an_unchanged_picture_is_sent_only_as_a_keep_alive_or_for_multiple_presents)
   CHECK(repeat::SendPicture(false, 2, 8.3));
 }
 
+TEST(the_gpu_picture_is_new_after_a_refresh_shown_from_gs_memory) {
+  CHECK(repeat::NewPicture(true, false, false));  // GPU, memory, the same GPU target again: the window holds the memory picture
+  CHECK(!repeat::NewPicture(true, false, true));  // GPU, GPU unchanged
+  CHECK(repeat::NewPicture(true, true, true));
+  CHECK(!repeat::NewPicture(false, true, true));  // nothing shown by the GPU: the software path counts its own picture
+}
+
 TEST(guard_a_level_that_stays_far_too_slow_steps_down_again_after_3_seconds) {
   dynres::Guard g;
   CHECK(!g.Tick(Sec(20, 99, 30, 20)));

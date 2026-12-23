@@ -3738,9 +3738,9 @@ void DoPresent() {
     }
     {
       std::lock_guard<std::mutex> lock(g_frameMutex);
+      if (repeat::NewPicture(shown, fresh, g_gpuPicture)) ++g_pictureSeq;
       g_gpuPicture = shown;
       if (shown) ++g_frameSeq;
-      if (shown && fresh) ++g_pictureSeq;
     }
     if (shown) {
       ++g_stats.frames;
@@ -3766,6 +3766,7 @@ void DoPresent() {
   {
     std::lock_guard<std::mutex> lock(g_frameMutex);
     g_frame.swap(img);
+    g_gpuPicture = false;  // (also when the renderer was switched off: the GPU path above did not run)
     g_frameW = static_cast<int>(w);
     g_frameH = static_cast<int>(h);
     ++g_frameSeq;
