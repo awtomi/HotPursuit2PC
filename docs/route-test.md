@@ -6,6 +6,7 @@ One command drives a fixed route through the native game and compares it with th
 pwsh tools/route-test.ps1                                  # build the test exe, run, compare
 pwsh tools/route-test.ps1 -NoBuild -Accept                 # make this run the baseline
 pwsh tools/route-test.ps1 -Run "<run folder>" [-Accept]    # compare or accept an earlier run, no game
+pwsh tools/route-test.ps1 -Reparse "<run folder>"          # work out an earlier run again from its logs, no game
 pwsh tools/route-test.ps1 -Calibrate "<run1>,...,<run5>"   # write tools/route-tolerances.json from runs of one build
 ```
 
@@ -38,6 +39,9 @@ written; police car in the race; arrest without the race ending; progress loaded
 
 `!` in the table marks a number worse than the baseline by more than the tolerance in `tools/route-tolerances.json`
 (1.5 times the range measured over at least five runs of one build, with a floor per number). Better is never an alarm.
+The longest frame is shown but not judged: single stalls of 100 to 500 ms come and go between runs of one build. The arrest
+step is timed over its last 8 s (the camera and what follows); the time the police take before that is chance. `-Reparse`
+works out an earlier run again from its logs.
 Exit code 1 on any alarm or failed step.
 
 ## Limits

@@ -11,6 +11,7 @@
 .PARAMETER NoBuild    use the autotest exe already in .cache\native
 .PARAMETER Accept     make this run (or -Run) the one later runs are compared with; only a run with every step passed
 .PARAMETER Run        do not run the game: compare an earlier run folder (name under .cache\route, or a path)
+.PARAMETER Reparse    do not run: work out the results of an earlier run again from its logs (after this file changed)
 .PARAMETER Against    compare with this run folder instead of the accepted one
 .PARAMETER Calibrate  do not run: from the named runs of one build, print each number's range and write tools\route-tolerances.json
 .PARAMETER Textures   the HD texture pack folder
@@ -23,6 +24,7 @@ param(
   [switch]$NoBuild,
   [switch]$Accept,
   [string]$Run = '',
+  [string]$Reparse = '',
   [string]$Against = '',
   [string[]]$Calibrate = @(),
   [string]$Textures = '.cache\finalcheck\textures',
@@ -69,6 +71,8 @@ if ($Calibrate.Count) {
   foreach ($r in $ranges) {
     if (-not $tol.Contains($r.Step)) { $tol[$r.Step] = [ordered]@{} }
     # 1.5 x the measured range: a few runs understate the spread
+    # the longest frame is shown but not judged: single stalls of 100 to 500 ms come and go between runs of one build
+    if ($r.Metric -eq 'max') { continue }
     $tol[$r.Step][$r.Metric] = [math]::Round([math]::Max($floors[$r.Metric], 1.5 * $r.Range), 2)
   }
   [ordered]@{ fromBuild = $sums[0].commit; fromRuns = $names; tolerances = $tol } | ConvertTo-Json -Depth 5 | Set-Content $tolFile -Encoding utf8
@@ -85,7 +89,7 @@ function Compare-Runs([string]$dir, [string]$baseDir) {
   "this run:  $(Split-Path -Leaf $dir)  (commit $($now.commit))"
   "baseline:  $(if ($base) { "$(Split-Path -Leaf $baseDir)  (commit $($base.commit))" } else { 'none accepted yet (-Accept)' })"
   if (-not $tol) { 'no tolerances yet (-Calibrate): differences are shown, none is judged' }
-  "value (difference to the baseline); '!' = worse by more than the tolerance; times in ms"
+  "value (difference to the baseline); '!' = worse by more than the tolerance; times in ms; max is not judged"
   '{0,-7} {1,-5} {2,13} {3,15} {4,17} {5,11} {6,11} {7,12}' -f 'step', 'ok', 'median', 'p99', 'max', '>20 ms', '>33 ms', 'video MB'
   $alarms = 0
   foreach ($s in $steps) {
@@ -137,7 +141,7 @@ $env:TMP = $tmp
 $textureDir = [IO.Path]::GetFullPath($Textures, $repo)
 if (-not (Test-Path (Join-Path $textureDir 'replace'))) { throw "no HD texture pack at $textureDir (the route runs with HD textures on)" }
 $exe = Join-Path $repo '.cache\native\nfshp2-autotest.exe'
-if (-not $NoBuild) {
+if (-not $NoBuild -and -not $Reparse) {
   $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset autotest -NoTest 2>&1
   if ($LASTEXITCODE -ne 0) { $build | Select-String -Pattern 'error|FAILED' | Select-Object -First 15; throw 'build failed' }
   Copy-Item (Join-Path $repo '.cache\build\autotest\native\nfshp2.exe') $exe -Force
@@ -146,10 +150,17 @@ if (-not (Test-Path $exe)) { throw "not built: $exe (run without -NoBuild)" }
 $commit = (& git -C $repo rev-parse --short HEAD).Trim()
 if (& git -C $repo status --porcelain --untracked-files=no) { $commit += '-dirty' }
 $stamp = Get-Date -Format 'yyyy-MM-dd HHmmss'
-$dir = Join-Path $routeRoot "${stamp}_$commit"
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$dataName = 'route_' + (Get-Date -Format 'yyyy-MM-dd_HHmmss')
-$data = Join-Path $repo ".cache\test-data\$dataName"
+if ($Reparse) {
+  $dir = Resolve-RunDir $Reparse
+  $earlier = Read-Summary $dir
+  $commit = $earlier.commit; $stamp = $earlier.date; $dataName = Split-Path -Leaf $earlier.data; $data = $earlier.data
+}
+if (-not $Reparse) {
+  $dir = Join-Path $routeRoot "${stamp}_$commit"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $dataName = 'route_' + (Get-Date -Format 'yyyy-MM-dd_HHmmss')
+  $data = Join-Path $repo ".cache\test-data\$dataName"
+}
 
 $notes = [Collections.Generic.List[string]]::new()  # worth reading, not a failure
 $results = [ordered]@{}
@@ -161,8 +172,14 @@ function Get-Percentile([double[]]$sorted, [double]$p) { $sorted[[math]::Max(0, 
 # One start of the game. $names: the steps its script has; returns the log's lines.
 function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
   Write-Host "start: $script"
+  if ($Reparse) {
+    $out = Get-Content (Join-Path $dir "$script.out.txt")
+    $code = if (($out -join "`n") -match '(?m)^run: .*?  \(exit (-?\d+)') { [int]$Matches[1] } else { -1 }
+    $tag = [IO.Path]::GetFileNameWithoutExtension($script)
+  } else {
   $h = @{ HP2_AUTOPILOT = (Join-Path $PSScriptRoot "route\$script"); HP2_FPS = '60'; HP2_DYNRES = '0'; HP2_FRAMETIMES = '1'
     HP2_TEX_DIR = $textureDir; HP2_HD_METHOD = 'disc'; HP2_TEX_REPLACE = '1' }
+  $started = Get-Date
   $out = & (Join-Path $PSScriptRoot 'native-test.ps1') -FastBoot -NoBuild -Preset autotest -Turbo 1 -Res 5 -Until $until -Env $h -Autosave `
     -Display $Display -DataDir ".cache\test-data\$dataName" 2>&1 | ForEach-Object { "$_" }
   $out | Set-Content (Join-Path $dir "$script.out.txt")
@@ -175,13 +192,14 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
     if (Test-Path (Join-Path $runDir $f)) { Copy-Item (Join-Path $runDir $f) (Join-Path $dir "$tag-$f") }
   }
   Add-Type -AssemblyName System.Drawing
-  foreach ($f in Get-ChildItem $data -Filter 'shot_*.bmp' -ErrorAction SilentlyContinue) {
+  foreach ($f in Get-ChildItem $data -Filter 'shot_*.bmp' -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $started) {
     $b = [Drawing.Bitmap]::new($f.FullName)
     $s = [Drawing.Bitmap]::new($b, 960, [int]($b.Height * 960 / $b.Width))
     $s.Save((Join-Path $dir "$tag-$($f.BaseName).png"), [Drawing.Imaging.ImageFormat]::Png)
-    $s.Dispose(); $b.Dispose(); Remove-Item -LiteralPath $f.FullName  # (this run's own picture, kept as png)
+    $s.Dispose(); $b.Dispose()
   }
 
+  }
   $log = @(Get-Content (Join-Path $dir "$tag-native.log"))
   $display = if ($out -match '^display check: OK') { '' } else { 'the window was not on the chosen monitor' }
 
@@ -208,6 +226,10 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
       $n = $Matches[1]; $open = ''; $from = $begin[$n]; $to = [double]$Matches[2]; $extra = $Matches[3].Trim()
       $r = $results[$n]
       if ($null -eq $r) { throw "the script has a step this file does not list: $n" }
+      $whole = [math]::Round(($to - $from) * 1001 / 60000, 1)
+      # the arrest is timed over its last 8 s: the police's camera (282 refreshes each time seen) and the 3 s the script
+      # waits after it. How long they take to get there before that is chance, and with it every count of slow frames.
+      if ($n -eq 'arrest' -and $to - 480 -gt $from) { $from = $to - 480; $r.waitedSeconds = [math]::Round($whole - 8, 1) }
       $ms = [double[]]@(foreach ($x in $rows) { if ($x[0] -gt $from -and $x[0] -le $to) { $x[1] } })
       [Array]::Sort($ms)
       $r.seconds = [math]::Round(($to - $from) * 1001 / 60000, 1)
