@@ -7,6 +7,8 @@
 //   hold <buttons> until <condition> [timeout <s>]
 //   drive until <condition> [timeout <s>]     the driver (drive.h) has the pad
 //   park until <condition> [timeout <s>]      brake to a standstill and stay
+//   arrest [timeout <s>]                      stand for 30 s, drive for 30 s, and so on until race off: the police's arrest
+//                                             (standing alone does not do it when no pursuit has started yet)
 //   begin <step> | end <step> | shot <name> | route | log <text> | quit
 //   dump <file> [<address hex> <bytes>]        guest memory (all of it without the range) into the run's data folder
 //
@@ -26,7 +28,7 @@
 
 namespace autopilot {
 
-enum class Verb { Wait, Press, Hold, Drive, Park, Begin, End, Shot, Route, Dump, Log, Quit };
+enum class Verb { Wait, Press, Hold, Drive, Park, Arrest, Begin, End, Shot, Route, Dump, Log, Quit };
 enum class Until { None, Time, Screen, RaceOn, RaceOff, Menu };
 
 struct Command {
@@ -98,6 +100,7 @@ inline bool ParseScript(std::string_view text, std::vector<Command>& out, std::s
     else if (v == "hold") c.verb = Verb::Hold;
     else if (v == "drive") c.verb = Verb::Drive;
     else if (v == "park") c.verb = Verb::Park;
+    else if (v == "arrest") c.verb = Verb::Arrest, c.until = Until::RaceOff;
     else if (v == "begin") c.verb = Verb::Begin;
     else if (v == "end") c.verb = Verb::End;
     else if (v == "shot") c.verb = Verb::Shot;
@@ -233,6 +236,7 @@ class Script {
       }
       if (c.verb == Verb::Drive) out.who = Who::Driver;
       if (c.verb == Verb::Park) out.who = Who::Park;
+      if (c.verb == Verb::Arrest) out.who = age - 60.0 * static_cast<int>(age / 60.0) < 30.0 ? Who::Park : Who::Driver;
       if (c.verb == Verb::Hold) out.buttons = c.buttons;
       if (c.verb == Verb::Press) {
         const double phase = single ? age : age - 4.0 * static_cast<int>(age / 4.0);

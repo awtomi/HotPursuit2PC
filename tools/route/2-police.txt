@@ -24,9 +24,9 @@ drive until time 45
 end chase
 shot chase
 
-# stand until the police arrest (the race stops for its camera), then until it goes on again
+# until the police arrest (the race stops for its camera), then until it goes on again
 begin arrest
-park until race off timeout 150
+arrest timeout 480
 park until race on timeout 60
 wait until time 3
 end arrest

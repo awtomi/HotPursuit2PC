@@ -248,6 +248,18 @@ TEST(script_hands_the_pad_to_the_driver) {
 TEST(menu_means_a_screen_that_is_not_the_pause_menu) {
   std::vector<Command> c;
   std::string error;
+  CHECK(ParseScript("arrest timeout 300\n", c, error));
+  {
+    Script a(c);
+    const auto event = [](const Command&) {};
+    CHECK(a.Tick(0, "", true, event).who == Who::Park);
+    CHECK(a.Tick(29, "", true, event).who == Who::Park);
+    CHECK(a.Tick(31, "", true, event).who == Who::Driver);
+    CHECK(a.Tick(61, "", true, event).who == Who::Park);
+    a.Tick(62, "", false, event);
+    CHECK(a.Done());
+    CHECK(!a.Failed());
+  }
   CHECK(ParseScript("park until menu timeout 100\n", c, error));
   Script s(c);
   const auto event = [](const Command&) {};

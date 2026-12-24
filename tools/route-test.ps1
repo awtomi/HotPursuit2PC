@@ -5,7 +5,7 @@
 .DESCRIPTION
   Three starts on one new, isolated data folder: race (menu, dust, race on track 11, pause and resume, finish, save), police
   (chase, arrest) and load (the save is read back). 8x, 60 FPS, real time, automatic resolution off, HD textures on, a 1080p
-  computer monitor (test-env.ps1), never the TV. About 14 minutes. TEMP and TMP of the started processes are in .cache.
+  computer monitor (test-env.ps1), never the TV. About 14 to 19 minutes. TEMP and TMP of the started processes are in .cache.
   Results: .cache\route\<date time>_<commit>\ (git-ignored): <step>.json, summary.json, the logs, frame times and pictures.
   Exit code: 0 every step passed and nothing is worse than the accepted run beyond the tolerance; 1 otherwise.
 .PARAMETER NoBuild    use the autotest exe already in .cache\native
@@ -257,8 +257,10 @@ if (-not ($one.Window['save'] -match '^save: Write handle \d+, 70880 bytes -> 70
 $saved = Get-CardHash
 if (-not $saved) { Set-Fail 'save' 'no save file on the card' }
 
-$two = Invoke-Session '2-police.txt' @('chase', 'arrest') 600
+$two = Invoke-Session '2-police.txt' @('chase', 'arrest') 800
 if (-not ($two.Log -match '^race: start, track 11, .*car files read \[[^\]]*(CROWNVIC|COP)')) { Set-Fail 'chase' 'no police car in the race' }
+# the race also stops when it is over: an arrest shows no screen
+if ($two.Window['arrest'] -match '^screen: ') { Set-Fail 'arrest' 'the race ended, it was not an arrest' }
 
 $before = Get-CardHash
 $three = Invoke-Session '3-load.txt' @('load') 300
