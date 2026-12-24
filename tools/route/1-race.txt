@@ -1,0 +1,84 @@
+# Route, first start (tools/route-test.ps1): main menu, a Single Race on track 11 (World Racing, the Opel), the dust
+# stretch, pause and resume, the finish, the save. Commands: native/src/autopilot/script.h.
+# Pictures ("shot") stay outside the begin/end pairs: they cost a long frame and the pairs are timed.
+wait until screen "New Main Menu" timeout 120
+wait until time 2
+# the profile as a new player has it (0x2FC050: the game's profile block, what a save holds), for the load check
+dump fresh.bin 2FC050 70880
+
+begin menu
+wait until time 3
+press down
+wait until time 2
+press up
+wait until time 2
+press down
+wait until time 2
+end menu
+
+press cross until screen "Cops Off Mode Select"
+wait until time 2
+press down
+wait until time 1
+press cross until screen "Challenge"
+wait until time 2
+press cross until screen "Select Car"
+wait until time 3
+press cross until screen "Select Track"
+wait until time 2
+press cross until screen "Pre Race Stats" timeout 30
+wait until time 2
+press cross until race on timeout 40
+
+# the dust stretch: fixed input from the grid (throttle, then hard right along the verge), as in report 36's runs
+begin dust
+hold cross until time 8
+hold cross+right until time 45
+end dust
+shot dust
+route
+
+begin race
+drive until time 45
+end race
+
+begin pause
+press start until screen "Pause Menu" timeout 20
+wait until time 4
+press cross until race on timeout 20
+wait until time 2
+end pause
+
+begin finish
+drive until menu timeout 900
+end finish
+
+wait until time 4
+shot results
+press cross until screen "Best Lap Times"
+wait until time 3
+press cross until screen "Best Total Times"
+wait until time 3
+press cross until screen "End Game Menu"
+wait until time 4
+shot endmenu
+
+# Race Over menu: Restart Race, View Replay, View Lap Times, Quit Race; then "really quit?" (Cancel is preset)
+press down
+wait until time 1
+press down
+wait until time 1
+press down
+wait until time 1
+press cross
+wait until time 2
+press left
+wait until time 1
+begin save
+press cross
+wait until screen "New Main Menu" timeout 60
+wait until time 6
+end save
+shot saved
+wait until time 1
+quit

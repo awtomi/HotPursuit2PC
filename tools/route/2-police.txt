@@ -1,0 +1,35 @@
+# Route, second start: Hot Pursuit, Single Race on track 11: a police chase, then stop and be arrested. Both leave no save
+# behind: the start ends after the arrest's camera.
+wait until screen "New Main Menu" timeout 120
+wait until time 2
+press cross until screen "Cops On Mode Select"
+wait until time 2
+press down
+wait until time 1
+press down
+wait until time 1
+press cross until screen "Challenge"
+wait until time 2
+press cross until screen "Select Car"
+wait until time 3
+press cross until screen "Select Track"
+wait until time 2
+press cross until screen "Pre Race Stats" timeout 30
+wait until time 2
+press cross until race on timeout 40
+route
+
+begin chase
+drive until time 45
+end chase
+shot chase
+
+# stand until the police arrest (the race stops for its camera), then until it goes on again
+begin arrest
+park until race off timeout 150
+park until race on timeout 60
+wait until time 3
+end arrest
+shot arrested
+wait until time 1
+quit

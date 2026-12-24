@@ -1,0 +1,9 @@
+# Route, third start on the same data folder: the save of the first start must be in the game again.
+wait until screen "New Main Menu" timeout 120
+begin load
+wait until time 8
+end load
+dump loaded.bin 2FC050 70880
+shot loaded
+wait until time 1
+quit
