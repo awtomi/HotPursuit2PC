@@ -3611,7 +3611,10 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves
     const gpuscale::HudBox box = {xa, xb, ya, yb};
-    const bool piece = gpuscale::UiGroupPiece(g_screenPause, zlo, ((st.zbuf >> 32) & 1) != 0);  // (not the scene behind the pause)
+    // (not the scene behind the pause; and nothing of the autosave dialog, which has no corner pieces: its title's first word
+    // took over the shift of the logo still drawn while the screen came in)
+    static const std::uint32_t kAutosave = screenstate::Hash("Autosave");
+    const bool piece = g_screenHash != kAutosave && gpuscale::UiGroupPiece(g_screenPause, zlo, ((st.zbuf >> 32) & 1) != 0);
     if (piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
     static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
     for (std::size_t k = 0; k < g_uiGroupBoxes.size() && piece && !noGroups && !holdShift; ++k) {
