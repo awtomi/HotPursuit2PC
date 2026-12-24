@@ -21,7 +21,17 @@
       "binaryDir": "${sourceDir}/.cache/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "HP2_AUTOPILOT": "OFF",
         "HP2_BUILD_REFERENCE": "OFF"
+      }
+    },
+    {
+      "name": "autotest",
+      "displayName": "Autotest (release plus the test-only autopilot, ADR 0047; never shipped)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/.cache/build/autotest",
+      "cacheVariables": {
+        "HP2_AUTOPILOT": "ON"
       }
     },
     {
@@ -32,6 +42,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "HP2_DEV_HUD": "OFF",
+        "HP2_AUTOPILOT": "OFF",
         "HP2_BUILD_REFERENCE": "OFF"
       }
     },
@@ -52,6 +63,7 @@
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
     { "name": "dist", "configurePreset": "dist" },
+    { "name": "autotest", "configurePreset": "autotest" },
     { "name": "profile", "configurePreset": "profile" }
   ],
   "testPresets": [
@@ -63,6 +75,11 @@
     {
       "name": "release",
       "configurePreset": "release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "autotest",
+      "configurePreset": "autotest",
       "output": { "outputOnFailure": true }
     },
     {

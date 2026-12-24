@@ -27,6 +27,10 @@ if(HP2_DEV_HUD)
   add_compile_definitions(HP2_DEV_HUD)
 endif()
 
+# Test-only autopilot (ADR 0049): drives the game through the pad for tools/route-test.ps1. ON only in the "autotest" preset; a
+# release never has the code (checked by the test_autopilot_presence test and by tools/package-release.ps1).
+option(HP2_AUTOPILOT "Compile the test-only autopilot into the native runtime (never for a release)" OFF)
+
 # The reference build: the Play!-based launcher in engine/ (needs tools/fetch-play.ps1) and the converter's CLI and window.
 # A development oracle for the translator; nothing of it is in the package or the installer, so it is off by default.
 option(HP2_BUILD_REFERENCE "Also build the Play! reference launcher and the converter programs" OFF)

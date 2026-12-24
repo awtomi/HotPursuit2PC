@@ -15,7 +15,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('dev', 'release', 'dist', 'profile')] [string]$Preset = 'dev',
+  [ValidateSet('dev', 'release', 'dist', 'profile', 'autotest')] [string]$Preset = 'dev',
   [switch]$NoTest,
   [switch]$Fresh,
   [switch]$Reference,   # HP2_BUILD_REFERENCE=ON; the Play! launcher also needs tools/fetch-play.ps1

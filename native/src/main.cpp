@@ -36,6 +36,9 @@
 #include "virtual_disc.h"
 #include "app_identity.h"
 #include "audio.h"
+#ifdef HP2_AUTOPILOT
+#include "autopilot/autopilot.h"  // test-only (ADR 0049); not in a release
+#endif
 #include "streamer_speech.h"
 #include "escape_key.h"
 #include "race_log.h"
@@ -3174,6 +3177,14 @@ void PadPoll() {
     if (fire && bit) Log("esc: \"%s\" racing %d -> %s", screenName, racing ? 1 : 0, bit == esckey::kStart ? "Start" : "Triangle");
     pressed = static_cast<decltype(pressed)>(pressed | bit);  // (pressure: unset entries already read as 0xFF)
   }
+#ifdef HP2_AUTOPILOT
+  {  // test-only autopilot (ADR 0049): all of its input enters here, as a pad's would; it gets guest memory read-only
+    static const autopilot::Host host{[](const std::string& line) { Log("%s", line.c_str()); },
+                                      [](const std::string& file) { gs::RequestWindowShot(file.c_str()); }, userdata::Root()};
+    autopilot::Apply(host, {g_ram, kNativeRamSize, g_vblanks, screenName, racing}, pressed, &axes[2]);
+    if (autopilot::Finished()) Stop("autopilot: the script has ended");
+  }
+#endif
   gs::OverlayPad(static_cast<std::uint16_t>(pressed));  // settings overlay (Select+Start opens it); the game gets no input while it is open
   {
     static bool wasVisible = false, pendingConfirm = false;

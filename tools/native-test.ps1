@@ -56,6 +56,8 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 . (Join-Path $PSScriptRoot 'test-env.ps1')
 $screen = Get-TestDisplay $Display  # (throws before anything is built or launched)
 $data = New-TestData $repo $DataDir
+# (the autotest build, with the test-only autopilot of ADR 0049, keeps its own copy and log beside the normal test copy)
+$stem = if ($Preset -eq 'autotest') { 'nfshp2-autotest' } else { 'nfshp2-test' }
 if ($Autosave) { Assert-IsolatedData $repo $data }
 if ($Race) { $FastBoot = $true; $Press = (@($Hp2QuickRacePress, $Press) | Where-Object { $_ }) -join ',' }
 
@@ -68,7 +70,7 @@ if (-not $NoBuild) {
     & (Join-Path $repo '.cache\build\release\recomp\hp2recomp.exe') package (Join-Path $rom 'SLUS_203.62') $dll | Select-Object -Last 1
   }
   # tests run their own copy, so a game the user has open is not disturbed (a running exe cannot be replaced)
-  Copy-Item (Join-Path $repo ".cache\build\$Preset\native\nfshp2.exe") (Join-Path $out 'nfshp2-test.exe') -Force
+  Copy-Item (Join-Path $repo ".cache\build\$Preset\native\nfshp2.exe") (Join-Path $out "$stem.exe") -Force
 }
 
 $run = Join-Path $out ('test\' + (Get-Date -Format 'yyyy-MM-dd HHmmss'))
@@ -96,7 +98,7 @@ try {
   Push-Location $repo
   # real-time limit as a safety net: the game-time limit (--until) ends the run
   $codeArgs = if ($Code) { @('--code', (Resolve-Path $Code).Path) } else { @() }
-  & (Join-Path $out 'nfshp2-test.exe') --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
+  & (Join-Path $out "$stem.exe") --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
   $code = $LASTEXITCODE
 } finally {
   Pop-Location
@@ -104,8 +106,8 @@ try {
 }
 $watch.Stop()
 
-Copy-Item (Join-Path $data 'nfshp2-test.log') (Join-Path $run 'native.log')
-foreach ($f in 'nfshp2-test-stutter.log', 'frametimes.csv') {
+Copy-Item (Join-Path $data "$stem.log") (Join-Path $run 'native.log')
+foreach ($f in "$stem-stutter.log", 'frametimes.csv', 'autopilot-input.csv') {
   if (Test-Path (Join-Path $data $f)) { Copy-Item (Join-Path $data $f) (Join-Path $run $f) }
 }
 Add-Type -AssemblyName System.Drawing

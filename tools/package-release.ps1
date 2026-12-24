@@ -45,6 +45,9 @@ $files = @(
   (Join-Path $bin 'native\hp2-texup.exe')
 )
 foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Not built: $f" } }
+# the test-only autopilot (ADR 0049) never ships: checked on the very executable that goes into the zip
+$exeText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $bin 'native\nfshp2.exe')))
+if ($exeText.Contains('HP2-AUTOPILOT-TEST-ONLY') -or $exeText.Contains('HP2_AUTOPILOT')) { throw 'The release executable contains the test-only autopilot.' }
 
 $name = "HotPursuit2PC-v$Version-win64"
 $dist = Join-Path $repo '.cache\dist'
