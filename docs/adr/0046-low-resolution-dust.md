@@ -25,9 +25,11 @@ The two dust sheets (texture hashes `F2CF26028A5E2E6C`, 256x256, and `42023A0B4E
 at the game's own texels whatever the HD setting (`texpack::KeepOriginal`). They are recognised by their texels, not by how they
 are drawn, so light and heavy dust, every track and a pack made earlier are covered alike; a search of the disc's textures for
 puff sheets found these two. With a 4x copy a dust run had about 310 frames over 33 ms
-(8x, automatic resolution off), with the original about 70, with the original and the threshold of 8 layers 2 to 5.
+(8x, automatic resolution off), with the original about 70. Measured on the finished build, six runs with HD textures: 3 to 16
+(old build the same day: 320); four runs without: 0. What is left with HD comes mostly at the dust's onset, where the GPU falls
+behind with the HD road textures.
 
-- Triangles whose three vertex alphas are 0 are left out of this pass (about one in seven of the dust's), when the pixel's alpha
+- Triangles whose three vertex alphas are 0 are left out of this pass (about one in ten of the dust's), when the pixel's alpha
   follows the vertex's (modulate, or no texture alpha). With this blend they add nothing, and the pass writes neither depth nor
   the frame's alpha, so the picture is the same; the full-size path draws them. `HP2_LOWRES_DUST_SKIP=0` draws them here too.
 
