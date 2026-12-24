@@ -28,6 +28,7 @@
 #include <emmintrin.h>
 
 #include "game_running.h"
+#include "instance_lock.h"
 #include "input_glyphs.h"
 
 #include <algorithm>
@@ -7134,7 +7135,8 @@ void GameEnded() {
   g.cfg.lastPlayed = static_cast<std::int64_t>(std::time(nullptr));
   ++g.cfg.sessions;
   SaveConfig(g.paths, g.cfg);
-  const std::wstring reason = GameEndProblem(g.paths);
+  // (a second copy wrote no log: the one there belongs to the copy that is running)
+  const std::wstring reason = code == instance::kExitDataInUse ? std::wstring(i18n::T(instance::kDataInUseText)) : GameEndProblem(g.paths);
   g.problem = reason.empty() ? L"" : F(L"The game stopped: {0}", {reason});
   g.set = ui::Load();  // changed in the game with F1
   RefreshLists();

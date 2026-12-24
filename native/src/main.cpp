@@ -50,6 +50,7 @@
 #include "hp2_version.h"
 #include "hw_budget.h"
 #include "i18n.h"
+#include "instance_lock.h"
 #include "hwinfo.h"
 #include "memcard.h"
 #include "autosave_default.h"
@@ -3646,6 +3647,19 @@ int wmain(int argc, wchar_t** argv) {
     });
     const fs::path rom = discChoice.path, dll = codeChoice.path;
     if (checkOnly) return CheckPackage(rom, dll);
+    // one game per data folder (instance_lock.h): taken before anything in it is written (log rotation, settings, migration,
+    // the card and its backups) and held until the process ends
+    static instance::DataLock dataLock;
+    if (!dataLock.Take(userdata::Root())) {
+      fprintf(stderr, "another copy of the game is using this data folder: %s\n", to_utf8(userdata::Root()).c_str());
+      if (!std::getenv("HP2_NO_MESSAGEBOX")) {
+        ui::Load();  // (read only: the player's language)
+        const std::wstring text = std::wstring(i18n::T(instance::kDataInUseText)) +
+                                  L"\n\n" + userdata::Root().wstring();
+        MessageBoxW(nullptr, text.c_str(), L"Need for Speed Hot Pursuit 2", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+      }
+      return instance::kExitDataInUse;
+    }
     // the log is named after the executable (a test copy does not overwrite the log of a game being played)
     {
       wchar_t self[MAX_PATH] = {};

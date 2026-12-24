@@ -22,6 +22,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- A second copy of the game on the same data folder says that the game is already running and closes before it writes anything, so two copies can no longer overwrite each other's saves and settings. Copies on different data folders still run side by side.
 -- The HD filter's hardware setting now applies to roads, dust and other 3D surfaces too (it only changed flat pictures before). The default setting looks as before.
 - Pause in 16:9: the logo no longer lands at its 4:3 place in some pauses, and pieces of the scenery behind the menu are no longer shifted along with it.
 - Select Car in 16:9: the selected brand's logo and its neighbours are back, on both sides of the white box as in 4:3.

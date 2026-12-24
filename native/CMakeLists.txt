@@ -17,6 +17,8 @@ if(HP2_DEV_HUD)
 endif()
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME nfshp2)
 if(BUILD_TESTING)
+  hp2_add_test(test_instance_lock SOURCES tests/test_instance_lock.cpp src/i18n.cpp LIBS user32)  # one game per data folder: mutex name, second holder
+  target_include_directories(test_instance_lock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_userdata SOURCES tests/test_userdata.cpp src/userdata.cpp)  # data root order, migration copy, zip, rotation, atomic writes
   target_include_directories(test_userdata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_crash_log SOURCES tests/test_crash_log.cpp)  # previous log kept, size limit, crash line (header only)
