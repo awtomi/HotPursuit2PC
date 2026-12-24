@@ -19,4 +19,14 @@ inline std::uint32_t Hash(const char* s) {  // FNV-1a; 0 for no screen
 // The pause menu and its pages ("Pause Menu", "PauseOptions", ...): a menu over the frozen race.
 inline bool IsPause(const char* s) { return s && std::strncmp(s, "Pause", 5) == 0; }
 
+// The screens a finished event shows over its replay. They are menus with no panel the renderer could tell them by: taken
+// for the race HUD, their pieces at the sides were pushed to the frame's edges ("Memo | ry Card", a points column cut off).
+inline bool IsAfterRace(const char* s) {
+  static const char* const kNames[] = {"Events Unlocked", "Reward menu", "Race Results", "Best Lap Times", "Best Total Times", "End Game Menu", "Autosave"};
+  if (s)
+    for (const char* name : kNames)
+      if (std::strcmp(s, name) == 0) return true;
+  return false;
+}
+
 }  // namespace screenstate

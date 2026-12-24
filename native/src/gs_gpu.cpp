@@ -613,6 +613,7 @@ struct HdSamplerSet {
 std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
 std::atomic<std::uint32_t> g_screenHash{0};  // SetScreenName: the game's own current screen (0: none known)
 std::atomic<bool> g_screenPause{false};
+std::atomic<bool> g_screenAfterRace{false};  // (results, rewards, autosave: menus, whatever they draw)
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
 bool g_active = false;  // the renderer draws (SetActive: the Renderer setting or HP2_GPU)
 constexpr int kTargetHeight = 1024;
@@ -3048,6 +3049,7 @@ void SetHdHardwareFilter(bool on) {
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }
 void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);
+  g_screenAfterRace = screenstate::IsAfterRace(name);
   const std::uint32_t before = g_screenHash.load();
   g_screenHash = screenstate::Hash(name);
   if (BustedOn() && g_screenHash.load() != before) {
@@ -3170,7 +3172,7 @@ std::atomic<bool> g_gridShown{false};
 u64 g_recodedClock = 0;  // g_clock + 1 of the last such picture
 bool RecodedFrame() { return g_recodedClock != 0 && g_clock + 1 - g_recodedClock <= 1; }  // (one refresh may start between the picture and its text)
 bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presents (pause, its pages, Starting Grid), or a front-end screen is up
-  return g_screenPause || (!RecodedFrame() && ((g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive()));  // (the game's own pause screen is authoritative)
+  return g_screenPause || g_screenAfterRace || (!RecodedFrame() && ((g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive()));  // (the game's own pause screen is authoritative)
 }
 bool FeActive() { return g_feCur >= 10 || (g_feSeen != 0 && g_frames <= g_feSeen + 3); }
 // Mouse control of the game's menus (mouse_nav.h): the text glyphs of a menu frame (small textured sprites in the front end's

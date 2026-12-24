@@ -780,4 +780,11 @@ TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups
   CHECK(!gpuscale::UiGroupPiece(true, 0.4f, true) && !gpuscale::UiGroupPiece(true, 1.f, false));
 }
 
+TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
+  for (const char* name : {"Events Unlocked", "Reward menu", "Race Results", "Best Lap Times", "Best Total Times", "End Game Menu", "Autosave"}) CHECK(screenstate::IsAfterRace(name));
+  CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)
+  CHECK(!screenstate::IsAfterRace("Pre Race Stats"));
+  CHECK(!screenstate::IsAfterRace(nullptr));
+}
+
 MINITEST_MAIN()
