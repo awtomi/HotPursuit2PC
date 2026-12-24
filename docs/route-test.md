@@ -50,7 +50,7 @@ pwsh tools/route-test.ps1 -Record .cache\route\rec1     # a normal live run that
 pwsh tools/route-test.ps1 -Replay .cache\route\rec1     # the same input again, every state check must be equal
 ```
 The live autopilot run stays the default. A recording or replay run uses the virtual clock, so its frame times are
-not the live run's; compare a replay with another replay of the same recording (`-Against`), not with the accepted baseline.
+not the live run's (slower frames, ADR 0050); compare a replay with another replay of the same recording (`-Against`), not with the accepted baseline.
 A step fails if the replay does not end with all checks equal.
 
 ## Limits

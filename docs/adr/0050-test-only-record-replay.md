@@ -55,3 +55,9 @@ log says where.
 - A recording is bound to the game code package and to the guest-visible behaviour of the build that made it; a change in the
   runtime that alters what the guest sees (disc, card, pad, scheduling) ends equality.
 - Effect voices end by the sample's length, not by the mixer's envelope.
+- Frame times of a recorded or replayed run are worse than a player's: waiting for the depth read-back alone gave the dust
+  stretch 96 frames over 20 ms (8x) against 5 without it in a live run; a replay showed about 210. Compare a replay with a
+  replay of the same recording only. A read-back with a fixed delay in refreshes would be deterministic without the wait
+  (not built).
+- At another render scale all state values stay equal, but a hash of all of RAM does not: the depth values the game reads
+  back depend on the scale (they reach only the sun glare's drawing data).
