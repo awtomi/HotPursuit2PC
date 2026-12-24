@@ -15,6 +15,8 @@
 .PARAMETER Against    compare with this run folder instead of the accepted one
 .PARAMETER Calibrate  do not run: from the named runs of one build, print each number's range and write tools\route-tolerances.json
 .PARAMETER Textures   the HD texture pack folder
+.PARAMETER Record     the live run also records each start's input into this folder (ADR 0050)
+.PARAMETER Replay     drive from the recordings in this folder instead of the autopilot; every state check must be equal
 .EXAMPLE
   pwsh tools/route-test.ps1
   pwsh tools/route-test.ps1 -Run "2026-12-24 030000_5ba4487" -Accept
@@ -27,6 +29,8 @@ param(
   [string]$Reparse = '',
   [string]$Against = '',
   [string[]]$Calibrate = @(),
+  [string]$Record = '',
+  [string]$Replay = '',
   [string]$Textures = '.cache\finalcheck\textures',
   [string]$Display = $(if ($env:HP2_TEST_DISPLAY) { $env:HP2_TEST_DISPLAY } else { 'VG259QM5A' })
 )
@@ -155,6 +159,12 @@ if ($Reparse) {
   $earlier = Read-Summary $dir
   $commit = $earlier.commit; $stamp = $earlier.date; $dataName = Split-Path -Leaf $earlier.data; $data = $earlier.data
 }
+if ($Record -and $Replay) { throw '-Record and -Replay cannot be used together' }
+if ($Record) { $Record = [IO.Path]::GetFullPath($Record, $repo); New-Item -ItemType Directory -Force -Path $Record | Out-Null }
+if ($Replay) {
+  $Replay = [IO.Path]::GetFullPath($Replay, $repo)
+  foreach ($n in '1-race', '2-police', '3-load') { if (-not (Test-Path (Join-Path $Replay "$n.hp2rec"))) { throw "no recording '$n.hp2rec' in $Replay" } }
+}
 if (-not $Reparse) {
   $dir = Join-Path $routeRoot "${stamp}_$commit"
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -179,6 +189,10 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
   } else {
   $h = @{ HP2_AUTOPILOT = (Join-Path $PSScriptRoot "route\$script"); HP2_FPS = '60'; HP2_DYNRES = '0'; HP2_FRAMETIMES = '1'
     HP2_TEX_DIR = $textureDir; HP2_HD_METHOD = 'disc'; HP2_TEX_REPLACE = '1' }
+  $recording = "$([IO.Path]::GetFileNameWithoutExtension($script)).hp2rec"
+  if ($Record) { $h.HP2_RECORD = Join-Path $Record $recording }
+  if ($Replay) { $h.Remove('HP2_AUTOPILOT'); $h.HP2_REPLAY = Join-Path $Replay $recording }
+  if ($Record -or $Replay) { $h.HP2_BUILD_ID = $commit }
   $started = Get-Date
   $out = & (Join-Path $PSScriptRoot 'native-test.ps1') -FastBoot -NoBuild -Preset autotest -Turbo 1 -Res 5 -Until $until -Env $h -Autosave `
     -Display $Display -DataDir ".cache\test-data\$dataName" 2>&1 | ForEach-Object { "$_" }
@@ -254,6 +268,7 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
     if ($open) { $window[$open].Add($line) }
   }
   $done = [bool]($log -match '^autopilot: done ')
+  $differs = if ($Replay -and -not ($log -match '^replay: OK:')) { "the replay does not match: $($log -match '^replay: (MISMATCH|FAIL)' | Select-Object -First 1)" } else { '' }
   foreach ($n in $names) {
     $r = $results[$n]
     if ($failed.ContainsKey($n)) { $r.result = 'fail'; $r.reason = $failed[$n] }
@@ -261,7 +276,7 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
     elseif ($r.result -ne 'pass' -and $failed.Count) { $r.reason = "not reached: $(($failed.Values | Select-Object -First 1))" }
     if ($r.errors.Count) { $r.result = 'fail'; $r.reason = "errors in the log: $($r.errors[0])" }
     # problems of the whole start count against every step of it
-    foreach ($problem in @($(if ($code -ne 0) { "the game ended with exit code $code" }), $display, $(if (-not $done -and -not $failed.Count) { 'the script did not finish (see the log)' }), $(if ($loose.Count) { "error in the log outside the steps: $($loose[0])" })) | Where-Object { $_ }) {
+    foreach ($problem in @($(if ($code -ne 0) { "the game ended with exit code $code" }), $display, $differs, $(if (-not $done -and -not $failed.Count) { 'the script did not finish (see the log)' }), $(if ($loose.Count) { "error in the log outside the steps: $($loose[0])" })) | Where-Object { $_ }) {
       $r.result = 'fail'; $r.reason = $problem
     }
   }

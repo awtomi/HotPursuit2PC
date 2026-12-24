@@ -44,6 +44,15 @@ step is timed over its last 8 s (the camera and what follows); the time the poli
 works out an earlier run again from its logs.
 Exit code 1 on any alarm or failed step.
 
+## Recordings (ADR 0050)
+```
+pwsh tools/route-test.ps1 -Record .cache\route\rec1     # a normal live run that also records its three starts
+pwsh tools/route-test.ps1 -Replay .cache\route\rec1     # the same input again, every state check must be equal
+```
+The live autopilot run stays the default. A recording or replay run uses the virtual clock, so its frame times are
+not the live run's; compare a replay with another replay of the same recording (`-Against`), not with the accepted baseline.
+A step fails if the replay does not end with all checks equal.
+
 ## Limits
 - The driving differs from run to run (rivals, traffic, crashes), so the `finish` step in particular has wide tolerances:
   small slowdowns there do not show. `menu`, `dust`, `race`, `pause` and `load` are steadier.
