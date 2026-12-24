@@ -40,9 +40,9 @@ void SetScale(int n);
 void StepDown(const char* why);
 void StepUp(const char* why);  // one level up, never above the requested scale
 int Scale();
-// HD texture filter (perf round 3, L10): false the shader's own filter (ADR 0023: anisotropic taps, trilinear), true the
-// GPU's sampler (mipmapped anisotropic filtering, cheaper on weak GPUs; REPEAT/CLAMP wraps only, others keep the shader's).
-void SetHdHardwareFilter(bool on);
+// HD texture filter (L10, ADR 0051): 0 the shader's own filter (ADR 0023: anisotropic taps, trilinear), 1 the
+// GPU's sampler (mipmapped anisotropic filtering; REPEAT/CLAMP wraps only, others keep the shader's), -1 automatic.
+void SetHdFilter(int filter);
 // Heavy blended batches (full-screen dust) at half the internal resolution per side (ADR 0046; off by default).
 void SetLowResDust(bool on);
 // 16:9 race HUD at the screen's edges (gpuscale::HudEdgeShift); `on` only for a 16:9 picture with the setting on.

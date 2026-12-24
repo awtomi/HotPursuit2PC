@@ -265,9 +265,12 @@ Settings Load() {
   g_iniMon = monenum::LoadSaved(ini);  // [display] monitor: the list is read again (the monitors may have changed since the last Load)
   g_monsReady = false;
   s.monitor = OptionOf(g_iniMon);      // a monitor that is not connected shows as Auto and the ini keeps its value (see Save)
-  s.hdFilter = GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()) ? 1 : 0;
+  {  // hd_filter is never written by the game: no key = automatic (-1)
+    const int v = static_cast<int>(GetPrivateProfileIntW(L"graphics", L"hd_filter", s.hdFilter, ini.c_str()));
+    s.hdFilter = v < 0 ? -1 : v != 0;
+  }
   s.autoResolution = GetPrivateProfileIntW(L"graphics", L"auto_resolution", s.autoResolution, ini.c_str()) ? 1 : 0;
-  if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) ? 1 : 0;
+  if (const char* e = std::getenv("HP2_HD_FILTER")) s.hdFilter = std::atoi(e) < 0 ? -1 : std::atoi(e) != 0;
   if (const char* e = std::getenv("HP2_DYNRES")) s.autoResolution = std::atoi(e) ? 1 : 0;
   i18n::Set(s.language);
   if (const char* e = std::getenv("HP2_ASPECT")) s.aspect = std::clamp(std::atoi(e), 0, 3);  // tests: without touching the file

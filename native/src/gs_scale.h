@@ -444,12 +444,24 @@ inline UiMode UiCornerMode(float x0, float x1, float y0, float y1, float frameW,
 // the far end of depth, depth not written.
 inline bool UiGroupPiece(bool paused, float zlo, bool zmsk) { return !paused || (zlo >= 0.99f && zmsk); }
 
-// The shader's hd.z for a draw of an HD replacement. Its size is the anisotropic taps; negative selects the GPU's own sampler
-// ([graphics] hd_filter = hardware). With the shader's filter, 3D meshes (triangles with mip levels, e.g. the road) always get 16
-// taps along the long axis (the grazing asphalt keeps its grain); the hardware filter is left in place for them too.
-inline float HdTapsForDraw(bool hardware, int taps, unsigned primType, bool mipped) {
-  if (hardware) return -static_cast<float>(taps);
-  return primType >= 3 && primType <= 5 && mipped ? 16.f : static_cast<float>(taps);
+// Which filter samples a texture pack's replacement: [graphics] hd_filter in hp2native.ini or HP2_HD_FILTER. 0 = the shader's
+// (ADR 0023), 1 = the GPU's own sampler, no key = automatic (ADR 0051).
+constexpr int kHdFilterAuto = -1;
+// Automatic: from this internal scale on, the shader's filter on the 3D scene does not fit a 60 FPS frame (ADR 0051).
+constexpr int kHdHardwareFromScale = 6;
+// Anisotropy of 3D meshes, under either filter.
+constexpr int kHdMeshAniso = 16;
+
+// The shader's hd.z for a draw of an HD replacement. Its size is the anisotropic taps; negative selects the GPU's own sampler.
+// `taps` is the setting's value at this scale; 3D meshes (triangles with mip levels, e.g. the road) get kHdMeshAniso instead (the
+// grazing asphalt keeps its grain). Region-wrapped textures are always sampled by the shader: with a negative value it takes that
+// many taps.
+inline float HdTapsForDraw(int filter, int scale, int taps, unsigned primType, bool mipped, bool regionWrap) {
+  const bool mesh = primType >= 3 && primType <= 5 && mipped;
+  const float shader = static_cast<float>(mesh ? kHdMeshAniso : taps);
+  if (filter == kHdFilterAuto) return scale >= kHdHardwareFromScale && mesh && !regionWrap ? -shader : shader;
+  if (filter == 0) return shader;
+  return -static_cast<float>(mesh && !regionWrap ? kHdMeshAniso : taps);
 }
 
 // The corner groups among `n` boxes (boxes up to 150 x 100 columns take part): the group's box and direction (-1 left, +1 right)
@@ -760,6 +772,12 @@ inline float UiPanelLift(const HudBox& p, const HudBox* earlier, int n, float fr
   if (top >= p.y1) return 0.f;
   const float lift = p.y1 - top + gap;
   return p.y0 - lift >= frameH * (100.f / 448.f) ? lift : 0.f;  // (stays below the top corner zone)
+}
+
+// The automatic choice again, once a draw's vertices are known: the HUD and the menus are drawn at the far end of depth (IsHudFarZ;
+// the 3D world is far below it) and keep the shader's filter, so they look as before. `zMax`: the primitive's largest depth.
+inline float HdTapsForDepth(int filter, float taps, float zMax) {
+  return filter == kHdFilterAuto && taps < 0.f && IsHudFarZ(zMax) ? -taps : taps;
 }
 
 // Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it

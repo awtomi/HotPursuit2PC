@@ -742,13 +742,39 @@ TEST(hud_far_z_is_not_a_halo) {
   CHECK(!gpuscale::IsHudFarZ(0.0039f));
 }
 
-TEST(the_hardware_hd_filter_also_applies_to_triangles) {
+// HdTapsForDraw(filter, scale, taps, primType, mipped, regionWrap); negative = the GPU's sampler
+TEST(the_automatic_hd_filter_is_the_gpus_only_for_3d_meshes_from_6x) {
   using gpuscale::HdTapsForDraw;
-  for (unsigned prim = 0; prim < 7; ++prim) CHECK_EQ(HdTapsForDraw(true, 2, prim, true), -2.f);  // negative: the GPU's sampler
-  CHECK_EQ(HdTapsForDraw(false, 2, 3, true), 16.f);  // the shader's filter: 3D meshes keep 16 taps
-  CHECK_EQ(HdTapsForDraw(false, 2, 4, true), 16.f);
-  CHECK_EQ(HdTapsForDraw(false, 2, 6, true), 2.f);   // sprites
-  CHECK_EQ(HdTapsForDraw(false, 2, 3, false), 2.f);  // no mip levels
+  const int a = gpuscale::kHdFilterAuto;
+  for (unsigned prim = 3; prim <= 5; ++prim) {
+    for (int scale : {6, 8, 16}) CHECK_EQ(HdTapsForDraw(a, scale, 2, prim, true, false), -16.f);
+    for (int scale : {1, 2, 3, 4}) CHECK_EQ(HdTapsForDraw(a, scale, 4, prim, true, false), 16.f);  // below: as before
+  }
+  CHECK_EQ(HdTapsForDraw(a, 8, 2, 3, true, true), 16.f);    // region wrap: the shader's, as before
+  CHECK_EQ(HdTapsForDraw(a, 8, 2, 6, true, false), 2.f);    // sprites
+  CHECK_EQ(HdTapsForDraw(a, 8, 2, 3, false, false), 2.f);   // no mip levels
+}
+
+TEST(the_hd_filter_setting_wins_over_the_automatic_choice) {
+  using gpuscale::HdTapsForDraw;
+  for (int scale : {1, 4, 6, 8, 16}) {
+    CHECK_EQ(HdTapsForDraw(0, scale, 2, 3, true, false), 16.f);  // the shader's filter: 3D meshes keep 16 taps
+    CHECK_EQ(HdTapsForDraw(0, scale, 2, 6, true, false), 2.f);
+    CHECK_EQ(HdTapsForDraw(0, scale, 2, 3, false, false), 2.f);
+    CHECK_EQ(HdTapsForDraw(1, scale, 2, 3, true, false), -16.f);  // the GPU's: meshes get the same anisotropy
+    for (unsigned prim = 0; prim < 7; ++prim) CHECK_EQ(HdTapsForDraw(1, scale, 2, prim, false, false), -2.f);
+    CHECK_EQ(HdTapsForDraw(1, scale, 2, 4, true, true), -2.f);  // region wrap: the shader samples it, with the setting's taps
+  }
+}
+
+TEST(the_automatic_hd_filter_leaves_the_hud_and_the_menus_to_the_shader) {
+  using gpuscale::HdTapsForDepth;
+  const int a = gpuscale::kHdFilterAuto;
+  CHECK_EQ(HdTapsForDepth(a, -16.f, 0.004f), -16.f);  // the 3D world
+  CHECK_EQ(HdTapsForDepth(a, -16.f, 1.0f), 16.f);     // HUD: the shader's value, as before
+  CHECK_EQ(HdTapsForDepth(a, 2.f, 0.0f), 2.f);
+  CHECK_EQ(HdTapsForDepth(1, -16.f, 1.0f), -16.f);    // an explicit GPU sampler stays everywhere
+  CHECK_EQ(HdTapsForDepth(0, 16.f, 1.0f), 16.f);
 }
 
 TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups) {

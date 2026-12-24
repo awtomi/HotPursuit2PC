@@ -691,7 +691,7 @@ std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<bool> g_wantLowResDust{true};  // Settings::lowResDust
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
-std::atomic<bool> g_wantHdHardware{false};  // Settings::hdFilter (L10)
+std::atomic<int> g_wantHdFilter{-1};  // Settings::hdFilter (L10, ADR 0051)
 std::atomic<bool> g_wantAutoRes{true};      // Settings::autoResolution (L12)
 std::atomic<int> g_lowResDustOverride{-1};  // OverrideLowResDust
 std::atomic<bool> g_stepUpAsked{false};     // RequestResolutionStepUp
@@ -710,7 +710,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
   g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
-  g_wantHdHardware = s.hdFilter != 0;
+  g_wantHdFilter = s.hdFilter;
   g_wantLowResDust = s.lowResDust != 0;
   g_wantAutoRes = s.autoResolution != 0;
   mousenav::SetEnabled(s.mouseMenus != 0);  // "Mouse in game menus"
@@ -3766,7 +3766,7 @@ void DoPresent() {
     gpu::SetHudEdges(g_wantHudEdges && g_widePicture);  // (16:9 pictures only)
     gpu::SetLetterboxWide(g_wantLetterboxWide && g_widePicture);
     gpu::SetAnisotropy(g_wantAniso);
-    gpu::SetHdHardwareFilter(g_wantHdHardware);
+    gpu::SetHdFilter(g_wantHdFilter);
     // [graphics] lowres_dust (ADR 0046, on unless 0; F1 menu, live); HP2_LOWRES_DUST=0/1 wins
     static const char* lowResEnv = std::getenv("HP2_LOWRES_DUST");
     const bool lowResDust = lowres::Wanted(lowResEnv, g_wantLowResDust);

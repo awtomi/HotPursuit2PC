@@ -604,12 +604,11 @@ bool SameKey(const Key& a, const Key& b) {
 
 std::atomic<bool> g_hudEdges{false};  // SetHudEdges
 std::atomic<int> g_aniso{16};         // SetAnisotropy
-bool g_hdHardware = false;            // SetHdHardwareFilter (GS thread)
-// L10: the four wrap combinations (s0 u/v repeat, s1 repeat/clamp, s2 clamp/repeat, s3 clamp/clamp) for one anisotropy, made on first use
+int g_hdFilter = gpuscale::kHdFilterAuto;  // SetHdFilter (GS thread)
+// L10: the four wrap combinations (s0 u/v repeat, s1 repeat/clamp, s2 clamp/repeat, s3 clamp/clamp) per anisotropy, made on first use
 struct HdSamplerSet {
-  int aniso = 0;
   ID3D11SamplerState* s[4] = {};
-} g_hdSamplers;
+} g_hdSamplers[17];
 std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
 std::atomic<std::uint32_t> g_screenHash{0};  // SetScreenName: the game's own current screen (0: none known)
 std::atomic<bool> g_screenPause{false};
@@ -1855,30 +1854,29 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
 }
 
 // The HD anisotropic taps: capped by the internal scale (G1; HP2_ANISO_FULL=1 = the setting as it is). The shader's taps, or the
-// GPU sampler's MaxAnisotropy with the hardware filter (L10).
+// GPU sampler's MaxAnisotropy with the hardware filter (L10); 3D meshes have their own (gpuscale::HdTapsForDraw).
 int HdTaps() {
   static const bool anisoFull = std::getenv("HP2_ANISO_FULL") != nullptr;
   return anisoFull ? g_aniso.load() : std::max(1, g_aniso.load() / std::max(1, g_scale));
 }
-void BindHdSamplers() {
-  const int a = HdTaps();
-  if (g_hdSamplers.aniso != a) {
-    for (ID3D11SamplerState*& s : g_hdSamplers.s) Release(s);
+void BindHdSamplers(int aniso) {
+  const int a = std::clamp(aniso, 1, 16);
+  HdSamplerSet& set = g_hdSamplers[a];
+  if (!set.s[0]) {
     for (int i = 0; i < 4; ++i) {
       D3D11_SAMPLER_DESC d = {};
       d.Filter = a > 1 ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
       d.AddressU = (i & 2) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
       d.AddressV = (i & 1) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
       d.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-      d.MaxAnisotropy = static_cast<UINT>(std::clamp(a, 1, 16));
+      d.MaxAnisotropy = static_cast<UINT>(a);
       d.ComparisonFunc = D3D11_COMPARISON_NEVER;
       d.MaxLOD = D3D11_FLOAT32_MAX;
-      g_dev->CreateSamplerState(&d, &g_hdSamplers.s[i]);
+      g_dev->CreateSamplerState(&d, &set.s[i]);
       perf::Add(perf::g.stateCreates, 1);
     }
-    g_hdSamplers.aniso = a;
   }
-  g_ctx->PSSetSamplers(0, 4, g_hdSamplers.s);
+  g_ctx->PSSetSamplers(0, 4, set.s);
 }
 
 // Development (HP2_CTX_CHECK=1): just before each batch's Draw, the pixel shader, texture and render target bound on the shared
@@ -2149,7 +2147,7 @@ void Flush() {
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
   if (k.palette) g_ctx->PSSetShaderResources(1, 1, &g_palSrv);
-  if (k.c.hd[2] < 0) BindHdSamplers();  // (bound at every such batch: the presenter binds its own samplers on this context)
+  if (k.c.hd[2] < 0) BindHdSamplers(static_cast<int>(-k.c.hd[2]));  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
       UINT slot;
@@ -2538,7 +2536,8 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       // The internal scale already averages scale x scale sub-pixels per output pixel along both axes, so the HD taps shrink with it
       // (8x: 2 taps, 4x: 4, 1x: 16); HP2_ANISO_FULL=1 keeps the setting as it is.
       c.hd[2] = static_cast<float>(HdTaps());
-      if (c.hd[0] > 0) c.hd[2] = gpuscale::HdTapsForDraw(g_hdHardware, HdTaps(), static_cast<unsigned>(st.prim & 7), c.hd[1] > 0);
+      if (c.hd[0] > 0)
+        c.hd[2] = gpuscale::HdTapsForDraw(g_hdFilter, g_scale, HdTaps(), static_cast<unsigned>(st.prim & 7), c.hd[1] > 0, c.wrap[0] > 1 || c.wrap[1] > 1);
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
       // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)
@@ -2795,7 +2794,9 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
       const GpuTexture& ge = gt->second;
       const unsigned wx = static_cast<unsigned>(st.clamp & 3), wy = static_cast<unsigned>((st.clamp >> 2) & 3);
       const bool sharp = (st.scissor & kHudSharpBit) != 0;
-      const char* branch = (g_hdHardware && wx <= 1 && wy <= 1) ? "HdHardware" : "HdSample";
+      const bool gpuSampler = gpuscale::HdTapsForDraw(g_hdFilter, g_scale, 1, static_cast<unsigned>(st.prim & 7), ge.hd[1] > 0, wx > 1 || wy > 1) < 0 &&
+                              (g_hdFilter != gpuscale::kHdFilterAuto || !gpuscale::IsHudFarZ(g[0].z));
+      const char* branch = (gpuSampler && wx <= 1 && wy <= 1) ? "HdHardware" : "HdSample";
       DiagNote("uvdraw: %llX x %.1f-%.1f y %.1f-%.1f u %.2f-%.2f v %.2f-%.2f tw %.0f th %.0f 1x %ux%u wrap %u%u glyph %d ink %d sharpbit %d branch %s fst %d scale %d",
                static_cast<unsigned long long>(ge.fullHash), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0), static_cast<double>(y1), static_cast<double>(std::min(U[ix0], U[ix1])),
                static_cast<double>(std::max(U[ix0], U[ix1])), static_cast<double>(std::min(V[iy0], V[iy1])), static_cast<double>(std::max(V[iy0], V[iy1])), static_cast<double>(tw), static_cast<double>(th), tex.w, tex.h,
@@ -2875,7 +2876,9 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
     }
   }
   float maxY = 0;  // rows the primitive reaches (inside the scissor): the GS memory the target now stands for
-  for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y);
+  float maxZ = 0;
+  for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y), maxZ = std::max(maxZ, v[i].z);
+  k.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, k.c.hd[2], maxZ);  // (by the vertices, so not part of the memoised key)
   const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
   // (rows below the texture: a taller one first; GrowTarget / GrowDepth draw the pending batch before they swap textures)
   if (rows > k.rt->rows) GrowTarget(k.rt, rows);
@@ -3040,10 +3043,10 @@ int Scale() { return g_scale; }
 void SetHudEdges(bool on) { g_hudEdges = on; }
 void SetLowResDust(bool on) { g_lowResDust = on; }
 void SetAnisotropy(int taps) { g_aniso = std::clamp(taps, 1, 16); }
-void SetHdHardwareFilter(bool on) {
-  if (on == g_hdHardware) return;
+void SetHdFilter(int filter) {
+  if (filter == g_hdFilter) return;
   Flush();
-  g_hdHardware = on;
+  g_hdFilter = filter;
   ++g_texturesEpoch;  // (the batch-key memo knows the hd sign through this epoch)
 }
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }

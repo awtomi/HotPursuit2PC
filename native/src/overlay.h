@@ -31,7 +31,7 @@ struct Settings {
   int language = 0;    // i18n::Lang of the launcher and this menu (first start: Windows' display language)
   int padLayout = 0;   // controller layout (controls.h): 0 Classic (PS2), 1 Modern (triggers), 2 Custom (made in the launcher)
   // ini only ([graphics], not in the menu; the launcher's presets may write them; perf round 3):
-  int hdFilter = 0;        // hd_filter: texture-pack textures filtered by 0 the shader (ADR 0023), 1 the GPU's sampler (weak GPUs)
+  int hdFilter = -1;       // hd_filter: texture-pack textures filtered by 0 the shader (ADR 0023), 1 the GPU's sampler, -1 automatic (ADR 0051)
   int autoResolution = 1;  // auto_resolution: 1 the internal resolution steps down when rendering keeps the game slow (never up)
   int hdTextures = 2;  // [textures] (not saved by Save): 0 Original (1x / Off) = replace=0, 1 2x, 2 4x, 3 8x = replace=1 + hd_scale (hd_option.h)
   audiogain::Volumes vol;  // [audio] master / music / effects / radio, percent: changed live in the menu Audio panel (no Apply)
