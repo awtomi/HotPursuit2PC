@@ -38,6 +38,8 @@
 #include "audio.h"
 #ifdef HP2_AUTOPILOT
 #include "autopilot/autopilot.h"  // test-only (ADR 0049); not in a release
+#include "autopilot/session.h"    // test-only recording and replay (ADR 0050)
+#include "autopilot/voice_clock.h"
 #endif
 #include "streamer_speech.h"
 #include "escape_key.h"
@@ -372,6 +374,14 @@ std::map<std::uint32_t, std::uint32_t> g_hw;                       // hardware r
 void PadPoll();
 void PadActDma(std::uint32_t src);
 std::uint64_t g_vblanks = 0, g_steps = 0, g_syscalls = 0, g_rpcCalls = 0;
+#ifdef HP2_AUTOPILOT
+// Test-only (ADR 0050): while a run is recorded or replayed, everything the guest can see of time comes from its own progress.
+bool g_lockstep = false;
+replay::Clock g_vclock;
+std::unique_ptr<replay::Voices> g_vvoices;  // the sound effect voices in game time
+#else
+constexpr bool g_lockstep = false;
+#endif
 std::unordered_map<std::uint32_t, std::uint64_t> g_funcCount;  // function -> entries (traced packages)
 std::vector<std::uint32_t> g_funcOrder;                        // functions in order of their first entry
 LARGE_INTEGER g_qpf, g_nextVblank;
@@ -408,6 +418,9 @@ void AnchorClock() {  // once per refresh: exact again, and the cycle rate refin
 // when the refresh time or the anchor changes: once per refresh), so the check made after every 64 code entries costs a
 // __rdtsc and no floating-point conversion.
 bool VblankDue() {
+#ifdef HP2_AUTOPILOT
+  if (g_lockstep) return g_vclock.Due(g_vblanks);
+#endif
   if (g_qpcPerTsc <= 0.0) return NowQpc() >= g_nextVblank.QuadPart;
   static LONGLONG stampNext = -1;
   static std::uint64_t stampAnchor = 0, deadline = 0;
@@ -1328,6 +1341,12 @@ std::uint64_t HwRead(std::uint8_t*, std::uint32_t address, std::uint32_t size) {
   if (a >= 0x10000000 && a < 0x10002000) {  // timers: Tn_COUNT from host time
     if ((a & 0xFF) == 0x00) {
       ++g_events;  // (time moves: a loop reading it is not idle; other registers change only through events)
+#ifdef HP2_AUTOPILOT
+      if (g_lockstep) {
+        g_vclock.Consume(replay::kReadCycles);
+        return g_vclock.Timer();
+      }
+#endif
       const LONGLONG now = NowQpc();
       return static_cast<std::uint32_t>(now * 9765 / g_qpf.QuadPart * 16) & 0xFFFF;  // ~bus clock / 256
     }
@@ -1491,6 +1510,12 @@ void System(std::uint8_t* state, std::uint32_t raw) {
       const std::uint64_t whole = static_cast<std::uint64_t>(now / g_qpf.QuadPart);
       const std::uint64_t rest = static_cast<std::uint64_t>(now % g_qpf.QuadPart);
       v = static_cast<std::uint32_t>(whole * 294912000ull + rest * 294912000ull / static_cast<std::uint64_t>(g_qpf.QuadPart));
+#ifdef HP2_AUTOPILOT
+      if (g_lockstep) {
+        g_vclock.Consume(replay::kReadCycles);
+        v = g_vclock.Count();
+      }
+#endif
     }
     if (rt) s.gpr[rt][0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(v)));
   } else {  // mtc0
@@ -1763,6 +1788,15 @@ void DeliverInterrupts() {
   }
   LARGE_INTEGER now;
   now.QuadPart = NowQpc();
+#ifdef HP2_AUTOPILOT
+  if (g_lockstep) {  // the guest's time decides which refresh is due; the real one is then waited for (normal speed)
+    if (!g_vclock.Due(g_vblanks)) now.QuadPart = g_nextVblank.QuadPart - 1;
+    else {
+      if (!g_turboMax) WaitUntilQpc(g_nextVblank.QuadPart);
+      now.QuadPart = std::max(NowQpc(), g_nextVblank.QuadPart);
+    }
+  }
+#endif
   if (now.QuadPart >= g_nextVblank.QuadPart) {
     AnchorClock();
     {  // the real time between refreshes (ms): the pacing the player sees, logged with the perf lines
@@ -1797,6 +1831,9 @@ void DeliverInterrupts() {
     perf::turbo.store(g_turbo != 1.0 || g_turboMax, std::memory_order_relaxed);
     ++g_vblanks;
     ++g_events;  // (the refresh writes the pad, the vsync flags and the patches)
+#ifdef HP2_AUTOPILOT
+    if (g_lockstep) g_vvoices->Refresh();
+#endif
     ApplyGamePatches();
     LogAutosaveFlag();
     LogOverwriteQuestion();
@@ -2399,6 +2436,9 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
           if (f.lsn && bytes) {
             std::vector<std::uint8_t> data(bytes);
             if (DiscRead(f.lsn * 2048ull + f.pos, data.data(), bytes)) audio::SpuWrite(at, data.data(), bytes);
+#ifdef HP2_AUTOPILOT
+            if (g_lockstep) g_vvoices->Write(at, data.data(), bytes);
+#endif
           }
           f.pos += bytes;
         }
@@ -2419,17 +2459,35 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
         if (na >= 3 && s < 512) g_sampleAddress[s] = word(3);
         break;
       case 0x00:
-        if (na >= 6 && s < 512 && c[i + 3] < 48) audio::VoiceSetup(c[i + 3], g_sampleAddress[s], c[i + 6], c[i + 4], c[i + 5]);
+        if (na >= 6 && s < 512 && c[i + 3] < 48) {
+          audio::VoiceSetup(c[i + 3], g_sampleAddress[s], c[i + 6], c[i + 4], c[i + 5]);
+#ifdef HP2_AUTOPILOT
+          if (g_lockstep) g_vvoices->Setup(c[i + 3], g_sampleAddress[s], c[i + 6]);
+#endif
+        }
         break;
       case 0x18: case 0x19:
-        if (na >= 1 && s < 48 && !voiceStream(s)) audio::VoiceKeyOn(s);
+        if (na >= 1 && s < 48 && !voiceStream(s)) {
+          audio::VoiceKeyOn(s);
+#ifdef HP2_AUTOPILOT
+          if (g_lockstep) g_vvoices->KeyOn(s);
+#endif
+        }
         break;
       case 0x04:
-        if (na >= 1 && s < 48 && !voiceStream(s)) audio::VoiceKeyOff(s);
+        if (na >= 1 && s < 48 && !voiceStream(s)) {
+          audio::VoiceKeyOff(s);
+#ifdef HP2_AUTOPILOT
+          if (g_lockstep) g_vvoices->KeyOff(s);
+#endif
+        }
         break;
       case 0x03:
         if (na >= 2 && s < 48 && !voiceStream(s)) {
           audio::VoicePitch(s, c[i + 3]);
+#ifdef HP2_AUTOPILOT
+          if (g_lockstep) g_vvoices->Pitch(s, c[i + 3]);
+#endif
         } else if (na >= 2 && s < 48) {  // a stream's voice: the pause menu sets the pitch to 0 and back (the song must
           // stop where it is, or it ends early and the game moves to the next one)
           const bool music = g_music.active && (s == g_music.voice[0] || s == g_music.voice[1]);
@@ -2476,6 +2534,9 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
             const std::uint32_t bytes = MovieIndex(g_aviLsn);
             Log("streamer: vblank %llu movie sound: AVI at sector %u, %u bytes", static_cast<unsigned long long>(g_vblanks), g_aviLsn, bytes);
             ch.audioStarted = bytes != 0;
+#ifdef HP2_AUTOPILOT
+            if (g_lockstep && bytes) ch.durationVblanks = VblanksFor(bytes / 2, ch.rate);
+#endif
             if (bytes) audio::StreamStart(0, &MovieRead, 0, bytes, 2, 0x8000u, c[i + 6], c[i + 4], c[i + 4]);
             break;
           }
@@ -2579,13 +2640,13 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
   for (int k = 0; k < 2; ++k) {  // music (slots 0 and 1) and speech (slot 2)
     StreamerChannel& ch = k == 0 ? g_music : g_speech;
     if (ch.active && !ch.pausedAt &&
-        (ch.audioStarted ? !audio::StreamPlaying(k == 0 ? 0 : 2) : g_vblanks - ch.start >= ch.durationVblanks)) {
+        (ch.audioStarted && !g_lockstep ? !audio::StreamPlaying(k == 0 ? 0 : 2) : g_vblanks - ch.start >= ch.durationVblanks)) {
       ch.active = false;  // it ended: the slot leaves the reply
       static int logged = 0;
       if (logged++ < 20000) Log("streamer: vblank %llu %s ended", static_cast<unsigned long long>(g_vblanks), k == 0 ? "music" : "speech");
     }
     if (!ch.active) continue;
-    const std::uint64_t bytes = ch.audioStarted ? audio::StreamFramesPlayed(k == 0 ? 0 : 2) * 16 / 28  // per voice, PS-ADPCM bytes
+    const std::uint64_t bytes = ch.audioStarted && !g_lockstep ? audio::StreamFramesPlayed(k == 0 ? 0 : 2) * 16 / 28  // per voice, PS-ADPCM bytes
                                                 : ((ch.pausedAt ? ch.pausedAt : g_vblanks) - ch.start) * ch.rate * 16 / 28 * 1001 / 60000;
     const std::uint32_t pos = static_cast<std::uint32_t>(bytes & 0xFFFF), wraps = static_cast<std::uint32_t>(bytes >> 16);
     if (k == 0) {
@@ -2599,7 +2660,11 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
   }
   for (std::uint32_t v = 0; v < 48 && entries < 60; ++v) {  // sound effects: slot = voice
     std::uint32_t at = 0, start = 0;
-    if (!voiceStream(v) && audio::VoicePlaying(static_cast<int>(v), &at, &start)) entry(v, v, 0, 0, start, at, true);
+    bool playing = !voiceStream(v) && audio::VoicePlaying(static_cast<int>(v), &at, &start);
+#ifdef HP2_AUTOPILOT
+    if (g_lockstep) playing = !voiceStream(v) && g_vvoices->Playing(static_cast<int>(v), &at, &start);
+#endif
+    if (playing) entry(v, v, 0, 0, start, at, true);
   }
   w[0] = entries;
   const std::uint32_t t = 1 + entries * 6;  // first word after the entries
@@ -2794,8 +2859,16 @@ void RumbleUpdate(bool active) {
           sp.left, sp.right, static_cast<unsigned long long>(g_vblanks));
   }
 }
+#ifdef HP2_AUTOPILOT
+const autopilot::Host& TestHost() {  // what the test-only code may do besides reading guest memory
+  static const autopilot::Host host{[](const std::string& line) { Log("%s", line.c_str()); },
+                                    [](const std::string& file) { gs::RequestWindowShot(file.c_str()); }, userdata::Root()};
+  return host;
+}
+#endif
 // Keyboard and the XInput controller in use (pad_device.h), read at every vertical blank.
 void PadPoll() {
+
   // HP2_NO_INPUT=1 (test runs): the real keyboard and controller are ignored; HP2_PRESS / HP2_MENU_KEYS still work.
   static const bool noInput = std::getenv("HP2_NO_INPUT") != nullptr;
   // The layouts (controls.h, hp2native.ini next to the executable): read once; the F1 menu switches the controller's.
@@ -3179,9 +3252,7 @@ void PadPoll() {
   }
 #ifdef HP2_AUTOPILOT
   {  // test-only autopilot (ADR 0049): all of its input enters here, as a pad's would; it gets guest memory read-only
-    static const autopilot::Host host{[](const std::string& line) { Log("%s", line.c_str()); },
-                                      [](const std::string& file) { gs::RequestWindowShot(file.c_str()); }, userdata::Root()};
-    autopilot::Apply(host, {g_ram, kNativeRamSize, g_vblanks, screenName, racing}, pressed, &axes[2]);
+    autopilot::Apply(TestHost(), {g_ram, kNativeRamSize, g_vblanks, screenName, racing}, pressed, &axes[2]);
     if (autopilot::Finished()) Stop("autopilot: the script has ended");
   }
 #endif
@@ -3265,6 +3336,19 @@ void PadPoll() {
     }
   }
   RumbleUpdate(racing && !gs::OverlayVisible() && (noInput || gs::WindowFocused()));
+#ifdef HP2_AUTOPILOT
+  {  // test-only recording and replay (ADR 0050): a replay's pad takes the place of whatever this poll put together
+    replay::Pad pad;
+    pad.buttons = static_cast<std::uint16_t>(pressed);
+    std::memcpy(pad.axes, axes, 4);
+    std::memcpy(pad.pressure, pressure, 16);
+    const std::string why = replay::Poll(TestHost(), {g_vblanks, g_ram, kNativeRamSize, screenName, gs::FrameRate60(), g_turbo}, pad);
+    pressed = static_cast<decltype(pressed)>(pad.buttons);
+    std::memcpy(axes, pad.axes, 4);
+    std::memcpy(pressure, pad.pressure, 16);
+    if (!why.empty()) Stop("%s", why.c_str());
+  }
+#endif
   g_padButtons = static_cast<std::uint16_t>(~pressed);
   memcpy(g_padAxes, axes, 4);
   for (int b = 0; b < 16; ++b) g_padPressure[b] = pressure[b] ? pressure[b] : 0xFF;
@@ -3485,6 +3569,9 @@ void Step(NativeState& s) {
     const std::uint64_t t0 = __rdtsc();
     reinterpret_cast<EeCode>(code)(reinterpret_cast<std::uint8_t*>(&s), g_ram, g_spr, &g_runtime);
     g_codeTicks += __rdtsc() - t0;  // (GS and VU1 work started by the code included)
+#ifdef HP2_AUTOPILOT
+    if (g_lockstep) g_vclock.Consume(static_cast<std::uint32_t>(std::max(0, kSliceQuota - s.cycle_quota)) + 16);  // (+16: no loop stands still)
+#endif
     bool due = false;
     if (++g_sinceCheck >= 64) {
       g_sinceCheck = 0;  // a refresh interrupt is due: let the scheduler deliver it
@@ -3494,7 +3581,7 @@ void Step(NativeState& s) {
       // L1: a pass of a polling loop that changed nothing (idle::SpinDetector) -> the scheduler sleeps to the next event
       constexpr std::size_t kRegs = offsetof(NativeState, gpr);
       // (real time only: in turbo the loops spin as before, so a test run's game-time timeline stays as it was)
-      const int spins = g_idleSleepOn && g_turbo == 1.0 && s.pc == pc && !g_inHandler && g_current
+      const int spins = g_idleSleepOn && (g_turbo == 1.0 || g_lockstep) && s.pc == pc && !g_inHandler && g_current
                             ? g_spin.Pass(g_current, pc, reinterpret_cast<const std::uint8_t*>(&s) + kRegs, sizeof(NativeState) - kRegs, g_events == events)
                             : 0;
       if (spins >= kSpinPasses) {
@@ -3820,6 +3907,15 @@ int wmain(int argc, wchar_t** argv) {
         g_table->cpu);
 
     // ---- run ----
+#ifdef HP2_AUTOPILOT
+    g_lockstep = replay::Start(TestHost());  // (HP2_RECORD / HP2_REPLAY)
+    if (g_lockstep) {
+      g_vvoices = std::make_unique<replay::Voices>();
+      // the sun test reads depth back from the GPU: the newest finished copy (a frame or two old, by the GPU's speed)
+      // reaches guest memory; here the game waits for this frame's
+      _putenv_s("HP2_DEPTH_READ_WAIT", "1");
+    }
+#endif
     SetGuestFpMode();
     Log("fp mode: host thread mxcsr %08X", _mm_getcsr());
     QueryPerformanceFrequency(&g_qpf);
@@ -3877,6 +3973,10 @@ int wmain(int argc, wchar_t** argv) {
           Stop("every game thread has ended");
           break;
         }
+#ifdef HP2_AUTOPILOT
+        if (g_lockstep) g_vclock.Idle(g_vblanks);  // nothing to run: the guest's time is the next refresh
+        else
+#endif
         if (g_turboMax) g_nextVblank.QuadPart = 0;  // tests: nothing to run, the next refresh is due now
         else if (g_idleSleepOn) WaitUntilQpc(g_nextVblank.QuadPart);  // all threads wait: until the next refresh (the only timed event)
         else {
@@ -3891,6 +3991,12 @@ int wmain(int argc, wchar_t** argv) {
         // L1: the only ready thread polls memory nothing but an interrupt can change, and none came since: as if it waited
         // (then it runs again: woken early, it spins out the last margin before the refresh as before)
         g_spinIdle = false;
+#ifdef HP2_AUTOPILOT
+        if (g_lockstep) {
+          g_vclock.Idle(g_vblanks);
+          continue;
+        }
+#endif
         WaitUntilQpc(g_nextVblank.QuadPart);
         continue;
       } else {
@@ -3908,6 +4014,9 @@ int wmain(int argc, wchar_t** argv) {
 
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
+#ifdef HP2_AUTOPILOT
+    replay::Finish(TestHost());
+#endif
     if (const std::string line = g_race.Finish(g_vblanks, gs::GetStats().flips); !line.empty()) Log("%s", line.c_str());
     Log("---");
     Log("Stopped: %s", g_stopReason.c_str());

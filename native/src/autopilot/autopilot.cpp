@@ -10,6 +10,7 @@
 #include "drive.h"
 #include "road.h"
 #include "script.h"
+#include "session.h"
 
 namespace autopilot {
 namespace {
@@ -37,7 +38,11 @@ void Say(const Host& host, const char* format, ...) {
   va_start(args, format);
   std::vsnprintf(text, sizeof text, format, args);
   va_end(args);
-  host.log(std::string("autopilot: ") + text);
+  const std::string line = std::string("autopilot: ") + text;
+  host.log(line);
+  // the step lines the route test reads are part of a recording (session.h)
+  for (const char* key : {"begin ", "end ", "done ", "FAIL "})
+    if (std::string_view(text).starts_with(key)) replay::Mark("L " + line);
 }
 
 void Start(const Host& host) {
@@ -97,11 +102,15 @@ void Event(const Host& host, State& s, const Frame& frame, const Ram& ram, const
     case Verb::End:
       Say(host, "end %s vblank %llu stuck %d spun %d offroad %d start-crossings %d", c.name.c_str(), vblank, s.driver.Stucks(), s.driver.Spins(), s.driver.OffRoads(), s.driver.Laps());
       break;
-    case Verb::Shot: host.shot((host.data / ("shot_" + c.name + ".bmp")).string()); break;
+    case Verb::Shot:
+      host.shot((host.data / ("shot_" + c.name + ".bmp")).string());
+      replay::Mark("S " + c.name);
+      break;
     case Verb::Route: BuildRoute(host, s, ram); break;
     case Verb::Log: Say(host, "%s (vblank %llu)", c.name.c_str(), vblank); break;
     case Verb::Dump: {
       std::filesystem::path path(c.name);
+      if (path.is_relative()) replay::Mark("D " + replay::Hex(c.address) + " " + std::to_string(c.bytes) + " " + c.name);
       if (path.is_relative()) path = host.data / path;
       if (std::FILE* f = nullptr; _wfopen_s(&f, path.c_str(), L"wb") == 0 && f) {
         const std::size_t from = c.bytes ? (c.address & 0x1FFFFFFFu) : 0, count = c.bytes ? c.bytes : ram.size;

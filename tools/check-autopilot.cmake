@@ -4,7 +4,7 @@
 if(NOT EXISTS "${EXE}")
   message(FATAL_ERROR "check-autopilot: no such file: ${EXE}")
 endif()
-foreach(needle "HP2-AUTOPILOT-TEST-ONLY" "HP2_AUTOPILOT")
+foreach(needle "HP2-AUTOPILOT-TEST-ONLY" "HP2_AUTOPILOT" "HP2_REPLAY")
   file(STRINGS "${EXE}" found REGEX "${needle}" LIMIT_COUNT 1)
   if(EXPECT AND NOT found)
     message(FATAL_ERROR "check-autopilot: '${needle}' is missing from ${EXE}, which should have the autopilot")
