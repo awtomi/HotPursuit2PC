@@ -74,6 +74,8 @@ Settings Load();
 void Save(const Settings& s);
 // The internal resolution scale the setting stands for now (auto_scale.h: the automatic one follows the screen and this PC).
 int ResolutionScale(const Settings& s);
+// The name of setting i's value in `s`, in English (diagnostics): "Automatic (3x)" for the automatic resolution.
+std::wstring ValueText(const Settings& s, int i);
 // The game: the lines of the screen its window is on. 0 (the default, and the launcher): the chosen monitor's.
 void SetOutputHeight(int lines);
 // What the automatic choice is capped by; read from this PC at the first need when never set.

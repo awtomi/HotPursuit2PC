@@ -3810,7 +3810,7 @@ int wmain(int argc, wchar_t** argv) {
       const firstrun::Plan plan = firstrun::Decide(hasSettings, profile);
       if (plan.apply) {
         ui::Settings s = ui::Load();
-        s.resolution = autoscale::kIndex;  // a fresh install: automatic, capped by this hardware (auto_scale.h)
+        s.resolution = plan.resolution;  // automatic, capped by this hardware (auto_scale.h)
         ui::SetAutoHardware(profile);
         if (plan.wholePreset) {
           s.frameRate = plan.values.frameRate;

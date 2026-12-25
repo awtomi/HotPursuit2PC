@@ -4,6 +4,7 @@
 // screen); a PC limited by its hardware gets the whole preset.
 #pragma once
 
+#include "auto_scale.h"
 #include "hw_budget.h"
 
 namespace firstrun {
@@ -13,6 +14,7 @@ struct Plan {
   bool wholePreset = false;  // every preset option (else only the resolution)
   hw::Preset preset = hw::Preset::High;
   hw::PresetValues values{};
+  int resolution = autoscale::kIndex;  // a fresh install renders at Automatic, not at values.resolution (auto_scale.h)
 };
 
 inline Plan Decide(bool iniHasSettings, const hw::HwProfile& profile) {

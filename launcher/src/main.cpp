@@ -902,9 +902,8 @@ void UpdateRecommendation() {
   g.rec = hw::Recommend(g.profile);
   g.recommended = hw::PresetFor(g.rec.preset, g.screenH).resolution;
 }
-// Automatic internal resolution is the default of a fresh install only (auto_scale.h): no hp2native.ini at start, or a first-run
-// setup never finished (existing installs are migrated to finished, oobe::MigrateExisting). Anybody else keeps what they have.
-bool FreshInstall() { return g.firstSettings || g.cfg.oobe.completed == 0; }
+// Automatic internal resolution is the default of a fresh install only (oobe::IsFreshInstall). Anybody else keeps what they have.
+bool FreshInstall() { return oobe::IsFreshInstall(g.firstSettings, g.cfg.oobe); }
 void DefaultToAutomatic() {
   if (!FreshInstall()) return;
   g.set.resolution = autoscale::kIndex;
@@ -5567,9 +5566,7 @@ feedback::Sys CollectSystem() {
     factory->Release();
   }
   for (int i = 0; i < ui::SettingCount(); ++i) {
-    const ui::SettingInfo& si = ui::Setting(i);
-    const int v = std::clamp(g.set.*si.field, 0, std::max(0, std::min(si.count, 7) - 1));
-    s.settings.emplace_back(si.label, si.names[v] ? si.names[v] : L"");
+    s.settings.emplace_back(ui::Setting(i).label, ui::ValueText(g.set, i));
   }
   const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
   s.settings.emplace_back(L"HD textures", pack ? std::to_wstring(pack) + L"x" : std::wstring(L"off"));

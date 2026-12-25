@@ -77,6 +77,9 @@ TEST(automatic_resolution_is_one_more_value_and_an_old_ini_reads_as_before) {
   CHECK_EQ(number(L"resolution"), 3);  // an older version reads 4x
   CHECK_EQ(number(L"resolution_automatic"), 4);
   CHECK_EQ(ui::Load().resolution, 7);
+  int row = 0;
+  while (ui::Setting(row).field != &ui::Settings::resolution) ++row;
+  CHECK(ui::ValueText(s, row) == L"Automatic (4x)");  // the diagnostics text, never "16x"
   ui::SetOutputHeight(1080);
   CHECK_EQ(ui::ResolutionScale(s), 3);
   WritePrivateProfileStringW(L"graphics", L"resolution", L"0", ini.c_str());  // changed by something else: that wins

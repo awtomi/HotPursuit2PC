@@ -203,6 +203,12 @@ const wchar_t* Key(int i) { return kItems[i].key; }
 std::vector<monenum::Monitor> g_mons;
 bool g_monsReady = false;
 monpick::Saved g_iniMon;
+std::mutex g_autoMutex;
+monpick::Saved g_autoSaved;  // g_iniMon's copy for ResolutionScale, which other threads call (under g_autoMutex)
+void PublishSavedMonitor() {
+  std::lock_guard<std::mutex> lock(g_autoMutex);
+  g_autoSaved = g_iniMon;
+}
 void EnsureMons() {
   if (g_monsReady) return;
   g_mons = monenum::Enumerate();
@@ -217,7 +223,6 @@ int OptionOf(const monpick::Saved& sv) {  // the option naming that identity (0:
 
 // Automatic internal resolution: the screen's lines and the hardware's cap. Asked from the window, GS and launcher threads.
 std::atomic<int> g_outputLines{0};  // SetOutputHeight
-std::mutex g_autoMutex;
 std::vector<monpick::MonInfo> g_autoMons;  // (its own list: g_mons is the window thread's)
 bool g_autoMonsReady = false, g_autoHwReady = false;
 int g_autoLevel = 0;
@@ -252,10 +257,17 @@ int ResolutionScale(const Settings& s) {
       g_autoMons = monenum::Infos(monenum::Enumerate());
       g_autoMonsReady = true;
     }
-    const int i = monpick::ChooseMonitor(g_autoMons, g_iniMon.id, g_iniMon.device, g_iniMon.w, g_iniMon.h);
+    const int i = monpick::ChooseMonitor(g_autoMons, g_autoSaved.id, g_autoSaved.device, g_autoSaved.w, g_autoSaved.h);
     if (i >= 0) lines = g_autoMons[static_cast<std::size_t>(i)].h;
   }
   return autoscale::Scale(lines, g_autoLevel, g_autoPreset);
+}
+
+std::wstring ValueText(const Settings& s, int i) {
+  const SettingInfo& si = Setting(i);
+  if (si.field == &Settings::resolution && s.resolution == autoscale::kIndex) return L"Automatic (" + std::to_wstring(ResolutionScale(s)) + L"x)";
+  const int v = std::clamp(s.*si.field, 0, std::max(0, std::min(si.count, static_cast<int>(std::size(si.names))) - 1));
+  return si.names[v] ? si.names[v] : L"";
 }
 
 int MonitorOptionCount() {
@@ -311,6 +323,7 @@ Settings Load() {
   s.controlsCard = overlayini::LoadStartupCard(ini);  // [overlay] startup_controls (HP2_STARTUP_CARD wins)
   s.reduceMotion = overlayini::LoadReduceMotion(ini);  // [overlay] reduce_motion (the game's own; the launcher no longer writes it)
   g_iniMon = monenum::LoadSaved(ini);  // [display] monitor: the list is read again (the monitors may have changed since the last Load)
+  PublishSavedMonitor();
   g_monsReady = false;
   s.monitor = OptionOf(g_iniMon);      // a monitor that is not connected shows as Auto and the ini keeps its value (see Save)
   {  // hd_filter is never written by the game: no key = automatic (-1)
@@ -372,6 +385,7 @@ void Save(const Settings& s) {
   overlayini::SaveReduceMotion(ini, s.reduceMotion);
   if (s.monitor != OptionOf(g_iniMon)) {  // only a change of the choice writes [display]: a saved monitor that is unplugged is never overwritten
     g_iniMon = MonitorSavedFor(s.monitor);
+    PublishSavedMonitor();
     monenum::SaveSaved(ini, g_iniMon);
   }
   SaveResolution(s, L"graphics", ini);  // (after the monitor: the automatic number is the chosen screen's)
