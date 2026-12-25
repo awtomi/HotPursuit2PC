@@ -145,8 +145,8 @@ inline HudBox RunUnion(const HudBox& a, const HudBox& b) {
 
 // Joins the boxes of `n` (those with ok[i]) that RunsJoin into one set each (union-find over `parent`). Swept by x (boxes sorted by
 // left edge, the inner loop stops at the first one past the gap), not all pairs: the menus draw up to hundreds of glyphs.
-template <class Ok>
-inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {
+template <class Ok, class Join>
+inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok, Join join, float reach) {
   int ord[768];
   int m = 0;
   for (int i = 0; i < n; ++i) if (ok(i)) ord[m++] = i;
@@ -159,9 +159,13 @@ inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {
   auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
   for (int a = 0; a < m; ++a)
     for (int b = a + 1; b < m; ++b) {
-      if (boxes[ord[b]].x0 - boxes[ord[a]].x0 > 150.f + kRunGap) break;  // (members are at most 150 columns wide: nothing later can join a)
-      if (RunsJoin(boxes[ord[a]], boxes[ord[b]])) parent[find(ord[b])] = find(ord[a]);
+      if (boxes[ord[b]].x0 - boxes[ord[a]].x0 > reach) break;  // (widest member plus the largest gap: nothing later can join a)
+      if (join(boxes[ord[a]], boxes[ord[b]])) parent[find(ord[b])] = find(ord[a]);
     }
+}
+template <class Ok>
+inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {  // (members are at most 150 columns wide)
+  JoinRunsSwept(boxes, n, parent, ok, [](const HudBox& a, const HudBox& b) { return RunsJoin(a, b); }, 150.f + kRunGap);
 }
 
 // The runs of `n` boxes (glyph-sized ones only) with at least `minMembers` members whose box as a whole does not move
@@ -241,6 +245,177 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
     if (cx >= runs[i].x0 - 4.f && cx <= runs[i].x1 + 4.f && cy >= runs[i].y0 - 4.f && cy <= runs[i].y1 + 4.f) return true;
   return false;
 }
+
+// One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
+// one digit at a time (column 180, column 330, then the band's edges), each digit jumping 64 columns by itself; it is also too
+// big for the runs above (kGlyphMax) long before that. Here the glyphs of a frame are joined whatever their size (gap by glyph
+// height), the string's box decides, and while the string is larger than it first was it keeps the decision it had then.
+struct StringRun {
+  HudBox box;                 // where it was last seen
+  float shift;                // the x offset of all its glyphs
+  float h0;                   // its smallest height so far
+  std::uint64_t seen;         // the drawn frame it was last seen in
+  std::uint64_t left, right;  // the frames its left and right ends were last seen in (a refresh can show half a picture)
+  std::uint64_t born;
+};
+struct StringRunSet {
+  static constexpr int kMax = 48;
+  StringRun run[kMax];
+  int n = 0;
+};
+constexpr float kStringGlyphW = 192.f, kStringGlyphH = 320.f;  // larger pieces are no glyphs
+inline float BoxH(const HudBox& b) { return b.y1 - b.y0; }
+
+// A piece that can be a glyph: not wider than 1.25 x its height (the mirror's frame and the HUD's bars are), or small.
+inline bool StringPiece(const HudBox& b) {
+  const float w = b.x1 - b.x0, h = BoxH(b);
+  return w > 0.f && h > 0.f && w <= kStringGlyphW && h <= kStringGlyphH && w <= std::fmax(kGlyphMax, 1.25f * h);
+}
+
+// Neighbours in one string: glyphs of like size (within a factor of 2: small text beside a big message is another string), the same
+// row, and a gap of at most kRunGap columns or 0.35 x the smaller height. A mark ("." "-" ",": far lower than its neighbour and
+// narrow) joins too, its gap measured by the tall one. (Small text passes as a mark; its own string's shift keeps it apart.)
+inline bool StringsJoin(const HudBox& a, const HudBox& b) {
+  const HudBox& lo = BoxH(a) < BoxH(b) ? a : b;
+  const float m = BoxH(lo), t = std::fmax(BoxH(a), BoxH(b));
+  const bool mark = m < 0.4f * t && lo.x1 - lo.x0 <= 0.6f * t;
+  if (t > 2.f * m && !mark) return false;
+  const float gap = std::fmax(kRunGap, 0.35f * (mark ? t : m));
+  return b.x0 - a.x1 <= gap && a.x0 - b.x1 <= gap && std::fmin(a.y1, b.y1) - std::fmax(a.y0, b.y0) >= 0.5f * m;
+}
+
+// The string's own shift: HudEdgeShift's limits on its centre. One that hangs over the band's edge is still a HUD string.
+inline float StringShift(const HudBox& u, float frameW) {
+  const float margin = frameW * 0.125f;
+  return HudEdgeShift(std::fmax(u.x0, margin), std::fmin(u.x1, frameW - margin), frameW);
+}
+
+// The remembered string a piece belongs to (nullptr: none): its centre lies in the string's box, widened by what a string grows and
+// moves in a frame, and it is not much taller. In several boxes: one that holds the centre unwidened, then one of the piece's own
+// height, then the smallest.
+inline const StringRun* FindString(const HudBox& b, const StringRunSet& s) {
+  if (!StringPiece(b)) return nullptr;
+  const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1), bh = BoxH(b);
+  const StringRun* in = nullptr;
+  float area = 0.f;
+  int worst = 0;
+  for (int j = 0; j < s.n; ++j) {
+    const HudBox& o = s.run[j].box;
+    const float w = o.x1 - o.x0, h = BoxH(o), mx = 0.1f * w + 4.f, my = 0.15f * h + 2.f;
+    if (bh > 1.4f * h || cx < o.x0 - mx || cx > o.x1 + mx || cy < o.y0 - my || cy > o.y1 + my) continue;
+    const bool outside = cx < o.x0 || cx > o.x1 || cy < o.y0 || cy > o.y1, otherSize = bh > 1.2f * h || h > 1.2f * bh;
+    const int score = (outside ? 2 : 0) + (otherSize ? 1 : 0);
+    if (!in || score < worst || (score == worst && w * h < area)) in = &s.run[j], area = w * h, worst = score;
+  }
+  return in;
+}
+
+// End of a drawn frame: the strings among its `n` pieces refresh the remembered ones, or are added (two pieces at least, touching
+// the band). Unseen for `hold` frames: gone.
+// - Glyphs of two remembered strings with different shifts are not joined: a growing message does not take the standings or the
+//   lap times it touches with it. (Except when both are under kStringYoung frames old and of like size: the two halves of a string
+//   whose first picture was cut in two.)
+// - A refresh can come while the game is still drawing: an end of a string that is not there keeps its place for `hold` frames, so
+//   the half that is there neither shrinks the string nor decides for it.
+constexpr std::uint64_t kStringYoung = 4;
+inline void StringRunsUpdate(StringRunSet& s, const HudBox* boxes, int n, std::uint64_t frame, float frameW, std::uint64_t hold = 8) {
+  constexpr int kMax = 512;
+  if (n > kMax) n = kMax;
+  int parent[kMax], owner[kMax];
+  for (int i = 0; i < n; ++i) {
+    parent[i] = i;
+    const StringRun* o = FindString(boxes[i], s);
+    owner[i] = o && 1.67f * BoxH(boxes[i]) >= BoxH(o->box) ? static_cast<int>(o - s.run) : -1;  // (small text over a big message: not its)
+  }
+  bool gone[StringRunSet::kMax] = {};
+  const auto young = [&](int j) { return s.run[j].born + kStringYoung >= frame; };
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  const auto join = [&](const HudBox& a, const HudBox& b) {
+    if (!StringsJoin(a, b)) return false;
+    const int p = owner[&a - boxes], q = owner[&b - boxes];
+    if (p < 0 || q < 0 || s.run[p].shift == s.run[q].shift) return true;
+    return young(p) && young(q) && std::fmin(BoxH(a), BoxH(b)) >= 0.8f * std::fmax(BoxH(a), BoxH(b));
+  };
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return StringPiece(boxes[i]); }, join, kStringGlyphW + 0.35f * kStringGlyphH);
+  for (int r = 0; r < n; ++r) {
+    if (!StringPiece(boxes[r]) || find(r) != r) continue;
+    HudBox u = boxes[r];
+    int members = 0, same = -1;
+    bool conflict = false;
+    for (int i = 0; i < n; ++i) {
+      if (!StringPiece(boxes[i]) || find(i) != r) continue;
+      u = RunUnion(u, boxes[i]);
+      ++members;
+      const int o = owner[i];
+      if (o < 0 || gone[o] || o == same) continue;
+      if (same >= 0 && s.run[o].shift != s.run[same].shift && !(young(o) && young(same))) conflict = true;
+      if (same < 0 || s.run[o].born < s.run[same].born) same = o;  // (the oldest one goes on)
+    }
+    if ((members < 2 && same < 0) || u.x1 <= frameW * 0.125f || u.x0 >= frameW * 0.875f) continue;
+    if (conflict) {  // (a new piece between two strings bridged them: both stay as they were)
+      for (int i = 0; i < n; ++i)
+        if (StringPiece(boxes[i]) && find(i) == r && owner[i] >= 0) {
+          StringRun& o = s.run[owner[i]];
+          o.seen = o.left = o.right = frame;
+        }
+      continue;
+    }
+    const float h = BoxH(u);
+    if (same < 0) {  // no piece was recognised (pictures were missing): the same row, nearly the same centre, a height within 1.67
+      float best = 0.f;
+      for (int j = 0; j < s.n; ++j) {
+        const StringRun& o = s.run[j];
+        const float oh = BoxH(o.box), ow = std::fmax(o.box.x1 - o.box.x0, u.x1 - u.x0);
+        const float dx = 0.5f * std::fabs(u.x0 + u.x1 - o.box.x0 - o.box.x1), dy = 0.5f * std::fabs(u.y0 + u.y1 - o.box.y0 - o.box.y1);
+        if (gone[j] || o.seen == frame || h > 1.67f * oh || oh > 1.67f * h || dx > 0.25f * ow + 8.f || dy > 0.6f * std::fmax(h, oh)) continue;
+        if (same < 0 || dx + dy < best) same = j, best = dx + dy;
+      }
+    }
+    if (same < 0) {
+      if (s.n == StringRunSet::kMax) continue;
+      same = s.n++;
+      s.run[same] = {u, 0.f, h, frame, frame, frame, frame};
+    }
+    StringRun& o = s.run[same];
+    const HudBox was = o.box;
+    const float m = 0.1f * (was.x1 - was.x0) + 4.f;
+    const bool inside = members < 2 || (u.x0 >= was.x0 - m && u.x1 <= was.x1 + m);  // (one glyph never replaces the box)
+    const bool atLeft = !inside || u.x0 <= was.x0 + m, atRight = !inside || u.x1 >= was.x1 - m;
+    if (atLeft) o.left = frame;
+    if (atRight) o.right = frame;
+    o.box.x0 = !atLeft && o.left + hold >= frame ? was.x0 : u.x0;
+    o.box.x1 = !atRight && o.right + hold >= frame ? was.x1 : u.x1;
+    if (members < 2) continue;  // (one glyph shows an end of its string, but does not keep a string alive)
+    o.box.y0 = u.y0;
+    o.box.y1 = u.y1;
+    o.seen = frame;
+    if (h <= 1.05f * o.h0) o.shift = StringShift(o.box, frameW);  // (not grown: where the whole string is now decides)
+    if (atLeft && atRight) o.h0 = std::fmin(o.h0, h);
+    for (int i = 0; i < n; ++i)  // the other half's run is part of this one now
+      if (StringPiece(boxes[i]) && find(i) == r && owner[i] >= 0 && owner[i] != same) gone[owner[i]] = true;
+  }
+  int k = 0;
+  for (int j = 0; j < s.n; ++j)
+    if (!gone[j] && s.run[j].seen + hold >= frame) s.run[k++] = s.run[j];
+  s.n = k;
+}
+
+// A frame of the pause: the strings are not drawn, and are still there afterwards.
+inline void StringRunsHold(StringRunSet& s, std::uint64_t frame) {
+  for (int j = 0; j < s.n; ++j) s.run[j].seen = s.run[j].left = s.run[j].right = frame;
+}
+
+// The glyph pieces of a frame. The two triangles of one quad come one after the other with the same box: one piece.
+struct StringPieces {
+  static constexpr int kMax = 512;
+  HudBox box[kMax];
+  int n = 0;
+  void Add(const HudBox& b) {
+    if (!StringPiece(b) || n >= kMax) return;
+    if (n > 0 && box[n - 1].x0 == b.x0 && box[n - 1].x1 == b.x1 && box[n - 1].y0 == b.y0 && box[n - 1].y1 == b.y1) return;
+    box[n++] = b;
+  }
+};
 
 // A right slide-in of the front end (a panel or row bar up to 320 columns wide and 4..60 high, coming from the right and resting
 // at 447): while any part is past the band's edge (448.5: a row bar resting at 448..456 neither pops its clip on and off) it

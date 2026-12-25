@@ -180,6 +180,244 @@ TEST(side_string_reaching_the_dead_zone_moves_whole) {
   CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, 64.f) == 0);
 }
 
+// A number that grows about a fixed centre ("150"): three glyphs side by side, `w` columns wide and w / 0.6 rows high each.
+static void GrowingNumber(gpuscale::HudBox g[3], float centre, float w) {
+  for (int i = 0; i < 3; ++i) g[i] = {centre + (i - 1.5f) * w, centre + (i - 0.5f) * w, 200.f - w / 1.2f, 200.f + w / 1.2f};
+}
+
+// Why a growing number came apart: the per-glyph rule answers differently for its digits, each at a size of its own.
+TEST(the_per_glyph_rule_splits_a_growing_number) {
+  gpuscale::HudBox g[3];
+  const auto is = [&](float centre, float w, float a, float b, float c) {
+    GrowingNumber(g, centre, w);
+    return gpuscale::HudEdgeShift(g[0].x0, g[0].x1, 512.f) == a && gpuscale::HudEdgeShift(g[1].x0, g[1].x1, 512.f) == b &&
+           gpuscale::HudEdgeShift(g[2].x0, g[2].x1, 512.f) == c;
+  };
+  CHECK(is(256.f, 73.f, 0.f, 0.f, 0.f) && is(256.f, 77.f, -64.f, 0.f, 64.f) && is(256.f, 130.f, 0.f, 0.f, 0.f));  // centred
+  CHECK(is(300.f, 29.f, 0.f, 0.f, 0.f) && is(300.f, 31.f, 0.f, 0.f, 64.f) && is(300.f, 102.f, 0.f, 0.f, 0.f));     // right of it
+  CHECK(is(300.f, 121.f, -64.f, 0.f, 0.f));
+  // and the runs do not help: at 31 columns the glyphs are 52 rows high, past GlyphSized's 40
+  gpuscale::HudBox out[4];
+  GrowingNumber(g, 300.f, 31.f);
+  CHECK(gpuscale::KeepRuns(g, 3, out, 4, 512.f) == 0);
+}
+
+// Plays a growth frame by frame as HudEdges does (this frame's glyphs ask what the last frame remembered). True when, after the
+// first frame, every digit always got the shift `want`.
+static bool GrowsWhole(float centre, float from, float to, float perFrame, float want) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 1;
+  for (float w = from; w <= to; w *= perFrame, ++frame) {
+    gpuscale::HudBox g[3];
+    GrowingNumber(g, centre, w);
+    for (const gpuscale::HudBox& b : g) {
+      const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+      if (frame > 1 && (!r || r->shift != want)) return false;
+    }
+    gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  }
+  return frame > 20;
+}
+
+TEST(a_growing_number_keeps_one_shift) {  // "150", "200": three digits, 12 to 180 columns wide each
+  for (float perFrame : {1.02f, 1.05f, 1.1f}) {
+    CHECK(GrowsWhole(256.f, 12.f, 180.f, perFrame, 0.f));    // centred
+    CHECK(GrowsWhole(300.f, 12.f, 180.f, perFrame, 0.f));    // off centre: its last digit went first, at 30 columns
+    CHECK(GrowsWhole(212.f, 12.f, 180.f, perFrame, 0.f));    // the mirror case
+    CHECK(GrowsWhole(345.f, 12.f, 180.f, perFrame, 64.f));   // a string that belongs to the right side stays there
+    CHECK(GrowsWhole(150.f, 12.f, 180.f, perFrame, -64.f));
+  }
+}
+
+TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {
+  using gpuscale::HudBox;
+  gpuscale::StringRunSet s;
+  HudBox b[24];
+  int n = 0;
+  for (int i = 0; i < 6; ++i) b[n++] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};   // left standings row
+  for (int i = 0; i < 6; ++i) b[n++] = {345.f + i * 11.f, 355.f + i * 11.f, 30.f, 50.f};   // right lap text
+  for (int i = 0; i < 4; ++i) b[n++] = {301.f + i * 11.f, 311.f + i * 11.f, 176.f, 192.f};  // "+750" close under a title
+  for (int i = 0; i < 8; ++i) b[n++] = {176.f + i * 19.f, 194.f + i * 19.f, 150.f, 174.f};  // the title
+  gpuscale::StringRunsUpdate(s, b, n, 1, 512.f);
+  CHECK_EQ(s.n, 4);
+  const auto shift = [&](const HudBox& g) { const auto* r = gpuscale::FindString(g, s); return r ? r->shift : 999.f; };
+  for (int i = 0; i < 6; ++i) CHECK(shift(b[i]) == -64.f && shift(b[6 + i]) == 64.f);
+  for (int i = 12; i < n; ++i) CHECK(shift(b[i]) == 0.f);
+  CHECK(shift(HudBox{187.f, 325.f, 27.f, 70.f}) == 999.f);  // the mirror's frame is no glyph
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 9, 512.f);
+  CHECK_EQ(s.n, 4);                                          // (some elements are drawn every other frame)
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 10, 512.f);
+  CHECK_EQ(s.n, 0);
+}
+
+TEST(a_new_small_string_does_not_inherit_a_grown_ones_shift) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  GrowingNumber(g, 310.f, 12.f);  // "200" right after, in the middle
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  const gpuscale::StringRun* r = gpuscale::FindString(g[1], s);
+  CHECK(r && r->shift == 0.f);
+}
+
+// The shift a piece gets from the remembered strings (999: none).
+static float StringShiftOf(const gpuscale::HudBox& b, const gpuscale::StringRunSet& s) {
+  const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+  return r ? r->shift : 999.f;
+}
+
+TEST(a_growing_message_leaves_the_text_it_touches_alone) {
+  using gpuscale::HudBox;
+  {  // a number growing over a standings row (small text on the left)
+    gpuscale::StringRunSet s;
+    HudBox b[7];
+    for (int i = 0; i < 4; ++i) b[3 + i] = {76.f + i * 13.f, 84.f + i * 13.f, 160.f, 175.f};
+    float w = 12.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 80; ++frame) {  // (about 48 frames of growth, then 30 at the end size)
+      GrowingNumber(b, 256.f, w);
+      for (int i = 0; i < 7 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 3 ? 0.f : -64.f);
+      gpuscale::StringRunsUpdate(s, b, 7, frame, 512.f);
+      w = std::fmin(w * 1.05f, 120.f);
+    }
+    CHECK(whole);
+  }
+  {  // a title growing into text of nearly its own size on the right
+    gpuscale::StringRunSet s;
+    HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[8 + i] = {345.f + i * 11.f, 355.f + i * 11.f, 151.f, 173.f};
+    float k = 1.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 60; ++frame) {
+      for (int i = 0; i < 8; ++i) b[i] = {256.f + (i * 19.f - 76.f) * k, 256.f + (i * 19.f - 58.f) * k, 162.f - 12.f * k, 162.f + 12.f * k};
+      for (int i = 0; i < 14 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 8 ? 0.f : 64.f);
+      gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+      if (frame >= 10) k = std::fmin(k * 1.01f, 1.2f);
+    }
+    CHECK(whole);
+  }
+}
+
+TEST(a_new_message_does_not_take_an_older_string_of_its_size) {
+  for (float at : {158.f, 176.f}) {  // the next picture reaches the row: all its glyphs recognised / its first one not (a bridge)
+    gpuscale::StringRunSet s;
+    gpuscale::HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};  // a standings row, on the left
+    std::uint64_t frame = 1;
+    for (; frame <= 10; ++frame) gpuscale::StringRunsUpdate(s, b, 6, frame, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {at + i * 19.f, at + i * 19.f + 18.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame++, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {142.f + i * 19.f, 160.f + i * 19.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+    for (int i = 0; i < 6; ++i) CHECK(StringShiftOf(b[i], s) == -64.f);
+    for (int i = 7; i < 14; ++i) CHECK(StringShiftOf(b[i], s) == 0.f);
+  }
+}
+
+TEST(a_lone_glyph_at_a_strings_end_does_not_replace_its_box) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[6];
+  for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};
+  gpuscale::StringRunsUpdate(s, b, 6, 1, 512.f);
+  const gpuscale::HudBox lone = {128.f, 156.f, 150.f, 170.f};  // half of it past the row's end
+  gpuscale::StringRunsUpdate(s, &lone, 1, 2, 512.f);
+  CHECK(s.n == 1 && s.run[0].box.x0 == 70.f && s.run[0].box.x1 == 156.f);
+}
+
+TEST(a_mark_in_growing_text_keeps_the_strings_shift) {  // "1.5" and "-5": digits 12 x 20, gaps 5, marks 3 high
+  for (bool dash : {false, true})
+    for (float centre : {256.f, 300.f, 320.f}) {
+      gpuscale::StringRunSet s;
+      std::uint64_t frame = 1;
+      bool whole = true;
+      for (float k = 1.f; k <= 5.f; k *= 1.05f, ++frame) {
+        const auto at = [&](float x0, float x1, float y0, float y1) {
+          return gpuscale::HudBox{centre + x0 * k, centre + x1 * k, 200.f + y0 * k, 200.f + y1 * k};
+        };
+        gpuscale::HudBox g[3];
+        int n = 0;
+        if (dash) {
+          g[n++] = at(-12.5f, -4.5f, -1.5f, 1.5f);
+          g[n++] = at(0.5f, 12.5f, -10.f, 10.f);
+        } else {
+          g[n++] = at(-18.5f, -6.5f, -10.f, 10.f);
+          g[n++] = at(-1.5f, 1.5f, 7.f, 10.f);
+          g[n++] = at(6.5f, 18.5f, -10.f, 10.f);
+        }
+        for (int i = 0; i < n && frame > 1; ++i) whole = whole && StringShiftOf(g[i], s) == 0.f;
+        gpuscale::StringRunsUpdate(s, g, n, frame, 512.f);
+      }
+      CHECK(whole && frame > 20);
+    }
+}
+
+// Growth at 5 % a picture; every third picture is cut by a refresh: "1" and "5" (with it), then "0" and its shadow.
+static bool GrowsWholeInHalves(float centre, float want, bool firstCut) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 0;
+  bool whole = true;
+  int picture = firstCut ? 2 : 0;
+  for (float w = 12.f; w <= 180.f; w *= 1.05f, ++picture) {
+    gpuscale::HudBox g[4];
+    GrowingNumber(g, centre, w);
+    g[3] = {g[2].x0 + 2.f, g[2].x1 + 2.f, g[2].y0 + 2.f, g[2].y1 + 2.f};
+    const bool cut = picture % 3 == 2;
+    for (int part = 0; part < (cut ? 2 : 1); ++part) {
+      const int from = part == 0 ? 0 : 2, to = cut && part == 0 ? 2 : 4;
+      for (int i = from; i < to && frame > 3; ++i) whole = whole && StringShiftOf(g[i], s) == want;
+      gpuscale::StringRunsUpdate(s, g + from, to - from, ++frame, 512.f);
+    }
+  }
+  return whole && frame > 60;
+}
+
+TEST(half_a_picture_does_not_break_a_string) {
+  for (bool firstCut : {false, true}) {
+    CHECK(GrowsWholeInHalves(256.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(300.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(320.f, 0.f, firstCut));  // (its last digit alone belongs to the right side from the start)
+    CHECK(GrowsWholeInHalves(345.f, 64.f, firstCut));
+  }
+}
+
+TEST(a_string_that_really_got_shorter_is_measured_again) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[12];
+  for (int i = 0; i < 12; ++i) b[i] = {100.f + i * 16.f, 114.f + i * 16.f, 150.f, 174.f};  // 100..290: in the middle
+  std::uint64_t frame = 1;
+  for (; frame <= 5; ++frame) gpuscale::StringRunsUpdate(s, b, 12, frame, 512.f);
+  CHECK(StringShiftOf(b[0], s) == 0.f);
+  for (; frame <= 20; ++frame) gpuscale::StringRunsUpdate(s, b, 3, frame, 512.f);  // 100..146: on the left
+  CHECK(StringShiftOf(b[0], s) == -64.f);
+}
+
+TEST(a_pause_does_not_forget_a_grown_string) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  for (int i = 0; i < 100; ++i) gpuscale::StringRunsHold(s, frame++);
+  for (int i = 0; i < 3; ++i) CHECK(StringShiftOf(g[i], s) == 64.f);
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  CHECK(s.n == 1 && s.run[0].shift == 64.f);
+}
+
+TEST(two_triangles_of_one_quad_are_one_glyph) {
+  gpuscale::StringPieces p;
+  const gpuscale::HudBox icon = {200.f, 220.f, 100.f, 120.f}, next = {221.f, 241.f, 100.f, 120.f};
+  p.Add(icon);
+  p.Add(icon);
+  CHECK_EQ(p.n, 1);
+  gpuscale::StringRunSet s;
+  gpuscale::StringRunsUpdate(s, p.box, p.n, 1, 512.f);
+  CHECK_EQ(s.n, 0);  // (a lone piece is no string)
+  p.Add(next);
+  p.Add(next);
+  p.Add({187.f, 325.f, 27.f, 70.f});  // the mirror's frame: no glyph
+  CHECK_EQ(p.n, 2);
+}
+
 TEST(band_panel_is_the_menu_signal) {
   CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
   CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short
