@@ -1,4 +1,5 @@
 // Automatic internal resolution (auto_scale.h): the scale for a screen height, the hardware's cap, and the ini mark.
+// THE TABLE CHECKED HERE: 3x at 1080p, 4x at 1440p, 6x at 4K (Tomi, plan 1A). Changing autoscale::kTable changes these numbers.
 #include "auto_scale.h"
 
 #include "minitest.h"
@@ -6,7 +7,7 @@
 using autoscale::Scale;
 using hw::Preset;
 
-TEST(the_three_confirmed_screens) {
+TEST(table_3x_4x_6x_the_three_confirmed_screens) {
   CHECK_EQ(Scale(1080, 110, Preset::Ultra), 3);
   CHECK_EQ(Scale(1440, 110, Preset::Ultra), 4);
   CHECK_EQ(Scale(2160, 110, Preset::Ultra), 6);
@@ -27,7 +28,7 @@ TEST(other_screens_and_odd_window_sizes) {
   CHECK_EQ(Scale(1345, 110, Preset::Ultra), 4);
   CHECK_EQ(Scale(1792, 110, Preset::Ultra), 4);
   CHECK_EQ(Scale(1793, 110, Preset::Ultra), 6);  // there is no 5x
-  CHECK_EQ(Scale(4320, 110, Preset::Ultra), 6);  // 8x is never picked
+  CHECK_EQ(Scale(4320, 110, Preset::Ultra), 6);  // above 4K: the top of the table
   CHECK_EQ(Scale(0, 110, Preset::Ultra), 3);     // unknown: as 1080p
   CHECK_EQ(Scale(-5, 0, Preset::Ultra), 3);
 }

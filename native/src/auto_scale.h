@@ -1,11 +1,12 @@
 // Automatic internal resolution: one more value of the "Internal resolution" setting. Pure logic (the game and the launcher pass
 // the screen and the PC in; a test checks it).
 //
-// Rounding rule: the smallest listed scale (gs_scale.h) whose picture, 448 x scale lines, is at least as tall as the output, and
-// never more than 6x (8x and 16x stay manual): up to 448 lines 1x, up to 896 2x, up to 1344 3x (1080p, 1200p), up to 1792 4x
-// (1440p, 1600p), above that 6x (4K). The PC's hardware preset then caps it: Minimum / Low 1x, Medium 2x, High 4x, Ultra 6x.
+// Rounding rule: the first step of kTable whose `lines` is at least the screen's height gives the scale (16x stays manual). The
+// PC's hardware preset then caps it: Minimum / Low 1x, Medium 2x, High 4x, Ultra the table's top.
 #pragma once
 #include <algorithm>
+#include <climits>
+#include <iterator>
 
 #include "gs_scale.h"
 #include "hw_budget.h"
@@ -13,9 +14,13 @@
 namespace autoscale {
 
 constexpr int kIndex = gpuscale::kScaleCount;  // ui::Settings::resolution: the value after 16x (indices 0..6 keep their meaning)
-constexpr int kMaxScale = 6;
-constexpr int kFrameLines = 448;   // the PS2 frame the scale multiplies
 constexpr int kUnknownLines = 1080;
+struct Step { int lines, scale; };  // screens up to `lines` tall get `scale`
+// THE TABLE (one line; test_auto_scale says which one it checks): 1080p 3x, 1440p 4x, 4K 6x, from 448 x scale >= lines.
+// Under discussion (review 62r, to be decided with captures), 4x / 6x / 8x, every column of a 16:9 screen covered:
+// {{288, 1}, {576, 2}, {864, 3}, {1152, 4}, {1728, 6}, {INT_MAX, 8}}
+constexpr Step kTable[] = {{448, 1}, {896, 2}, {1344, 3}, {1792, 4}, {INT_MAX, 6}};
+constexpr int kMaxScale = kTable[std::size(kTable) - 1].scale;
 
 // The preset the PC's parts allow, whatever its screen (hw::Recommend with the largest screen).
 inline hw::Preset Hardware(hw::HwProfile h) {
@@ -36,9 +41,9 @@ inline int Scale(int outputHeight, int featureLevel, hw::Preset hardware) {
   if (featureLevel && featureLevel < 110) return 1;  // no Direct3D 11: the software renderer
   const int lines = outputHeight > 0 ? outputHeight : kUnknownLines;
   int want = kMaxScale;
-  for (int s : gpuscale::kScales)
-    if (s <= kMaxScale && kFrameLines * s >= lines) {
-      want = s;
+  for (const Step& s : kTable)
+    if (lines <= s.lines) {
+      want = s.scale;
       break;
     }
   return std::min(want, CapFor(hardware));
