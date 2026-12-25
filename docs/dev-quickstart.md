@@ -10,6 +10,7 @@ The shortest reliable path through a change. Read this first; read an ADR only f
 | Release build (what players and test runs use) | `pwsh tools/build.ps1 -Preset release -NoTest` |
 | A game run with a short summary | `pwsh tools/scenario.ps1 logo\|menu\|race\|dump [-Pack .cache\native\packN] [-SideBars 0\|1]` |
 | Summarise an earlier run again (no game) | `pwsh tools/scenario.ps1 race -Run "2026-11-28 150112"` |
+| Compare two builds' captures or timed runs (no game) | `tools/compare-captures.ps1`, `tools/compare-runs.ps1` (docs/route-test.md) |
 | HLSL check before running (any HLSL error breaks every presenter shader) | fxc: `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe /T cs_5_0 /E <entry> <file>` |
 
 `scenario.ps1` always builds first, then runs the game on another display, unfocused and muted, at 8× via
