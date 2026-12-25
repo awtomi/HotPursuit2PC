@@ -774,11 +774,23 @@ inline float UiPanelLift(const HudBox& p, const HudBox* earlier, int n, float fr
   return p.y0 - lift >= frameH * (100.f / 448.f) ? lift : 0.f;  // (stays below the top corner zone)
 }
 
-// The automatic choice again, once a draw's vertices are known: the HUD and the menus are drawn at the far end of depth (IsHudFarZ;
-// the 3D world is far below it) and keep the shader's filter, so they look as before. `zMax`: the primitive's largest depth.
+// The automatic choice again, once a primitive's vertices are known: the interface keeps the shader's filter, so it looks as
+// before. Two kinds of draw. Those at the far end of depth (IsHudFarZ: the race HUD and the pause menu, the HUD's tilted map among
+// them): HdTapsForDepth. `zMax`: the primitive's largest depth.
 inline float HdTapsForDepth(int filter, float taps, float zMax) {
   return filter == kHdFilterAuto && taps < 0.f && IsHudFarZ(zMax) ? -taps : taps;
 }
+
+// The depth buffer the front-end menus are drawn with: ZBUF's base 0x100 (ZBP) with the 16-bit format PSMZ16S (low nibble 0xA).
+// The race draws its world with a PSMZ24 buffer at that base, and its mirror view with a PSMZ16S buffer at another one.
+inline bool IsFrontEndDepth(std::uint64_t zbuf) { return (zbuf & 0x1FF) == 0x100 && ((zbuf >> 24) & 0xF) == 0xA; }
+
+// And the front-end menus, drawn far below that depth: q exactly 1 on every vertex (no perspective) AND their own depth buffer.
+// q alone would also take the race's mirror frame and particles; their Z does not separate them (the menus' layers and the mirror
+// frame share values). AsksForQ: from the draw state alone, whether q matters (a race's primitives must not pay for reading it);
+// HdTapsForFrontEnd: the answer for such a primitive, `flatQ` = every vertex has q = 1.
+inline bool AsksForQ(int filter, float taps, std::uint64_t zbuf) { return filter == kHdFilterAuto && taps < 0.f && IsFrontEndDepth(zbuf); }
+inline float HdTapsForFrontEnd(float taps, bool flatQ) { return taps < 0.f && flatQ ? -taps : taps; }
 
 // Extends a flat quad's x range that covers the squeezed 4:3 band to the whole frame (x0 -> 0, x1 -> frameW) on the side(s) it
 // touches: used for the game's letterbox bars and the menu panels in a 16:9 picture.

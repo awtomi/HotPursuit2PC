@@ -767,14 +767,49 @@ TEST(the_hd_filter_setting_wins_over_the_automatic_choice) {
   }
 }
 
+// HdTapsForDepth, then for a front-end state HdTapsForFrontEnd, as gs_gpu.cpp applies them; the values are the game's draws (ADR 0051)
 TEST(the_automatic_hd_filter_leaves_the_hud_and_the_menus_to_the_shader) {
-  using gpuscale::HdTapsForDepth;
   const int a = gpuscale::kHdFilterAuto;
-  CHECK_EQ(HdTapsForDepth(a, -16.f, 0.004f), -16.f);  // the 3D world
-  CHECK_EQ(HdTapsForDepth(a, -16.f, 1.0f), 16.f);     // HUD: the shader's value, as before
-  CHECK_EQ(HdTapsForDepth(a, 2.f, 0.0f), 2.f);
-  CHECK_EQ(HdTapsForDepth(1, -16.f, 1.0f), -16.f);    // an explicit GPU sampler stays everywhere
-  CHECK_EQ(HdTapsForDepth(0, 16.f, 1.0f), 16.f);
+  // (a draw whose vertices' q runs from qMin to qMax)
+  const auto HdTapsForVertices = [](int filter, float taps, float zMax, float qMin, float qMax, std::uint64_t zbuf) {
+    const float byDepth = gpuscale::HdTapsForDepth(filter, taps, zMax);
+    return gpuscale::AsksForQ(filter, taps, zbuf) ? gpuscale::HdTapsForFrontEnd(byDepth, qMin == 1.f && qMax == 1.f) : byDepth;
+  };
+  const auto z = [](std::uint32_t gsZ) { return static_cast<float>(static_cast<double>(gsZ) / 4294967296.0); };
+  // ZBUF: the front end's Z16S at 0x100 (depth write off / on), the race's Z24 at 0x100, the mirror view's Z16S at 0x1AE
+  const std::uint64_t menu = 0x13A000100ull, menuZ = 0x3A000100ull, race = 0x131000100ull, mirror = 0x13A0001AEull;
+  for (std::uint32_t gsZ : {0u, 0x100u, 0xFFE600u, 0xFFFE00u, 0x1000000u}) {  // front-end menu quads, whatever their layer's Z
+    CHECK_EQ(HdTapsForVertices(a, -16.f, z(gsZ), 1.f, 1.f, menu), 16.f);
+    CHECK_EQ(HdTapsForVertices(a, -16.f, z(gsZ), 1.f, 1.f, menuZ), 16.f);
+  }
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0xFFFFFF00u), 1.f, 1.f, race), 16.f);          // the race HUD
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0xFFFFFF00u), 0.0036f, 0.0074f, race), 16.f);  // the HUD's map: tilted, at the HUD's depth
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x40700u), 25.6f, 181.5f, race), -16.f);       // a road mesh
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x100u), 0.0071f, 0.0089f, race), -16.f);      // a distant mesh
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x40700u), 25.6f, 181.5f, menu), -16.f);       // the 3D car in a menu
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x40700u), 37.5f, 37.5f, race), -16.f);        // a billboard facing the camera
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x40700u), 0.98f, 1.f, menu), -16.f);          // a mesh passing through q = 1
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x40700u), 1.f, 1.02f, menu), -16.f);
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0xFFFF00u), 1.f, 1.f, mirror), -16.f);         // the race's mirror frame
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x5D700u), 1.f, 1.f, race), -16.f);            // particles (q = 1), at any Z,
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0xFFF500u), 1.f, 1.f, race), -16.f);           // a menu layer's Z included
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x100u), 1.f, 1.f, race), -16.f);
+  CHECK_EQ(HdTapsForVertices(a, -16.f, z(0x20000u), 1.f, 1.f, mirror), -16.f);          // the same in the mirror view
+  CHECK_EQ(HdTapsForVertices(a, 2.f, 0.0f, 1.f, 1.f, menu), 2.f);                       // already the shader's
+  CHECK_EQ(HdTapsForVertices(1, -16.f, z(0x100u), 1.f, 1.f, menu), -16.f);              // an explicit GPU sampler stays
+  CHECK_EQ(HdTapsForVertices(0, 16.f, z(0x100u), 1.f, 1.f, menu), 16.f);
+}
+
+// The vertices' q is read only for the front end's depth buffer under the automatic choice: a race's draws must cost nothing more.
+TEST(the_automatic_hd_filter_does_not_read_q_in_a_race) {
+  const int a = gpuscale::kHdFilterAuto;
+  for (std::uint64_t zbuf : {0x131000100ull, 0x31000100ull, 0x13A0001AEull, 0x3A0001AEull}) CHECK(!gpuscale::AsksForQ(a, -16.f, zbuf));
+  CHECK(gpuscale::AsksForQ(a, -16.f, 0x13A000100ull));
+  CHECK(gpuscale::AsksForQ(a, -16.f, 0x3A000100ull));
+  CHECK(!gpuscale::AsksForQ(a, 2.f, 0x13A000100ull));
+  CHECK(!gpuscale::AsksForQ(1, -16.f, 0x13A000100ull));
+  CHECK(!gpuscale::AsksForQ(0, 16.f, 0x13A000100ull));
+  CHECK_EQ(gpuscale::HdTapsForFrontEnd(16.f, true), 16.f);  // already the shader's (far depth)
 }
 
 TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups) {

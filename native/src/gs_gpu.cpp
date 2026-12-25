@@ -588,6 +588,7 @@ struct Key {
   u32 srcBlend = 0, destBlend = 0, op = 0, writeMask = 0;
   u32 depthFunc = 0;  // 0 off, else D3D11_COMPARISON_*
   bool depthWrite = false;
+  bool frontEnd = false;  // (automatic HD filter: q decides per primitive, FrontEndTaps; not part of SameKey, which sees its result)
   u32 failPass = 0;   // second pass for failing pixels: 0 none, 1 colour only (no depth), 2 depth only, 3 RGB only
   D3D11_RECT scissor = {};
   // profiler only (HP2_GPU_PROFILE; not part of SameKey): the first primitive's TEX0 / TEST / FRAME psm / primitive type
@@ -2538,6 +2539,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       c.hd[2] = static_cast<float>(HdTaps());
       if (c.hd[0] > 0)
         c.hd[2] = gpuscale::HdTapsForDraw(g_hdFilter, g_scale, HdTaps(), static_cast<unsigned>(st.prim & 7), c.hd[1] > 0, c.wrap[0] > 1 || c.wrap[1] > 1);
+      k.frontEnd = gpuscale::AsksForQ(g_hdFilter, c.hd[2], st.zbuf);
       static const float soft = [] { const char* e = std::getenv("HP2_HUD_SOFT"); return e ? std::max(1.0f, static_cast<float>(std::atof(e))) : 3.0f; }();
       // (soft is tuned at 4x: the same share of a texel at every internal scale - a fixed 3 internal pixels left 37 % of a
       // texel blended at 8x and 19 % at 16x, the HUD's letters turning blockier the higher the quality)
@@ -2692,6 +2694,12 @@ GpuVertex Gv(const Vertex& v) {
           {-1e9f, -1e9f, 1e9f, 1e9f}};
 }
 
+// The automatic HD filter's second look at a front-end menu draw: the shader keeps it when it has no perspective (q = 1 on every
+// vertex). Not inlined: Add runs for every primitive of a race, which never comes here.
+__declspec(noinline) float FrontEndTaps(float taps, const GpuVertex* v, int n) {
+  return gpuscale::HdTapsForFrontEnd(taps, std::all_of(v, v + n, [](const GpuVertex& p) { return p.q == 1.f; }));
+}
+
 // Bilinear sampling of a flat 2D quad (HUD letters, a mirror's render target blitted to the screen) at N x the resolution:
 // the GS's edge pixels (one pixel across at 1x) sample half a pixel inside the quad's texel range, so only the texels
 // around its edge enter their blend. At N x the edge pixels reach the range's very end and blend in (or, past a texture's
@@ -2794,8 +2802,9 @@ void Limits(const State& st, const Texture& tex, GpuVertex* g, int n, const GpuV
       const GpuTexture& ge = gt->second;
       const unsigned wx = static_cast<unsigned>(st.clamp & 3), wy = static_cast<unsigned>((st.clamp >> 2) & 3);
       const bool sharp = (st.scissor & kHudSharpBit) != 0;
-      const bool gpuSampler = gpuscale::HdTapsForDraw(g_hdFilter, g_scale, 1, static_cast<unsigned>(st.prim & 7), ge.hd[1] > 0, wx > 1 || wy > 1) < 0 &&
-                              (g_hdFilter != gpuscale::kHdFilterAuto || !gpuscale::IsHudFarZ(g[0].z));
+      bool gpuSampler = gpuscale::HdTapsForDraw(g_hdFilter, g_scale, 1, static_cast<unsigned>(st.prim & 7), ge.hd[1] > 0, wx > 1 || wy > 1) < 0 &&
+                        (g_hdFilter != gpuscale::kHdFilterAuto || !gpuscale::IsHudFarZ(g[0].z));
+      if (gpuSampler && gpuscale::AsksForQ(g_hdFilter, -1.f, st.zbuf)) gpuSampler = FrontEndTaps(-1.f, g, n) < 0;
       const char* branch = (gpuSampler && wx <= 1 && wy <= 1) ? "HdHardware" : "HdSample";
       DiagNote("uvdraw: %llX x %.1f-%.1f y %.1f-%.1f u %.2f-%.2f v %.2f-%.2f tw %.0f th %.0f 1x %ux%u wrap %u%u glyph %d ink %d sharpbit %d branch %s fst %d scale %d",
                static_cast<unsigned long long>(ge.fullHash), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0), static_cast<double>(y1), static_cast<double>(std::min(U[ix0], U[ix1])),
@@ -2879,6 +2888,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   float maxZ = 0;
   for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y), maxZ = std::max(maxZ, v[i].z);
   k.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, k.c.hd[2], maxZ);  // (by the vertices, so not part of the memoised key)
+  if (k.frontEnd) [[unlikely]] k.c.hd[2] = FrontEndTaps(k.c.hd[2], v, n);
   const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
   // (rows below the texture: a taller one first; GrowTarget / GrowDepth draw the pending batch before they swap textures)
   if (rows > k.rt->rows) GrowTarget(k.rt, rows);
