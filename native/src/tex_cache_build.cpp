@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <io.h>
 
 #include <algorithm>
 #include <chrono>
@@ -176,7 +177,7 @@ BuildResult Build(const BuildOptions& o) {
   for (const Source& s : sources) r.sourceBytes += fs::file_size(s.path, ec);
   const u32 settings = o.bc7 ? 0u : static_cast<u32>(kSettingRgba8);
   Reader old;  // entries of an earlier build whose PNG is unchanged are copied, not made again
-  if (!old.Open(out) || old.header().settings != settings) old.Close();
+  if (!old.Open(out) || old.outdated() || old.header().settings != settings) old.Close();
 
   fs::create_directories(out.parent_path(), ec);
   const fs::path part = out.wstring() + L".part";
@@ -304,8 +305,11 @@ BuildResult Build(const BuildOptions& o) {
     h.indexOffset = at;
     h.count = n;
     h.dataBytes = at - sizeof h;
+    h.reserved[1] = texpack::Hash(reinterpret_cast<const u32*>(index.data()), static_cast<u32>(index.size() * sizeof(IndexEntry) / 4), 1);
     writeOk = std::fwrite(index.data(), sizeof(IndexEntry), index.size(), f) == index.size() && std::fseek(f, 0, SEEK_SET) == 0 &&
               std::fwrite(&h, sizeof h, 1, f) == 1;
+    // (on the disk before the rename: otherwise a power cut could leave the new name on half a file)
+    writeOk = writeOk && std::fflush(f) == 0 && FlushFileBuffers(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(f)))) != 0;
   } else {
     writeOk = false;
   }

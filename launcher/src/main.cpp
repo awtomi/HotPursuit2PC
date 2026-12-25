@@ -3373,6 +3373,7 @@ void PaintTextures(Graphics& gr) {
     if (ScaleChanged()) status += L"  ·  " + F(L"not generated for {0}x yet", {std::to_wstring(HdScaleSetting())});
     else if (MethodChanged()) status += L"  ·  " + std::wstring(T(L"made with another upscaling method"));
     else if (tc.valid && tc.upToDate) status += L"  ·  " + F(L"prepared ({0})", {FormatBytes(tc.bytes)});
+    else if (tc.valid && tc.outdated) status += L"  ·  " + std::wstring(T(L"out of date"));
     else status += L"  ·  " + std::wstring(T(L"not prepared"));
   } else {
     status = g.hd.extracted ? L"The textures of your disc are read; the HD textures are not made yet" : L"Not generated yet";

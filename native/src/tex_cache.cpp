@@ -144,13 +144,19 @@ bool Reader::Open(const fs::path& path) {
   GetFileSizeEx(f, &size);
   const u64 fileBytes = static_cast<u64>(size.QuadPart);
   if (fileBytes < sizeof(Header) || !ReadAt(f, 0, &header_, sizeof header_) || std::memcmp(header_.magic, kMagic, 8) != 0 ||
-      header_.version != kVersion || header_.encoder != kEncoderVersion || header_.indexOffset < sizeof(Header) ||
-      header_.indexOffset + static_cast<u64>(header_.count) * sizeof(IndexEntry) != fileBytes) {
+      !((header_.version == kVersion && header_.encoder == kEncoderVersion) ||
+        (header_.version == kOldVersion && header_.encoder == kOldEncoderVersion)) ||
+      header_.indexOffset < sizeof(Header) || header_.indexOffset + static_cast<u64>(header_.count) * sizeof(IndexEntry) != fileBytes) {
     Close();
     return false;
   }
   index_.resize(header_.count);
   if (header_.count && !ReadAt(f, header_.indexOffset, index_.data(), static_cast<u64>(header_.count) * sizeof(IndexEntry))) {
+    Close();
+    return false;
+  }
+  if (!outdated() && texpack::Hash(reinterpret_cast<const u32*>(index_.data()), static_cast<u32>(index_.size() * sizeof(IndexEntry) / 4), 1) !=
+                         header_.reserved[1]) {
     Close();
     return false;
   }
@@ -265,12 +271,13 @@ Status Check(const fs::path& texRoot) {
   s.valid = r.Open(file);
   if (!s.valid) return s;
   s.entries = r.header().count;
+  s.outdated = r.outdated();
   for (const IndexEntry& e : r.entries())
     for (int i = 0; i < 5; ++i)
       if (e.scale == (1 << i)) ++s.byScale[i];
   for (const Source& src : sources)
     if (const IndexEntry* e = r.Find(src.hash); e && e->stamp == src.stamp) ++s.current;
-  s.upToDate = r.header().fingerprint == Fingerprint(sources) && s.current == s.sources && r.header().reserved[0] == GeneratedProfile(texRoot);
+  s.upToDate = !s.outdated && r.header().fingerprint == Fingerprint(sources) && s.current == s.sources && r.header().reserved[0] == GeneratedProfile(texRoot);
   return s;
 }
 

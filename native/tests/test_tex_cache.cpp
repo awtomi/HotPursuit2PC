@@ -11,6 +11,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
 
 namespace fs = std::filesystem;
 using u32 = std::uint32_t;
@@ -251,7 +253,7 @@ TEST(status_counts_entries_by_scale) {
   CHECK_EQ(texcache::Status().MainScale(), 0);
 }
 
-TEST(old_encoder_version_is_rejected) {  // (encoder 2: the wrap fix; a cache made by encoder 1 is rebuilt)
+TEST(old_encoder_version_is_rejected) {  // (encoder 1, before the wrap fix: not read at all)
   Pack p;
   const auto a = Smooth(8, 8);
   p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
@@ -270,6 +272,126 @@ TEST(old_encoder_version_is_rejected) {  // (encoder 2: the wrap fix; a cache ma
   }
   texcache::Reader reader;
   CHECK(!reader.Open(file));
+}
+
+namespace {
+void Patch(const fs::path& file, std::uint64_t offset, const void* bytes, std::size_t n) {
+  std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+  f.seekp(static_cast<std::streamoff>(offset));
+  f.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(n));
+}
+std::string FileBytes(const fs::path& file) {
+  std::ifstream f(file, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+void SetVersions(const fs::path& file, u32 layout, u32 encoder) {
+  Patch(file, offsetof(texcache::Header, version), &layout, 4);
+  Patch(file, offsetof(texcache::Header, encoder), &encoder, 4);
+}
+}  // namespace
+
+TEST(layout_1_file_still_loads_and_is_out_of_date) {
+  Pack p;
+  const auto a = Smooth(8, 8);
+  const std::uint64_t h = p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root);
+  std::unique_ptr<texpack::Image> now, old;
+  std::wstring note;
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(file));
+    CHECK(!r.outdated());
+    CHECK_EQ(r.header().version, 2u);
+    CHECK_EQ(r.header().encoder, 3u);
+    REQUIRE(texcache::Load(r, *r.Find(h), 8, 8, a.data(), 0, now, note) == texcache::Use::Image);
+  }
+  SetVersions(file, 1, 2);  // as the released build writes it: no index checksum
+  const std::uint64_t none = 0;
+  Patch(file, offsetof(texcache::Header, reserved) + 8, &none, 8);
+  const std::string before = FileBytes(file);
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(file));
+    CHECK(r.outdated());
+    REQUIRE(texcache::Load(r, *r.Find(h), 8, 8, a.data(), 0, old, note) == texcache::Use::Image);
+    CHECK(old->texels == now->texels);
+  }
+  const texcache::Status s = texcache::Check(p.root);
+  CHECK(s.valid && s.outdated && !s.upToDate);
+  CHECK_EQ(s.current, 1u);
+  CHECK(FileBytes(file) == before);  // reading never converts
+  // only the two known pairs
+  const u32 pairs[3][2] = {{1, 3}, {2, 2}, {3, 3}};  // (layout, encoder)
+  for (const auto& v : pairs) {
+    SetVersions(file, v[0], v[1]);
+    texcache::Reader r;
+    CHECK(!r.Open(file));
+  }
+  SetVersions(file, 1, 2);
+  const auto rebuilt = BuildIt(p);  // Prepare Textures: everything is made again
+  REQUIRE(rebuilt.ok);
+  CHECK_EQ(rebuilt.reused, 0u);
+  const texcache::Status after = texcache::Check(p.root);
+  CHECK(after.upToDate && !after.outdated);
+}
+
+TEST(damaged_index_is_refused) {
+  Pack p;
+  const auto a = Smooth(8, 8);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root);
+  std::uint64_t indexOffset = 0;
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(file));
+    indexOffset = r.header().indexOffset;
+  }
+  const u32 width = 64;  // (a plausible value: only the checksum can tell)
+  Patch(file, indexOffset + offsetof(texcache::IndexEntry, w), &width, 4);
+  texcache::Reader r;
+  CHECK(!r.Open(file));
+}
+
+TEST(interrupted_write_leaves_the_old_file) {
+  Pack p;
+  const auto a = Smooth(8, 8), b = Smooth(16, 4, 100);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root), part = file.wstring() + L".part";
+  const std::string before = FileBytes(file);
+  p.Add(b, 16, 4, Enlarge(b, 16, 4, false), false);
+  {  // 1: stopped between two entries
+    std::atomic<bool> cancel{false};
+    texcache::BuildOptions o;
+    o.texRoot = p.root;
+    o.threads = 1;
+    o.cancel = &cancel;
+    o.progress = [&](u32, u32) { cancel = true; };
+    CHECK(!texcache::Build(o).ok);
+    CHECK(FileBytes(file) == before);
+    CHECK(!fs::exists(part));
+  }
+  {  // 2: everything written, the rename refused
+    const HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(held != INVALID_HANDLE_VALUE);
+    CHECK(!BuildIt(p).ok);
+    CloseHandle(held);
+    CHECK(FileBytes(file) == before);
+    CHECK(!fs::exists(part));
+  }
+  {  // 3: a killed process leaves its half-written file: ignored, then replaced
+    std::ofstream(part, std::ios::binary) << before.substr(0, before.size() / 2);
+    texcache::Reader r;
+    REQUIRE(r.Open(file));
+    r.Close();
+    CHECK(FileBytes(file) == before);
+    REQUIRE(BuildIt(p).ok);
+    CHECK(!fs::exists(part));
+    REQUIRE(r.Open(file));
+    CHECK_EQ(r.header().count, 2u);
+  }
 }
 
 TEST(hidden_colour_restored_ahead_and_alpha_reject) {

@@ -189,6 +189,7 @@ void OpenCache(const std::filesystem::path& root) {
   std::error_code ec;
   if (!std::filesystem::exists(file, ec)) return Note(L"no prepared textures (" + file.wstring() + L"): the PNGs are decoded while playing");
   if (!g_cache.Open(file)) return Note(file.wstring() + L" is damaged or from another version: the PNGs are decoded while playing");
+  if (g_cache.outdated()) Note(L"prepared textures out of date (an older layout): used as before until they are prepared again");
   // A loose file written after the cache was built always wins over the cache entry (stamp 0 matches no entry), whatever its size / time stamp.
   const auto cacheTime = std::filesystem::last_write_time(file, ec);
   if (!ec)
