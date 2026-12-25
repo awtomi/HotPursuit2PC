@@ -49,6 +49,11 @@ foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Not buil
 $exeText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $bin 'native\nfshp2.exe')))
 if ($exeText.Contains('HP2-AUTOPILOT-TEST-ONLY') -or $exeText.Contains('HP2_AUTOPILOT') -or $exeText.Contains('HP2_REPLAY')) { throw 'The release executable contains the test-only autopilot.' }
 
+# nothing of the PC or person that built them may be inside the programs (tools/check-release-private.ps1)
+. (Join-Path $PSScriptRoot 'check-release-private.ps1')
+$needles = @(Get-LocalNeedles -Repo $repo)
+Test-PrivateFiles -Items $files -Needles $needles
+
 $name = "HotPursuit2PC-v$Version-win64"
 $dist = Join-Path $repo '.cache\dist'
 $out = Join-Path $dist $name
@@ -73,16 +78,6 @@ foreach ($t in 'convert-pth-to-ncnn.ps1', 'convert_pth_to_ncnn.py') {
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $out 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $out
 Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $out
-
-# no path of the build machine may be inside a shipped program (debug paths, development file names)
-foreach ($f in $files) {
-  $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($f))
-  foreach ($p in $repo, $env:USERPROFILE) {
-    if ($p -and ($text.Contains($p, 'OrdinalIgnoreCase') -or $text.Contains($p.Replace('\', '/'), 'OrdinalIgnoreCase'))) {
-      throw "Release guard: $(Split-Path -Leaf $f) contains a path of this PC ($p)."
-    }
-  }
-}
 
 # third-party notices: hp2recomp.exe links LLVM and LLD (Apache License 2.0 with LLVM Exceptions)
 $llvmSrc = Get-ChildItem (Join-Path $repo '.cache\third_party') -Directory -Filter 'llvm-*' |
@@ -181,6 +176,15 @@ if ($bad) { $bad | ForEach-Object { Write-Host "Not allowed in the package: $($_
 Test-BrandingTree -Folder $out
 if ($Installer) { Test-BrandingTree -Folder (Join-Path $repo 'installer') -Root $repo }
 
+# everything staged (programs, scripts, notes); a refused folder is moved aside so installer\hp2.iss cannot pick it up
+try { Test-PrivateFiles -Items $out -Needles $needles }
+catch {
+  $refused = Join-Path $dist ("_previous\refused-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  New-Item -ItemType Directory -Force -Path $refused | Out-Null
+  Move-Item -LiteralPath $out -Destination $refused
+  throw
+}
+
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
 # release guard on the finished zip: the .pth converter scripts must be inside
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -209,6 +213,13 @@ if ($Installer) {
   & $IsccPath "/DAppVersion=$Version" "/DBuildStamp=$stamp" "/DSourceDir=$out" /Q (Join-Path $repo "installer\hp2.iss")
   if ($LASTEXITCODE -ne 0) { throw "ISCC failed to compile installer\hp2.iss." }
   $setup = Join-Path $dist "HotPursuit2PC-v$Version-setup.exe"
+  try { Test-PrivateFiles -Items $setup -Needles $needles }
+  catch {
+    $refused = Join-Path $dist ("_previous\refused-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force -Path $refused | Out-Null
+    Move-Item -LiteralPath $setup -Destination $refused
+    throw
+  }
   $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
   Write-Host $setup
   Write-Host ("SHA-256 (``{0}``): ``{1}``" -f (Split-Path -Leaf $setup), $setupHash)
