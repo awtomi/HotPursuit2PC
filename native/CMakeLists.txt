@@ -62,8 +62,12 @@ target_link_libraries(hp2-native PRIVATE hp2recomp hp2vdisc user32 gdi32 d3d11 o
 # Symbols in every configuration (a separate .pdb; the code is unchanged): the HP2_SAMPLE profiler names functions with them.
 if(MSVC)
   target_compile_options(hp2-native PRIVATE /Zi)
-  # PDBALTPATH: the exe records only the .pdb's file name, not the build machine's folder (it ships).
-  target_link_options(hp2-native PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)
+  target_link_options(hp2-native PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+  # The shipped build (dist, no dev HUD) records only the .pdb's file name, not the build folder. Other builds keep the full
+  # path: HP2_SAMPLE finds the symbols through it when the exe runs from a copy.
+  if(NOT HP2_DEV_HUD)
+    target_link_options(hp2-native PRIVATE /PDBALTPATH:%_PDB%)
+  endif()
 endif()
 
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
