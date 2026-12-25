@@ -325,6 +325,33 @@ TEST(a_lone_glyph_at_a_strings_end_does_not_replace_its_box) {
   CHECK(s.n == 1 && s.run[0].box.x0 == 70.f && s.run[0].box.x1 == 156.f);
 }
 
+TEST(a_mark_in_growing_text_keeps_the_strings_shift) {  // "1.5" and "-5": digits 12 x 20, gaps 5, marks 3 high
+  for (bool dash : {false, true})
+    for (float centre : {256.f, 300.f, 320.f}) {
+      gpuscale::StringRunSet s;
+      std::uint64_t frame = 1;
+      bool whole = true;
+      for (float k = 1.f; k <= 5.f; k *= 1.05f, ++frame) {
+        const auto at = [&](float x0, float x1, float y0, float y1) {
+          return gpuscale::HudBox{centre + x0 * k, centre + x1 * k, 200.f + y0 * k, 200.f + y1 * k};
+        };
+        gpuscale::HudBox g[3];
+        int n = 0;
+        if (dash) {
+          g[n++] = at(-12.5f, -4.5f, -1.5f, 1.5f);
+          g[n++] = at(0.5f, 12.5f, -10.f, 10.f);
+        } else {
+          g[n++] = at(-18.5f, -6.5f, -10.f, 10.f);
+          g[n++] = at(-1.5f, 1.5f, 7.f, 10.f);
+          g[n++] = at(6.5f, 18.5f, -10.f, 10.f);
+        }
+        for (int i = 0; i < n && frame > 1; ++i) whole = whole && StringShiftOf(g[i], s) == 0.f;
+        gpuscale::StringRunsUpdate(s, g, n, frame, 512.f);
+      }
+      CHECK(whole && frame > 20);
+    }
+}
+
 // Growth at 5 % a picture; every third picture is cut by a refresh: "1" and "5" (with it), then "0" and its shadow.
 static bool GrowsWholeInHalves(float centre, float want, bool firstCut) {
   gpuscale::StringRunSet s;

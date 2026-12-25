@@ -273,10 +273,14 @@ inline bool StringPiece(const HudBox& b) {
 }
 
 // Neighbours in one string: glyphs of like size (within a factor of 2: small text beside a big message is another string), the same
-// row, and a gap of at most kRunGap columns or 0.35 x the smaller height.
+// row, and a gap of at most kRunGap columns or 0.35 x the smaller height. A mark ("." "-" ",": far lower than its neighbour and
+// narrow) joins too, its gap measured by the tall one. (Small text passes as a mark; its own string's shift keeps it apart.)
 inline bool StringsJoin(const HudBox& a, const HudBox& b) {
-  const float m = std::fmin(BoxH(a), BoxH(b)), gap = std::fmax(kRunGap, 0.35f * m);
-  if (std::fmax(BoxH(a), BoxH(b)) > 2.f * m) return false;
+  const HudBox& lo = BoxH(a) < BoxH(b) ? a : b;
+  const float m = BoxH(lo), t = std::fmax(BoxH(a), BoxH(b));
+  const bool mark = m < 0.4f * t && lo.x1 - lo.x0 <= 0.6f * t;
+  if (t > 2.f * m && !mark) return false;
+  const float gap = std::fmax(kRunGap, 0.35f * (mark ? t : m));
   return b.x0 - a.x1 <= gap && a.x0 - b.x1 <= gap && std::fmin(a.y1, b.y1) - std::fmax(a.y0, b.y0) >= 0.5f * m;
 }
 
