@@ -1075,7 +1075,12 @@ void Resize() {
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
   g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
   Release(g_rtv);
-  g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SwapFlags());
+  const HRESULT hr = g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SwapFlags());
+  if (FAILED(hr)) {  // (the old buffers stay and are still drawn to)
+    char t[64];
+    std::snprintf(t, sizeof t, "ResizeBuffers failed: 0x%08lX", static_cast<unsigned long>(hr));
+    AddNote(t);
+  }
   CreateTargets();
 }
 

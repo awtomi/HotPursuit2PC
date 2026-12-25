@@ -2029,6 +2029,7 @@ bool PrepareLowRes(int w, int h) {
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dev->CreateSamplerState(&sd, &g_low.linear);
     g_low.ok = g_low.vs && g_low.psDepth && g_low.psBg && g_low.psComposite && g_low.blend && g_low.linear;
+    if (!g_low.ok) DiagNote("low-resolution dust: off for this session (shader or state creation failed)");
   }
   if (!g_low.ok) return false;
   if (w <= g_low.w && h <= g_low.h) return true;
@@ -2046,6 +2047,7 @@ bool PrepareLowRes(int w, int h) {
       FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_low.depth)) || FAILED(g_dev->CreateDepthStencilView(g_low.depth, nullptr, &g_low.dsv))) {
     ReleaseLowRes();
     g_low.ok = false;  // (out of memory: not tried again)
+    DiagNote("low-resolution dust: off for this session (%dx%d images not created)", w, h);
     return false;
   }
   g_low.w = w;
