@@ -889,7 +889,7 @@ std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t
   return k == 1 || k == 2 || k == 4 || k == 8 || k == 16 ? k : 0;
 }
 
-void BuildMips(Image& img) {
+void BuildMips(Image& img, bool plainColour) {
   img.levels = 1;
   std::size_t at = 0;  // the level being reduced
   u32 lw = img.w, lh = img.h;
@@ -905,10 +905,11 @@ void BuildMips(Image& img) {
                           img.texels[at + static_cast<std::size_t>(y1) * lw + x0], img.texels[at + static_cast<std::size_t>(y1) * lw + x1]};
         const u32 alpha = (t[0] >> 24) + (t[1] >> 24) + (t[2] >> 24) + (t[3] >> 24);
         u32 v = ((alpha + 2) / 4) << 24;
+        const bool weighted = alpha && !plainColour;
         for (int c = 0; c < 3; ++c) {
           u32 s = 0;
-          for (const u32 q : t) s += ((q >> (c * 8)) & 0xFF) * (alpha ? q >> 24 : 1u);
-          v |= (alpha ? (s + alpha / 2) / alpha : (s + 2) / 4) << (c * 8);
+          for (const u32 q : t) s += ((q >> (c * 8)) & 0xFF) * (weighted ? q >> 24 : 1u);
+          v |= (weighted ? (s + alpha / 2) / alpha : (s + 2) / 4) << (c * 8);
         }
         img.texels[next + static_cast<std::size_t>(y) * nw + x] = v;
       }
@@ -1046,7 +1047,7 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
   return changed;
 }
 
-Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject) {
+Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject, bool bleed) {
   Prepared p;
   if (original) {
     p.check = CheckReplacement(img, original);
@@ -1057,8 +1058,8 @@ Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayR
     p.restored = RestoreHiddenColour(img, original);
     p.wrapped = SeamlessWrap(img, original);
   }
-  if (!p.restored) p.bled = BleedHidden(img);
-  BuildMips(img);
+  if (bleed && !p.restored) p.bled = BleedHidden(img);
+  BuildMips(img, p.restored);
   return p;
 }
 

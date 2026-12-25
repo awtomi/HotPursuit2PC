@@ -127,8 +127,9 @@ std::wstring DumpName(std::uint64_t hash, std::uint32_t w, std::uint32_t h);
 std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t w, std::uint32_t h);
 // Level 0 in `img.texels` (img.w x img.h, img.scale set): appends the mip levels down to the texture's own size (2 x 2
 // box average, rounded). Colour is weighted by alpha, so that the hidden colour of transparent texels does not reach a
-// visible one; where all four alphas are 0 it is the plain mean (textures drawn without alpha show it).
-void BuildMips(Image& img);
+// visible one; where all four alphas are 0 it is the plain mean (textures drawn without alpha show it). `plainColour`: the
+// plain mean everywhere (a restored texture: its hidden colour is drawn, and even alpha 1 would else decide the whole block).
+void BuildMips(Image& img, bool plainColour = false);
 
 // A replacement (level 0 of `img`) against the texture it replaces (`original`, img.w / img.scale x img.h / img.scale, RGBA,
 // GS alpha), each original texel against the average of the img.scale x img.scale it became.
@@ -160,13 +161,15 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original);
 bool WrapBroken(const Image& img, const std::uint32_t* original);
 // One replacement's level 0 (in `img`) made ready, the same way on every path (the PNG at run time, the prepared cache, the
 // real-time upscaler): checked against `original` (as for CheckReplacement; null: no check, no restore, no wrap), hidden
-// colour restored, edges made to tile, then - only if the restore did not run, so that it is not written over - the visible
-// colour bled into the transparent texels, then the mips. `rejected`: the alpha is unlike the texture's; `img` is unchanged.
+// colour restored, edges made to tile, then - only with `bleed`, and only if the restore did not run, so that it is not written
+// over - the visible colour bled into the transparent texels, then the mips (plain colour means when restored: the hidden colour
+// is then the game's own). The cache builder passes `bleed` false: the game draws the colour under alpha 0 of some textures.
+// `rejected`: the alpha is unlike the texture's; `img` is unchanged.
 struct Prepared {
   ReplacementCheck check;
   bool rejected = false, restored = false, wrapped = false, bled = false;
 };
-Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject = true);
+Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject = true, bool bleed = true);
 // Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
 // becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
 void DropTopLevels(Image& img, std::uint32_t n);

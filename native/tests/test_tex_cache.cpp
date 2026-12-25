@@ -468,7 +468,7 @@ TEST(damage_and_cancel) {
   CHECK(!reader.Open(file));
 }
 
-// The same replacement through both loaders: the cache entry (RGBA8, so the texels can be compared) and the PNG.
+// The cache entry against the same replacement prepared in memory (RGBA8 compares the texels, BC7 their encoding).
 TEST(png_path_and_cache_give_the_same_texels) {
   Pack p;
   std::vector<u32> cut(16 * 8), dirt(16 * 8);  // a cut-out over black, and hidden dirt the upscaled copy lost
@@ -487,21 +487,25 @@ TEST(png_path_and_cache_give_the_same_texels) {
     texcache::Reader reader;
     REQUIRE(reader.Open(texcache::CachePath(p.root)));
     for (const Case& c : cases) {
-      const fs::path png = p.root / L"replace" / texpack::DumpName(c.hash, 16, 8);
-      const auto fromPng = texpack::LoadReplacement(c.hash, png.wstring(), 16, 8, c.original->data());
+      texpack::Image made;  // the replacement prepared as the builder does it: never bled
+      made.w = 64;
+      made.h = 32;
+      made.scale = 4;
+      made.texels = c.replacement;
+      REQUIRE(!texpack::PrepareReplacement(made, c.original->data(), true, false).rejected);
       std::unique_ptr<texpack::Image> fromCache;
       std::wstring note;
       const texcache::IndexEntry* e = reader.Find(c.hash);
-      REQUIRE(fromPng && e);
+      REQUIRE(e != nullptr);
       REQUIRE(texcache::Load(reader, *e, 16, 8, c.original->data(), 0, fromCache, note) == texcache::Use::Image);
-      std::vector<u32> expected = fromPng->texels;
-      if (bc7) {  // the cache holds exactly the encoding of what the PNG path makes
+      std::vector<u32> expected = made.texels;
+      if (bc7) {  // the cache holds exactly the encoding of what the preparation makes
         expected.clear();
         std::size_t at = 0;
-        for (u32 l = 0; l < fromPng->levels; ++l) {
-          const u32 lw = fromPng->w >> l, lh = fromPng->h >> l;
-          std::vector<u32> blocks(texcache::LevelWords(texcache::kBc7, fromPng->w, fromPng->h, l));
-          bc7::EncodeImage(fromPng->texels.data() + at, lw, lh, reinterpret_cast<std::uint8_t*>(blocks.data()));
+        for (u32 l = 0; l < made.levels; ++l) {
+          const u32 lw = made.w >> l, lh = made.h >> l;
+          std::vector<u32> blocks(texcache::LevelWords(texcache::kBc7, made.w, made.h, l));
+          bc7::EncodeImage(made.texels.data() + at, lw, lh, reinterpret_cast<std::uint8_t*>(blocks.data()));
           expected.insert(expected.end(), blocks.begin(), blocks.end());
           at += static_cast<std::size_t>(lw) * lh;
         }
@@ -511,21 +515,64 @@ TEST(png_path_and_cache_give_the_same_texels) {
   }
 }
 
-TEST(unchecked_bled_entry_with_hidden_texels_goes_to_the_png) {
-  // No original at build time: the builder can only bleed, but the PNG path may restore instead. Such an entry is not used.
+// A pack that kept the colour under alpha 0 (the game draws it): the builder stores it as it is, checked or not, and the
+// entry is served from the cache.
+TEST(cache_keeps_the_colour_under_transparent_texels) {
   Pack p;
-  std::vector<u32> cut(8 * 8);
-  for (u32 i = 0; i < cut.size(); ++i) cut[i] = (i % 8) < 4 ? Rgba(0, 0, 0, 0) : Rgba(40, 180, 60, 128);
-  const std::uint64_t h = p.Add(cut, 8, 8, Enlarge(cut, 8, 8, false), false);
-  REQUIRE(BuildIt(p).ok);
+  std::vector<u32> checked(8 * 8);
+  for (u32 i = 0; i < checked.size(); ++i) checked[i] = (i % 8) < 4 ? Rgba(120, 90, 50, 0) : Rgba(200, 200, 200, 128);
+  std::vector<u32> unchecked = checked;
+  unchecked[63] = Rgba(201, 200, 200, 128);  // (another hash)
+  const std::uint64_t hc = p.Add(checked, 8, 8, Enlarge(checked, 8, 8, false), true);
+  const std::uint64_t hu = p.Add(unchecked, 8, 8, Enlarge(unchecked, 8, 8, false), false);
+  REQUIRE(BuildIt(p, false).ok);
   texcache::Reader reader;
   REQUIRE(reader.Open(texcache::CachePath(p.root)));
-  const texcache::IndexEntry* e = reader.Find(h);
-  REQUIRE(e != nullptr);
-  CHECK((e->flags & texcache::kBled) != 0);
-  std::unique_ptr<texpack::Image> img;
-  std::wstring note;
-  CHECK(texcache::Load(reader, *e, 8, 8, cut.data(), 0, img, note) == texcache::Use::Png);
+  const struct { std::uint64_t hash; const std::vector<u32>* original; } cases[2] = {{hc, &checked}, {hu, &unchecked}};
+  for (const auto& c : cases) {
+    const texcache::IndexEntry* e = reader.Find(c.hash);
+    REQUIRE(e != nullptr);
+    std::unique_ptr<texpack::Image> img;
+    std::wstring note;
+    REQUIRE(texcache::Load(reader, *e, 8, 8, c.original->data(), 0, img, note) == texcache::Use::Image);
+    const std::vector<u32> rep = Enlarge(*c.original, 8, 8, false);
+    REQUIRE(img->texels.size() >= rep.size());
+    CHECK(std::equal(rep.begin(), rep.end(), img->texels.begin()));  // (level 0, hidden colour included)
+  }
+}
+
+// Layout 1 has no index checksum: offsets and sizes whose sums wrap around must not pass the bounds checks.
+TEST(layout_1_offsets_that_wrap_around_are_refused) {
+  Pack p;
+  const auto a = Smooth(8, 8);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root);
+  std::uint64_t indexOffset = 0;
+  {
+    texcache::Reader r;
+    REQUIRE(r.Open(file));
+    indexOffset = r.header().indexOffset;
+  }
+  SetVersions(file, 1, 2);
+  const std::string good = FileBytes(file);
+  const auto entry = [&](std::uint64_t offset, std::uint64_t bytes) {
+    Patch(file, indexOffset + offsetof(texcache::IndexEntry, offset), &offset, 8);
+    Patch(file, indexOffset + offsetof(texcache::IndexEntry, bytes), &bytes, 8);
+    texcache::Reader r;
+    return r.Open(file);
+  };
+  const std::uint64_t top = ~std::uint64_t{0};
+  CHECK(!entry(top - 15, 32));  // the offset near the top: the sum is 16
+  CHECK(!entry(64, top - 32));  // a huge size: the sum is 31
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << good;  // (this test's own file, put back)
+  // the index: a count whose size wraps the offset back to the file's length
+  const u32 count = 0xFFFFFFFFu;
+  const std::uint64_t wrapped = static_cast<std::uint64_t>(good.size()) - static_cast<std::uint64_t>(count) * sizeof(texcache::IndexEntry);
+  Patch(file, offsetof(texcache::Header, count), &count, 4);
+  Patch(file, offsetof(texcache::Header, indexOffset), &wrapped, 8);
+  texcache::Reader r;
+  CHECK(!r.Open(file));
 }
 
 // A crop picture (12x12, not a power of two) padded to its GS texture: past the edge comes the last column / row, not the last

@@ -91,7 +91,8 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
         original.clear();
     }
   }
-  const texpack::Prepared p = texpack::PrepareReplacement(img, original.empty() ? nullptr : original.data());
+  // (never bled: the game draws the colour under alpha 0 of some textures, the forest's road shoulder)
+  const texpack::Prepared p = texpack::PrepareReplacement(img, original.empty() ? nullptr : original.data(), true, false);
   if (p.rejected) {
     m.e.flags = kChecked | kRejected;
     m.e.w = iw;
@@ -101,7 +102,6 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
     return;
   }
   if (p.restored || p.wrapped) flags |= kRestored;
-  if (p.bled) flags |= kBled;
   for (std::size_t i = 0; i < static_cast<std::size_t>(iw) * ih; ++i)
     if ((img.texels[i] >> 24) == 0) {
       flags |= kZeroAlpha;

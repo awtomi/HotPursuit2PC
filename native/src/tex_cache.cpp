@@ -143,10 +143,12 @@ bool Reader::Open(const fs::path& path) {
   LARGE_INTEGER size{};
   GetFileSizeEx(f, &size);
   const u64 fileBytes = static_cast<u64>(size.QuadPart);
+  // (layout 1 has no index checksum: every bound is compared so that no sum can wrap around)
   if (fileBytes < sizeof(Header) || !ReadAt(f, 0, &header_, sizeof header_) || std::memcmp(header_.magic, kMagic, 8) != 0 ||
       !((header_.version == kVersion && header_.encoder == kEncoderVersion) ||
         (header_.version == kOldVersion && header_.encoder == kOldEncoderVersion)) ||
-      header_.indexOffset < sizeof(Header) || header_.indexOffset + static_cast<u64>(header_.count) * sizeof(IndexEntry) != fileBytes) {
+      header_.indexOffset < sizeof(Header) || static_cast<u64>(header_.count) * sizeof(IndexEntry) > fileBytes ||
+      header_.indexOffset != fileBytes - static_cast<u64>(header_.count) * sizeof(IndexEntry)) {
     Close();
     return false;
   }
@@ -161,7 +163,7 @@ bool Reader::Open(const fs::path& path) {
     return false;
   }
   for (const IndexEntry& e : index_)
-    if (e.offset + e.bytes > header_.indexOffset || e.levels == 0 || e.levels > 16 || e.format > kBc7) {
+    if (e.bytes > header_.indexOffset || e.offset > header_.indexOffset - e.bytes || e.levels == 0 || e.levels > 16 || e.format > kBc7) {
       Close();
       return false;
     }
@@ -218,9 +220,7 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
       note = L"prepared texture not used: its alpha differs from the texture's by " + std::to_wstring(static_cast<int>(c.alphaDiff + 0.5)) + L"/128";
       return Use::Rejected;
     }
-    // (bled: the stored colour says nothing about what the PNG held, and only the PNG path can restore it)
-    if ((e.flags & kZeroAlpha) && c.hiddenShare >= texpack::kHiddenShareMin && ((e.flags & kBled) || c.hiddenColourDiff > texpack::kHiddenColourLimit))
-      return Use::Png;
+    if ((e.flags & kZeroAlpha) && c.hiddenShare >= texpack::kHiddenShareMin && c.hiddenColourDiff > texpack::kHiddenColourLimit) return Use::Png;
     if (texpack::WrapBroken(own, original)) return Use::Png;  // (a tiling texture whose copy does not wrap: the PNG path fixes the edges)
   }
   // Mip skip: whole levels off the top; BC7 keeps a top level of whole blocks.

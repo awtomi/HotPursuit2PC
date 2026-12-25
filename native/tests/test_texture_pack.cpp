@@ -131,12 +131,38 @@ TEST(prepare_keeps_restored_colour_and_bleeds_only_without_a_restore) {
   const texpack::Prepared q = texpack::PrepareReplacement(cut, orig);
   CHECK(!q.restored && q.bled && !q.rejected);
   CHECK_EQ(cut.texels[32], 0x002A2A2Au);  // the neighbour's colour, alpha still 0
+  texpack::Image kept = img;  // the cache builder's way: no bleed, the hidden colour stays
+  CHECK(!texpack::PrepareReplacement(kept, orig, true, false).bled);
+  CHECK_EQ(kept.texels[32], 0u);
   // another picture's alpha: refused, nothing built
   texpack::Image wrong = img;
   for (auto& t : wrong.texels) t &= 0x00FFFFFFu;
   const std::vector<std::uint32_t> before = wrong.texels;
   CHECK(texpack::PrepareReplacement(wrong, orig).rejected);
   CHECK(wrong.texels == before);
+}
+
+TEST(restored_texture_mips_are_plain_means) {
+  // As above, with one fine texel of alpha 1 (a mask edge) in a hidden 2x2 block: it must not decide the block's colour.
+  std::uint32_t orig[16];
+  for (int i = 0; i < 16; ++i) orig[i] = i < 8 ? 0x802A2A2Au : 0x00405060u;
+  texpack::Image img;
+  img.w = img.h = 8;
+  img.scale = 2;
+  img.texels.assign(64, 0x802A2A2Au);
+  for (int i = 32; i < 64; ++i) img.texels[i] = 0;
+  img.texels[32] = 0x01C8C8C8u;
+  REQUIRE(texpack::PrepareReplacement(img, orig).restored);
+  REQUIRE(img.texels.size() == 80u);
+  std::uint32_t mean = 0;  // (alpha (1 + 0 + 0 + 0 + 2) / 4 = 0)
+  for (int c = 0; c < 24; c += 8) {
+    std::uint32_t s = 0;
+    for (const int i : {32, 33, 40, 41}) s += (img.texels[static_cast<std::size_t>(i)] >> c) & 0xFFu;
+    mean |= ((s + 2) / 4) << c;
+  }
+  CHECK_EQ(img.texels[32], 0x01C8C8C8u);
+  CHECK(mean != 0x00C8C8C8u);
+  CHECK_EQ(img.texels[72], mean);  // level 1, column 0, row 2
 }
 
 TEST(mip_skip_drops_the_top_levels) {
