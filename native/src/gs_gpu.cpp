@@ -3151,6 +3151,8 @@ std::vector<gpuscale::HudBox> g_hudBoxes;
 gpuscale::RadarSpan g_radarCur[16], g_radarPrev[16];  // own-scissor element spans (the radar's pieces move as one group)
 int g_radarCurN = 0, g_radarPrevN = 0;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
+std::vector<gpuscale::HudBox> g_stringBoxes;  // glyph-like textured HUD pieces of this frame, before any shift
+gpuscale::StringRunSet g_strings;  // the race HUD's strings: one shift each, kept while the string grows
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
@@ -3303,6 +3305,15 @@ void HudFrameEnd() {
       gpuscale::KeptRunsUpdate(g_movedRuns[side], runs, km, g_frames);
     }
   g_hudBoxes.clear();
+  gpuscale::StringRunsUpdate(g_strings, g_stringBoxes.data(), static_cast<int>(g_stringBoxes.size()), g_frames, 512.f);
+  g_stringBoxes.clear();
+  if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {
+    for (int i = 0; i < g_strings.n; ++i) {
+      const gpuscale::StringRun& r = g_strings.run[i];
+      if (r.seen == g_frames) std::fprintf(lf, "string: frame %llu x %.1f..%.1f y %.1f..%.1f h0 %.1f shift %.0f\n", static_cast<unsigned long long>(g_frames), r.box.x0, r.box.x1, r.box.y0, r.box.y1, r.h0, r.shift);
+    }
+    std::fflush(lf);
+  }
   std::copy(g_radarCur, g_radarCur + g_radarCurN, g_radarPrev);
   g_radarPrevN = g_radarCurN;
   g_radarCurN = 0;
@@ -3817,11 +3828,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   if (RecodedFrame() || UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
   if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
-  if (gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
   const bool general = sx0 <= 64 && sx1 >= 447;
+  static const bool noStrings = std::getenv("HP2_HUD_NOSTRINGS") != nullptr;  // (glyphs placed as before the strings, for comparison)
+  const gpuscale::StringRun* string = nullptr;
+  if (general && tex.pix && !noStrings) {
+    if (gpuscale::StringPiece(box) && g_stringBoxes.size() < 512) g_stringBoxes.push_back(box);
+    string = gpuscale::FindString(box, g_strings);
+  }
+  if (!string && gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
@@ -3840,7 +3857,9 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     gpuscale::RadarSpanAdd(g_radarCur, g_radarCurN, 16, grp.x0, grp.x1);
     grp = gpuscale::RadarGroupSpan(g_radarPrev, g_radarPrevN, g_radarCur, g_radarCurN, grp.x0, grp.x1);
   }
-  if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
+  if (string) {
+    d = string->shift;  // (its string decides, at any size)
+  } else if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
     d = -64.f;  // (a side string reaching into the dead zone: its box decides for all its glyphs)
   } else if (general && gpuscale::InMovedRun(box, g_movedRuns[1].box, g_movedRuns[1].n)) {
     d = 64.f;

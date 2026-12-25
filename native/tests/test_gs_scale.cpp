@@ -202,6 +202,65 @@ TEST(the_per_glyph_rule_splits_a_growing_number) {
   CHECK(gpuscale::KeepRuns(g, 3, out, 4, 512.f) == 0);
 }
 
+// Plays a growth frame by frame as HudEdges does (this frame's glyphs ask what the last frame remembered). True when, after the
+// first frame, every digit always got the shift `want`.
+static bool GrowsWhole(float centre, float from, float to, float perFrame, float want) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 1;
+  for (float w = from; w <= to; w *= perFrame, ++frame) {
+    gpuscale::HudBox g[3];
+    GrowingNumber(g, centre, w);
+    for (const gpuscale::HudBox& b : g) {
+      const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+      if (frame > 1 && (!r || r->shift != want)) return false;
+    }
+    gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  }
+  return frame > 20;
+}
+
+TEST(a_growing_number_keeps_one_shift) {  // "150", "200": three digits, 12 to 180 columns wide each
+  for (float perFrame : {1.02f, 1.05f, 1.1f}) {
+    CHECK(GrowsWhole(256.f, 12.f, 180.f, perFrame, 0.f));    // centred
+    CHECK(GrowsWhole(300.f, 12.f, 180.f, perFrame, 0.f));    // off centre: its last digit went first, at 30 columns
+    CHECK(GrowsWhole(212.f, 12.f, 180.f, perFrame, 0.f));    // the mirror case
+    CHECK(GrowsWhole(345.f, 12.f, 180.f, perFrame, 64.f));   // a string that belongs to the right side stays there
+    CHECK(GrowsWhole(150.f, 12.f, 180.f, perFrame, -64.f));
+  }
+}
+
+TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {
+  using gpuscale::HudBox;
+  gpuscale::StringRunSet s;
+  HudBox b[24];
+  int n = 0;
+  for (int i = 0; i < 6; ++i) b[n++] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};   // left standings row
+  for (int i = 0; i < 6; ++i) b[n++] = {345.f + i * 11.f, 355.f + i * 11.f, 30.f, 50.f};   // right lap text
+  for (int i = 0; i < 4; ++i) b[n++] = {301.f + i * 11.f, 311.f + i * 11.f, 176.f, 192.f};  // "+750" close under a title
+  for (int i = 0; i < 8; ++i) b[n++] = {176.f + i * 19.f, 194.f + i * 19.f, 150.f, 174.f};  // the title
+  gpuscale::StringRunsUpdate(s, b, n, 1, 512.f);
+  CHECK_EQ(s.n, 4);
+  const auto shift = [&](const HudBox& g) { const auto* r = gpuscale::FindString(g, s); return r ? r->shift : 999.f; };
+  for (int i = 0; i < 6; ++i) CHECK(shift(b[i]) == -64.f && shift(b[6 + i]) == 64.f);
+  for (int i = 12; i < n; ++i) CHECK(shift(b[i]) == 0.f);
+  CHECK(shift(HudBox{187.f, 325.f, 27.f, 70.f}) == 999.f);  // the mirror's frame is no glyph
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 9, 512.f);
+  CHECK_EQ(s.n, 4);                                          // (some elements are drawn every other frame)
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 10, 512.f);
+  CHECK_EQ(s.n, 0);
+}
+
+TEST(a_new_small_string_does_not_inherit_a_grown_ones_shift) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  GrowingNumber(g, 310.f, 12.f);  // "200" right after, in the middle
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  const gpuscale::StringRun* r = gpuscale::FindString(g[1], s);
+  CHECK(r && r->shift == 0.f);
+}
+
 TEST(band_panel_is_the_menu_signal) {
   CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
   CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short

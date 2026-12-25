@@ -145,8 +145,8 @@ inline HudBox RunUnion(const HudBox& a, const HudBox& b) {
 
 // Joins the boxes of `n` (those with ok[i]) that RunsJoin into one set each (union-find over `parent`). Swept by x (boxes sorted by
 // left edge, the inner loop stops at the first one past the gap), not all pairs: the menus draw up to hundreds of glyphs.
-template <class Ok>
-inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {
+template <class Ok, class Join>
+inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok, Join join, float reach) {
   int ord[768];
   int m = 0;
   for (int i = 0; i < n; ++i) if (ok(i)) ord[m++] = i;
@@ -159,9 +159,13 @@ inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {
   auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
   for (int a = 0; a < m; ++a)
     for (int b = a + 1; b < m; ++b) {
-      if (boxes[ord[b]].x0 - boxes[ord[a]].x0 > 150.f + kRunGap) break;  // (members are at most 150 columns wide: nothing later can join a)
-      if (RunsJoin(boxes[ord[a]], boxes[ord[b]])) parent[find(ord[b])] = find(ord[a]);
+      if (boxes[ord[b]].x0 - boxes[ord[a]].x0 > reach) break;  // (widest member plus the largest gap: nothing later can join a)
+      if (join(boxes[ord[a]], boxes[ord[b]])) parent[find(ord[b])] = find(ord[a]);
     }
+}
+template <class Ok>
+inline void JoinRunsSwept(const HudBox* boxes, int n, int* parent, Ok ok) {  // (members are at most 150 columns wide)
+  JoinRunsSwept(boxes, n, parent, ok, [](const HudBox& a, const HudBox& b) { return RunsJoin(a, b); }, 150.f + kRunGap);
 }
 
 // The runs of `n` boxes (glyph-sized ones only) with at least `minMembers` members whose box as a whole does not move
@@ -240,6 +244,100 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   for (int i = 0; i < n; ++i)
     if (cx >= runs[i].x0 - 4.f && cx <= runs[i].x1 + 4.f && cy >= runs[i].y0 - 4.f && cy <= runs[i].y1 + 4.f) return true;
   return false;
+}
+
+// One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
+// one digit at a time (column 180, column 330, then the band's edges), each digit jumping 64 columns by itself; it is also too
+// big for the runs above (kGlyphMax) long before that. Here the glyphs of a frame are joined whatever their size (gap by glyph
+// height), the string's box decides, and while the string is larger than it first was it keeps the decision it had then.
+struct StringRun {
+  HudBox box;           // where it was last seen
+  float shift;          // the x offset of all its glyphs
+  float h0;             // its smallest height so far
+  std::uint64_t seen;   // the drawn frame it was last seen in
+};
+struct StringRunSet {
+  static constexpr int kMax = 48;
+  StringRun run[kMax];
+  int n = 0;
+};
+constexpr float kStringGlyphW = 192.f, kStringGlyphH = 320.f;  // larger pieces are no glyphs
+inline float BoxH(const HudBox& b) { return b.y1 - b.y0; }
+
+// A piece that can be a glyph: not wider than 1.25 x its height (the mirror's frame and the HUD's bars are), or small.
+inline bool StringPiece(const HudBox& b) {
+  const float w = b.x1 - b.x0, h = BoxH(b);
+  return w > 0.f && h > 0.f && w <= kStringGlyphW && h <= kStringGlyphH && w <= std::fmax(kGlyphMax, 1.25f * h);
+}
+
+// Neighbours in one string: the same row, and a gap of at most kRunGap columns or 0.35 x the smaller height.
+inline bool StringsJoin(const HudBox& a, const HudBox& b) {
+  const float m = std::fmin(BoxH(a), BoxH(b)), gap = std::fmax(kRunGap, 0.35f * m);
+  return b.x0 - a.x1 <= gap && a.x0 - b.x1 <= gap && std::fmin(a.y1, b.y1) - std::fmax(a.y0, b.y0) >= 0.5f * m;
+}
+
+// The string's own shift: HudEdgeShift's limits on its centre. One that hangs over the band's edge is still a HUD string.
+inline float StringShift(const HudBox& u, float frameW) {
+  const float margin = frameW * 0.125f;
+  return HudEdgeShift(std::fmax(u.x0, margin), std::fmin(u.x1, frameW - margin), frameW);
+}
+
+// End of a drawn frame: the strings among its `n` pieces (two pieces at least, touching the band) refresh the remembered ones or
+// are added. The same string: the same row, nearly the same centre, a height within a factor of 1.67. Unseen for `hold` frames: gone.
+inline void StringRunsUpdate(StringRunSet& s, const HudBox* boxes, int n, std::uint64_t frame, float frameW, std::uint64_t hold = 8) {
+  constexpr int kMax = 512;
+  if (n > kMax) n = kMax;
+  int parent[kMax];
+  for (int i = 0; i < n; ++i) parent[i] = i;
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return StringPiece(boxes[i]); }, StringsJoin, kStringGlyphW + 0.35f * kStringGlyphH);
+  for (int r = 0; r < n; ++r) {
+    if (!StringPiece(boxes[r]) || find(r) != r) continue;
+    HudBox u = boxes[r];
+    int members = 0;
+    for (int i = 0; i < n; ++i)
+      if (StringPiece(boxes[i]) && find(i) == r) u = RunUnion(u, boxes[i]), ++members;
+    if (members < 2 || u.x1 <= frameW * 0.125f || u.x0 >= frameW * 0.875f) continue;
+    const float h = BoxH(u);
+    StringRun* same = nullptr;
+    float best = 0.f;
+    for (int j = 0; j < s.n; ++j) {
+      StringRun& o = s.run[j];
+      const float oh = BoxH(o.box), ow = std::fmax(o.box.x1 - o.box.x0, u.x1 - u.x0);
+      const float dx = 0.5f * std::fabs(u.x0 + u.x1 - o.box.x0 - o.box.x1), dy = 0.5f * std::fabs(u.y0 + u.y1 - o.box.y0 - o.box.y1);
+      if (o.seen == frame || h > 1.67f * oh || oh > 1.67f * h || dx > 0.25f * ow + 8.f || dy > 0.6f * std::fmax(h, oh)) continue;
+      if (!same || dx + dy < best) same = &o, best = dx + dy;
+    }
+    if (!same) {
+      if (s.n == StringRunSet::kMax) continue;
+      same = &s.run[s.n++];
+      same->h0 = h;
+    }
+    if (h <= 1.05f * same->h0) same->shift = StringShift(u, frameW);  // (not grown: where it is now decides)
+    same->h0 = std::fmin(same->h0, h);
+    same->box = u;
+    same->seen = frame;
+  }
+  int k = 0;
+  for (int j = 0; j < s.n; ++j)
+    if (s.run[j].seen + hold >= frame) s.run[k++] = s.run[j];
+  s.n = k;
+}
+
+// The remembered string a piece belongs to (nullptr: none): its centre lies in the string's box, widened by what a string grows and
+// moves in a frame, and it is not much taller. In several boxes: the smallest.
+inline const StringRun* FindString(const HudBox& b, const StringRunSet& s) {
+  if (!StringPiece(b)) return nullptr;
+  const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1);
+  const StringRun* in = nullptr;
+  float area = 0.f;
+  for (int j = 0; j < s.n; ++j) {
+    const HudBox& o = s.run[j].box;
+    const float w = o.x1 - o.x0, h = BoxH(o), mx = 0.1f * w + 4.f, my = 0.15f * h + 2.f;
+    if (BoxH(b) > 1.4f * h || cx < o.x0 - mx || cx > o.x1 + mx || cy < o.y0 - my || cy > o.y1 + my) continue;
+    if (!in || w * h < area) in = &s.run[j], area = w * h;
+  }
+  return in;
 }
 
 // A right slide-in of the front end (a panel or row bar up to 320 columns wide and 4..60 high, coming from the right and resting
