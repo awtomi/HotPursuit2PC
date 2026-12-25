@@ -17,6 +17,14 @@
 
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
+#ifdef HP2_AUTOPILOT
+#define PSAPI_VERSION 2  // GetProcessMemoryInfo from kernel32: no new library
+#include <psapi.h>
+#include <stop_token>
+#include <utility>
+
+#include "stall_watch.h"
+#endif
 #include <atomic>
 #include <filesystem>
 #include <thread>
@@ -526,7 +534,77 @@ void PhaseLine(int idx) {
           static_cast<unsigned long long>(ps.ticksLost), static_cast<unsigned long long>(ps.stateCreates));
   fflush(g_stutter);
 }
+#ifdef HP2_AUTOPILOT
+// Test builds (report 53): one thread that looks at the GS thread's step mark every 10 ms (stall_watch.h) and queues a line per
+// stall; the game's thread writes the lines. It asks only about this process and its own threads.
+class GsWatcher {
+ public:
+  void Start() {
+    if (stall::g_on && !thread_.joinable()) thread_ = std::jthread([this](std::stop_token quit) { Run(quit); });
+  }
+  void Stop() {
+    if (!thread_.joinable()) return;
+    thread_.request_stop();
+    thread_.join();
+  }
+  std::vector<std::string> Take() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(lines_, {});
+  }
+
+ private:
+  void Run(std::stop_token quit) {
+    static const wchar_t* const kNames[stall::kThreadCount] = {L"game", L"gs", L"window"};
+    stall::Watch watch;
+    LARGE_INTEGER qpf = {}, qpc0 = {};
+    QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&qpc0);
+    const std::uint64_t tsc0 = __rdtsc();
+    int lines = 0;
+    while (!quit.stop_requested() && lines < 500) {
+      Sleep(static_cast<DWORD>(stall::kWatchPeriodMs));
+      stall::Sample s;
+      s.mark = stall::g_mark.load(std::memory_order_relaxed);
+      if (!stall::MarkMoves(s.mark)) continue;  // (no GS thread has begun)
+      LARGE_INTEGER qpc = {};
+      QueryPerformanceCounter(&qpc);
+      s.ms = static_cast<double>(qpc.QuadPart - qpc0.QuadPart) * 1000.0 / static_cast<double>(qpf.QuadPart);
+      for (std::size_t i = 0; i < stall::kThreadCount; ++i) s.cpu[i] = hw::ThreadCycles(kNames[i]);
+      PROCESS_MEMORY_COUNTERS memory = {};
+      if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof memory)) s.faults = memory.PageFaultCount;
+      s.game = stall::RingOf(stall::Thread::Game).Opened().site;
+      s.window = stall::RingOf(stall::Thread::Window).Opened().site;
+      stall::Held held;
+      const std::uint64_t tsc = __rdtsc();
+      if (!watch.Wake(s, &held) || tsc <= tsc0) continue;
+      ++lines;
+      SYSTEMTIME st;
+      GetLocalTime(&st);
+      char clock[32];
+      snprintf(clock, sizeof clock, " (ended %02u:%02u:%02u.%03u)", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+      std::string line = stall::Describe(held, s.ms / static_cast<double>(tsc - tsc0)) + clock;
+      const std::lock_guard<std::mutex> lock(mutex_);
+      lines_.push_back(std::move(line));
+    }
+  }
+  std::mutex mutex_;
+  std::vector<std::string> lines_;
+  std::jthread thread_;  // (last: stopped and joined before what it uses goes)
+};
+GsWatcher g_gsWatcher;
+#endif
+void WriteWatcherLines() {
+#ifdef HP2_AUTOPILOT
+  if (!g_stutter) return;
+  for (const std::string& line : g_gsWatcher.Take())
+    fprintf(g_stutter, "%8.2fs %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0, line.c_str());
+#endif
+}
 void FrameStatsFinish() {  // at exit
+#ifdef HP2_AUTOPILOT
+  g_gsWatcher.Stop();
+#endif
+  WriteWatcherLines();
   PhaseLine(g_phase);
   if (g_frameCsv) {
     fclose(g_frameCsv);
@@ -757,7 +835,8 @@ void StutterTick() {
     }
     fprintf(g_stutter, "%8s CPU per thread (%% of one core): %s\n", "", hw::ThreadCpuReport().c_str());
     if (const std::string vram = gpu::VideoMemoryText(); !vram.empty()) fprintf(g_stutter, "%8s %s\n", "", vram.c_str());
-    {  // colour read-backs the GS thread waited for in this second (the totals above also count the copy out)
+    WriteWatcherLines();
+    if (stall::g_on) {  // colour read-backs the GS thread waited for in this second (the totals above also count the copy out)
       static std::uint64_t maps = 0, cycles = 0;
       const std::uint64_t mapsNow = perf::Get(perf::g.colorMaps), cyclesNow = perf::Get(perf::g.colorMapCycles);
       if (mapsNow != maps && now.tsc > second.tsc) {
@@ -3837,6 +3916,9 @@ int wmain(int argc, wchar_t** argv) {
       if (noStutterFile) g_stutter = _wfopen(L"NUL", L"w");
       if (g_verbose || std::getenv("HP2_LOG_UNCAPPED")) g_logLimit.limit = SIZE_MAX;
       crashlog::Install(&CrashWrite, &CrashState);
+#ifdef HP2_AUTOPILOT
+      g_gsWatcher.Start();
+#endif
       if (noStutterFile) Log("stutter log: cannot be written; frame timing and automatic resolution go on without it");
     }
     {

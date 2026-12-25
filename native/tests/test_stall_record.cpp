@@ -4,6 +4,7 @@
 #include "minitest.h"
 #include "save_phases.h"
 #include "stall_record.h"
+#include "stall_watch.h"
 
 using stall::Hold;
 using stall::Site;
@@ -64,7 +65,14 @@ TEST(sites_belong_to_their_threads_and_have_names) {
   CHECK(stall::ThreadOf(Site::GsRowPool) == stall::Thread::Gs);
   CHECK(stall::ThreadOf(Site::WinFrameSlot) == stall::Thread::Window);
   CHECK(stall::ThreadOf(Site::WinMessages) == stall::Thread::Window);
+  CHECK(stall::ThreadOf(Site::GsNoWork) == stall::Thread::Gs);
+  CHECK(stall::ThreadOf(Site::GsAlphaRange) == stall::Thread::Gs);
+  CHECK(stall::ThreadOf(Site::WinIdle) == stall::Thread::Window);
   for (const char* n : stall::kSiteNames) CHECK(n && *n);
+  CHECK(std::string(stall::NameOf(Site::GsNoWork)) == "no work");
+  CHECK(std::string(stall::NameOf(Site::GsAlphaRange)) == "alpha range change");
+  CHECK(std::string(stall::NameOf(Site::WinIdle)) == "idle wait");
+  CHECK(std::string(stall::NameOf(Site::Count)) == "none");
   CHECK(std::string(stall::kSiteNames[static_cast<std::size_t>(Site::GsLock)]) == "graphics lock");
   CHECK(std::string(stall::kSiteNames[static_cast<std::size_t>(Site::GsRowPool)]) == "row workers");
   CHECK(std::string(stall::kSiteNames[static_cast<std::size_t>(Site::WinPresent)]) == "Present");
@@ -92,4 +100,75 @@ TEST(save_line_adds_phases_and_waits_for_quiet) {
   CHECK(s.Take() ==
         "save times: 2 calls in refreshes 100 to 110, 27.5 ms in all, longest call 26.0 ms; write 1.0 (1, longest 1.0); flush to disk 25.0 (2, longest 20.0)");
   CHECK(!s.Done(1000));  // (taken: a new save starts from nothing)
+}
+
+TEST(step_mark_counts_every_move) {
+  stall::SetStep(Site::GsDraw);
+  const std::uint64_t a = stall::g_mark.load();
+  stall::SetStep(Site::GsState);
+  stall::SetStep(Site::GsDraw);
+  const std::uint64_t b = stall::g_mark.load();
+  CHECK(stall::MarkSite(a) == Site::GsDraw && stall::MarkSite(b) == Site::GsDraw);
+  CHECK(a != b);  // (back at the same step is not standing still)
+  CHECK_EQ(stall::MarkMoves(b) - stall::MarkMoves(a), static_cast<std::uint64_t>(2));
+  CHECK(stall::CurrentStep() == Site::GsDraw);
+}
+
+namespace {
+stall::Sample Look(double ms, std::uint64_t moves, Site step, std::uint64_t gsCpu = 0, std::uint32_t faults = 0) {
+  stall::Sample s;
+  s.ms = ms;
+  s.mark = moves << 8 | static_cast<std::uint64_t>(step);
+  s.cpu[static_cast<std::size_t>(stall::Thread::Gs)] = gsCpu;
+  s.faults = faults;
+  return s;
+}
+}  // namespace
+
+TEST(watch_tells_of_a_mark_that_stood_still_once_when_it_ends) {
+  stall::Watch w;
+  stall::Held h;
+  CHECK(!w.Wake(Look(0, 1, Site::GsBatch), &h));
+  CHECK(!w.Wake(Look(10, 2, Site::GsDraw, 100, 5), &h));
+  stall::Sample during = Look(60, 2, Site::GsDraw, 110, 6);
+  during.game = Site::GamePresentQueued;
+  during.window = Site::WinPresent;
+  for (double ms = 20; ms < 60; ms += 10) CHECK(!w.Wake(Look(ms, 2, Site::GsDraw, 100, 5), &h));
+  CHECK(!w.Wake(during, &h));  // 50 ms: seen, not told yet
+  for (double ms = 70; ms < 200; ms += 10) CHECK(!w.Wake(Look(ms, 2, Site::GsDraw, 110, 6), &h));
+  CHECK(w.Wake(Look(200, 9, Site::GsState, 130, 8), &h));
+  CHECK(h.still && h.step == Site::GsDraw && h.game == Site::GamePresentQueued && h.window == Site::WinPresent);
+  CHECK(h.ms == 190.0 && h.lateMs == 0.0);
+  CHECK_EQ(h.moves, static_cast<std::uint64_t>(7));
+  CHECK_EQ(h.cpu[static_cast<std::size_t>(stall::Thread::Gs)], static_cast<std::uint64_t>(30));
+  CHECK_EQ(h.faults, static_cast<std::uint32_t>(3));
+  CHECK(!w.Wake(Look(210, 10, Site::GsDraw), &h));
+}
+
+TEST(watch_says_nothing_about_short_holds_and_tells_of_its_own_oversleep) {
+  stall::Watch w;
+  stall::Held h;
+  CHECK(!w.Wake(Look(0, 1, Site::GsDraw), &h));
+  for (double ms = 10; ms <= 40; ms += 10) CHECK(!w.Wake(Look(ms, 1, Site::GsDraw), &h));
+  CHECK(!w.Wake(Look(50, 2, Site::GsDraw), &h));  // 50 ms from sight to sight, never seen standing that long
+  CHECK(w.Wake(Look(560, 3, Site::GsState), &h));  // everything stopped: the watcher itself woke 500 ms late
+  CHECK(!h.still && h.step == Site::GsDraw);
+  CHECK(h.ms == 510.0 && h.lateMs == 500.0);
+  CHECK(!w.Wake(Look(570, 4, Site::GsDraw), &h));
+}
+
+TEST(watch_line) {
+  stall::Held h;
+  h.still = true;
+  h.step = Site::GsDraw;
+  h.game = Site::GamePresentQueued;
+  h.window = Site::WinIdle;
+  h.ms = 480;
+  h.lateMs = 1;
+  h.moves = 3;
+  h.cpu[static_cast<std::size_t>(stall::Thread::Game)] = 4700;
+  h.faults = 2;
+  CHECK(stall::Describe(h, 0.1) ==
+        "GSHOLD 480 ms, GS thread stood at 'Draw' (3 marks on) | CPU ms: gs 0.0, window 0.0, game 470.0 | page faults 2 (whole process, soft and hard)"
+        " | watcher late 1 ms | game in: refresh still queued at the GS; window in: idle wait");
 }
