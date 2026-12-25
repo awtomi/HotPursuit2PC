@@ -261,6 +261,136 @@ TEST(a_new_small_string_does_not_inherit_a_grown_ones_shift) {
   CHECK(r && r->shift == 0.f);
 }
 
+// The shift a piece gets from the remembered strings (999: none).
+static float StringShiftOf(const gpuscale::HudBox& b, const gpuscale::StringRunSet& s) {
+  const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+  return r ? r->shift : 999.f;
+}
+
+TEST(a_growing_message_leaves_the_text_it_touches_alone) {
+  using gpuscale::HudBox;
+  {  // a number growing over a standings row (small text on the left)
+    gpuscale::StringRunSet s;
+    HudBox b[7];
+    for (int i = 0; i < 4; ++i) b[3 + i] = {76.f + i * 13.f, 84.f + i * 13.f, 160.f, 175.f};
+    float w = 12.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 80; ++frame) {  // (about 48 frames of growth, then 30 at the end size)
+      GrowingNumber(b, 256.f, w);
+      for (int i = 0; i < 7 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 3 ? 0.f : -64.f);
+      gpuscale::StringRunsUpdate(s, b, 7, frame, 512.f);
+      w = std::fmin(w * 1.05f, 120.f);
+    }
+    CHECK(whole);
+  }
+  {  // a title growing into text of nearly its own size on the right
+    gpuscale::StringRunSet s;
+    HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[8 + i] = {345.f + i * 11.f, 355.f + i * 11.f, 151.f, 173.f};
+    float k = 1.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 60; ++frame) {
+      for (int i = 0; i < 8; ++i) b[i] = {256.f + (i * 19.f - 76.f) * k, 256.f + (i * 19.f - 58.f) * k, 162.f - 12.f * k, 162.f + 12.f * k};
+      for (int i = 0; i < 14 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 8 ? 0.f : 64.f);
+      gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+      if (frame >= 10) k = std::fmin(k * 1.01f, 1.2f);
+    }
+    CHECK(whole);
+  }
+}
+
+TEST(a_new_message_does_not_take_an_older_string_of_its_size) {
+  for (float at : {158.f, 176.f}) {  // the next picture reaches the row: all its glyphs recognised / its first one not (a bridge)
+    gpuscale::StringRunSet s;
+    gpuscale::HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};  // a standings row, on the left
+    std::uint64_t frame = 1;
+    for (; frame <= 10; ++frame) gpuscale::StringRunsUpdate(s, b, 6, frame, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {at + i * 19.f, at + i * 19.f + 18.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame++, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {142.f + i * 19.f, 160.f + i * 19.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+    for (int i = 0; i < 6; ++i) CHECK(StringShiftOf(b[i], s) == -64.f);
+    for (int i = 7; i < 14; ++i) CHECK(StringShiftOf(b[i], s) == 0.f);
+  }
+}
+
+TEST(a_lone_glyph_at_a_strings_end_does_not_replace_its_box) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[6];
+  for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};
+  gpuscale::StringRunsUpdate(s, b, 6, 1, 512.f);
+  const gpuscale::HudBox lone = {128.f, 156.f, 150.f, 170.f};  // half of it past the row's end
+  gpuscale::StringRunsUpdate(s, &lone, 1, 2, 512.f);
+  CHECK(s.n == 1 && s.run[0].box.x0 == 70.f && s.run[0].box.x1 == 156.f);
+}
+
+// Growth at 5 % a picture; every third picture is cut by a refresh: "1" and "5" (with it), then "0" and its shadow.
+static bool GrowsWholeInHalves(float centre, float want, bool firstCut) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 0;
+  bool whole = true;
+  int picture = firstCut ? 2 : 0;
+  for (float w = 12.f; w <= 180.f; w *= 1.05f, ++picture) {
+    gpuscale::HudBox g[4];
+    GrowingNumber(g, centre, w);
+    g[3] = {g[2].x0 + 2.f, g[2].x1 + 2.f, g[2].y0 + 2.f, g[2].y1 + 2.f};
+    const bool cut = picture % 3 == 2;
+    for (int part = 0; part < (cut ? 2 : 1); ++part) {
+      const int from = part == 0 ? 0 : 2, to = cut && part == 0 ? 2 : 4;
+      for (int i = from; i < to && frame > 3; ++i) whole = whole && StringShiftOf(g[i], s) == want;
+      gpuscale::StringRunsUpdate(s, g + from, to - from, ++frame, 512.f);
+    }
+  }
+  return whole && frame > 60;
+}
+
+TEST(half_a_picture_does_not_break_a_string) {
+  for (bool firstCut : {false, true}) {
+    CHECK(GrowsWholeInHalves(256.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(300.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(320.f, 0.f, firstCut));  // (its last digit alone belongs to the right side from the start)
+    CHECK(GrowsWholeInHalves(345.f, 64.f, firstCut));
+  }
+}
+
+TEST(a_string_that_really_got_shorter_is_measured_again) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[12];
+  for (int i = 0; i < 12; ++i) b[i] = {100.f + i * 16.f, 114.f + i * 16.f, 150.f, 174.f};  // 100..290: in the middle
+  std::uint64_t frame = 1;
+  for (; frame <= 5; ++frame) gpuscale::StringRunsUpdate(s, b, 12, frame, 512.f);
+  CHECK(StringShiftOf(b[0], s) == 0.f);
+  for (; frame <= 20; ++frame) gpuscale::StringRunsUpdate(s, b, 3, frame, 512.f);  // 100..146: on the left
+  CHECK(StringShiftOf(b[0], s) == -64.f);
+}
+
+TEST(a_pause_does_not_forget_a_grown_string) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  for (int i = 0; i < 100; ++i) gpuscale::StringRunsHold(s, frame++);
+  for (int i = 0; i < 3; ++i) CHECK(StringShiftOf(g[i], s) == 64.f);
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  CHECK(s.n == 1 && s.run[0].shift == 64.f);
+}
+
+TEST(two_triangles_of_one_quad_are_one_glyph) {
+  gpuscale::StringPieces p;
+  const gpuscale::HudBox icon = {200.f, 220.f, 100.f, 120.f}, next = {221.f, 241.f, 100.f, 120.f};
+  p.Add(icon);
+  p.Add(icon);
+  CHECK_EQ(p.n, 1);
+  gpuscale::StringRunSet s;
+  gpuscale::StringRunsUpdate(s, p.box, p.n, 1, 512.f);
+  CHECK_EQ(s.n, 0);  // (a lone piece is no string)
+  p.Add(next);
+  p.Add(next);
+  p.Add({187.f, 325.f, 27.f, 70.f});  // the mirror's frame: no glyph
+  CHECK_EQ(p.n, 2);
+}
+
 TEST(band_panel_is_the_menu_signal) {
   CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
   CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short

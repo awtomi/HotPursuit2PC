@@ -3151,7 +3151,7 @@ std::vector<gpuscale::HudBox> g_hudBoxes;
 gpuscale::RadarSpan g_radarCur[16], g_radarPrev[16];  // own-scissor element spans (the radar's pieces move as one group)
 int g_radarCurN = 0, g_radarPrevN = 0;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
-std::vector<gpuscale::HudBox> g_stringBoxes;  // glyph-like textured HUD pieces of this frame, before any shift
+gpuscale::StringPieces g_stringBoxes;  // glyph-like textured HUD pieces of this frame, before any shift
 gpuscale::StringRunSet g_strings;  // the race HUD's strings: one shift each, kept while the string grows
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
@@ -3305,8 +3305,9 @@ void HudFrameEnd() {
       gpuscale::KeptRunsUpdate(g_movedRuns[side], runs, km, g_frames);
     }
   g_hudBoxes.clear();
-  gpuscale::StringRunsUpdate(g_strings, g_stringBoxes.data(), static_cast<int>(g_stringBoxes.size()), g_frames, 512.f);
-  g_stringBoxes.clear();
+  if (g_screenPause) gpuscale::StringRunsHold(g_strings, g_frames);
+  else gpuscale::StringRunsUpdate(g_strings, g_stringBoxes.box, g_stringBoxes.n, g_frames, 512.f);
+  g_stringBoxes.n = 0;
   if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {
     for (int i = 0; i < g_strings.n; ++i) {
       const gpuscale::StringRun& r = g_strings.run[i];
@@ -3835,7 +3836,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   static const bool noStrings = std::getenv("HP2_HUD_NOSTRINGS") != nullptr;  // (glyphs placed as before the strings, for comparison)
   const gpuscale::StringRun* string = nullptr;
   if (general && tex.pix && !noStrings) {
-    if (gpuscale::StringPiece(box) && g_stringBoxes.size() < 512) g_stringBoxes.push_back(box);
+    g_stringBoxes.Add(box);
     string = gpuscale::FindString(box, g_strings);
   }
   if (!string && gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
