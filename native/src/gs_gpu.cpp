@@ -4577,12 +4577,12 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
                          static_cast<UINT>(std::min(std::min(y + h, t->h), t->rows) * g_scale), 1};  // (rows past the texture: never drawn)
   g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
-  // Menu screens are not sharpened: the game names every one of them (none in a race), UiFrameNow covers the panels.
-  g_maskFrames = g_maskOn && g_screenHash.load() == 0 && !UiFrameNow() ? std::min(g_maskFrames + 1, 2) : 0;
-  const hudmask::Grid* const mask = g_maskOn ? g_masks.Show(t) : nullptr;
   last = now;
   NoteVideoMemory();
   if (gpuTime) GpuTimerFrameEnd();
+  // Menu screens are not sharpened: the game names every one of them (none in a race), UiFrameNow covers the panels.
+  g_maskFrames = g_maskOn && g_screenHash.load() == 0 && !UiFrameNow() ? std::min(g_maskFrames + 1, 2) : 0;
+  const hudmask::Grid* const mask = g_maskOn ? g_masks.Show(t) : nullptr;
   std::lock_guard<std::mutex> pl(g_pictureMutex);
   p.shot.sharpen = g_maskFrames >= 2;
   if (p.shot.sharpen) {
