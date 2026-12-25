@@ -31,7 +31,6 @@ class SpinDetector {
     owner_ = nullptr;
     repeats_ = 0;
   }
-  int Repeats() const { return repeats_; }
 
  private:
   const void* owner_ = nullptr;
@@ -187,7 +186,6 @@ class Guard {
   int FastSteps() const { return fastSteps_; }  // of Steps(), decided by the severe-stall rule
   int Ups() const { return ups_; }
   int Lowered() const { return lowered_; }
-  int BadSeconds() const { return bad_; }
 
  private:
   void Reset() {

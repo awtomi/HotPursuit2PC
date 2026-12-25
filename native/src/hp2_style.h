@@ -88,8 +88,6 @@ inline Look look;
 // text below minTextSize (logical px at 100 %: the launcher scales its whole page with the DPI / Interface Scale).
 inline bool launcherFonts = false;
 inline float minTextSize = 0;
-// True when the launcher's Game look runs the red focus echo and gold press flash.
-inline bool GameLike() { return look.kind != LookKind::System; }
 
 enum class Align { Left, Center, Right };
 
