@@ -7,11 +7,38 @@ is built from or can use, in four groups. No game files are part of any of them.
 
 - **LLVM and LLD 23.1.5** (inside `hp2recomp.exe`), https://llvm.org: Apache License 2.0 with LLVM Exceptions. LLVM's
   support library also carries code under other terms, among it Henry Spencer's regular expression library, xxHash
-  (Copyright (C) 2012-2023 Yann Collet, BSD 2-Clause), Unicode's ConvertUTF and BLAKE3. The licence texts are in the
-  release package's `THIRD-PARTY-NOTICES.txt`.
+  (Copyright (C) 2012-2023 Yann Collet, BSD 2-Clause), Unicode's ConvertUTF, BLAKE3, Todd C. Miller's `strlcpy` (used by
+  the regular expression library) and Microsoft's `MSVCSetupApi.h` (MIT licence; used by the LLD linker to find Visual
+  Studio). The licence texts are in the release package's `THIRD-PARTY-NOTICES.txt`.
 - **Microsoft C/C++ runtime**, linked statically into the programs.
-- **Zip reading in the launcher**: its decompression routine is written after zlib's `puff.c` (https://zlib.net).
+- **Zip reading in the launcher** (`HotPursuit2Launcher.exe`, `launcher/src/esrgan_import.cpp`): its decompression routine is
+  an altered C++ version of zlib's `puff.c` (https://zlib.net), not the original. puff's notice:
+
+```
+  Copyright (C) 2002-2013 Mark Adler, all rights reserved
+  version 2.3, 21 Jan 2013
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the author be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Mark Adler    madler@alumni.caltech.edu
+```
 - **Widescreen and 60 fps values** from the PCSX2 community patches by nemesis2000, Aero_ and asasega. Thank you!
+  Source: https://github.com/PCSX2/pcsx2_patches, which declares no licence (`docs/prior-art.md`); only addresses and
+  values are used, no code or text.
 
 ## The setup program
 
@@ -27,7 +54,7 @@ the binaries stay in place. A credit in the documentation is appreciated but not
   conversion needs, from python.org and files.pythonhosted.org: Python (embeddable), pip, torch, torchvision, pnnx,
   spandrel, einops, numpy, safetensors, Pillow, typing_extensions, sympy, mpmath, networkx, jinja2, MarkupSafe, fsspec,
   filelock and setuptools. The exact files, sizes and SHA-256 values are in `launcher/src/pth_runtime.h`. They are not
-  redistributed by this project; each comes with its own licence files, which apply to your copy.
+  redistributed by this project; each is under its own licence.
 
 ## Optional tools for the HD Textures step: NOT included
 

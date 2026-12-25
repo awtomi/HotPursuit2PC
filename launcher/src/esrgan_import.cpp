@@ -40,6 +40,29 @@ std::uint32_t Crc32(const std::uint8_t* p, std::size_t n, std::uint32_t crc = 0)
   return ~crc;
 }
 
+// The decompression routine below (up to the end of the inflate code) is an altered version of zlib's puff.c, rewritten in
+// C++ for this launcher; it is not the original software. puff's notice:
+//
+//   Copyright (C) 2002-2013 Mark Adler, all rights reserved
+//   version 2.3, 21 Jan 2013
+//
+//   This software is provided 'as-is', without any express or implied
+//   warranty.  In no event will the author be held liable for any damages
+//   arising from the use of this software.
+//
+//   Permission is granted to anyone to use this software for any purpose,
+//   including commercial applications, and to alter it and redistribute it
+//   freely, subject to the following restrictions:
+//
+//   1. The origin of this software must not be misrepresented; you must not
+//      claim that you wrote the original software. If you use this software
+//      in a product, an acknowledgment in the product documentation would be
+//      appreciated but is not required.
+//   2. Altered source versions must be plainly marked as such, and must not be
+//      misrepresented as being the original software.
+//   3. This notice may not be removed or altered from any source distribution.
+//
+//   Mark Adler    madler@alumni.caltech.edu
 // ---- inflate (RFC 1951), after zlib's puff.c: bit by bit, small and strict ----
 struct Huff {
   std::uint16_t count[16];

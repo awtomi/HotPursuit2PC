@@ -96,6 +96,8 @@ $parts = [ordered]@{
   'xxHash (llvm/lib/Support/xxhash.cpp)'                          = & $firstComment (Join-Path $support 'xxhash.cpp')
   'ConvertUTF (llvm/include/llvm/Support/ConvertUTF.h)'           = & $firstComment (Join-Path $llvmSrc.FullName 'llvm\include\llvm\Support\ConvertUTF.h')
   'BLAKE3 (llvm/lib/Support/BLAKE3/LICENSE)'                      = Get-Content -Raw -LiteralPath (Join-Path $support 'BLAKE3\LICENSE')
+  'strlcpy, used by the regular expression library (llvm/lib/Support/regstrlcpy.c)' = & $firstComment (Join-Path $support 'regstrlcpy.c')
+  'MSVCSetupApi.h, used by LLD (llvm/include/llvm/WindowsDriver/MSVCSetupApi.h)'     = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $llvmSrc.FullName 'llvm\include\llvm\WindowsDriver\MSVCSetupApi.h')), '\A(?:[ \t]*//[^\n]*\n)+').Value
 }
 $llvmParts = ''
 foreach ($k in $parts.Keys) {
