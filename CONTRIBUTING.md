@@ -85,6 +85,7 @@ The native game reads a few environment variables that help while debugging (non
 | `tools\native-test.ps1 -Display <n\|auto> -Res <0..5> -Interactive` | Test runs set `HP2_DISPLAY` (default `auto`, or `$env:HP2_TEST_DISPLAY`), `HP2_NO_ACTIVATE`, `HP2_NO_INPUT`, `HP2_MUTE` and `HP2_RES` (default 5 = 8x; `-Env @{ HP2_RES = '2' }` wins) so they do not disturb the person at the PC; `-Interactive` leaves focus, input and sound on |
 | `HP2_READBACK_LOG=1`, `HP2_MOVIE_BOX_LOG=1` | Log GS-to-memory reads and the movie picture's bounds |
 | `HP2_STREAMER_LOG=1\|2`, `HP2_SIF_LOG=1`, `HP2_AUDIO_DUMP=1` | Log the sound streamer and SIF calls; record the mixed audio |
+| `HP2_PRESENT_STATE_LOG=1` | Note in the log, at each change, the viewport left bound for a Present hook (overlay) next to the window's client size |
 
 The game writes `native.log` next to its executable. `hp2recomp disasm <SLUS_203.62> <address> <count>` disassembles
 the game program. The launcher has `--selftest`, `--screenshot <folder>` and `--setup-from <folder>` (see ADR 0016).
