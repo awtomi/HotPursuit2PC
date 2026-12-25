@@ -195,7 +195,7 @@ bool Available(const fs::path& outDir) {
 // ------------------------------------------------------------------------------------------------ the icon ----
 namespace {
 struct Rgb { float r, g, b; };
-constexpr Rgb kSteelHi{0x6A, 0x78, 0x84}, kInk{0x05, 0x08, 0x0B}, kOrange{0xE4, 0x7C, 0x08}, kOrangeHi{0xFF, 0x9A, 0x2A}, kOrangeLo{0xB0, 0x5A, 0x00};
+constexpr Rgb kInk{0x05, 0x08, 0x0B}, kOrange{0xE4, 0x7C, 0x08}, kOrangeHi{0xFF, 0x9A, 0x2A}, kOrangeLo{0xB0, 0x5A, 0x00};
 
 // Premultiplied float canvas, size x size.
 struct Canvas {

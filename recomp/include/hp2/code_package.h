@@ -20,7 +20,6 @@ inline constexpr std::uint32_t kCodeTableMagic = 0x43325048;  // "HP2C"
 // Raise whenever the table layout or the translators' output changes meaning.
 inline constexpr std::uint32_t kCodeTableVersion = 4;  // 2: Hp2CodeLayout gained `sa`; 3: game patch points (ADR 0015); 4: speed-unit words read at run time
 inline constexpr const char* kCodeTableSymbol = "hp2_code_table";
-inline constexpr const char* kCodeDllName = "hp2code.dll";
 
 // Where the translated code expects things: state offsets in the reference
 // core's MIPSSTATE and the constants of its VU1 setup (all 32-bit values,

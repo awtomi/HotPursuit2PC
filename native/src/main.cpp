@@ -792,7 +792,6 @@ void ResolutionGuard(dynres::Second sec) {
 }
 std::uint64_t g_turboUntil = 0;   // HP2_TURBO_UNTIL=<game seconds>: back to real time there (menus animate on real-time timers)
 std::uint32_t g_lastEntry = 0, g_sinceCheck = 0;
-std::map<int, std::uint32_t> g_userSyscalls;  // system calls installed by the game (SetSyscall)
 bool g_stop = false;
 std::string g_stopReason;
 bool g_menuMusic = false;        // the menus' music has started (stream 0 on voice 2E): the title has been passed

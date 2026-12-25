@@ -336,7 +336,6 @@ struct App {
     double since = 0;
     ctl::PadState before;
   } capture;              // of cfg.disc (the quick check reads 3 MB: not at every frame)
-  int bgKey = -1;
   HDC memDc = nullptr;
   HBITMAP memBmp = nullptr;  // a top-down 32-bit DIB section
   void* memBits = nullptr;   // its pixels
