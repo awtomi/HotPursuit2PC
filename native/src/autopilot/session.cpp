@@ -8,6 +8,8 @@
 #include <memory>
 #include <set>
 
+#include "hp2_build_id.h"  // HP2_BUILD_COMMIT, made at every build (tools/build-id.cmake)
+
 namespace replay {
 namespace {
 
@@ -17,7 +19,9 @@ struct Session {
   Recording r;
   Pad pad;  // the pad in force
   std::uint64_t every = 30, last = 0;
-  std::uint64_t compared = 0, mismatches = 0, firstMismatch = 0;
+  Require require = Require::All;
+  std::string refused;  // why the replay was not accepted, "" while it is
+  Tally tally;
   std::set<std::uint64_t> dumps;  // HP2_REPLAY_DUMP: refreshes whose RAM goes into the data folder
   std::set<std::string> differed;  // the values that have differed
 };
@@ -46,11 +50,12 @@ bool ReadFile(const std::filesystem::path& path, std::string& out) {
   return true;
 }
 
-void WriteBytes(const std::filesystem::path& path, const void* data, std::size_t size) {
-  if (std::FILE* f = nullptr; _wfopen_s(&f, path.c_str(), L"wb") == 0 && f) {
-    std::fwrite(data, 1, size, f);
-    std::fclose(f);
-  }
+// False: not opened, or not all of it written (a full disk may only show at the close).
+bool WriteBytes(const std::filesystem::path& path, const void* data, std::size_t size) {
+  std::FILE* f = nullptr;
+  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
+  const bool wrote = std::fwrite(data, 1, size, f) == size;
+  return std::fclose(f) == 0 && wrote;
 }
 
 // A mark of the recording, acted out: the autopilot is off while replaying, its step lines and pictures come from here.
@@ -92,16 +97,24 @@ bool Start(const autopilot::Host& host) {
   }
   if (!s->recording) {
     std::string text, error;
-    if (!ReadFile(s->file, text)) error = "cannot be read";
+    if (!ParseRequire(Env("HP2_REPLAY_REQUIRE"), s->require)) error = "HP2_REPLAY_REQUIRE is neither 'all' nor 'state'";
+    else if (!ReadFile(s->file, text)) error = "the file cannot be read";
     if (error.empty() && Parse(text, s->r, error)) {
       s->every = std::max(1ull, std::strtoull(s->r.set["check"].c_str(), nullptr, 10));
       s->ramHash = s->r.set["ramhash"] == "1";
+      s->tally.total = s->r.checks.size();
+      s->tally.end = s->r.end;
       if ((s->r.set["lockstep"] == "1") != s->lockstep) error = "recorded with another clock (HP2_LOCKSTEP)";
+      if (s->r.format == 1) Say(host, "old format: end not protected");
+      if (error.empty()) error = RamRefusal(s->r, s->require);
     }
-    if (!error.empty()) {
-      Say(host, "FAIL: %s: %s", s->file.string().c_str(), error.c_str());
-      s->finished = true;
-    }
+    if (!error.empty()) s->refused = s->file.string() + ": " + error;
+    // (a refused file, or one with nothing to compare, stops at the first pad poll; Finish gives the verdict)
+    if (!error.empty() || s->r.checks.empty()) s->finished = true;
+  } else if (std::error_code ec; std::filesystem::exists(s->file, ec)) {
+    // never over an older recording: one cut short would leave it there for a replay to pass against
+    s->refused = s->file.string() + ": the file already exists, record to a new one";
+    s->finished = true;
   }
   if (!s->finished)
     Say(host, "%s %s, %s clock", s->recording ? "recording to" : "replaying", s->file.string().c_str(), s->lockstep ? "virtual" : "PC");
@@ -113,14 +126,14 @@ bool Start(const autopilot::Host& host) {
 std::string Poll(const autopilot::Host& host, const PadFrame& frame, Pad& pad) {
   if (!g_session) return "";
   Session& s = *g_session;
-  if (s.finished) return s.recording ? "" : "replay: not possible (see the log)";
+  if (s.finished) return s.recording ? "recording: not possible (see the log)" : "replay: not possible (see the log)";
   const std::uint64_t at = frame.vblank;
   if (!s.started) {
     s.started = true;
     char speed[32];
     std::snprintf(speed, sizeof speed, "%.2f", frame.speed);
     if (s.recording) {
-      s.r.set["build"] = Env("HP2_BUILD_ID").empty() ? "unknown" : Env("HP2_BUILD_ID");
+      s.r.set["build"] = HP2_BUILD_COMMIT;
       s.r.set["fps"] = frame.sixty ? "60" : "30";
       s.r.set["speed"] = speed;
       s.r.set["lockstep"] = s.lockstep ? "1" : "0";
@@ -131,11 +144,10 @@ std::string Poll(const autopilot::Host& host, const PadFrame& frame, Pad& pad) {
       s.r.set["units"] = Env("HP2_UNITS");
     } else {
       Say(host, "recorded by build %s at %s FPS, %zu pad changes, %zu checks, ends at vblank %llu; this build %s", s.r.set["build"].c_str(),
-          s.r.set["fps"].c_str(), s.r.pads.size(), s.r.checks.size(), static_cast<unsigned long long>(s.r.end),
-          Env("HP2_BUILD_ID").empty() ? "unknown" : Env("HP2_BUILD_ID").c_str());
+          s.r.set["fps"].c_str(), s.r.pads.size(), s.r.checks.size(), static_cast<unsigned long long>(s.r.end), HP2_BUILD_COMMIT);
       if (s.r.set["fps"] != (frame.sixty ? "60" : "30")) {
         s.finished = true;
-        Say(host, "FAIL: recorded at %s FPS, this run is at another frame rate", s.r.set["fps"].c_str());
+        s.refused = "recorded at " + s.r.set["fps"] + " FPS, this run is at another frame rate";
         return "replay: wrong frame rate";
       }
     }
@@ -158,19 +170,19 @@ std::string Poll(const autopilot::Host& host, const PadFrame& frame, Pad& pad) {
   pad = s.pad;
   for (auto [m, end] = s.r.marks.equal_range(at); m != end; ++m) Act(host, frame, m->second);
   if (const auto it = s.r.checks.find(at); it != s.r.checks.end()) {
-    ++s.compared;
     const Values now = state();
-    const std::string diff = Difference(it->second, now);
-    if (!diff.empty()) {
-      if (!s.mismatches++) s.firstMismatch = at;
-      // the first mismatch; with HP2_REPLAY_KEEP=1 also the first of every further value
+    const Differences d = Compare(s.tally, at, it->second, now);
+    if (!d.state.empty() || !d.ram.empty()) {
+      // the first mismatch of the state and of the RAM; with HP2_REPLAY_KEEP=1 also the first of every further value
       bool news = false;
       for (const auto& [name, v] : it->second)
         if (!Difference({{name, v}}, now).empty()) news = s.differed.insert(name).second || news;
       if (news)
-        Say(host, "MISMATCH at vblank %llu, loop %u (check %llu): %s", static_cast<unsigned long long>(at), ram.Read<std::uint32_t>(kLoopCounter),
-            static_cast<unsigned long long>(s.compared), diff.c_str());
-      if (!s.keep) return "replay: the state differs from the recorded one";
+        Say(host, "MISMATCH at vblank %llu, loop %u (check %llu): %s%s%s", static_cast<unsigned long long>(at),
+            ram.Read<std::uint32_t>(kLoopCounter), static_cast<unsigned long long>(s.tally.compared), d.state.c_str(),
+            d.state.empty() || d.ram.empty() ? "" : "; ", d.ram.c_str());
+      // a RAM difference alone does not stop the run: whether the game state stays equal to the end is worth knowing
+      if (!d.state.empty() && !s.keep) return "replay: the state differs from the recorded one";
     }
   }
   if (at >= s.r.end) return "replay: the recording has ended";
@@ -181,27 +193,34 @@ void Mark(const std::string& text) {
   if (g_session && g_session->recording && !g_session->finished && g_session->started) g_session->r.marks.emplace(g_session->last + 1, text);
 }
 
-void Finish(const autopilot::Host& host) {
-  if (!g_session) return;
+int Finish(const autopilot::Host& host) {
+  if (!g_session) return kExitOk;
   Session& s = *g_session;
-  if (s.recording && s.started && !s.finished) {
-    for (auto m = s.r.marks.upper_bound(s.r.end); m != s.r.marks.end(); m = s.r.marks.erase(m)) s.r.marks.emplace(s.r.end, m->second);
-    const std::string text = Serialize(s.r);
-    WriteBytes(s.file, text.data(), text.size());
-    Say(host, "recorded %zu pad changes, %zu checks, %llu vblanks, %zu bytes", s.r.pads.size(), s.r.checks.size(),
-        static_cast<unsigned long long>(s.r.end), text.size());
-  } else if (!s.recording && s.started) {
-    if (s.mismatches)
-      Say(host, "FAILED: first mismatch at vblank %llu; %llu of %llu checks differ", static_cast<unsigned long long>(s.firstMismatch),
-          static_cast<unsigned long long>(s.mismatches), static_cast<unsigned long long>(s.compared));
-    else if (s.last >= s.r.end && s.compared == s.r.checks.size())
-      Say(host, "OK: %llu of %zu checks equal to the end (vblank %llu)", static_cast<unsigned long long>(s.compared), s.r.checks.size(),
-          static_cast<unsigned long long>(s.last));
-    else
-      Say(host, "FAILED: the run ended at vblank %llu before the recording did (%llu); %llu checks equal", static_cast<unsigned long long>(s.last),
-          static_cast<unsigned long long>(s.r.end), static_cast<unsigned long long>(s.compared));
+  int exit = kExitOk;
+  if (s.recording) {
+    std::string why = s.refused;
+    if (why.empty() && !s.started) why = "the pad was never polled, nothing was recorded";
+    if (why.empty()) {
+      for (auto m = s.r.marks.upper_bound(s.r.end); m != s.r.marks.end(); m = s.r.marks.erase(m)) s.r.marks.emplace(s.r.end, m->second);
+      const std::string text = Serialize(s.r);
+      if (WriteBytes(s.file, text.data(), text.size()))
+        Say(host, "recorded %zu pad changes, %zu checks, %llu vblanks, %zu bytes", s.r.pads.size(), s.r.checks.size(),
+            static_cast<unsigned long long>(s.r.end), text.size());
+      else
+        why = s.file.string() + ": cannot be written";
+    }
+    if (!why.empty()) {
+      Say(host, "recording FAILED: %s", why.c_str());
+      exit = kExitRecordFailed;
+    }
+  } else {  // also when the pad was never polled: a replay always ends with a verdict
+    s.tally.last = s.last;
+    const Verdict v = Decide(s.tally, s.require, s.refused);
+    Say(host, "%s", v.line.c_str());
+    exit = v.exit;
   }
   s.finished = true;
+  return exit;
 }
 
 }  // namespace replay

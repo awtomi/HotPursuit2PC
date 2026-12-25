@@ -131,3 +131,22 @@ function Assert-IsolatedData([string]$repo, [string]$data) {
 # Game seconds from the main menu (-FastBoot): Quick Race with a random track and car, then throttle; the crosses also skip the
 # loading screens and the race's opening cameras.
 $Hp2QuickRacePress = ((0..9 | ForEach-Object { $t = 2 + 4 * $_; "cross@$t-$($t + 0.3)" }) + (0..12 | ForEach-Object { $t = 46 + 2 * $_; "cross@$t-$($t + 1.5)" })) -join ','
+
+# The name the test-only build would give this source tree now (the same commands as tools/build-id.cmake): a replay is only
+# worth something when the exe names it.
+function Get-TreeBuild([string]$repo) {
+  $head = & git -C $repo rev-parse --short=7 HEAD
+  if ($LASTEXITCODE -ne 0) { return 'unknown' }
+  if (& git --no-optional-locks -C $repo status --porcelain --untracked-files=no) { "$head-dirty" } else { "$head" }
+}
+
+# '' when the code package is newer than every file under recomp\ (native-test's own rule for packaging again); else why a
+# run with it says nothing about these sources.
+function Get-StaleCode([string]$repo, [string]$dll) {
+  if (-not (Test-Path -LiteralPath $dll)) { return "no code package at $dll (run tools/native-test.ps1 without -NoBuild)" }
+  $newest = Get-ChildItem -LiteralPath (Join-Path $repo 'recomp') -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($newest -and $newest.LastWriteTime -gt (Get-Item -LiteralPath $dll).LastWriteTime) {
+    return "$(Split-Path -Leaf $dll) is older than $($newest.FullName): package it again (tools/native-test.ps1 without -NoBuild)"
+  }
+  ''
+}
