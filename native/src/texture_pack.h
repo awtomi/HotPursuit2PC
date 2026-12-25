@@ -16,6 +16,10 @@
 #include <string>
 #include <vector>
 
+namespace texcache {
+class Reader;  // tex_cache.h
+}
+
 namespace texpack {
 
 // An image as the GPU receives it: RGBA texels (GS alpha scale) of every mip level, level 0 first.
@@ -170,8 +174,10 @@ void DropTopLevels(Image& img, std::uint32_t n);
 bool QuarantineAdd(const std::wstring& path, const std::wstring& why);
 std::vector<std::wstring> QuarantineList();  // sorted
 void QuarantineClear();                      // tests
-// Decodes one replacement file for a texture of w x h (no prepared cache, no padding): null when unusable (then quarantined).
-std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original);
+// Decodes one replacement file for a texture of w x h (no padding): null when unusable (then quarantined). The prepared cache is
+// asked first when its entry has this `stamp`: `cache`, or the game's own; stamp 0 matches no entry.
+std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original,
+                                       const texcache::Reader* cache = nullptr, std::uint64_t stamp = 0);
 bool ReadPng(const std::wstring& path, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint32_t>& bgra);
 bool WritePng(const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& bgra);
 

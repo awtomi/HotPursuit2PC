@@ -331,11 +331,13 @@ static void BleedHidden(Image& img) {
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
 // From the prepared cache instead when it holds this file (ADR 0024).
-std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
-  if (const texcache::IndexEntry* c = g_cache.Find(hash); c && c->stamp == stamp) {
+std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original,
+                                    const texcache::Reader& cache = g_cache) {
+  bool asPrepared = false;  // the builder checked this file: its PNG must give what preparing it again would
+  if (const texcache::IndexEntry* c = cache.Find(hash); c && c->stamp == stamp) {
     std::unique_ptr<Image> img;
     std::wstring why;
-    const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
+    const texcache::Use use = texcache::Load(cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
     if (!why.empty()) {
       Note(path + L": " + why);
       if (why.find(L"damaged") != std::wstring::npos) QuarantineAdd(path, why);  // (its PNG is used instead; the entry should be regenerated)
@@ -347,6 +349,7 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
     }
     if (use == texcache::Use::Rejected) return nullptr;
     ++g_count.cacheMiss;
+    asPrepared = (c->flags & texcache::kChecked) != 0 && original;
   }
   u32 iw = 0, ih = 0;
   std::vector<u32> bgra;
@@ -382,7 +385,8 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
            std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
     if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   }
-  BleedHidden(*img);
+  // (the builder never bleeds, and the game draws the colour under alpha 0 of some textures: the forest's road shoulder)
+  if (!asPrepared) BleedHidden(*img);
   BuildMips(*img);
   DropTopLevels(*img, MipSkipFor(scale));
   return img;
@@ -512,8 +516,9 @@ struct WicSession {  // COM for the calling thread (WIC is free-threaded) and th
 
 }  // namespace
 
-std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original) {
-  return LoadUnpadded(hash, 0, path, w, h, original);
+std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original,
+                                       const texcache::Reader* cache, std::uint64_t stamp) {
+  return LoadUnpadded(hash, stamp, path, w, h, original, cache ? *cache : g_cache);
 }
 
 bool QuarantineAdd(const std::wstring& path, const std::wstring& why) {
