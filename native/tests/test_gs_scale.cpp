@@ -180,6 +180,28 @@ TEST(side_string_reaching_the_dead_zone_moves_whole) {
   CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, 64.f) == 0);
 }
 
+// A number that grows about a fixed centre ("150"): three glyphs side by side, `w` columns wide and w / 0.6 rows high each.
+static void GrowingNumber(gpuscale::HudBox g[3], float centre, float w) {
+  for (int i = 0; i < 3; ++i) g[i] = {centre + (i - 1.5f) * w, centre + (i - 0.5f) * w, 200.f - w / 1.2f, 200.f + w / 1.2f};
+}
+
+// Why a growing number came apart: the per-glyph rule answers differently for its digits, each at a size of its own.
+TEST(the_per_glyph_rule_splits_a_growing_number) {
+  gpuscale::HudBox g[3];
+  const auto is = [&](float centre, float w, float a, float b, float c) {
+    GrowingNumber(g, centre, w);
+    return gpuscale::HudEdgeShift(g[0].x0, g[0].x1, 512.f) == a && gpuscale::HudEdgeShift(g[1].x0, g[1].x1, 512.f) == b &&
+           gpuscale::HudEdgeShift(g[2].x0, g[2].x1, 512.f) == c;
+  };
+  CHECK(is(256.f, 73.f, 0.f, 0.f, 0.f) && is(256.f, 77.f, -64.f, 0.f, 64.f) && is(256.f, 130.f, 0.f, 0.f, 0.f));  // centred
+  CHECK(is(300.f, 29.f, 0.f, 0.f, 0.f) && is(300.f, 31.f, 0.f, 0.f, 64.f) && is(300.f, 102.f, 0.f, 0.f, 0.f));     // right of it
+  CHECK(is(300.f, 121.f, -64.f, 0.f, 0.f));
+  // and the runs do not help: at 31 columns the glyphs are 52 rows high, past GlyphSized's 40
+  gpuscale::HudBox out[4];
+  GrowingNumber(g, 300.f, 31.f);
+  CHECK(gpuscale::KeepRuns(g, 3, out, 4, 512.f) == 0);
+}
+
 TEST(band_panel_is_the_menu_signal) {
   CHECK(gpuscale::IsBandPanel(64.f, 448.f, 84.f, 367.f, 512.f));    // Starting Grid / pause panel
   CHECK(!gpuscale::IsBandPanel(64.f, 467.f, 0.f, 84.f, 512.f));     // letterbox bar: too short
