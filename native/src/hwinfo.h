@@ -38,5 +38,7 @@ class ProcessHygiene {
 // (CPU cycles of the thread over the time-stamp counter's cycles between the calls); "process N%" is the whole process. Empty on
 // the first call.
 std::string ThreadCpuReport();
+// CPU cycles used so far by the first thread registered under `name` (0: none). Any thread.
+std::uint64_t ThreadCycles(const wchar_t* name);
 
 }  // namespace hw

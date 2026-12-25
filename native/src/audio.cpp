@@ -8,6 +8,7 @@
 #include "audio_recovery.h"
 #include "hwinfo.h"
 #include "perf.h"
+#include "stall_record.h"
 #include "userdata.h"
 
 #include <windows.h>
@@ -317,6 +318,16 @@ void Note(const char* format, ...) {
   g_log(line);
 }
 
+// The clock of the recorder's lines, for the output's close and open lines; empty while the stall record is off. Notes the event
+// for the watcher too. No device name: this code holds only an endpoint id, and none goes into a log.
+std::string Stamp(stall::Event event) {
+  if (!stall::g_on) return {};
+  stall::NoteEvent(event);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  return stall::ClockText(st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+}
+
 std::wstring DefaultDevice() {  // "" when there is none or it cannot be asked
   std::wstring id;
   IMMDeviceEnumerator* all = nullptr;
@@ -456,7 +467,8 @@ void Worker() {
         lostAt = now;
         proofAt = 0;
         silent.Start(Microseconds());
-        Note("Audio: output closed, %s", why);
+        const stall::Event event = std::strstr(why, "default") ? stall::Event::AudioDefaultChanged : stall::Event::AudioLost;
+        Note("Audio: output closed, %s%s", why, Stamp(event).c_str());
       }
     }
     if (g_output.TryNow(now)) {
@@ -467,8 +479,8 @@ void Worker() {
         proofAt = now + 2000;
         proofFrom = g_ended;
         proofPeak = 0;
-        Note("Audio: output open again after %.1f s (opening took %.1f ms)", static_cast<double>(now - lostAt) / 1000.0,
-             static_cast<double>(Microseconds() - before) / 1000.0);
+        Note("Audio: output open again after %.1f s (opening took %.1f ms)%s", static_cast<double>(now - lostAt) / 1000.0,
+             static_cast<double>(Microseconds() - before) / 1000.0, Stamp(stall::Event::AudioOpenAgain).c_str());
       }
     }
     if (!g_output.Open()) {
