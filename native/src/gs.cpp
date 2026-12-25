@@ -1173,7 +1173,9 @@ void WindowThread() {
       const std::uint64_t left = subDue > t + spinQ ? subDue - t - spinQ : 0;
       waitMs = std::min<DWORD>(waitMs, static_cast<DWORD>(left * 1000u / qpf));
     }
+    stall::Scope idleHold(stall::Site::WinIdle);
     MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, waitMs, QS_ALLINPUT);
+    idleHold.Stop();
     MSG msg;
     bool quit = false;
     stall::Scope messagesHold(stall::Site::WinMessages);
@@ -4141,17 +4143,23 @@ class GsThread {
     const u64 spinWindow = SpinWindow(kSpinCycles);
     for (;;) {
       u64 pub = m_published.load(std::memory_order_acquire);
+      if (pub == tail) stall::Step(stall::Site::GsNoWork);
       for (u64 since = __rdtsc(); pub == tail; pub = m_published.load(std::memory_order_acquire)) {
         if (m_quit.load()) return;
         if (__rdtsc() - since < spinWindow) { _mm_pause(); continue; }
         const u32 sig = m_signal.load();
         m_sleeping.store(true);
-        if (m_published.load() == tail && !m_quit.load()) m_signal.wait(sig);
+        if (m_published.load() == tail && !m_quit.load()) {
+          const stall::Scope noWork(stall::Site::GsNoWork);
+          m_signal.wait(sig);
+        }
         m_sleeping.store(false);
         since = __rdtsc();
       }
       const u64 busyT0 = __rdtsc();
+      stall::Step(stall::Site::GsCommands);
       for (; tail < pub; ++tail) {
+        if ((tail & 1023) == 1023) stall::Step(stall::Site::GsCommands);  // (a long list without a batch still moves the mark)
         const Cmd& c = m_cmds[tail % kCmds];
         switch (c.type) {
           case kReg: DoRegWrite(c.a, c.v); break;

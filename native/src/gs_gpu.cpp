@@ -666,6 +666,13 @@ struct GsLockGuard {
     const stall::Scope wait(stall::Site::GsLock);
     gfx::Lock().lock();
   }
+  // Flush: `t0` is the clock it has read before; `t1` gets the one after the lock. The record uses the same two.
+  GsLockGuard(std::uint64_t t0, std::uint64_t& t1) {
+    stall::Scope wait(stall::Site::GsLock, stall::At{t0});
+    gfx::Lock().lock();
+    t1 = __rdtsc();
+    wait.Stop(stall::At{t1});
+  }
   ~GsLockGuard() { gfx::Lock().unlock(); }
   GsLockGuard(const GsLockGuard&) = delete;
   GsLockGuard& operator=(const GsLockGuard&) = delete;
@@ -1918,6 +1925,7 @@ void CheckCtx(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv) {
 }
 
 ID3D11ShaderResourceView* CopyForSampling(const Target* t) {  // a copy of the target's picture, to read while it is drawn
+  const stall::StepGuard step(stall::Site::GsCopySample);
   if (!g_copyTex || g_copyW != t->w || g_copyH != t->rows) {  // (the copy matches the texture: CopyResource)
     Release(g_copySrv);
     Release(g_copyTex);
@@ -2103,10 +2111,15 @@ void AlphaReadLater(const Key& k) {
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
-  const GsLockGuard lock;
-  perf::Add(perf::g.lockWait, __rdtsc() - lockT0);
-  const stall::Scope batchHold(stall::Site::GsBatch);
-  if (g_gpuTimerWantOpen) GpuTimerOpen();
+  std::uint64_t lockT1 = 0;
+  const GsLockGuard lock(lockT0, lockT1);
+  perf::Add(perf::g.lockWait, lockT1 - lockT0);
+  // (per batch only this one timed scope: inside it the step mark says where the thread is, without a clock read)
+  const stall::Scope batchHold(stall::Site::GsBatch, stall::At{lockT1});
+  if (g_gpuTimerWantOpen) {
+    stall::Step(stall::Site::GsTimer);
+    GpuTimerOpen();
+  }
   const Key& k = g_key;
   ++g_count.batches;
   ID3D11ShaderResourceView* srv = k.srv;
@@ -2119,6 +2132,7 @@ void Flush() {
   // (decided before the vertices are uploaded: the low-resolution pass leaves out the triangles nobody can see; the rectangle and
   // the layer count come from the whole batch)
   lowres::Rect box;
+  stall::Step(stall::Site::GsLowRes);
   const bool low = LowResCandidate(k, box) && PrepareLowRes((k.rt->w * g_scale + 1) / 2, (k.rt->rows * g_scale + 1) / 2);
   static const bool skipInvisible = [] { const char* e = std::getenv("HP2_LOWRES_DUST_SKIP"); return !e || std::atoi(e) != 0; }();  // (=0: A/B)
   if (low && skipInvisible && lowres::AlphaFollowsVertex(k.c.texi[0] != 0, k.c.texi[2], k.c.texi[3])) {
@@ -2136,15 +2150,16 @@ void Flush() {
     else if (g_vbPos != 0) vbMap = D3D11_MAP_WRITE_NO_OVERWRITE;
     vbStart = g_vbPos;
   }
-  stall::Scope mapHold(stall::Site::GsMapVertices);
-  const HRESULT vbMapped = g_ctx->Map(g_vb, 0, vbMap, 0, &m);
-  mapHold.Stop();
-  if (FAILED(vbMapped)) {
+  stall::Step(stall::Site::GsMapVertices);
+  if (FAILED(g_ctx->Map(g_vb, 0, vbMap, 0, &m))) {
     g_verts.clear();
     return;
   }
+  stall::Step(stall::Site::GsCopy);
   std::memcpy(static_cast<GpuVertex*>(m.pData) + vbStart, g_verts.data(), nVerts * sizeof(GpuVertex));
+  stall::Step(stall::Site::GsUnmap);
   g_ctx->Unmap(g_vb, 0);
+  stall::Step(stall::Site::GsState);
   if (g_ringVb) g_vbPos += nVerts;
   ID3D11ShaderResourceView* none = nullptr;
   g_ctx->PSSetShaderResources(0, 1, &none);  // (a target is unbound as texture before being bound for drawing)
@@ -2182,11 +2197,11 @@ void Flush() {
           cmap = D3D11_MAP_WRITE_DISCARD;
         }
         D3D11_MAPPED_SUBRESOURCE cm = {};
-        stall::Scope cbHold(stall::Site::GsMapConstants);
-        const HRESULT cbMapped = g_ctx->Map(g_cbRing, 0, cmap, 0, &cm);
-        cbHold.Stop();
-        if (SUCCEEDED(cbMapped)) {
+        stall::Step(stall::Site::GsMapConstants);
+        if (SUCCEEDED(g_ctx->Map(g_cbRing, 0, cmap, 0, &cm))) {
+          stall::Step(stall::Site::GsCopy);
           std::memcpy(static_cast<char*>(cm.pData) + static_cast<std::size_t>(g_cbSlot) * kCbSlotBytes, &c, sizeof c);
+          stall::Step(stall::Site::GsUnmap);
           g_ctx->Unmap(g_cbRing, 0);
           g_cbLast = c;
           g_cbHaveLast = true;
@@ -2195,6 +2210,7 @@ void Flush() {
           slot = g_cbSlot > 0 ? g_cbSlot - 1 : 0;
         }
       }
+      stall::Step(stall::Site::GsState);
       if (slot != boundSlot) {
         const UINT first = slot * (kCbSlotBytes / 16), num = kCbSlotBytes / 16;
         g_ctx1->VSSetConstantBuffers1(0, 1, &g_cbRing, &first, &num);
@@ -2203,15 +2219,21 @@ void Flush() {
       }
     } else {
       D3D11_MAPPED_SUBRESOURCE cm = {};
+      stall::Step(stall::Site::GsMapConstants);
       if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+        stall::Step(stall::Site::GsCopy);
         std::memcpy(cm.pData, &c, sizeof c);
+        stall::Step(stall::Site::GsUnmap);
         g_ctx->Unmap(g_cb, 0);
       }
+      stall::Step(stall::Site::GsState);
     }
     g_ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
     g_ctx->OMSetDepthStencilState(dss, 0);
     if (CtxCheckOn()) CheckCtx(srv, k.rt->rtv);
+    stall::Step(stall::Site::GsDraw);
     g_ctx->Draw(static_cast<UINT>(nVerts), static_cast<UINT>(vbStart));
+    stall::Step(stall::Site::GsState);
   };
   const bool blendOn = k.c.blend[0] != 0;
   Consts c = k.c;
@@ -2227,6 +2249,7 @@ void Flush() {
     const D3D11_BOX fullBox = {static_cast<UINT>(half.left * 2), static_cast<UINT>(half.top * 2), 0,
                                static_cast<UINT>(std::min<LONG>(half.right * 2, k.rt->w * g_scale)),
                                static_cast<UINT>(std::min<LONG>(half.bottom * 2, k.rt->rows * g_scale)), 1};
+    stall::Step(stall::Site::GsLowRes);
     g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
     g_ctx->CopySubresourceRegion(g_low.full.tex, 0, fullBox.left, fullBox.top, 0, k.rt->tex, 0, &fullBox);
     const D3D11_VIEWPORT lowVp = {0, 0, static_cast<float>(g_low.w), static_cast<float>(g_low.h), 0, 1};
@@ -2268,6 +2291,7 @@ void Flush() {
     lc.target[1] = static_cast<float>(g_low.h);
     lc.target[2] = static_cast<float>(g_scale / 2);
     draw(lc, g_low.blend, DepthState(k.depthFunc, false));
+    stall::Step(stall::Site::GsLowRes);
     g_ctx->PSSetShaderResources(0, 4, nones);
     // laid back over the full picture; its alpha stays
     g_ctx->OMSetRenderTargets(1, &k.rt->rtv, nullptr);
@@ -2328,6 +2352,7 @@ void Flush() {
 // first, in the old encoding). Flush binds all the state it needs itself, so nothing has to be restored here.
 void SetAlphaRange(Target* t, bool wide) {
   if (t->wideAlpha == wide || t->is16 || !t->tex) return;
+  const stall::StepGuard step(stall::Site::GsAlphaRange);
   Flush();
   const GsLockGuard lock;
   ID3D11PixelShader* ps = wide ? g_alphaWidePs : g_alphaNarrowPs;
@@ -4536,6 +4561,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
     g_pictureShown = false;
     return false;
   }
+  const stall::StepGuard step(stall::Site::GsPicture);
   Flush();
   ++g_clock;
   HudFrameEnd();
@@ -4549,6 +4575,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
   const auto unchanged = [&] {  // the picture in g_newest stays
     NoteVideoMemory();
+    stall::Step(stall::Site::GsTimer);
     if (gpuTime) GpuTimerFrameEnd();
     *fresh = false;
     return true;
@@ -4585,6 +4612,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   }
   last = now;
   NoteVideoMemory();
+  stall::Step(stall::Site::GsTimer);
   if (gpuTime) GpuTimerFrameEnd();
   std::lock_guard<std::mutex> pl(g_pictureMutex);
   g_newest = g_next;
@@ -4647,6 +4675,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   for (Depth* d : g_depthBuffers)
     if (d->page == bp / 32 && d->srv && x + w <= d->w && y + h <= d->h) src = d;
   if (!src) return false;
+  const stall::StepGuard step(stall::Site::GsReadDepth);
   Flush();  // (a pending batch may draw into it)
   const GsLockGuard lock;
   const UINT count = static_cast<UINT>(w * h);
@@ -4717,11 +4746,12 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
   if (!done && (wait || g_lastKey != key)) {
     const std::uint64_t blockT0 = __rdtsc();
     const stall::Scope depthHold(stall::Site::GsDepthMap);
-    perf::Add(perf::g.depthBlocks, 1);
+    if (stall::g_on) perf::Add(perf::g.depthBlocks, 1);
     if (g_ctx->Map(slot.staging, 0, D3D11_MAP_READ, 0, &m) == S_OK) done = &slot;  // nothing earlier to answer with: this copy, waited for
     perf::Add(perf::g.depthBlock, __rdtsc() - blockT0);
   }
   if (done) {
+    stall::Step(stall::Site::GsReadCopy);
     g_lastDepth.assign(static_cast<const std::uint32_t*>(m.pData), static_cast<const std::uint32_t*>(m.pData) + count);
     g_ctx->Unmap(done->staging, 0);
     g_lastKey = key;
@@ -4948,6 +4978,7 @@ void FreeIdleTargets(std::vector<ColorRead>& out) {
   static std::vector<Pending> pending;
   constexpr std::size_t kInFlight = 4;
   if (g_targets.empty() && pending.empty()) return;
+  const stall::StepGuard step(stall::Site::GsIdleTargets);
   const GsLockGuard lock;
   for (std::size_t i = 0; i < pending.size();) {
     Pending p = pending[i];
@@ -5034,6 +5065,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     for (const Target* t : all) out.push_back(cachedRead(t));
     return 1;
   }
+  const stall::StepGuard step(stall::Site::GsReadColor);
   Flush();  // (a pending batch may draw into them)
   const GsLockGuard lock;
   const auto t0 = std::chrono::steady_clock::now();
@@ -5044,14 +5076,16 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     }
     const int rows = ReadRows(t);
     if (rows <= 0) continue;
+    stall::Step(stall::Site::GsReadColor);
     ID3D11Buffer* staging = DispatchColorRead(t, rows);
     D3D11_MAPPED_SUBRESOURCE m = {};
     stall::Scope colorHold(stall::Site::GsColorMap);
-    const std::uint64_t mapT0 = __rdtsc();
+    const std::uint64_t mapT0 = stall::g_on ? __rdtsc() : 0;
     const bool ok = staging && SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
-    perf::NoteColorMap(__rdtsc() - mapT0);
+    if (stall::g_on) perf::NoteColorMap(__rdtsc() - mapT0);
     colorHold.Stop();
     if (ok) {
+      stall::Step(stall::Site::GsReadCopy);
       out.push_back(TakeColorRead(t, rows, m));
       g_ctx->Unmap(staging, 0);
     }

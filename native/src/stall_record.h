@@ -25,17 +25,23 @@ enum class Site {
   GameQueueFull, GameBytesFull, GamePresentQueued, GameFlushGs, GameIdleSleep, GameDisc, GameCard, GameLogFile, GameRecorderFile, GameIniFile,
   // the GS thread
   GsLock, GsBatch, GsMapVertices, GsMapConstants, GsPalette, GsTextureCreate, GsHdCreate, GsTargetCreate, GsColorMap, GsDepthMap, GsPresentCopy,
-  GsVideoMemory, GsRowPool,
+  GsVideoMemory, GsRowPool, GsNoWork,
+  // (the GS thread's step mark only, no timed wait of their own)
+  GsCommands, GsTimer, GsCopySample, GsLowRes, GsCopy, GsUnmap, GsState, GsDraw, GsPicture, GsReadDepth, GsReadColor, GsReadCopy,
+  GsIdleTargets, GsAlphaRange,
   // the window thread
-  WinFrameSlot, WinLock, WinDraw, WinPresent, WinMessages,
+  WinFrameSlot, WinLock, WinDraw, WinPresent, WinMessages, WinIdle,
   Count
 };
 inline constexpr std::array<const char*, static_cast<std::size_t>(Site::Count)> kSiteNames = {
     "GS queue full", "GS bytes full", "refresh still queued at the GS", "FlushGs", "sleep to the next refresh", "disc read", "memory card",
     "log file", "recorder file", "ini file",
     "graphics lock", "batch", "Map vertices", "Map constants", "palette update", "texture create", "HD texture create", "target create",
-    "colour read-back Map", "depth read-back Map", "picture copy", "video memory query", "row workers",
-    "frame slot", "graphics lock", "draw", "Present", "messages"};
+    "colour read-back Map", "depth read-back Map", "picture copy", "video memory query", "row workers", "no work",
+    "GS commands", "timer queries", "copy for sampling", "low-res pass", "copy into mapped memory", "Unmap", "state calls", "Draw",
+    "picture work", "depth read-back", "colour read-back", "read-back copy out", "idle targets", "alpha range change",
+    "frame slot", "graphics lock", "draw", "Present", "messages", "idle wait"};
+constexpr const char* NameOf(Site s) { return s < Site::Count ? kSiteNames[static_cast<std::size_t>(s)] : "none"; }
 
 // About 1 ms at 3 to 4 GHz: far below what matters in a frame of 33 ms, far above the ordinary cost of any of these places.
 inline constexpr std::uint64_t kMinHoldCycles = 3'000'000;
@@ -146,33 +152,74 @@ inline const bool g_on = Wanted(std::getenv("HP2_STALL_LOG"), false);
 inline Ring g_rings[static_cast<std::size_t>(Thread::Count)];
 inline Ring& RingOf(Thread t) { return g_rings[static_cast<std::size_t>(t)]; }
 
+// The GS thread's step mark: what it is doing now, stored without a clock read. The count of moves above the site tells a thread
+// that stands still from one that keeps coming back to the same step. One writer (the GS thread); the watcher (stall_watch.h)
+// reads it. A Scope of a GS site marks its own step and puts the outer one back.
+inline std::atomic<std::uint64_t> g_mark{static_cast<std::uint64_t>(Site::Count)};
+constexpr Site MarkSite(std::uint64_t mark) { return static_cast<Site>(mark & 0xFF); }
+constexpr std::uint64_t MarkMoves(std::uint64_t mark) { return mark >> 8; }
+inline void SetStep(Site s) {
+  const std::uint64_t moves = MarkMoves(g_mark.load(std::memory_order_relaxed)) + 1;
+  g_mark.store(moves << 8 | static_cast<std::uint64_t>(s), std::memory_order_relaxed);
+}
+inline Site CurrentStep() { return MarkSite(g_mark.load(std::memory_order_relaxed)); }
+inline void Step(Site s) {
+  if (g_on) SetStep(s);
+}
+// A step for the length of a block; the outer mark comes back at its end.
+class StepGuard {
+ public:
+  explicit StepGuard(Site s) : outer_(CurrentStep()) { Step(s); }
+  ~StepGuard() { Step(outer_); }
+  StepGuard(const StepGuard&) = delete;
+  StepGuard& operator=(const StepGuard&) = delete;
+
+ private:
+  Site outer_;
+};
+
 // The thread that owns a site: scopes sit in code only that thread runs.
 constexpr Thread ThreadOf(Site s) { return s < Site::GsLock ? Thread::Game : s < Site::WinFrameSlot ? Thread::Gs : Thread::Window; }
+
+// A time-stamp value the caller has read already (a Scope then reads no clock of its own).
+struct At {
+  std::uint64_t tsc;
+};
 
 class Scope {
  public:
   // `mine`: false in code other threads run too, when this is not the thread the site belongs to.
-  explicit Scope(Site site, bool mine = true) : site_(site), from_(g_on && mine ? __rdtsc() : 0) {
-    if (!from_) return;
-    outer_ = RingOf(ThreadOf(site_)).Opened();  // (scopes end in the reverse order of their start)
-    RingOf(ThreadOf(site_)).Open(site_, from_);
-  }
+  explicit Scope(Site site, bool mine = true) : site_(site), from_(g_on && mine ? __rdtsc() : 0) { Begin(); }
+  Scope(Site site, At from) : site_(site), from_(g_on ? from.tsc : 0) { Begin(); }
   ~Scope() { Stop(); }
   void Stop() {
+    if (from_) Stop(At{__rdtsc()});
+  }
+  void Stop(At at) {
     if (!from_) return;
-    const std::uint64_t to = __rdtsc();
     Ring& ring = RingOf(ThreadOf(site_));
     ring.Open(outer_.site, outer_.from);
-    if (to - from_ >= kMinHoldCycles) ring.Push({site_, from_, to});
+    if (ThreadOf(site_) == Thread::Gs) SetStep(outerStep_);
+    if (at.tsc - from_ >= kMinHoldCycles) ring.Push({site_, from_, at.tsc});
     from_ = 0;
   }
   Scope(const Scope&) = delete;
   Scope& operator=(const Scope&) = delete;
 
  private:
+  void Begin() {
+    if (!from_) return;
+    outer_ = RingOf(ThreadOf(site_)).Opened();  // (scopes end in the reverse order of their start)
+    RingOf(ThreadOf(site_)).Open(site_, from_);
+    if (ThreadOf(site_) == Thread::Gs) {
+      outerStep_ = CurrentStep();
+      SetStep(site_);
+    }
+  }
   Site site_;
   std::uint64_t from_;
   Hold outer_;
+  Site outerStep_ = Site::Count;
 };
 
 }  // namespace stall
