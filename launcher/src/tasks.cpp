@@ -184,14 +184,6 @@ std::wstring Stamp() {
   return s;
 }
 
-bool CopyTree(const fs::path& from, const fs::path& to, std::wstring& error) {
-  std::error_code ec;
-  fs::create_directories(to, ec);
-  fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-  if (ec) error = Widen(ec.message());
-  return !ec;
-}
-
 }  // namespace
 
 double Clock() {
