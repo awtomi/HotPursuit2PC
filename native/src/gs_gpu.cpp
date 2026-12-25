@@ -3906,6 +3906,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
     if (tex.target || (gt != g_textures.end() && gt->second.fullHash == 0)) {
       ExtendToEdges(st, g, n);
+      if (ya <= 2.f && yb >= 446.f) g_gridSeen = g_frames + 1;  // (a full-height layer out to both edges, the blueprint grid among them: no side bars, ADR 0019)
       st.tex1 = (st.tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6);
       st.test &= ~1ull;
       return true;
