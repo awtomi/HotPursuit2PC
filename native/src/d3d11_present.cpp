@@ -52,6 +52,10 @@ ID3D11VertexShader* g_vs = nullptr;
 ID3D11PixelShader* g_psFrame = nullptr;
 ID3D11PixelShader* g_psOverlay = nullptr;
 ID3D11PixelShader* g_psFxaa = nullptr;  // optional: without it the anti-aliasing setting does nothing
+ID3D11PixelShader* g_psSharp = nullptr;  // optional: without it (or its buffers) the sharpening setting does nothing
+ID3D11Buffer* g_sharpCb = nullptr;
+ID3D11Texture2D* g_maskTex = nullptr;  // the picture's HUD / text mask (hud_mask.h), kW x kH
+ID3D11ShaderResourceView* g_maskSrv = nullptr;
 ID3D11SamplerState* g_point = nullptr;
 ID3D11SamplerState* g_linear = nullptr;
 ID3D11BlendState* g_premul = nullptr;
@@ -102,7 +106,7 @@ struct Target {  // the anti-aliased picture (PSFxaa's output, the size of the g
   ID3D11ShaderResourceView* srv = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   int w = 0, h = 0;
-} g_aa;
+} g_aa, g_scaled;  // g_scaled: the scaled picture before sharpening, the size of the window (only while sharpening is on)
 // The side bars' tiny pictures (kBarW x kBarH, 16-bit float): 0 the content averaged down, 1 after the horizontal blur, 2 and 3
 // the blurred picture eased over the frames (the one that was written last is g_barHist).
 constexpr int kBarW = 48, kBarH = 27;
@@ -116,7 +120,7 @@ SamplerState linearS : register(s1);
 cbuffer Params : register(b0) {
   float4 srcSize;  // w, h, 1/w, 1/h
   float4 dstSize;  // viewport w, h
-  float4 prm;      // filter (0 sharp bilinear, 1 bilinear, 2 nearest), sharpen amount, scanline strength, AA split (tests)
+  float4 prm;      // filter (0 sharp bilinear, 1 bilinear, 2 nearest), unused, scanline strength, AA split (tests)
 };
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 V VS(uint id : SV_VertexID) {
@@ -157,20 +161,34 @@ float3 Fetch(float2 uv) {
   if (prm.x < 1.5) return src.SampleLevel(linearS, uv, 0).rgb;
   return src.SampleLevel(pointS, uv, 0).rgb;
 }
-float4 PSFrame(V i) : SV_Target {
-  float3 c = Fetch(i.uv);
-  if (prm.y > 0) {  // unsharp mask over the four neighbouring source texels
-    float2 d = srcSize.zw;
-    float3 n = Fetch(i.uv + float2(d.x, 0)) + Fetch(i.uv - float2(d.x, 0)) + Fetch(i.uv + float2(0, d.y)) + Fetch(i.uv - float2(0, d.y));
-    c = saturate(c + (c - n * 0.25) * prm.y);
-  }
-  // scanlines: brightest at the centre of each source line; faded out below 2.5 output pixels per line (moire)
-  float amount = prm.z * saturate(dstSize.y * srcSize.w - 1.5);
+// scanlines: brightest at the centre of each source line; faded out below 2.5 output pixels per line (moire)
+float3 Scanlines(float3 c, float2 uv, float strength) {
+  float amount = strength * saturate(dstSize.y * srcSize.w - 1.5);
   if (amount > 0) {
-    float s = 0.5 + 0.5 * cos(6.2831853 * (frac(i.uv.y * srcSize.y) - 0.5));
+    float s = 0.5 + 0.5 * cos(6.2831853 * (frac(uv.y * srcSize.y) - 0.5));
     c *= lerp(1.0, s, amount) * (1.0 + 0.25 * amount);
   }
-  return float4(saturate(c), 1);
+  return saturate(c);
+}
+float4 PSFrame(V i) : SV_Target { return float4(Scanlines(Fetch(i.uv), i.uv, prm.z), 1); }
+// Sharpening (ADR 0053): a second pass over the scaled picture (src, window pixels): each pixel against its four neighbours one
+// window pixel away, less where there is little room to black or white (none across a full black-to-white edge), none under
+// the HUD / text mask; flat areas come out as they went in. CPU copy for the unit test: hudmask::SharpenValue.
+Texture2D hudMask : register(t5);
+cbuffer Sharp : register(b4) {
+  float4 pxBounds;  // the picture's first and last window pixel: x0, y0, x1, y1 (the black bars never leak in)
+  float4 maskMap;   // picture uv -> mask uv: scale xy, offset zw
+  float4 sharp;     // strength, scanline strength
+};
+float4 PSSharpen(V i) : SV_Target {
+  const int2 lo = (int2)pxBounds.xy, hi = (int2)pxBounds.zw, p = (int2)i.pos.xy;
+  const float3 c = src.Load(int3(p, 0)).rgb;
+  const float3 n = src.Load(int3(clamp(p + int2(0, -1), lo, hi), 0)).rgb, s = src.Load(int3(clamp(p + int2(0, 1), lo, hi), 0)).rgb;
+  const float3 w = src.Load(int3(clamp(p + int2(-1, 0), lo, hi), 0)).rgb, e = src.Load(int3(clamp(p + int2(1, 0), lo, hi), 0)).rgb;
+  const float3 mn = min(c, min(min(n, s), min(w, e))), mx = max(c, max(max(n, s), max(w, e)));
+  const float m = hudMask.SampleLevel(linearS, i.uv * maskMap.xy + maskMap.zw, 0).r;
+  const float3 k = sharp.x * (1.0 - m) * sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1.0 / 255)));
+  return float4(Scanlines(saturate((c - k * (n + s + w + e)) / (1.0 - 4.0 * k)), i.uv, sharp.y), 1);
 }
 cbuffer Glint : register(b2) {
   float4 gRect[2];  // text boxes in window pixels: x0, y0, x1, y1
@@ -472,12 +490,16 @@ bool Upload(Tex& t, const std::uint32_t* pixels, int w, int h) {
   return true;
 }
 
-bool MakeAaTarget(int w, int h) {
-  if (g_aa.tex && g_aa.w == w && g_aa.h == h) return true;
-  Release(g_aa.rtv);
-  Release(g_aa.srv);
-  Release(g_aa.tex);
-  g_aa.w = g_aa.h = 0;
+void ReleaseTarget(Target& t) {
+  Release(t.rtv);
+  Release(t.srv);
+  Release(t.tex);
+  t.w = t.h = 0;
+}
+
+bool MakeTarget(Target& t, int w, int h) {
+  if (t.tex && t.w == w && t.h == h) return true;
+  ReleaseTarget(t);
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = static_cast<UINT>(w);
   d.Height = static_cast<UINT>(h);
@@ -487,15 +509,39 @@ bool MakeAaTarget(int w, int h) {
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_DEFAULT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-  if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_aa.tex)) || FAILED(g_dev->CreateShaderResourceView(g_aa.tex, nullptr, &g_aa.srv)) ||
-      FAILED(g_dev->CreateRenderTargetView(g_aa.tex, nullptr, &g_aa.rtv))) {
-    Release(g_aa.rtv);
-    Release(g_aa.srv);
-    Release(g_aa.tex);
+  if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &t.tex)) || FAILED(g_dev->CreateShaderResourceView(t.tex, nullptr, &t.srv)) ||
+      FAILED(g_dev->CreateRenderTargetView(t.tex, nullptr, &t.rtv))) {
+    ReleaseTarget(t);
     return false;
   }
-  g_aa.w = w;
-  g_aa.h = h;
+  t.w = w;
+  t.h = h;
+  return true;
+}
+
+bool UploadMask(const hudmask::Grid& g) {
+  if (!g_maskTex) {
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = hudmask::kW;
+    d.Height = hudmask::kH;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DYNAMIC;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_maskTex)) || FAILED(g_dev->CreateShaderResourceView(g_maskTex, nullptr, &g_maskSrv))) {
+      Release(g_maskSrv);
+      Release(g_maskTex);
+      return false;
+    }
+  }
+  D3D11_MAPPED_SUBRESOURCE m = {};
+  if (FAILED(g_ctx->Map(g_maskTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+  for (int y = 0; y < hudmask::kH; ++y)
+    std::memcpy(static_cast<std::uint8_t*>(m.pData) + static_cast<std::size_t>(y) * m.RowPitch, g.cell[y], hudmask::kW);
+  g_ctx->Unmap(g_maskTex, 0);
   return true;
 }
 
@@ -993,6 +1039,17 @@ bool Init(HWND__* window) {
     if (Compile(compile, "PSFxaa", "ps_5_0", &ps)) g_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_psFxaa);
     Release(ps);
   }
+  {  // sharpening (optional)
+    ID3DBlob* ps = nullptr;
+    if (Compile(compile, "PSSharpen", "ps_5_0", &ps)) g_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_psSharp);
+    Release(ps);
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 48;  // cbuffer Sharp
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_sharpCb))) g_sharpCb = nullptr;
+  }
   ID3DBlob *vs = nullptr, *psF = nullptr, *psO = nullptr;
   ok = Compile(compile, "VS", "vs_5_0", &vs) && Compile(compile, "PSFrame", "ps_5_0", &psF) && Compile(compile, "PSOverlay", "ps_5_0", &psO) &&
        SUCCEEDED(g_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_vs)) &&
@@ -1042,11 +1099,13 @@ void Shutdown() {
   Release(g_card.srv);
   Release(g_card.tex);
   g_card.w = g_card.h = 0;
-  Release(g_aa.rtv);
-  Release(g_aa.srv);
-  Release(g_aa.tex);
-  g_aa.w = g_aa.h = 0;
+  ReleaseTarget(g_aa);
   Release(g_psFxaa);
+  ReleaseTarget(g_scaled);
+  Release(g_maskSrv);
+  Release(g_maskTex);
+  Release(g_sharpCb);
+  Release(g_psSharp);
   ReleaseBars();
   Release(g_cb);
   Release(g_glintCb);
@@ -1075,6 +1134,7 @@ void Resize() {
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
   g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
   Release(g_rtv);
+  ReleaseTarget(g_scaled);  // (made again at the window's new size by the next Draw that sharpens)
   g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SwapFlags());
   CreateTargets();
 }
@@ -1240,7 +1300,8 @@ bool PictureRect(float out[4]) {
 }
 
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
-          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector, const Layer* card) {
+          bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector, const Layer* card,
+          const hudmask::Shot* shot) {
   if (!g_swap || !g_rtv) return;
   std::unique_lock<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
   const std::uint64_t heldT0 = __rdtsc();
@@ -1460,19 +1521,42 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       }
     g_ctx->RSSetViewports(1, &vp);
     g_pictureRect[0] = vp.TopLeftX; g_pictureRect[1] = vp.TopLeftY; g_pictureRect[2] = vp.Width; g_pictureRect[3] = vp.Height;
+    // Sharpening (ADR 0053): only the GPU renderer's picture with its mask, never a movie (or its tail) or a menu screen. Anything
+    // that cannot be made leaves the plain path below, so the picture still shows.
+    static const float kScan[3] = {0.0f, 0.35f, 0.7f};
+    const float scan = kScan[std::min(s.scanlines, 2)];
+    bool sharpening = false;
+    if (s.sharpen <= 0) {
+      ReleaseTarget(g_scaled);
+    } else if (gpuFrame && shot && shot->sharpen && movie == 0 && tail == 0 && g_psSharp && g_sharpCb) {
+      // the window pixels whose centres the picture covers
+      const float x0 = std::max(std::ceil(vp.TopLeftX - 0.5f), 0.0f), y0 = std::max(std::ceil(vp.TopLeftY - 0.5f), 0.0f);
+      const float x1 = std::min(std::ceil(vp.TopLeftX + vp.Width - 0.5f) - 1.0f, static_cast<float>(cw - 1));
+      const float y1 = std::min(std::ceil(vp.TopLeftY + vp.Height - 0.5f) - 1.0f, static_cast<float>(ch - 1));
+      D3D11_MAPPED_SUBRESOURCE sm = {};
+      if (x1 >= x0 && y1 >= y0 && MakeTarget(g_scaled, cw, ch) && UploadMask(shot->grid) &&
+          SUCCEEDED(g_ctx->Map(g_sharpCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &sm))) {
+        static const float kStrength[4] = {0.0f, 0.08f, 0.125f, 0.18f};
+        const float v[12] = {x0, y0, x1, y1,
+                             shot->w / hudmask::kFrameW, shot->h / hudmask::kFrameH, shot->x / hudmask::kFrameW, shot->y / hudmask::kFrameH,
+                             kStrength[std::min(s.sharpen, 3)], scan, 0, 0};
+        std::memcpy(sm.pData, v, sizeof v);
+        g_ctx->Unmap(g_sharpCb, 0);
+        sharpening = true;
+      }
+    }
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      static const float kSharpen[4] = {0.0f, 0.35f, 0.7f, 1.1f}, kScan[3] = {0.0f, 0.35f, 0.7f};
       const float p[12] = {static_cast<float>(pw), static_cast<float>(ph), 1.0f / static_cast<float>(pw),
-                           1.0f / static_cast<float>(ph), vw, vh, 0, 0, static_cast<float>(s.filter), kSharpen[s.sharpen & 3],
-                           kScan[std::min(s.scanlines, 2)], s.antialias == 2 ? 1.0f : 0.0f};  // (HP2_AA=2: right half only)
+                           1.0f / static_cast<float>(ph), vw, vh, 0, 0, static_cast<float>(s.filter), 0,
+                           sharpening ? 0.0f : scan, s.antialias == 2 ? 1.0f : 0.0f};  // (scanlines after sharpening; HP2_AA=2: right half only)
       std::memcpy(m.pData, p, sizeof p);
       g_ctx->Unmap(g_cb, 0);
     }
     g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     ID3D11ShaderResourceView* shown = picture;
     ID3D11ShaderResourceView* none = nullptr;
-    if (s.antialias && g_psFxaa && MakeAaTarget(pw, ph)) {  // edges smoothed at the picture's own size, then scaled as usual
+    if (s.antialias && g_psFxaa && MakeTarget(g_aa, pw, ph)) {  // edges smoothed at the picture's own size, then scaled as usual
       const D3D11_VIEWPORT whole = {0, 0, static_cast<float>(pw), static_cast<float>(ph), 0, 1};
       g_ctx->OMSetRenderTargets(1, &g_aa.rtv, nullptr);
       g_ctx->RSSetViewports(1, &whole);
@@ -1484,10 +1568,21 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       g_ctx->RSSetViewports(1, &vp);
       shown = g_aa.srv;
     }
+    if (sharpening) g_ctx->OMSetRenderTargets(1, &g_scaled.rtv, nullptr);  // (same viewport: the same window pixels)
     g_ctx->PSSetShader(g_psFrame, nullptr, 0);
     g_ctx->PSSetShaderResources(0, 1, &shown);
     g_ctx->Draw(3, 0);
     g_ctx->PSSetShaderResources(0, 1, &none);  // (g_aa is a render target again next frame)
+    if (sharpening) {
+      g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+      g_ctx->PSSetShader(g_psSharp, nullptr, 0);
+      g_ctx->PSSetConstantBuffers(4, 1, &g_sharpCb);
+      g_ctx->PSSetShaderResources(0, 1, &g_scaled.srv);
+      g_ctx->PSSetShaderResources(5, 1, &g_maskSrv);
+      g_ctx->Draw(3, 0);
+      g_ctx->PSSetShaderResources(0, 1, &none);  // (the GS thread shares the context)
+      g_ctx->PSSetShaderResources(5, 1, &none);
+    }
     if (bars) DrawBars(shown, pw, ph, fit ? fit[1] : 0.0f, fit ? fit[3] : 1.0f, vp, cw, ch, movie != 0 || tail > 0);
   }
   if (card && card->opacity > 0.0f && g_card.srv && g_card.w == card->w && g_card.h == card->h) {
