@@ -3,15 +3,20 @@
   The report table for live timed runs of two builds (old, new), from their run folders. No game is run.
 .DESCRIPTION
   A run folder holds native.log, frametimes.csv and nfshp2-autotest-stutter.log, or a route run's <script>-<file> copies
-  (tools/route-test.ps1). The window runs from 'autopilot: begin <From>' to 'autopilot: end <To>'. A frame over 33 ms in the
-  30 refreshes after 'begin race' is the autopilot's own: listed apart, left out of every number.
-  Exit code: 0 every pass mark met; 2 no verdict (no -Pass given); 3 a mark failed; 4 could not compare. 1 means the script
-  itself failed to start. Details: docs/route-test.md.
+  (tools/route-test.ps1). The window runs from 'autopilot: begin <From>' to 'autopilot: end <To>'. The first frame over 33 ms
+  in the 30 refreshes after 'begin race', if it is at most 70 ms, is the autopilot's own: listed apart, left out of every
+  number. Loading is outside the default window.
+  The full-race limits (worst frame at most 50 ms, at most 3 frames over 33 ms) judge every new run, whatever -Pass says,
+  except with -From menu -To menu.
+  Could not compare: a missing file, a repeated or missing step, the same folder twice, a replay or recording run, frame times
+  that do not add up to real time (turbo), runs of different length, or a mark without a value.
+  Exit code: 0 every mark met; 2 no verdict (a menu window without -Pass); 3 a mark failed; 4 could not compare. 1 means the
+  script itself failed to start. Details: docs/route-test.md.
 .PARAMETER Old, New   run folders of each build (an array, or one comma-separated string)
-.PARAMETER From, To   autopilot step names of the window (default race .. finish)
+.PARAMETER From, To   autopilot step names of the window (default dust .. finish: the race from the grid)
 .PARAMETER Script     which start of a route run (default 1-race)
 .PARAMETER SlowMs     frames over this are listed with their time after 'begin race'
-.PARAMETER Pass       marks, comma-separated: <column><=<limit>. Columns over20 over33 over50 p99 max gpu. The limit is a number,
+.PARAMETER Pass       further marks, comma-separated: <column><=<limit>. Columns over20 over33 over50 p99 max gpu. The limit is a number,
                       'old' (the old runs' median), 'old+n' or 'old-n'. A mark holds for every new run; 'median:<column>...'
                       judges the new runs' median instead.
 .EXAMPLE
@@ -20,7 +25,7 @@
 param(
   [string[]]$Old = @(),
   [string[]]$New = @(),
-  [string]$From = 'race',
+  [string]$From = 'dust',
   [string]$To = 'finish',
   [string]$Script = '1-race',
   [double]$SlowMs = 33,
@@ -30,12 +35,14 @@ $ErrorActionPreference = 'Stop'
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
 $unknown = $args
 $columns = 'over20', 'over33', 'over50', 'p99', 'max', 'gpu'
+$FullRaceLimits = 'max<=50', 'over33<=3'  # the approved exit limits of a full race
+$OwnFrameMaxMs = 70                       # the autopilot's one known frame at 'begin race' (55 to 61 ms, report 47)
 
 function Stop-Unusable([string]$why) { "RESULT: could not compare: $why"; exit 4 }
 
 function Read-Run([string]$dir) {
   if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "no run folder '$dir'" }
-  $dir = (Resolve-Path -LiteralPath $dir).Path
+  $dir = (Resolve-Path -LiteralPath $dir).Path.TrimEnd('\', '/')
   $prefix = if (Test-Path -LiteralPath (Join-Path $dir 'frametimes.csv')) { '' } else { "$Script-" }
   $path = @{}
   foreach ($f in 'native.log', 'frametimes.csv', 'nfshp2-autotest-stutter.log') {
@@ -48,16 +55,17 @@ function Read-Run([string]$dir) {
   foreach ($line in [IO.File]::ReadLines($path['native.log'])) {
     if ($line -match '^autopilot: (begin|end) (\S+) vblank (\d+)') {
       $what, $step, $v = $Matches[1], $Matches[2], [long]$Matches[3]
-      if ($what -eq 'begin' -and $step -eq $From) { $begin = $v }
-      if ($what -eq 'begin' -and $step -eq 'race') { $raceBegin = $v }
-      if ($what -eq 'end' -and $step -eq $To) { $end = $v }
+      if ($what -eq 'begin' -and $step -eq $From) { if ($null -ne $begin) { throw "${name}: 'begin $From' twice" }; $begin = $v }
+      if ($what -eq 'begin' -and $step -eq 'race') { if ($null -ne $raceBegin) { throw "${name}: 'begin race' twice" }; $raceBegin = $v }
+      if ($what -eq 'end' -and $step -eq $To) { if ($null -ne $end) { throw "${name}: 'end $To' twice" }; $end = $v }
     } elseif ($line -match '^autopilot: FAIL') { throw "${name}: $line" }
+    elseif ($line -match '^replay:') { throw "${name}: a recording or replay run (virtual clock): its frame times are not live times" }
   }
   if ($null -eq $begin -or $null -eq $end -or $end -le $begin) { throw "${name}: no window 'begin $From' .. 'end $To' in the log" }
   $zero = if ($null -ne $raceBegin) { $raceBegin } else { $begin }
 
   $header = $null
-  $ms = [Collections.Generic.List[double]]::new(); $slow = @(); $own = @(); $last = 0
+  $ms = [Collections.Generic.List[double]]::new(); $slow = @(); $own = @(); $last = 0; $wall = 0.0; $seenOwn = $false
   foreach ($line in [IO.File]::ReadLines($path['frametimes.csv'])) {
     $c = $line.Split(',')
     if ($null -eq $header) {
@@ -69,27 +77,34 @@ function Read-Run([string]$dir) {
     $v = [long]$c[$header.vblank]; $last = $v
     if ($v -le $begin -or $v -gt $end) { continue }
     $t = [double]$c[$header.frame_ms]
-    if ($null -ne $raceBegin -and $v -gt $raceBegin -and $v -le $raceBegin + 30 -and $t -gt 33) { $own += $t; continue }
+    $wall += $t
+    if (-not $seenOwn -and $null -ne $raceBegin -and $v -gt $raceBegin -and $v -le $raceBegin + 30 -and $t -gt 33) {
+      $seenOwn = $true
+      if ($t -le $OwnFrameMaxMs) { $own += $t; continue }
+    }
     $ms.Add($t)
     if ($t -gt $SlowMs) { $slow += [pscustomobject]@{ At = ($v - $zero) * 1001 / 60000; Ms = $t; Present = [double]$c[$header.present_ms] } }
   }
   if (-not $ms.Count) { throw "${name}: no frame times in the window" }
   if ($last -lt $end) { throw "${name}: frametimes.csv ends at refresh $last, the window at $end" }
+  # a live run takes as long as its game time; live runs measure within 0.2 %
+  $real = $wall / (($end - $begin) * 1001 / 60)
+  if ([math]::Abs($real - 1) -gt 0.05) { throw ('{0}: frame times add up to {1:0.00} of real time (turbo, or frames missing)' -f $name, $real) }
 
   $gpu = [Collections.Generic.List[double]]::new()
   foreach ($line in [IO.File]::ReadLines($path['nfshp2-autotest-stutter.log'])) {
     if ($line -match '^\s*([\d.]+)s frames .*?GPU frame ([\d.]+)') {
       $v = [double]$Matches[1] * 60000 / 1001
-      if ($v -gt $begin -and $v -le $end) { $gpu.Add([double]$Matches[2]) }
+      if ($v -gt $begin -and $v -le $end -and [double]$Matches[2] -gt 0) { $gpu.Add([double]$Matches[2]) }  # (0.00 = no query ended that second)
     }
   }
   $sorted = $ms.ToArray(); [Array]::Sort($sorted)
   [pscustomobject]@{
-    name = $name; frames = $sorted.Count
+    name = $name; dir = $dir; span = $end - $begin; frames = $sorted.Count
     over20 = @($sorted | Where-Object { $_ -gt 20 }).Count
     over33 = @($sorted | Where-Object { $_ -gt 33 }).Count
     over50 = @($sorted | Where-Object { $_ -gt 50 }).Count
-    p99 = $sorted[[math]::Max(0, [int][math]::Floor($sorted.Count * 0.99) - 1)]
+    p99 = $sorted[[math]::Max(0, [int][math]::Ceiling($sorted.Count * 0.99) - 1)]
     max = $sorted[-1]
     gpu = if ($gpu.Count) { ($gpu | Measure-Object -Average).Average } else { $null }
     own = $own; slow = $slow
@@ -117,13 +132,17 @@ try {
   $oldDirs = @($Old | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ })
   $newDirs = @($New | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ })
   if (-not $oldDirs.Count -or -not $newDirs.Count) { Stop-Unusable 'give run folders for both -Old and -New' }
-  $marks = @(foreach ($m in $Pass | ForEach-Object { $_ -split ',' } | ForEach-Object { $_ -replace '\s', '' } | Where-Object { $_ }) {
+  $asked = @($Pass | ForEach-Object { $_ -split ',' } | ForEach-Object { $_ -replace '\s', '' } | Where-Object { $_ })
+  $always = @(if (-not ($From -eq 'menu' -and $To -eq 'menu')) { $FullRaceLimits })
+  $marks = @(foreach ($m in $always + $asked) {
       if ($m -notmatch "^(median:)?($($columns -join '|'))<=(?:(old)([+-]\d+(\.\d+)?)?|(\d+(\.\d+)?))$") { throw "bad pass mark '$m'" }
       [pscustomobject]@{ Text = $m; Median = [bool]$Matches[1]; Column = $Matches[2]; FromOld = [bool]$Matches[3]
         Add = if ($Matches[4]) { [double]$Matches[4] } else { 0 }; Number = if ($Matches[6]) { [double]$Matches[6] } else { $null } }
     })
   $olds = @($oldDirs | ForEach-Object { Read-Run $_ })
   $news = @($newDirs | ForEach-Object { Read-Run $_ })
+  $twice = @($olds + $news | Group-Object dir | Where-Object Count -gt 1)
+  if ($twice.Count) { Stop-Unusable "the same run folder is given twice: $($twice[0].Name)" }
 
   "window: begin $From .. end $To; p99, max and counts in ms of frame time; GPU ms = mean of the per-second 'GPU frame'"
   '| run | frames | >20 | >33 | >50 | p99 ms | max ms | GPU ms | autopilot frame |'
@@ -147,11 +166,14 @@ try {
     if ($r.slow.Count -gt 30) { $list += "; and $($r.slow.Count - 30) more" }
     "$($r.name): $(if ($r.slow.Count) { $list } else { 'none' })"
   }
-  # runs of one script are about as long as each other
-  $typical = Get-Median ($olds + $news).frames
-  foreach ($r in $olds + $news) { if ([math]::Abs($r.frames - $typical) -gt 0.1 * $typical) { "note: $($r.name) has $($r.frames) frames, the median run $typical" } }
+  # runs of one script are about as long as each other; one that ended early has had less time to be slow
+  $typical = Get-Median ($olds + $news).span
+  $oldTypical = Get-Median $olds.span
+  $odd = @($olds + $news | Where-Object { [math]::Abs($_.span - $typical) -gt 0.1 * $typical }) + @($news | Where-Object { $_.span -lt 0.9 * $oldTypical })
   ''
+  if ($odd.Count) { Stop-Unusable ("runs of different length: " + (($odd | Sort-Object name -Unique | ForEach-Object { "$($_.name) $($_.span) refreshes" }) -join ', ') + ", median $typical") }
   if (-not $marks.Count) { 'RESULT: no verdict (no -Pass marks given)'; exit 2 }
+  if ($always.Count) { "full-race limits, always: $($always -join ', ')" }
   $failed = 0
   foreach ($m in $marks) {
     $limit = $m.Number

@@ -64,41 +64,52 @@ Two tools give the two checks a change needs. Neither runs the game.
 
 ### Pictures: `tools/compare-captures.ps1`
 ```
-pwsh tools/compare-captures.ps1 -Old <folder> -New <folder> [-Regions regions.json] [-MaxDiff n] [-MaxPercent p] [-Expect n]
+pwsh tools/compare-captures.ps1 -Old <folder> -New <folder> -Expect <pairs> [-Regions regions.json]
+                                [-MaxDiff n] [-MaxPercent p] [-MaxBlob px]
 ```
 Takes the `at_<game second>.bmp` frames of two replays of the same recording (`HP2_REPLAY` with `HP2_DUMP_AT`), pairs them by
-game time and prints per frame: identical or not, share of differing pixels, largest channel difference, the boxes of the
-differing areas and each named region. Alpha is ignored. Without limits only identical frames pass. A differing frame gets a
-picture: old, new, difference (dim = equal, yellow = differs by 1..8, red = by more), reduced to `-PanelWidth` 1920 per panel
-(`0` = full size). `report.txt` and pictures go to `.cache\scratch\compare-captures\<date time>\` (`-Out`).
+game time and prints per frame: identical or not, share of differing pixels, largest channel difference, largest connected
+difference, the boxes of the differing areas and each named region. Alpha is ignored. `-Expect` (required) is the number of
+frames the replay should give. Without limits only identical frames pass. A differing frame gets a picture: old, new,
+difference (dim = equal, yellow = differs by 1..8, red = by more), reduced to `-PanelWidth` 1920 per panel (`0` = full size).
+`report.txt` and pictures go to `.cache\scratch\compare-captures\<date time>\` (`-Out`). The replay lines of each folder's
+`native.log` (build, `replay: OK`) are printed; the same build on both sides is a warning.
 
-`-MaxDiff` / `-MaxPercent` judge the pixels outside every region; each region has its own limits:
+`-MaxDiff`, `-MaxPercent` and `-MaxBlob` judge the pixels no region judges; each region has its own limits:
 ```json
 { "size": [1920, 1080], "regions": [
   { "name": "hud speed", "box": [1590, 720, 1900, 1020], "minLuma": 160, "maxDiff": 3 },
   { "name": "pause panel", "box": [1280, 660, 1900, 960], "maxDiff": 1 } ] }
 ```
-Boxes are in `size` coordinates (scaled to the frame), right and bottom excluded. `minLuma` judges only pixels brighter than that
-in the old frame (HUD text over a moving ground). A limit left out does not limit if the other is given.
+Boxes are in `size` coordinates (scaled to the frame), right and bottom excluded. `minLuma` judges the pixels brighter than
+that in the old or the new frame (HUD text over a moving ground); the region's other pixels fall to the outside limits.
+A percent limit needs a channel limit. With any tolerance, the largest connected group of pixels differing by more than 8 may
+have 16 pixels (`-MaxBlob`, `maxBlob`; frame pixels), so that a cut in a digit does not hide in a small percentage.
 
 | Exit | Meaning |
 |---|---|
 | 0 | all pairs identical |
-| 2 | differences, all within the limits |
+| 2 | differences, all within the limits (look at them) |
 | 3 | differs |
-| 4 | could not compare: unpaired frame, no frames, fewer pairs than `-Expect`, different sizes, unreadable file, bad argument |
+| 4 | could not compare: unpaired frame, no frames, no `-Expect` or fewer pairs, different sizes, one-colour frame (`-AllowBlank`), unreadable or reduced PNG file, same folder, bad argument or limit |
 | 1 | the script did not start (not a pass) |
 
 ### Frame times: `tools/compare-runs.ps1`
 ```
-pwsh tools/compare-runs.ps1 -Old <run>,<run> -New <run>,<run> -Pass "over33<=0,median:p99<=17,median:gpu<=old+0.5"
+pwsh tools/compare-runs.ps1 -Old <run>,<run> -New <run>,<run> [-Pass "median:p99<=17,median:gpu<=old+0.5"]
 ```
 A run folder holds `native.log`, `frametimes.csv` and `nfshp2-autotest-stutter.log` of a live autopilot run (a route run's
-`1-race-*` copies work too; `-Script` picks another start). The window is `begin race` to `end finish` (`-From`, `-To`). It
-prints per run: frames over 20, 33 and 50 ms, p99, max, mean GPU ms; a frame over 33 ms in the 30 refreshes after `begin race`
-is the autopilot's own and is listed apart, out of every number. Then median and range per build, and every frame over
-`-SlowMs` (33) with its time after `begin race` and its Present time. A pass mark is `<column><=<limit>` (columns `over20 over33
-over50 p99 max gpu`; limit a number, `old`, `old+n`, `old-n`); it holds for every new run, or with `median:` for their median.
-Exit: 0 all marks met, 2 no marks given (no verdict), 3 a mark failed, 4 could not compare (missing file, window not reached,
-autopilot failure, no value for a mark), 1 the script did not start. Runs of different scripts must not be mixed; a note
-names a run whose frame count is more than 10 % off the median.
+`1-race-*` copies work too; `-Script` picks another start). The window is `begin dust` to `end finish`, the race from the grid
+(`-From`, `-To`; `-From race` gives report 49's window). It prints per run: frames over 20, 33 and 50 ms, p99, max, mean GPU ms;
+then median and range per build, and every frame over `-SlowMs` (33) with its time after `begin race` and its Present time.
+The first frame over 33 ms in the 30 refreshes after `begin race`, if at most 70 ms, is the autopilot's own: listed apart.
+
+**Full-race limits**, on every new run whatever `-Pass` says (not for `-From menu -To menu`): `max<=50`, `over33<=3`.
+`-Pass` adds marks `<column><=<limit>` (columns `over20 over33 over50 p99 max gpu`; limit a number, `old`, `old+n`, `old-n`),
+for every new run, or with `median:` for their median. A menu window has no default: e.g.
+`-From menu -To menu -Pass "over20<=0,p99<=17.5"`.
+
+Exit: 0 all marks met, 2 no verdict (menu window without `-Pass`), 3 a mark failed, 4 could not compare (missing file or step,
+repeated step, same folder twice, replay or recording run, frame times not adding up to real time within 5 %, runs whose
+window length differs by more than 10 %, autopilot failure, no value for a mark; GPU readings of 0.00 are no value),
+1 the script did not start.
