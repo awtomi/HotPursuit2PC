@@ -906,6 +906,7 @@ void ToggleMenu() {
   g_overlayDirty = g_redraw = true;
 }
 
+bool g_moving = false;  // inside the window's move / size loop (window thread)
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_SYSCOMMAND:
@@ -942,6 +943,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOVE:
       if (g_d3dActive) present::InvalidateRefreshHz();
+      if (!g_moving) NoteOutputHeight(h);  // (a drag over two screens: the resolution changes once, where it ends)
+      return 0;
+    case WM_ENTERSIZEMOVE: g_moving = true; return 0;
+    case WM_EXITSIZEMOVE:
+      g_moving = false;
       NoteOutputHeight(h);
       return 0;
     case WM_SIZE:
