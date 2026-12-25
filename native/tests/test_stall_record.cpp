@@ -189,3 +189,5 @@ TEST(a_hold_names_the_last_outside_event_near_it) {
   CHECK(stall::ClockText(9, 5, 3, 7) == " (at 09:05:03.007)");
   for (const char* n : stall::kEventNames) CHECK(n && *n);
 }
+
+MINITEST_MAIN()
