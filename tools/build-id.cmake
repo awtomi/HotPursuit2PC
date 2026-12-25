@@ -1,3 +1,4 @@
+cmake_minimum_required(VERSION 3.25)
 # cmake -DREPO=<source folder> -DOUT=<header> -P tools/build-id.cmake
 # The commit the test-only build (ADR 0050) is made from, "-dirty" when tracked files are changed. Run at every build, so an
 # incremental build never keeps an older name; the header is rewritten only when the name changes.
