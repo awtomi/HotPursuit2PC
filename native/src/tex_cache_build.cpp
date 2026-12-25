@@ -41,6 +41,8 @@ std::vector<u32> FromFile(const std::vector<u32>& bgra) {  // BGRA (file alpha) 
   return out;
 }
 
+bool IsPow2(u32 v) { return v && (v & (v - 1)) == 0; }
+
 // One replacement: decoded, checked against the game's texture when its dump is there, mipmapped, encoded.
 void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
   m.e.hash = s.hash;
@@ -138,6 +140,17 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
       m.psnr = -1;
       m.e.format = kRgba8;
       m.data = std::move(img.texels);
+    } else if (!IsPow2(ow) || !IsPow2(oh)) {  // (a crop picture: the game pads it to its GS texture)
+      std::size_t edge = m.data.size();
+      for (u32 l = 0; l < img.levels; ++l) m.data.resize(m.data.size() + EdgeWords(iw, ih, l));
+      std::size_t src = 0;
+      for (u32 l = 0; l < img.levels; ++l) {
+        const u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
+        bc7::EncodeEdges(img.texels.data() + src, lw, lh, reinterpret_cast<std::uint8_t*>(m.data.data() + edge));
+        src += static_cast<std::size_t>(lw) * lh;
+        edge += EdgeWords(iw, ih, l);
+      }
+      m.e.flags |= kEdgeBlocks;
     }
   } else {
     m.data = std::move(img.texels);

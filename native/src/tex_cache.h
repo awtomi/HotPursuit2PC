@@ -40,6 +40,7 @@ enum Flag : std::uint8_t {
                    // when it has no transparent texels (the restore can then only have been the wrap)
   kBled = 64,      // the visible colour was bled into the transparent texels (texpack::PrepareReplacement). Unchecked and bled: the
                    // game uses the PNG when the texture has hidden texels, as the PNG path may restore them instead
+  kEdgeBlocks = 128,  // BC7, a crop picture: after every level's blocks come every level's edge blocks (bc7::EncodeEdges)
 };
 enum Settings : std::uint32_t { kSettingRgba8 = 1 };  // header settings: kSettingRgba8 = uncompressed (no BC7)
 
@@ -99,6 +100,9 @@ fs::path CachePath(const fs::path& texRoot);
 bool ParseSize(const std::wstring& fileName, std::uint32_t& w, std::uint32_t& h);
 // Words of level `l` and its row pitch in bytes, for an image of `format` with level 0 of w x h.
 std::size_t LevelWords(std::uint32_t format, std::uint32_t w, std::uint32_t h, std::uint32_t l);
+
+// Words of level `l`'s edge blocks.
+std::size_t EdgeWords(std::uint32_t w, std::uint32_t h, std::uint32_t l);
 
 // ---- reading (the game) ----
 class Reader {

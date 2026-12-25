@@ -406,6 +406,59 @@ TEST(unchecked_bled_entry_with_hidden_texels_goes_to_the_png) {
   CHECK(texcache::Load(reader, *e, 8, 8, cut.data(), 0, img, note) == texcache::Use::Png);
 }
 
+// A crop picture (12x12, not a power of two) padded to its GS texture: past the edge comes the last column / row, not the last
+// block (which would bring back the texel four columns in).
+TEST(crop_picture_is_padded_with_its_last_column_and_row) {
+  Pack p;
+  std::vector<u32> rep(48 * 48), orig(12 * 12);
+  for (int y = 0; y < 48; ++y)
+    for (int x = 0; x < 48; ++x) rep[y * 48 + x] = Rgba(x * 5, y * 5, 60, 128);
+  for (int y = 0; y < 12; ++y)
+    for (int x = 0; x < 12; ++x) orig[y * 12 + x] = Rgba(x * 20 + 8, y * 20 + 8, 60, 128);
+  const std::uint64_t h = p.Add(orig, 12, 12, rep, false);
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  const texcache::IndexEntry* e = reader.Find(h);
+  REQUIRE(e != nullptr);
+  CHECK_EQ(e->format, texcache::kBc7);
+  CHECK((e->flags & texcache::kEdgeBlocks) != 0);
+  const fs::path png = p.root / L"replace" / texpack::DumpName(h, 12, 12);
+  for (const u32 skip : {0u, 1u}) {
+    const auto truth = texpack::LoadReplacement(h, png.wstring(), 12, 12, orig.data());  // RGBA: padded texel by texel
+    REQUIRE(truth != nullptr);
+    texpack::DropTopLevels(*truth, skip);
+    texpack::PadToFull(*truth, 16, 16);
+    std::unique_ptr<texpack::Image> img;
+    std::wstring note;
+    REQUIRE(texcache::Load(reader, *e, 12, 12, orig.data(), skip, img, note) == texcache::Use::Image);
+    texpack::PadToFull(*img, 16, 16);
+    REQUIRE(img->levels == truth->levels && img->w == truth->w && img->h == truth->h);
+    std::size_t at = 0, blockAt = 0;
+    for (u32 l = 0; l < img->levels; ++l) {
+      const u32 lw = img->w >> l, lh = img->h >> l, pw = lw / 4 * 3, ph = lh / 4 * 3;  // (the picture: 12 of 16)
+      std::vector<u32> got(static_cast<std::size_t>(lw) * lh);
+      bc7::DecodeImage(reinterpret_cast<const std::uint8_t*>(img->texels.data() + blockAt), lw, lh, got.data());
+      int worst = 0;
+      for (u32 y = 0; y < lh; ++y)
+        for (u32 x = 0; x < lw; ++x)
+          if (x >= pw || y >= ph)
+            for (int c = 0; c < 4; ++c) worst = std::max(worst, std::abs(Ch(got[y * lw + x], c) - Ch(truth->texels[at + y * lw + x], c)));
+      CHECK(worst <= 8);
+      at += static_cast<std::size_t>(lw) * lh;
+      blockAt += texcache::LevelWords(texcache::kBc7, img->w, img->h, l);
+    }
+    CHECK_EQ(img->texels.size(), blockAt);
+  }
+  // a power-of-two picture carries none
+  const auto solid = Smooth(8, 8);
+  const std::uint64_t hs = p.Add(solid, 8, 8, Enlarge(solid, 8, 8, false), false);
+  reader.Close();
+  REQUIRE(BuildIt(p).ok);
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  CHECK((reader.Find(hs)->flags & texcache::kEdgeBlocks) == 0);
+}
+
 TEST(folder_precedence_user_over_disc_over_auto_and_method_filter) {  // ADR 0026
   Pack p;
   std::error_code ec;

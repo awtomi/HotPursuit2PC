@@ -717,7 +717,10 @@ void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH) {
   if (!img.w || !img.h || nw < img.w || nh < img.h || (nw == img.w && nh == img.h)) return;
   const bool bc7 = img.format == 1;
   std::vector<u32> out;
-  std::size_t at = 0;
+  std::size_t at = 0, edgeWords = 0, edgeAt = 0;
+  for (u32 l = 0; bc7 && l < img.levels; ++l)
+    edgeWords += (static_cast<std::size_t>((std::max(1u, img.w >> l) + 3) / 4) + (std::max(1u, img.h >> l) + 3) / 4 + 1) * 4;
+  const bool edges = bc7 && img.edge.size() == edgeWords;
   for (u32 l = 0; l < img.levels; ++l) {
     const u32 sw = std::max(1u, img.w >> l), sh = std::max(1u, img.h >> l), dw = std::max(1u, nw >> l), dh = std::max(1u, nh >> l);
     if (!bc7) {
@@ -729,12 +732,16 @@ void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH) {
       for (u32 by = 0; by < dbh; ++by)
         for (u32 bx = 0; bx < dbw; ++bx) {
           const u32* b = &img.texels[at + (static_cast<std::size_t>(std::min(by, sbh - 1)) * sbw + std::min(bx, sbw - 1)) * 4];
+          if (edges && (bx >= sbw || by >= sbh))  // (the right column's sbh blocks, the bottom row's sbw, the corner)
+            b = &img.edge[edgeAt + (by < sbh ? by : bx < sbw ? sbh + bx : sbh + sbw) * std::size_t{4}];
           out.insert(out.end(), b, b + 4);
         }
       at += static_cast<std::size_t>(sbw) * sbh * 4;
+      edgeAt += (static_cast<std::size_t>(sbw) + sbh + 1) * 4;
     }
   }
   img.texels = std::move(out);
+  img.edge = {};
   img.w = nw;
   img.h = nh;
 }

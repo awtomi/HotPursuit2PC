@@ -25,6 +25,9 @@ struct Image {
   std::uint32_t levels = 1;    // level n is (w >> n) x (h >> n); the last one has the texture's own size
   std::uint32_t format = 0;    // 0: RGBA texels; 1: BC7 blocks (4 words per 4x4 block, rows of blocks; the prepared cache, ADR 0024)
   std::vector<std::uint32_t> texels;
+  // Format 1, a crop picture from the prepared cache: per level, the blocks PadToFull puts beyond the picture (bc7::EncodeEdges),
+  // level 0 first. Empty: the last block is repeated.
+  std::vector<std::uint32_t> edge;
 };
 
 // Hashing is needed (dump mode, or a replacement folder with images). Reads the settings on the first call.
@@ -91,7 +94,7 @@ bool FindCropKey(const std::uint32_t* rgba, std::uint32_t tw, std::uint32_t th, 
 bool AutoWanted();
 bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh);
 // Pads a replacement (all its levels, RGBA or BC7) to padW x padH texture texels times its scale, repeating the last
-// row / column (of blocks for BC7).
+// row / column (BC7: the image's edge blocks, which hold them; without those, the last block).
 void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH);
 // The F1 menu's HD Textures row, at run time (hd_option.h): enabled=false (Original 1x / Off) finds and makes no replacement, the pack
 // on disk is untouched; `scale` (2, 4, 8) sets the real-time upscaler's factor. Returns false when `enabled` could not be honoured: the

@@ -407,6 +407,28 @@ TEST(pad_to_full_repeats_the_last_row_and_column) {
   CHECK_EQ(bc.texels[(8 * 4) * 4 + (1 * 4 + 3) * 4], (16u + 1 * 2 + 1) * 10);  // level 1, block (3, 1): the picture's block (1, 1)
 }
 
+TEST(pad_to_full_uses_the_edge_blocks_when_it_has_them) {
+  texpack::Image bc;  // 8x8 picture at 1x: 2x2 blocks, padded to 16x16 texels = 4x4 blocks
+  bc.w = bc.h = 8;
+  bc.format = 1;
+  for (std::uint32_t b = 0; b < 4; ++b)
+    for (std::uint32_t k = 0; k < 4; ++k) bc.texels.push_back(b * 10 + k);
+  // the edge blocks: the right column (2), the bottom row (2), the corner
+  for (std::uint32_t b = 0; b < 5; ++b)
+    for (std::uint32_t k = 0; k < 4; ++k) bc.edge.push_back(1000 + b * 10 + k);
+  texpack::PadToFull(bc, 16, 16);
+  REQUIRE(bc.texels.size() == 64u);
+  const auto at = [&](std::uint32_t bx, std::uint32_t by) { return bc.texels[(by * 4 + bx) * 4]; };
+  CHECK_EQ(at(1, 1), 30u);    // inside
+  CHECK_EQ(at(2, 0), 1000u);  // right of the picture
+  CHECK_EQ(at(3, 1), 1010u);
+  CHECK_EQ(at(0, 2), 1020u);  // below it
+  CHECK_EQ(at(1, 3), 1030u);
+  CHECK_EQ(at(2, 2), 1040u);  // both
+  CHECK_EQ(at(3, 3), 1040u);
+  CHECK(bc.edge.empty());
+}
+
 // The runtime (one process-wide state: set the environment first, ask once): crop keys, folder choice, the real-time upscaler.
 TEST(hd_methods_at_run_time) {
   wchar_t tmp[MAX_PATH];
