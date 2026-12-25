@@ -74,17 +74,41 @@ Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $out 
 Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $out
 Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $out
 
+# no path of the build machine may be inside a shipped program (debug paths, development file names)
+foreach ($f in $files) {
+  $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($f))
+  foreach ($p in $repo, $env:USERPROFILE) {
+    if ($p -and ($text.Contains($p, 'OrdinalIgnoreCase') -or $text.Contains($p.Replace('\', '/'), 'OrdinalIgnoreCase'))) {
+      throw "Release guard: $(Split-Path -Leaf $f) contains a path of this PC ($p)."
+    }
+  }
+}
+
 # third-party notices: hp2recomp.exe links LLVM and LLD (Apache License 2.0 with LLVM Exceptions)
 $llvmSrc = Get-ChildItem (Join-Path $repo '.cache\third_party') -Directory -Filter 'llvm-*' |
            Where-Object { Test-Path (Join-Path $_.FullName 'llvm\LICENSE.TXT') } | Select-Object -First 1
 if (-not $llvmSrc) { throw 'The LLVM source (for its license text) was not found under .cache\third_party.' }
+# LLVM's support library has parts under their own terms, which LLVM's LICENSE.TXT does not repeat
+$support = Join-Path $llvmSrc.FullName 'llvm\lib\Support'
+$firstComment = { param($file) [regex]::Match((Get-Content -Raw -LiteralPath $file), '(?s)/\*[- ]*\r?\n.*?Copyright.*?\*/').Value }
+$parts = [ordered]@{
+  'Regular expression library (llvm/lib/Support/COPYRIGHT.regex)' = Get-Content -Raw -LiteralPath (Join-Path $support 'COPYRIGHT.regex')
+  'xxHash (llvm/lib/Support/xxhash.cpp)'                          = & $firstComment (Join-Path $support 'xxhash.cpp')
+  'ConvertUTF (llvm/include/llvm/Support/ConvertUTF.h)'           = & $firstComment (Join-Path $llvmSrc.FullName 'llvm\include\llvm\Support\ConvertUTF.h')
+  'BLAKE3 (llvm/lib/Support/BLAKE3/LICENSE)'                      = Get-Content -Raw -LiteralPath (Join-Path $support 'BLAKE3\LICENSE')
+}
+$llvmParts = ''
+foreach ($k in $parts.Keys) {
+  if (-not $parts[$k]) { throw "Release guard: no license text for $k." }
+  $bar = '=' * 80
+  $llvmParts += "`r`n$bar`r`n$k`r`n$bar`r`n`r`n" + $parts[$k]
+}
 $notices = @"
 HotPursuit2PC $Version - third-party notices
 
 hp2recomp.exe contains LLVM and LLD ($($llvmSrc.Name), https://llvm.org), used as the recompiler's code generator and
 linker. They are distributed under the Apache License v2.0 with LLVM Exceptions; the full texts follow.
-HotPursuit2Launcher.exe and nfshp2.exe contain no third-party code beyond the Microsoft C/C++ runtime and
-the Windows SDK.
+The other third-party items of this release are listed further down (THIRD_PARTY_NOTICES.md).
 
 Need for Speed and Hot Pursuit are trademarks of Electronic Arts Inc. This project is not affiliated with or endorsed
 by Electronic Arts or Sony Interactive Entertainment, and it contains none of their files.
@@ -99,12 +123,12 @@ LLVM (llvm/LICENSE.TXT)
 LLD (lld/LICENSE.TXT)
 ================================================================================
 
-"@ + (Get-Content -Raw -LiteralPath (Join-Path $llvmSrc.FullName 'lld\LICENSE.TXT'))
-# the optional HD texture tools (Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn): not in this package; their notices travel with it
+"@ + (Get-Content -Raw -LiteralPath (Join-Path $llvmSrc.FullName 'lld\LICENSE.TXT')) + $llvmParts
+# THIRD_PARTY_NOTICES.md (the whole list, with the notices of the optional tools that are not included) travels with it
 $optional = @"
 
 ================================================================================
-Optional tools that are NOT included (THIRD_PARTY_NOTICES.md)
+All third-party items (THIRD_PARTY_NOTICES.md)
 ================================================================================
 
 "@ + (Get-Content -Raw -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md'))
@@ -136,8 +160,8 @@ What's in here:
   hp2-texup.exe             makes the optional HD texture pack from textures your game collected (launcher: HD Textures)
   CHANGELOG.md              what changed in each version
   LICENSE.txt               MIT license of this project
-  THIRD-PARTY-NOTICES.txt   licenses of LLVM and LLD (inside hp2recomp.exe); notices of optional tools that are not included
-  THIRD_PARTY_NOTICES.md    the same notices of the optional tools (Real-ESRGAN, realesrgan-ncnn-vulkan, ncnn)
+  THIRD-PARTY-NOTICES.txt   license texts of LLVM and LLD (inside hp2recomp.exe), followed by the list below
+  THIRD_PARTY_NOTICES.md    the list of third-party items: inside the programs, the setup program, optional downloads and tools
 
 HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results, but it is not included
 and it is never downloaded by itself: install it yourself if you want it (see the notices), or use the built-in filter.

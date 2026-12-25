@@ -1,7 +1,33 @@
 # Third-party notices
 
-HotPursuit2PC itself is MIT-licensed (see `LICENSE`). Its release package also carries LLVM and LLD inside
-`hp2recomp.exe`; their licence texts are in the package's `THIRD-PARTY-NOTICES.txt`.
+HotPursuit2PC itself is MIT-licensed (see `LICENSE`). This file lists the third-party software and data that the release
+is built from or can use, in four groups. No game files are part of any of them.
+
+## Inside the programs of the release package
+
+- **LLVM and LLD 23.1.5** (inside `hp2recomp.exe`), https://llvm.org: Apache License 2.0 with LLVM Exceptions. LLVM's
+  support library also carries code under other terms, among it Henry Spencer's regular expression library, xxHash
+  (Copyright (C) 2012-2023 Yann Collet, BSD 2-Clause), Unicode's ConvertUTF and BLAKE3. The licence texts are in the
+  release package's `THIRD-PARTY-NOTICES.txt`.
+- **Microsoft C/C++ runtime**, linked statically into the programs.
+- **Zip reading in the launcher**: its decompression routine is written after zlib's `puff.c` (https://zlib.net).
+- **Widescreen and 60 fps values** from the PCSX2 community patches by nemesis2000, Aero_ and asasega. Thank you!
+
+## The setup program
+
+`HotPursuit2PC-v<version>-setup.exe` is made with **Inno Setup** (https://jrsoftware.org), Copyright (C) 1997-2026 Jordan
+Russell, portions Copyright (C) 2000-2026 Martijn Laan. Its licence (https://jrsoftware.org/files/is/license.txt, read
+2026-12-24) allows any use, including commercial use, and asks that the existing copyright notices and web addresses in
+the binaries stay in place. A credit in the documentation is appreciated but not required.
+
+## Downloaded to your PC only when you ask (NOT included)
+
+- **Updates** of HotPursuit2PC, from this project's GitHub releases.
+- **Converting a `.pth` upscale model**: the launcher can download a private Python runtime and the packages the
+  conversion needs, from python.org and files.pythonhosted.org: Python (embeddable), pip, torch, torchvision, pnnx,
+  spandrel, einops, numpy, safetensors, Pillow, typing_extensions, sympy, mpmath, networkx, jinja2, MarkupSafe, fsspec,
+  filelock and setuptools. The exact files, sizes and SHA-256 values are in `launcher/src/pth_runtime.h`. They are not
+  redistributed by this project; each comes with its own licence files, which apply to your copy.
 
 ## Optional tools for the HD Textures step: NOT included
 
@@ -145,6 +171,7 @@ https://github.com/Tencent/ncnn/blob/master/LICENSE.txt.
 ### 4xNomos8kSC (optional upscale model, imported by the user: NOT included)
 
 - 4xNomos8kSC by Helaman (Philip Hofmann), https://openmodeldb.info/models/4x-Nomos8kSC
-- Licence: CC BY 4.0 (attribution required; commercial use allowed), as recorded in the model library note kept with the downloaded file.
+- Licence: CC BY 4.0 (attribution required), as listed by OpenModelDB (page read 2026-12-24; the author's own text on GitHub
+  was not read).
 - Not part of this repository, the zip or the installer. The user imports a converted ncnn pair with "Add upscale model..."; the launcher
   accepts it only if its SHA-256 matches the allowlist (`launcher/src/upscale_models.h`). Credit line: "4xNomos8kSC by Helaman, CC BY 4.0".
