@@ -985,16 +985,26 @@ double HalfStep(const u32* p, u32 w, u32 h, bool xAxis) {
   return s / (static_cast<double>(n) * lines);
 }
 
-bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
-  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
-  if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
-  double w0, i0, wh, ih;
+// Whether the original tiles along the axis. `rule`: 1 the first rule, 2 with the picture test (kWrapRule2), 3 with the alpha test
+// too (kWrapRule3, today's); the older ones only tell what an older prepared cache did.
+bool AxisTiles(const u32* original, u32 w, u32 h, bool xAxis, int rule) {
+  double w0, i0;
   WrapStats(original, w, h, xAxis, w0, i0);
   if (w0 > 1.5 * i0 + 4.0) return false;
   // A picture's noisy rows can step as much between neighbours as across its edges (a loading-screen photo: sky row vs road
   // row, 112 vs 78): it tiles only when its two edges are also much closer than lines half the picture apart (the sky that
   // wraps around the track 0.29, that photo 0.58, a sunset sky's top vs bottom 0.48). Measured on 191 disc textures 512x256.
-  if (w0 > 0.4 * HalfStep(original, w, h, xAxis) + 2.0) return false;
+  if (rule >= 2 && w0 > 0.4 * HalfStep(original, w, h, xAxis) + 2.0) return false;
+  // The colours alone took cut-out art for tiling (the speedometer's black ring, solid at the right edge, empty at the left) and
+  // the blend drew a faint copy of one edge at the other.
+  return rule < 3 || texup::AlphaWraps(original, w, h, xAxis);
+}
+
+bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
+  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
+  if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
+  if (!AxisTiles(original, w, h, xAxis, 3)) return false;
+  double wh, ih;
   // (the copy's steps per fine texel: a clamped upscaler leaves the whole wrap step in one fine texel, the interior's spread)
   WrapStats(img.texels.data(), img.w, img.h, xAxis, wh, ih);
   return wh > 2.0 * ih + 4.0;
@@ -1003,6 +1013,13 @@ bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
 
 bool WrapBroken(const Image& img, const std::uint32_t* original) {
   return AxisBroken(img, original, true) || AxisBroken(img, original, false);
+}
+
+bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule) {
+  if (w < 4 || h < 4) return false;
+  for (const bool xAxis : {true, false})
+    if (AxisTiles(original, w, h, xAxis, rule) && !AxisTiles(original, w, h, xAxis, 3)) return true;
+  return false;
 }
 
 bool SeamlessWrap(Image& img, const std::uint32_t* original) {

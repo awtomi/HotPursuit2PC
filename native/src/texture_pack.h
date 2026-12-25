@@ -147,13 +147,17 @@ constexpr double kAlphaDiffLimit = 24.0;
 bool RestoreHiddenColour(Image& img, const std::uint32_t* original);
 // A tiling texture (the sky) whose upscaled copy no longer tiles (the upscaler clamps at the edges): per axis, when the original
 // wraps smoothly (wrap step <= 1.5 * inner step + 4, and <= 0.4 * the step between lines half the size apart + 2, so that a
-// picture whose noisy rows only look alike - a loading-screen photo - keeps its own edges) and the copy does not (wrap step >
+// picture whose noisy rows only look alike - a loading-screen photo - keeps its own edges; and its alpha wraps too, so that
+// cut-out art touching one edge only - the speedometer - does: texup::AlphaWraps) and the copy does not (wrap step >
 // 2 * inner step + 4), the copy's edge
 // texels are blended toward the mean of the two opposite edges over min(2 * scale, size / 8) texels. `original` is w x h at 1x,
 // `img` is level 0 at img.scale (levels not built yet, or an image of scale 1). True if anything changed.
 bool SeamlessWrap(Image& img, const std::uint32_t* original);
 // Whether SeamlessWrap would change `img` (no change made).
 bool WrapBroken(const Image& img, const std::uint32_t* original);
+// Whether an earlier rule (1: before texcache::kWrapRule2, 2: before kWrapRule3) took the original for tiling along an axis where
+// today's does not: a prepared copy made under it may have one edge blended into the other.
+bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule);
 // Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
 // becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
 void DropTopLevels(Image& img, std::uint32_t n);

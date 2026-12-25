@@ -29,4 +29,24 @@ inline void WrapStats(const std::uint32_t* p, std::uint32_t w, std::uint32_t h, 
   inner /= lines;
 }
 
+// Whether cut-out art goes on across the wrap too, along one axis: the mean alpha step between the first and the last texel of each
+// line, counted where one of the two is fully transparent, is no more than twice the step inside (as WrapStats) plus 4 (GS units,
+// 128 = opaque). A picture whose art touches one edge only (the speedometer's face: solid at the right, empty at the left) is no
+// tiling texture, however alike the colours of its two edges are. Always true for a texture without fully transparent texels (a
+// translucent tiling one, ice, keeps tiling). Fewer than 4 texels on the axis: true.
+inline bool AlphaWraps(const std::uint32_t* p, std::uint32_t w, std::uint32_t h, bool xAxis) {
+  const std::uint32_t n = xAxis ? w : h, lines = xAxis ? h : w;
+  if (n < 4 || !lines) return true;
+  const auto alpha = [&](std::uint32_t line, std::uint32_t i) {
+    return static_cast<double>(p[xAxis ? static_cast<std::size_t>(line) * w + i : static_cast<std::size_t>(i) * w + line] >> 24);
+  };
+  double wrap = 0, inner = 0;
+  for (std::uint32_t j = 0; j < lines; ++j) {
+    const double first = alpha(j, 0), last = alpha(j, n - 1);
+    if (first == 0 || last == 0) wrap += std::fabs(first - last);
+    inner += (std::fabs(alpha(j, 0) - alpha(j, 1)) + std::fabs(alpha(j, n - 2) - alpha(j, n - 1))) * 0.5;
+  }
+  return wrap <= 2.0 * inner + 4.0 * lines;
+}
+
 }  // namespace texup

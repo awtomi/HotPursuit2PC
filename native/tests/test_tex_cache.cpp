@@ -315,6 +315,36 @@ TEST(hidden_colour_restored_ahead_and_alpha_reject) {
   CHECK(texcache::Load(reader, *e, 8, 8, dirt2.data(), 0, img, note) == texcache::Use::Png);
 }
 
+TEST(entries_blended_by_an_older_wrap_rule_use_their_png) {
+  Pack p;
+  // cut-out art: like colours at both sides, opaque at the right edge only (the speedometer's face)
+  std::vector<u32> cut(32 * 32), whole(32 * 32);
+  for (std::size_t i = 0; i < cut.size(); ++i) {
+    const std::size_t x = i % 32, y = i / 32;
+    const int v = x == 0 ? 0 : x == 31 ? 6 : x < 16 ? 20 : 120;
+    cut[i] = Rgba(v, v, v, x >= 8 && y >= 8 && y < 24 ? 128 : 0);
+    whole[i] = Rgba(v, v, v, y >= 8 && y < 16 ? 0 : 128);
+  }
+  const std::uint64_t hc = p.Add(cut, 32, 32, Enlarge(cut, 32, 32, false), true);
+  const std::uint64_t hw = p.Add(whole, 32, 32, Enlarge(whole, 32, 32, false), true);
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  REQUIRE(reader.Find(hc) != nullptr && reader.Find(hw) != nullptr);
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  texcache::IndexEntry c = *reader.Find(hc), w = *reader.Find(hw);
+  CHECK((c.flags & texcache::kWrapRule3) != 0);
+  CHECK(texcache::Load(reader, c, 32, 32, cut.data(), 0, img, note) == texcache::Use::Image);
+  constexpr std::uint8_t kOld = texcache::kChecked | texcache::kRestored | texcache::kZeroAlpha;
+  constexpr std::uint8_t kOld2 = kOld | texcache::kWrapRule2;
+  for (const std::uint8_t flags : {kOld, kOld2}) {  // (as an earlier version prepared them)
+    c.flags = w.flags = flags;
+    CHECK(texcache::Load(reader, c, 32, 32, cut.data(), 0, img, note) == texcache::Use::Png);
+    CHECK(texcache::Load(reader, w, 32, 32, whole.data(), 0, img, note) == texcache::Use::Image);  // (the rule is the same for it)
+  }
+}
+
 TEST(damage_and_cancel) {
   Pack p;
   const auto a = Smooth(8, 8);

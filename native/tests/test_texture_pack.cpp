@@ -271,6 +271,67 @@ TEST(seamless_wrap_leaves_a_noisy_picture_alone) {
   CHECK(img.texels == same);
 }
 
+namespace {
+// 32 x 32 art whose two side columns have like colours (18 apart, the texels inside further) but where `alpha(x, y)` decides whether
+// it goes on across the edge; and its 4x nearest copy.
+template <typename Alpha>
+std::vector<std::uint32_t> EdgeArt(Alpha alpha) {
+  std::vector<std::uint32_t> o(32 * 32);
+  for (std::uint32_t y = 0; y < 32; ++y)
+    for (std::uint32_t x = 0; x < 32; ++x) {
+      const std::uint32_t v = x == 0 ? 0u : x == 31 ? 6u : x < 16 ? 20u : 120u;
+      o[y * 32 + x] = (alpha(x, y) << 24) | v * 0x010101u;
+    }
+  return o;
+}
+texpack::Image Nearest4(const std::vector<std::uint32_t>& o) {
+  texpack::Image img;
+  img.w = img.h = 128;
+  img.scale = 4;
+  img.texels.resize(128 * 128);
+  for (std::uint32_t y = 0; y < 128; ++y)
+    for (std::uint32_t x = 0; x < 128; ++x) img.texels[y * 128 + x] = o[(y / 4) * 32 + x / 4];
+  return img;
+}
+}  // namespace
+
+TEST(seamless_wrap_leaves_cut_out_art_touching_one_edge_alone) {
+  // the speedometer's face: opaque up to its right edge in some rows, empty at the left; the line it drew at the left was this blend
+  const auto cut = EdgeArt([](std::uint32_t x, std::uint32_t y) { return x >= 8 && y >= 8 && y < 24 ? 0x7Fu : 0u; });
+  texpack::Image img = Nearest4(cut);
+  const auto same = img.texels;
+  CHECK(!texpack::WrapBroken(img, cut.data()));
+  CHECK(!texpack::SeamlessWrap(img, cut.data()));
+  CHECK(img.texels == same);
+  CHECK(texpack::WrapRuleChanged(cut.data(), 32, 32, 1));  // (both earlier rules blended it)
+  CHECK(texpack::WrapRuleChanged(cut.data(), 32, 32, 2));
+  CHECK(!texpack::WrapRuleChanged(cut.data(), 32, 32, 3));
+}
+
+TEST(seamless_wrap_still_fixes_tiling_art_with_holes) {
+  // the controls: the same colours, opaque, or cut out by holes and rows that go on across the edge (a fence): tiling as before
+  const auto solid = EdgeArt([](std::uint32_t, std::uint32_t) { return 0x7Fu; });
+  const auto fence = EdgeArt([](std::uint32_t x, std::uint32_t y) { return (y >= 8 && y < 16) || (x >= 10 && x < 20) ? 0u : 0x7Fu; });
+  const auto ice = EdgeArt([](std::uint32_t x, std::uint32_t) { return x < 16 ? 40u : 20u; });  // (translucent, no holes)
+  CHECK(!texpack::WrapRuleChanged(ice.data(), 32, 32, 2));
+  for (const auto* o : {&solid, &fence}) {
+    texpack::Image img = Nearest4(*o);
+    const auto before = img.texels;
+    CHECK(texpack::WrapBroken(img, o->data()));
+    CHECK(texpack::SeamlessWrap(img, o->data()));
+    CHECK(img.texels != before);
+    for (std::size_t y = 0; y < 128; ++y) {
+      CHECK_EQ(img.texels[y * 128] & 0xFFu, img.texels[y * 128 + 127] & 0xFFu);  // (the two edges meet)
+      for (std::size_t x = 0; x < 128; ++x) {
+        CHECK_EQ(img.texels[y * 128 + x] >> 24, before[y * 128 + x] >> 24);
+        if (x >= 8 && x < 120) CHECK_EQ(img.texels[y * 128 + x], before[y * 128 + x]);  // (interior untouched)
+      }
+    }
+    CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 1));
+    CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 2));
+  }
+}
+
 TEST(half_averages) {
   const std::vector<std::uint32_t> img = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};
   const auto h = texup::Half(img, 2, 2);
