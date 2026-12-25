@@ -8,7 +8,8 @@
   computer monitor (test-env.ps1), never the TV. About 14 to 19 minutes. TEMP and TMP of the started processes are in .cache.
   Results: .cache\route\<date time>_<commit>\ (git-ignored): <step>.json, summary.json, the logs, frame times and pictures.
   Exit code: 0 every step passed and nothing is worse than the accepted run beyond the tolerance; 1 otherwise. A replay that
-  did not pass ends with its own code instead: 20 mismatch, 21 refused, 22 ended early, 23 nothing compared.
+  did not pass ends with its own code instead: 20 mismatch, 21 refused (also: hp2code.dll older than recomp\, or the exe not
+  built from this tree), 22 ended early, 23 nothing compared; a recording that was not written ends with 24.
 .PARAMETER NoBuild    use the autotest exe already in .cache\native
 .PARAMETER Accept     make this run (or -Run) the one later runs are compared with; only a run with every step passed
 .PARAMETER Run        do not run the game: compare an earlier run folder (name under .cache\route, or a path)
@@ -16,9 +17,9 @@
 .PARAMETER Against    compare with this run folder instead of the accepted one
 .PARAMETER Calibrate  do not run: from the named runs of one build, print each number's range and write tools\route-tolerances.json
 .PARAMETER Textures   the HD texture pack folder
-.PARAMETER Record     the live run also records each start's input into this folder (ADR 0050)
+.PARAMETER Record     the live run also records each start's input and RAM hashes into this folder (ADR 0050); no .hp2rec in it yet
 .PARAMETER Replay     drive from the recordings in this folder instead of the autopilot; every state check must be equal
-.PARAMETER Require    with -Replay: all (default) = state and any recorded RAM hash equal; state = a RAM difference passes
+.PARAMETER Require    with -Replay: all (default) = state and RAM hash equal (a recording without one is refused); state = state alone
 .EXAMPLE
   pwsh tools/route-test.ps1
   pwsh tools/route-test.ps1 -Run "2026-12-24 030000_5ba4487" -Accept
@@ -163,9 +164,19 @@ if ($Reparse) {
   $commit = $earlier.commit; $stamp = $earlier.date; $dataName = Split-Path -Leaf $earlier.data; $data = $earlier.data
 }
 if ($Record -and $Replay) { throw '-Record and -Replay cannot be used together' }
-if ($Record) { $Record = [IO.Path]::GetFullPath($Record, $repo); New-Item -ItemType Directory -Force -Path $Record | Out-Null }
+if ($Record) {
+  $Record = [IO.Path]::GetFullPath($Record, $repo)
+  # a start that fails would leave an older recording in place, and a later replay would pass against it
+  if (Get-ChildItem -LiteralPath $Record -Filter *.hp2rec -ErrorAction SilentlyContinue) {
+    "replay: recording FAILED: $Record already holds recordings, name a new folder (exit 24)"; exit 24
+  }
+  New-Item -ItemType Directory -Force -Path $Record | Out-Null
+}
 if ($Replay) {
   $Replay = [IO.Path]::GetFullPath($Replay, $repo)
+  . (Join-Path $PSScriptRoot 'test-env.ps1')  # (this script never packages: native-test is called with -NoBuild)
+  $stale = Get-StaleCode $repo (Join-Path $repo '.cache\native\hp2code.dll')
+  if ($stale) { "replay: FAILED (refused): $stale (exit 21)"; exit 21 }
   foreach ($n in '1-race', '2-police', '3-load') { if (-not (Test-Path (Join-Path $Replay "$n.hp2rec"))) { throw "no recording '$n.hp2rec' in $Replay" } }
 }
 if (-not $Reparse) {
@@ -194,7 +205,7 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
   $h = @{ HP2_AUTOPILOT = (Join-Path $PSScriptRoot "route\$script"); HP2_FPS = '60'; HP2_DYNRES = '0'; HP2_FRAMETIMES = '1'
     HP2_TEX_DIR = $textureDir; HP2_HD_METHOD = 'disc'; HP2_TEX_REPLACE = '1' }
   $recording = "$([IO.Path]::GetFileNameWithoutExtension($script)).hp2rec"
-  if ($Record) { $h.HP2_RECORD = Join-Path $Record $recording }
+  if ($Record) { $h.HP2_RECORD = Join-Path $Record $recording; $h.HP2_RAMHASH = '1' }  # (without it a replay compares the state alone)
   if ($Replay) { $h.Remove('HP2_AUTOPILOT'); $h.HP2_REPLAY = Join-Path $Replay $recording }
   if ($Replay) { $h.HP2_REPLAY_REQUIRE = $Require }
   $started = Get-Date
@@ -273,10 +284,12 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
   }
   $done = [bool]($log -match '^autopilot: done ')
   $differs = if ($Replay -and -not ($log -match '^replay: OK:')) { "the replay did not pass: $($log -match '^replay: FAILED' | Select-Object -Last 1)" } else { '' }
-  if ($code -ge 20 -and $code -le 23) {  # the game's replay verdicts (native/src/autopilot/replay.h): passed on as this script's exit code
+  $said = @($out | Where-Object { $_ -match '^replay: ' })  # native-test's own lines: which builds, then the verdict
+  $said | ForEach-Object { Write-Host "$($script): $_" }
+  if ($code -ge 20 -and $code -le 24) {  # record / replay codes (native/src/autopilot/replay.h): passed on as this script's exit code
     if (-not $script:replayExit) { $script:replayExit = $code }
-    Write-Host "$($script): $($log -match '^replay: (OK|FAILED)' | Select-Object -Last 1) (exit $code)"
-  } elseif ($Replay) { Write-Host "$($script): $($log -match '^replay: (OK|FAILED)' | Select-Object -Last 1)" }
+    $differs = "$($said | Select-Object -Last 1)"
+  }
   foreach ($n in $names) {
     $r = $results[$n]
     if ($failed.ContainsKey($n)) { $r.result = 'fail'; $r.reason = $failed[$n] }
@@ -323,7 +336,7 @@ foreach ($s in $steps) { $results[$s] | ConvertTo-Json -Depth 4 | Set-Content (J
 Compare-Runs $dir (Get-Baseline $dir)
 "results: $dir"
 if ($script:replayExit) {
-  "REPLAY NOT PASSED (exit $($script:replayExit): $(@{ 20 = 'mismatch'; 21 = 'refused'; 22 = 'ended early'; 23 = 'nothing compared' }[$script:replayExit]))"
+  "$(if ($script:replayExit -eq 24) { 'RECORDING FAILED' } else { 'REPLAY NOT PASSED' }) (exit $($script:replayExit): $(@{ 20 = 'mismatch'; 21 = 'refused'; 22 = 'ended early'; 23 = 'nothing compared'; 24 = 'not recorded' }[$script:replayExit]))"
   exit $script:replayExit
 }
 if ($Accept) { Set-Accepted $dir }

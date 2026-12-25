@@ -144,8 +144,23 @@ TEST(the_verdict_keeps_state_and_ram_apart) {
   Tally w{1, 30};
   Compare(w, 30, {{"rng", 1}}, recorded);
   w.last = 30;
-  v = Decide(w, Require::All, "");
+  v = Decide(w, Require::All, "");  // no RAM compared: never a pass when everything is required
+  CHECK(v.exit == kExitRefused && v.line.find("no RAM hash") != std::string::npos && !v.line.starts_with("OK"));
+  v = Decide(w, Require::State, "");
   CHECK(v.exit == kExitOk && v.line.find("RAM not compared") != std::string::npos);
+}
+
+TEST(a_recording_without_a_ram_hash_in_every_check_cannot_meet_the_strict_requirement) {
+  Recording r = Sample();  // its one check holds the hash
+  CHECK(RamRefusal(r, Require::All).empty());
+  r.checks[60] = {{"rng", 1}};
+  CHECK(RamRefusal(r, Require::All).find("no RAM hash") != std::string::npos);
+  CHECK(RamRefusal(r, Require::State).empty());
+  Tally t{2, 60};  // a hash in only one of the two
+  Compare(t, 30, {{"rng", 1}, {"ram", 2}}, {{"rng", 1}, {"ram", 2}});
+  Compare(t, 60, {{"rng", 1}}, {{"rng", 1}});
+  t.last = 60;
+  CHECK(Decide(t, Require::All, "").exit == kExitRefused);
 }
 
 TEST(each_failure_has_its_own_exit_code) {
@@ -160,13 +175,13 @@ TEST(each_failure_has_its_own_exit_code) {
   t.compared = 2;  // the end reached with a check missed
   t.last = 90;
   CHECK(Decide(t, Require::All, "").exit == kExitEndedEarly);
-  t.compared = 3;
+  t.compared = t.ramChecks = 3;
   CHECK(Decide(t, Require::All, "").exit == kExitOk);
   CHECK(Decide(t, Require::All, "bad file").exit == kExitRefused);
-  const int codes[] = {kExitMismatch, kExitRefused, kExitEndedEarly, kExitNothingCompared};
-  for (int i = 0; i < 4; ++i) {
+  const int codes[] = {kExitMismatch, kExitRefused, kExitEndedEarly, kExitNothingCompared, kExitRecordFailed};
+  for (int i = 0; i < 5; ++i) {
     CHECK(codes[i] > 8);  // the game's other exit codes end there
-    for (int j = i + 1; j < 4; ++j) CHECK(codes[i] != codes[j]);
+    for (int j = i + 1; j < 5; ++j) CHECK(codes[i] != codes[j]);
   }
 }
 

@@ -5,7 +5,8 @@
   Everything goes to <repo>\.cache\native\test\<date time>\ (git-ignored): at_<s>.png (game frame), shot_<s>.png (window,
   post-processing and settings menu included), native.log.
   With HP2_REPLAY set (ADR 0050) the script's exit code is the replay's: 0 passed, 20 mismatch, 21 refused, 22 ended early,
-  23 nothing compared, any other the game's own.
+  23 nothing compared, any other the game's own. A replay is refused (21) when hp2code.dll is older than recomp\ or the exe
+  was not built from this tree. With HP2_RECORD set, a recording that was not written ends with 24.
 .PARAMETER Until      game seconds to run (59.94 refreshes per second; the game's own time, independent of the PC's speed)
 .PARAMETER Press      HP2_PRESS script, e.g. "start@124-124.3,cross@176-176.3" (game seconds)
 .PARAMETER DumpAt     game seconds for game-frame pictures, e.g. "130,176"
@@ -92,6 +93,14 @@ if (-not $Interactive) {
 foreach ($k in $Env.Keys) { $vars[$k] = [string]$Env[$k] }
 # not to be overridden: a monitor (never the TV), this run's own data folder, and no autosave (but for -Autosave, checked above)
 $vars.HP2_DISPLAY = $screen.Id; $vars.HP2_DATA_DIR = $data; $vars.HP2_AUTOSAVE = $(if ($Autosave) { '1' } else { '0' })
+# record / replay (ADR 0050), from -Env or the caller's shell; a replay wins over a recording, as in the game
+$replaying = [bool]$(if ($vars.ContainsKey('HP2_REPLAY')) { $vars.HP2_REPLAY } else { $env:HP2_REPLAY })
+$recording = -not $replaying -and [bool]$(if ($vars.ContainsKey('HP2_RECORD')) { $vars.HP2_RECORD } else { $env:HP2_RECORD })
+if ($replaying) {
+  $stale = Get-StaleCode $repo $(if ($Code) { (Resolve-Path $Code).Path } else { Join-Path $out 'hp2code.dll' })
+  if ($stale) { "replay: FAILED (refused): $stale (exit 21)"; exit 21 }
+  $tree = Get-TreeBuild $repo  # (as it is now, before the run)
+}
 $saved = @{}
 # (an empty value removes the variable: the runtime treats a set but empty variable as set, e.g. HP2_FAST_BOOT)
 foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); if ($vars[$k]) { Set-Item "env:$k" $vars[$k] } else { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
@@ -100,8 +109,7 @@ try {
   Push-Location $repo
   # real-time limit as a safety net: the game-time limit (--until) ends the run
   $codeArgs = if ($Code) { @('--code', (Resolve-Path $Code).Path) } else { @() }
-  $replaying = [bool]$env:HP2_REPLAY  # (from -Env or the caller's shell)
-  &(Join-Path $out "$stem.exe") --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
+  & (Join-Path $out "$stem.exe") --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
   $code = $LASTEXITCODE
 } finally {
   Pop-Location
@@ -125,13 +133,30 @@ foreach ($f in Get-ChildItem $out -File | Where-Object { $_.Name -match '^(at|sh
 }
 
 $log = Join-Path $run 'native.log'
-$replayLine = ''
+$replayLines = @()
 if ($replaying) {
   # a replay passes only on the game's own "OK" verdict: an exe without the replay code (another -Preset) ends with 0 and none
   $verdict = Select-String -Path $log -Pattern '^replay: (OK:|FAILED )' | Select-Object -Last 1
-  if ($code -eq 0 -and -not ($verdict -and $verdict.Line.StartsWith('replay: OK:'))) { $code = 23 }
-  $replayLine = if ($verdict -and ($code -eq 0 -or -not $verdict.Line.StartsWith('replay: OK:'))) { "$($verdict.Line) (exit $code)" }
+  $passed = [bool]($verdict -and $verdict.Line.StartsWith('replay: OK:'))
+  if ($code -eq 0 -and -not $passed) { $code = 23 }
+  $last = if ($verdict -and ($code -eq 0 -or -not $passed)) { "$($verdict.Line) (exit $code)" }
   else { "replay: FAILED (no passing verdict in the log, exit $code)" }
+  # which exe recorded and which one replayed; an OK counts only for the exe built from this tree
+  $build = Select-String -Path $log -Pattern '^replay: recorded by build ' | Select-Object -Last 1
+  if ($build) { $replayLines += $build.Line }
+  if ($code -eq 0) {
+    $built = if ($build -and $build.Line -match '; this build (\S+)$') { $Matches[1] } else { 'not named' }
+    if ($built -ne $tree) { $code = 21; $last = "replay: FAILED (refused): the exe is build $built, the tree is $tree (exit 21)" }
+    elseif ($tree.EndsWith('-dirty')) { $last += ' [dirty build: not proof of a fix]' }
+  }
+  $replayLines += $last
+}
+if ($recording) {
+  if ($code -eq 0 -and -not (Select-String -Path $log -Pattern '^replay: recorded \d+ pad changes')) { $code = 24 }
+  if ($code -ne 0) {
+    $why = Select-String -Path $log -Pattern '^replay: recording FAILED' | Select-Object -Last 1
+    $replayLines += if ($why) { "$($why.Line) (exit $code)" } else { "replay: recording FAILED (nothing written, exit $code)" }
+  }
 }
 "data: $data"
 Test-RunDisplay $screen $log
@@ -141,4 +166,4 @@ if ($perf) { "speed: refreshes/s min $([math]::Round(($perf | Measure-Object -Mi
 $pattern = '^(Stopped|Ran |Turbo|Audio|menu|hook |fast boot)' + $(if ($Grep) { "|$Grep" } else { '' })
 Select-String -Path $log -Pattern $pattern | Select-Object -First 40 | ForEach-Object { $_.Line.Substring(0, [math]::Min(220, $_.Line.Length)) }
 Get-ChildItem $run -Filter *.png | ForEach-Object { "picture: $($_.FullName)" }
-if ($replaying) { $replayLine; exit $code }  # 0 passed, 20 mismatch, 21 refused, 22 ended early, 23 nothing compared
+if ($replayLines) { $replayLines; exit $code }  # 0 passed, 20 mismatch, 21 refused, 22 ended early, 23 nothing compared, 24 not recorded

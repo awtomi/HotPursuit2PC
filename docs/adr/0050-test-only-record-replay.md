@@ -38,8 +38,15 @@ The causes are all the PC's time reaching the guest:
   not stop it: the verdict reports state and RAM apart.
 - What must be equal: everything recorded (default), or the state alone (`HP2_REPLAY_REQUIRE=state`, `route-test.ps1
   -Require state`), for builds or settings whose RAM differs for a known harmless reason (depth read-back of the sun glare).
-- Exit code: 0 only for a passed replay; 20 mismatch, 21 refused (file or settings), 22 ended early, 23 nothing compared.
+- Exit code: 0 only for a passed replay; 20 mismatch, 21 refused (file, settings, build), 22 ended early, 23 nothing
+  compared, 24 a recording that was not written.
   `native-test.ps1` and `route-test.ps1` pass it on.
+- A pass is only about what was tested: the scripts refuse a replay when `hp2code.dll` is older than `recomp/`, or when the
+  exe does not name the tree's commit (`-dirty` trees share a name, so a fix is judged from a committed tree only).
+- "Everything recorded" must include a RAM hash in every check (`route-test.ps1 -Record` writes them), else the replay is
+  refused: the state values alone miss real differences.
+- A recording is never written over an existing file, and a failed write is reported, so no run can leave an older
+  recording in place to pass against.
 - Nothing is written into guest memory beyond what the runtime writes anyway; the seed is not set, since the virtual Count
   already fixes it.
 - Test-only, everything that is made deterministic: Count and timers, refresh delivery, streamed sound progress, effect voice

@@ -268,6 +268,7 @@ inline constexpr int kExitMismatch = 20;         // the state (or, when required
 inline constexpr int kExitRefused = 21;          // the file or the run's settings were not accepted
 inline constexpr int kExitEndedEarly = 22;       // the run stopped before all checks ran
 inline constexpr int kExitNothingCompared = 23;  // no check was compared
+inline constexpr int kExitRecordFailed = 24;     // a recording was asked for and was not written whole
 
 // What must be equal (HP2_REPLAY_REQUIRE): everything the recording holds (default), or the game state alone ("state": a
 // difference of the RAM hash is reported but passes). False: an unknown word.
@@ -276,6 +277,16 @@ inline bool ParseRequire(std::string_view text, Require& out) {
   if (text.empty() || text == "all") return out = Require::All, true;
   if (text == "state") return out = Require::State, true;
   return false;
+}
+
+// Why the requirement cannot be met by what was recorded, "" when it can. "All" without a RAM hash in every check would
+// compare the state alone, which misses real differences: never a pass.
+inline constexpr const char* kNoRam = "the recording has no RAM hash (record with HP2_RAMHASH=1, or require the state alone)";
+inline std::string RamRefusal(const Recording& r, Require require) {
+  if (require == Require::State) return "";
+  for (const auto& [at, values] : r.checks)
+    if (std::none_of(values.begin(), values.end(), [](const auto& v) { return v.first == "ram"; })) return kNoRam;
+  return "";
 }
 
 struct Tally {
@@ -325,6 +336,7 @@ inline Verdict Decide(const Tally& t, Require require, std::string_view refused)
   if (t.compared != t.total || t.last < t.end)
     return {kExitEndedEarly, "FAILED (ended early): stopped at refresh " + n(t.last) + " of " + n(t.end) + " after " + checks +
                                  "; game state equal in those; " + ram};
+  if (require == Require::All && t.ramChecks != t.compared) return {kExitRefused, std::string("FAILED (refused): ") + kNoRam};
   return {kExitOk, "OK: game state equal in " + checks + " to the end (refresh " + n(t.last) + "); " + ram +
                        (t.ramDiffs ? ", accepted: only the state is required" : "")};
 }
