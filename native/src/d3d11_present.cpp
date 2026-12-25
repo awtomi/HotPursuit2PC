@@ -1132,9 +1132,9 @@ void Shutdown() {
 void Resize() {
   if (!g_swap) return;
   std::lock_guard<std::recursive_mutex> gfxLock(gfx::Lock());
+  ReleaseTarget(g_scaled);  // (made again at the window's new size by the next Draw that sharpens)
   g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
   Release(g_rtv);
-  ReleaseTarget(g_scaled);  // (made again at the window's new size by the next Draw that sharpens)
   g_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SwapFlags());
   CreateTargets();
 }
