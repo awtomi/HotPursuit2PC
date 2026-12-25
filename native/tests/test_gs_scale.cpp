@@ -422,10 +422,13 @@ TEST(select_car_geometry_rules) {
   CHECK(CenterOnAxis(206.f, 306.f, 512.f) == 0.f);
   CHECK(ShiftRightKeepMargin(448.f, 512.f) == 64.f);  // the colour column keeps its 21-column margin: 427 -> 491
   CHECK(std::fabs((512.f - (427.f + ShiftRightKeepMargin(448.f, 512.f))) - (448.f - 427.f)) < 1e-4f);
-  CHECK(SelectCarColourSelector(414.f, 427.f, 150.f, 163.f, 512.f, 448.f));  // a swatch
-  CHECK(SelectCarColourSelector(416.f, 425.f, 96.f, 112.f, 512.f, 448.f));   // the up arrow
-  CHECK(!SelectCarColourSelector(300.f, 440.f, 150.f, 200.f, 512.f, 448.f)); // the car strip / wide pieces
-  CHECK(!SelectCarColourSelector(414.f, 427.f, 380.f, 400.f, 512.f, 448.f)); // below the column
+  CHECK(SelectCarColourSelector(414.f, 427.f, 150.f, 163.f, true, 16, 16, 512.f, 448.f));  // a swatch
+  CHECK(SelectCarColourSelector(416.f, 425.f, 96.f, 112.f, true, 16, 16, 512.f, 448.f));   // the up arrow
+  CHECK(!SelectCarColourSelector(300.f, 440.f, 150.f, 200.f, true, 16, 16, 512.f, 448.f)); // the car strip / wide pieces
+  CHECK(!SelectCarColourSelector(414.f, 427.f, 380.f, 400.f, true, 16, 16, 512.f, 448.f)); // below the column
+  CHECK(SelectCarColourSelector(414.f, 427.f, 150.f, 163.f, false, 256, 256, 512.f, 448.f));  // an untextured piece: the bound texture does not count
+  CHECK(!SelectCarColourSelector(412.f, 424.f, 201.f, 215.f, true, 128, 256, 512.f, 448.f));  // the "k" of "unlock": a font sheet, not the column
+  CHECK(!SelectCarColourSelector(412.f, 424.f, 201.f, 215.f, true, 256, 256, 512.f, 448.f));
   CHECK(SelectCarTopStrip(64.f, 448.f, 0.f, 108.f, 512.f, 448.f));
   CHECK(!SelectCarTopStrip(64.f, 448.f, 0.f, 448.f, 512.f, 448.f));  // a full-height layer: the grid's business
   CHECK(!SelectCarTopStrip(64.f, 448.f, 380.f, 448.f, 512.f, 448.f)); // not at the top
