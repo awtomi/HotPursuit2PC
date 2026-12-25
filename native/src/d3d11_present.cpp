@@ -1552,6 +1552,19 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_screenshotFolder.clear();
   }
   if (passTimed) PassTimerEnd();
+  // A Present hook (an overlay) may take the window's size from the viewport it finds: leave the whole back buffer bound, not the
+  // last layer's own viewport (the dev HUD's at 1080p, 1527,18 375x111, matches the -1152x93 an overlay showed).
+  const D3D11_VIEWPORT whole = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
+  g_ctx->RSSetViewports(1, &whole);
+  if (static const bool stateLog = std::getenv("HP2_PRESENT_STATE_LOG") != nullptr; stateLog) {  // development: what a hook finds
+    static char last[96] = {};
+    char note[96] = {};
+    D3D11_VIEWPORT now = {};
+    UINT n = 1;
+    g_ctx->RSGetViewports(&n, &now);
+    std::snprintf(note, sizeof note, "present state: viewport %.0f,%.0f %.0fx%.0f, client %dx%d", now.TopLeftX, now.TopLeftY, now.Width, now.Height, cw, ch);
+    if (std::strcmp(last, note) != 0) std::memcpy(last, note, sizeof note), AddNote(note);
+  }
   // The swap chain's Present (it can block on the GPU or the compositor) runs outside the graphics lock, so the GS thread's batches are
   // not held up behind it; the device is multithread-protected and only this thread presents or resizes. Not with a Present hook
   // (an overlay drawing on the immediate context from inside Present, present_hooks.h): the lock is then kept across Present.
