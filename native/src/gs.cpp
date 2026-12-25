@@ -22,6 +22,7 @@
 #include "pad_device.h"
 #include "perf.h"
 #include "present.h"
+#include "stall_record.h"
 #include "startup_card_draw.h"
 #include "dev_hud.h"  // (empty unless HP2_DEV_HUD)
 #include "gs_gpu.h"
@@ -448,6 +449,7 @@ class RowPool {
     }
     m_wake.notify_all();
     Take();
+    const stall::Scope hold(stall::Site::GsRowPool);
     std::unique_lock<std::mutex> lock(m_mutex);
     m_done.wait(lock, [this] { return m_busy == 0; });
     m_fn = nullptr;
@@ -1174,11 +1176,13 @@ void WindowThread() {
     MsgWaitForMultipleObjects(1, &g_frameEvent, FALSE, waitMs, QS_ALLINPUT);
     MSG msg;
     bool quit = false;
+    stall::Scope messagesHold(stall::Site::WinMessages);
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       if (msg.message == WM_QUIT) { quit = true; break; }
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
+    messagesHold.Stop();
     if (quit) break;
     if (!g_d3dActive) continue;
     bool changed = false, fresh = false;  // a refresh's picture arrived; it differs from the last one
@@ -1467,7 +1471,9 @@ void WindowThread() {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
       void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh) : nullptr;
+      stall::Scope slotHold(stall::Site::WinFrameSlot);
       present::WaitForFrameSlot(50);  // (before the graphics lock: the GS thread's renderer keeps drawing meanwhile)
+      slotHold.Stop();
       const std::uint64_t drawStamp = qpcNow();
       sentAt = drawStamp;
       ui::Settings shown = g_settings;  // the game's picture is 16:9 or 4:3 from the start (a change of mode needs a restart)
@@ -4049,6 +4055,7 @@ class GsThread {
     if (m_head - m_tailSeen >= kCmds) {  // the GS's progress is read only when the queue looks full (its cache line stays put)
       m_tailSeen = m_tail.load(std::memory_order_acquire);
       if (m_head - m_tailSeen >= kCmds) {
+        const stall::Scope hold(stall::Site::GameQueueFull);
         const u64 t0 = __rdtsc();
         while (m_head - m_tailSeen >= kCmds) {
           Pause();
@@ -4078,13 +4085,17 @@ class GsThread {
     }
     u64 pos = m_byteHead;
     if (pos % kBytes + n > kBytes) pos += kBytes - pos % kBytes;  // a chunk never wraps
-    while (pos + n - m_byteTail.load(std::memory_order_acquire) > kBytes) Pause();
+    if (pos + n - m_byteTail.load(std::memory_order_acquire) > kBytes) {
+      const stall::Scope hold(stall::Site::GameBytesFull);
+      while (pos + n - m_byteTail.load(std::memory_order_acquire) > kBytes) Pause();
+    }
     memcpy(&m_bytes[pos % kBytes], data, n);
     m_byteHead = pos + n;
     Push(type, 0, pos, n);
   }
   void PushPresent() {  // at most one refresh queued ahead of the GS: the shown picture stays current
     if (m_presents.load(std::memory_order_acquire) >= 1) {
+      const stall::Scope hold(stall::Site::GamePresentQueued);
       const u64 t0 = __rdtsc();
       while (m_presents.load(std::memory_order_acquire) >= 1) Pause();
       m_waitCycles += __rdtsc() - t0;
@@ -4096,6 +4107,7 @@ class GsThread {
   void Flush() {
     Publish();
     if (m_tail.load(std::memory_order_acquire) == m_head) return;
+    const stall::Scope hold(stall::Site::GameFlushGs);
     const u64 t0 = __rdtsc();
     while (m_tail.load(std::memory_order_acquire) != m_head) Pause();
     m_waitCycles += __rdtsc() - t0;

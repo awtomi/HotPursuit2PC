@@ -23,6 +23,7 @@
 #include "perf.h"
 #include "screen_state.h"
 #include "shader_cache.h"
+#include "stall_record.h"
 #include "texture_pack.h"
 #include "upscale.h"
 #include "userdata.h"
@@ -659,6 +660,16 @@ void DiagNote(const char* format, ...) {  // UI diagnostics (ui-text / prompt-ca
   AddScaleNote(text);
 }
 void Flush();
+// gfx::Lock for the GS thread's work; a long wait for it is named in the stall record.
+struct GsLockGuard {
+  GsLockGuard() {
+    const stall::Scope wait(stall::Site::GsLock);
+    gfx::Lock().lock();
+  }
+  ~GsLockGuard() { gfx::Lock().unlock(); }
+  GsLockGuard(const GsLockGuard&) = delete;
+  GsLockGuard& operator=(const GsLockGuard&) = delete;
+};
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 
@@ -1386,6 +1397,7 @@ Target* GetTarget(u32 page, u32 fbw, bool is16) {
   static const bool rowsForced = std::getenv("HP2_TARGET_ROWS") != nullptr;
   t->rows = rowsForced ? InitialRows() : gpuscale::InitialTargetRows(fbw, is16, InitialRows());
   t->lastUsed = g_clock;
+  const stall::Scope targetHold(stall::Site::GsTargetCreate);
   for (;;) {  // (a failed allocation steps the scale down; at 1x the target stays empty: the caller draws nothing)
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = static_cast<UINT>(t->w * g_scale);
@@ -1437,7 +1449,7 @@ bool GrowTarget(Target* t, int need) {
   D3D11_TEXTURE2D_DESC d = {};
   t->tex->GetDesc(&d);
   d.Height = static_cast<UINT>(rows * g_scale);
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   ID3D11Texture2D* tex = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
@@ -1514,7 +1526,7 @@ void GrowDepth(Depth* z, int need) {
   need = std::min(need, z->h);
   if (need <= z->rows || !z->tex) return;
   Flush();
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   if (MakeDepthTexture(z, RowsFor(need))) {
     ++g_targetEpoch;
     ++g_depthGrowths;
@@ -1615,9 +1627,11 @@ void Replace(GpuTexture& e) {
       g_hdFailed.insert(e.hash);
       return;
     }
+    stall::Scope hdHold(stall::Site::GsHdCreate);
     const auto upload0 = std::chrono::steady_clock::now();  // (GS thread time of the upload, ADR 0024 measurements)
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, data, &hd.tex))) g_dev->CreateShaderResourceView(hd.tex, nullptr, &hd.srv);
     const u64 uploadNs = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - upload0).count());
+    hdHold.Stop();
     ++g_hdUploads;
     perf::Add(perf::g.hdUploadNs, uploadNs);
     g_hdUploadNs += uploadNs;
@@ -1803,8 +1817,10 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
   d.Usage = D3D11_USAGE_IMMUTABLE;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   D3D11_SUBRESOURCE_DATA data = {padded.empty() ? t.pix.get() : padded.data(), t.w * 4, 0};
+  stall::Scope createHold(stall::Site::GsTextureCreate);
   g_dev->CreateTexture2D(&d, &data, &e.tex);
   if (e.tex) g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
+  createHold.Stop();
   ++g_count.textureUploads;
   perf::Add(perf::g.gpuUploads, 1);
   // texture pack (ADR 0018): every texture the game uploaded (not those drawn by the GPU), outside movies. The decision
@@ -2087,8 +2103,9 @@ void AlphaReadLater(const Key& k) {
 void Flush() {
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   perf::Add(perf::g.lockWait, __rdtsc() - lockT0);
+  const stall::Scope batchHold(stall::Site::GsBatch);
   if (g_gpuTimerWantOpen) GpuTimerOpen();
   const Key& k = g_key;
   ++g_count.batches;
@@ -2119,7 +2136,10 @@ void Flush() {
     else if (g_vbPos != 0) vbMap = D3D11_MAP_WRITE_NO_OVERWRITE;
     vbStart = g_vbPos;
   }
-  if (FAILED(g_ctx->Map(g_vb, 0, vbMap, 0, &m))) {
+  stall::Scope mapHold(stall::Site::GsMapVertices);
+  const HRESULT vbMapped = g_ctx->Map(g_vb, 0, vbMap, 0, &m);
+  mapHold.Stop();
+  if (FAILED(vbMapped)) {
     g_verts.clear();
     return;
   }
@@ -2162,7 +2182,10 @@ void Flush() {
           cmap = D3D11_MAP_WRITE_DISCARD;
         }
         D3D11_MAPPED_SUBRESOURCE cm = {};
-        if (SUCCEEDED(g_ctx->Map(g_cbRing, 0, cmap, 0, &cm))) {
+        stall::Scope cbHold(stall::Site::GsMapConstants);
+        const HRESULT cbMapped = g_ctx->Map(g_cbRing, 0, cmap, 0, &cm);
+        cbHold.Stop();
+        if (SUCCEEDED(cbMapped)) {
           std::memcpy(static_cast<char*>(cm.pData) + static_cast<std::size_t>(g_cbSlot) * kCbSlotBytes, &c, sizeof c);
           g_ctx->Unmap(g_cbRing, 0);
           g_cbLast = c;
@@ -2306,7 +2329,7 @@ void Flush() {
 void SetAlphaRange(Target* t, bool wide) {
   if (t->wideAlpha == wide || t->is16 || !t->tex) return;
   Flush();
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   ID3D11PixelShader* ps = wide ? g_alphaWidePs : g_alphaNarrowPs;
   ID3D11ShaderResourceView* copy = g_alphaVs && ps ? CopyForSampling(t) : nullptr;
   if (copy) {  // (without it only the encoding changes)
@@ -2343,7 +2366,7 @@ void SetAlphaRange(Target* t, bool wide) {
 bool UsePalette(const std::shared_ptr<const u32[]>& pal) {
   if (g_palTex && (pal == g_palNow || (g_palNow && std::memcmp(pal.get(), g_palNow.get(), 256 * 4) == 0))) return true;
   Flush();
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   if (!g_palTex) {
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = 256;
@@ -2356,6 +2379,7 @@ bool UsePalette(const std::shared_ptr<const u32[]>& pal) {
       return false;
     }
   }
+  const stall::Scope paletteHold(stall::Site::GsPalette);
   g_ctx->UpdateSubresource(g_palTex, 0, nullptr, pal.get(), 256 * 4, 0);
   g_palNow = pal;
   return true;
@@ -2964,7 +2988,7 @@ unsigned MemoryWritten(const std::vector<std::uint16_t>& pages) {
       Flush();
       flushed = true;
     }
-    std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+    const GsLockGuard lock;
     if (t->page == 352 || t->page == 0) {
       unsigned lo = 0xFFFFu, hi = 0, hit = 0;
       for (std::uint16_t p : pages) {
@@ -4265,7 +4289,7 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
   const int n = g_scale;
   const int band = std::max(1, (64 << 20) / (4 * w * n * n));  // source rows per band: about 64 MB scaled
   std::vector<u32> scaled(static_cast<std::size_t>(w) * n * std::min(h, band) * n);
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   for (int y0 = 0; y0 < h; y0 += band) {
     const int rows = std::min(band, h - y0);
     for (int sy = 0; sy < rows; ++sy) {
@@ -4449,6 +4473,7 @@ std::atomic<u64> g_vramUsage{0}, g_vramBudget{0}, g_vramTargets{0}, g_vramDepth{
 std::atomic<u64> g_vramCounts{0};  // targets | depth buffers << 16 | highest used rows << 32
 std::atomic<u64> g_vramGrowths{0};  // target growths | depth regrowths << 32
 void NoteVideoMemory() {
+  const stall::Scope hold(stall::Site::GsVideoMemory);  // (the file of the pipeline states seen is written here too)
   PsoSeenFlush();
   static unsigned calls = 0;
   if (calls++ % 30) return;
@@ -4520,7 +4545,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   EvictHd();
   static const bool everyRefresh = std::getenv("HP2_PRESENT_REPEAT") != nullptr;
   static repeat::Shown last;  // (g_newest holds its copy)
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   static const bool gpuTime = std::getenv("HP2_NO_GPU_TIMER") == nullptr;
   const auto unchanged = [&] {  // the picture in g_newest stays
     NoteVideoMemory();
@@ -4554,7 +4579,10 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   }
   const D3D11_BOX box = {static_cast<UINT>(x * g_scale), static_cast<UINT>(y * g_scale), 0, static_cast<UINT>(std::min(x + w, t->w) * g_scale),
                          static_cast<UINT>(std::min(std::min(y + h, t->h), t->rows) * g_scale), 1};  // (rows past the texture: never drawn)
-  g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
+  {
+    const stall::Scope copyHold(stall::Site::GsPresentCopy);
+    g_ctx->CopySubresourceRegion(p.tex, 0, 0, 0, 0, t->tex, 0, &box);
+  }
   last = now;
   NoteVideoMemory();
   if (gpuTime) GpuTimerFrameEnd();
@@ -4620,7 +4648,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
     if (d->page == bp / 32 && d->srv && x + w <= d->w && y + h <= d->h) src = d;
   if (!src) return false;
   Flush();  // (a pending batch may draw into it)
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   const UINT count = static_cast<UINT>(w * h);
   if (count > g_readSize) {  // buffers for the largest rectangle so far
     Release(g_readUav);
@@ -4688,6 +4716,8 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
     if (g_ctx->Map(order[i]->staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK) done = order[i];
   if (!done && (wait || g_lastKey != key)) {
     const std::uint64_t blockT0 = __rdtsc();
+    const stall::Scope depthHold(stall::Site::GsDepthMap);
+    perf::Add(perf::g.depthBlocks, 1);
     if (g_ctx->Map(slot.staging, 0, D3D11_MAP_READ, 0, &m) == S_OK) done = &slot;  // nothing earlier to answer with: this copy, waited for
     perf::Add(perf::g.depthBlock, __rdtsc() - blockT0);
   }
@@ -4918,7 +4948,7 @@ void FreeIdleTargets(std::vector<ColorRead>& out) {
   static std::vector<Pending> pending;
   constexpr std::size_t kInFlight = 4;
   if (g_targets.empty() && pending.empty()) return;
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   for (std::size_t i = 0; i < pending.size();) {
     Pending p = pending[i];
     D3D11_MAPPED_SUBRESOURCE m = {};
@@ -5005,7 +5035,7 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     return 1;
   }
   Flush();  // (a pending batch may draw into them)
-  std::lock_guard<std::recursive_mutex> lock(gfx::Lock());
+  const GsLockGuard lock;
   const auto t0 = std::chrono::steady_clock::now();
   for (Target* t : all) {
     if (std::find(need.begin(), need.end(), t) == need.end()) {
@@ -5016,7 +5046,11 @@ int ReadColor(const std::vector<std::uint16_t>& pages, std::vector<ColorRead>& o
     if (rows <= 0) continue;
     ID3D11Buffer* staging = DispatchColorRead(t, rows);
     D3D11_MAPPED_SUBRESOURCE m = {};
+    stall::Scope colorHold(stall::Site::GsColorMap);
+    const std::uint64_t mapT0 = __rdtsc();
     const bool ok = staging && SUCCEEDED(g_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m));  // (waits for the GPU: once per picture, not per frame)
+    perf::NoteColorMap(__rdtsc() - mapT0);
+    colorHold.Stop();
     if (ok) {
       out.push_back(TakeColorRead(t, rows, m));
       g_ctx->Unmap(staging, 0);

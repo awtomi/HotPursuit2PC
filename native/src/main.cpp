@@ -65,6 +65,7 @@
 #include "perf.h"
 #include "perf_guard.h"
 #include "present.h"
+#include "stall_record.h"
 #include "tex_cache.h"
 #include "texture_pack.h"
 #include "units.h"
@@ -103,6 +104,7 @@ constexpr int kSliceQuota = 100000;  // guest cycles before the translated code 
 using EeCode = void (*)(std::uint8_t* state, std::uint8_t* ram, std::uint8_t* spr, const void* runtime);
 
 FILE* g_log = nullptr;
+thread_local bool t_gameThread = false;  // set where the game's thread is named
 bool g_verbose = false;
 crashlog::LogLimit g_logLimit;
 // The folders a log line may name. A log gets sent to strangers: they are written as tags, any other path as <path>.
@@ -116,6 +118,7 @@ void Log(const char* format, ...) {
   const std::string text = logpath::Private(std::string(raw), g_logRoots);
   printf("%s\n", text.c_str());
   if (g_log && g_logLimit.Allow(text)) {
+    const stall::Scope hold(stall::Site::GameLogFile, t_gameThread);  // (the audio threads log too)
     fprintf(g_log, "%s\n", text.c_str());
     fflush(g_log);
   }
@@ -454,6 +457,7 @@ const std::int64_t g_idleMarginOverrideUs = [] { const char* e = std::getenv("HP
 // timeBeginPeriod), then spins (_mm_pause) to the deadline. Without such a timer (Windows before 10 1803) it returns at once:
 // the caller spins as before.
 void WaitUntilQpc(LONGLONG deadline) {
+  const stall::Scope hold(stall::Site::GameIdleSleep);
   static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (!timer) return;
   static float lateRing[64] = {};
@@ -531,6 +535,40 @@ void FrameStatsFinish() {  // at exit
   if (g_stutter) fflush(g_stutter);
 }
 void ResolutionGuard(dynres::Second sec);
+// A frame of more than stall::kSlowFrameMs: which wait held each thread between the two flips (stall_record.h). Called at every flip,
+// for the threads' CPU time since the last one. The clock time is there to compare pauses of different runs with each other.
+void StallRecordTick(std::uint64_t fromTsc, std::uint64_t toTsc, double frameMs) {
+  constexpr std::size_t kThreads = static_cast<std::size_t>(stall::Thread::Count);
+  static std::uint64_t cpuBefore[kThreads] = {}, readsBefore = 0, readCyclesBefore = 0, depthsBefore = 0, depthCyclesBefore = 0;
+  static int lines = 0;
+  static const wchar_t* const kNames[kThreads] = {L"game", L"gs", L"window"};
+  std::uint64_t cpu[kThreads];
+  for (std::size_t i = 0; i < kThreads; ++i) cpu[i] = hw::ThreadCycles(kNames[i]);
+  const std::uint64_t reads = perf::Get(perf::g.colorMaps), readCycles = perf::Get(perf::g.colorMapCycles),
+                      depths = perf::Get(perf::g.depthBlocks), depthCycles = perf::Get(perf::g.depthBlock);
+  if (fromTsc && toTsc > fromTsc && frameMs > stall::kSlowFrameMs && lines < 2000) {
+    ++lines;
+    const double msPerCycle = frameMs / static_cast<double>(toTsc - fromTsc);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fprintf(g_stutter, "%8.2fs SLOWFRAME %.1f ms at %02u:%02u:%02u.%03u, read-backs waited for: colour %llu (%.1f ms), depth %llu (%.1f ms)",
+            static_cast<double>(g_vblanks) * 1001.0 / 60000.0, frameMs, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+            static_cast<unsigned long long>(reads - readsBefore), static_cast<double>(readCycles - readCyclesBefore) * msPerCycle,
+            static_cast<unsigned long long>(depths - depthsBefore), static_cast<double>(depthCycles - depthCyclesBefore) * msPerCycle);
+    for (std::size_t i = 0; i < kThreads; ++i) {
+      bool lost = false;
+      const std::vector<stall::Hold> holds = stall::g_rings[i].Overlapping(fromTsc, toTsc, &lost);
+      fprintf(g_stutter, " | %s",
+              stall::Describe(static_cast<stall::Thread>(i), holds, msPerCycle, static_cast<double>(cpu[i] - cpuBefore[i]) * msPerCycle, lost).c_str());
+    }
+    fprintf(g_stutter, "\n");
+  }
+  std::copy(cpu, cpu + kThreads, cpuBefore);
+  readsBefore = reads;
+  readCyclesBefore = readCycles;
+  depthsBefore = depths;
+  depthCyclesBefore = depthCycles;
+}
 void StutterTick() {
   if (!g_stutter) return;
   struct Snap {
@@ -659,6 +697,7 @@ void StutterTick() {
         lastLostTotal = g_ticksLostTotal;
         (void)gapV;
         const double swapMs = now.tsc > lastTsc ? static_cast<double>(swap - lastSwap) * secsQ * 1000.0 / static_cast<double>(now.tsc - lastTsc) : 0.0;
+        if (stall::g_on) StallRecordTick(lastTsc, now.tsc, frameMs);
         PhaseStats& ps = g_phaseStats[phase];
         if (ps.frame.size() < kPhaseSampleCap) {
           ps.frame.push_back(static_cast<float>(frameMs));
@@ -701,6 +740,7 @@ void StutterTick() {
     lastFlipVblank = g_vblanks;
   }
   if (g_vblanks - secondStart >= 60) {
+    stall::Scope recorderHold(stall::Site::GameRecorderFile);
     fprintf(g_stutter, "%8.2fs frames %llu, dropped %llu, longest %llu refreshes | %s\n", static_cast<double>(g_vblanks) * 1001.0 / 60000.0,
             static_cast<unsigned long long>(now.flips - second.flips), static_cast<unsigned long long>(drops),
             static_cast<unsigned long long>(maxGap), report(second, now, static_cast<double>(g_vblanks - secondStart)).c_str());
@@ -717,7 +757,20 @@ void StutterTick() {
     }
     fprintf(g_stutter, "%8s CPU per thread (%% of one core): %s\n", "", hw::ThreadCpuReport().c_str());
     if (const std::string vram = gpu::VideoMemoryText(); !vram.empty()) fprintf(g_stutter, "%8s %s\n", "", vram.c_str());
+    {  // colour read-backs the GS thread waited for in this second (the totals above also count the copy out)
+      static std::uint64_t maps = 0, cycles = 0;
+      const std::uint64_t mapsNow = perf::Get(perf::g.colorMaps), cyclesNow = perf::Get(perf::g.colorMapCycles);
+      if (mapsNow != maps && now.tsc > second.tsc) {
+        const double msPerCycle = static_cast<double>(now.qpc - second.qpc) * 1000.0 / static_cast<double>(qpf.QuadPart) / static_cast<double>(now.tsc - second.tsc);
+        fprintf(g_stutter, "%8s colour read-backs waited for: %llu, %.2f ms, longest %.2f ms\n", "", static_cast<unsigned long long>(mapsNow - maps),
+                static_cast<double>(cyclesNow - cycles) * msPerCycle,
+                static_cast<double>(perf::g.colorMapLongest.exchange(0, std::memory_order_relaxed)) * msPerCycle);
+      }
+      maps = mapsNow;
+      cycles = cyclesNow;
+    }
     fflush(g_stutter);
+    recorderHold.Stop();
     secondStart = g_vblanks;
     second = now;
     drops = maxGap = 0;
@@ -744,6 +797,7 @@ void ResolutionGuard(dynres::Second sec) {
     static int lastScale = -1;
     static long long lastEvicted = -1;
     const long long evicted = static_cast<long long>(gpu::HdEvicted());
+    const stall::Scope hold(stall::Site::GameIniFile);
     static const std::wstring ini = ui::IniPath();
     if (scale > 0 && scale != lastScale) {
       WritePrivateProfileStringW(L"status", L"draw_scale", std::to_wstring(scale).c_str(), ini.c_str());
@@ -1837,6 +1891,8 @@ void DeliverInterrupts() {
     ApplyGamePatches();
     LogAutosaveFlag();
     LogOverwriteQuestion();
+    if (stall::g_on)
+      if (const std::string times = mc::TakeSaveTimes(g_vblanks); !times.empty()) Log("%s", times.c_str());
     if (g_turboUntil == ~0ull && g_menuMusic && g_turbo != 1.0) g_turboUntil = g_vblanks;  // HP2_TURBO_UNTIL=menu
     if (g_turboUntil && g_vblanks == g_turboUntil) {
       g_turbo = 1.0;
@@ -2146,6 +2202,7 @@ bool g_profile = true;
 std::shared_ptr<hp2::VirtualDisc> g_disc;
 bool DiscRead(std::uint64_t offset, void* out, std::uint64_t count) {
   if (!g_disc) return false;
+  const stall::Scope hold(stall::Site::GameDisc, t_gameThread);
   const std::uint64_t t0 = __rdtsc();
   struct Timer {  // (the audio feeder thread reads too: its time counts as well, it is a different thread's wait)
     std::uint64_t t0;
@@ -3449,8 +3506,13 @@ void Hook(NativeState& s) {
     }
     if (recv && rsize && InRam(recv, rsize)) memset(g_ram + Phys(recv), 0, rsize);
     if (!mcSend.empty() && recv && rsize >= 4 && InRam(recv, rsize)) {
+      stall::Scope cardHold(stall::Site::GameCard);
+      const std::uint64_t cardT0 = __rdtsc();
       const bool served = mc::Service(fn, mcSend.data(), static_cast<std::uint32_t>(mcSend.size() * 4), reinterpret_cast<std::uint32_t*>(g_ram + Phys(recv)),
                                       rsize, g_ram, kNativeRamSize);
+      cardHold.Stop();
+      if (stall::g_on && g_qpcPerTsc > 0.0)
+        mc::NoteCallTime(static_cast<double>(__rdtsc() - cardT0) * g_qpcPerTsc * 1000.0 / static_cast<double>(g_qpf.QuadPart), g_vblanks);
       if (served) {
         if (const std::string backup = mc::TakeBackupReport(); !backup.empty()) Log("%s", backup.c_str());
         LogCardChange(fn, mcSend, static_cast<std::int32_t>(Rd<std::uint32_t>(recv)));
@@ -3826,6 +3888,7 @@ int wmain(int argc, wchar_t** argv) {
         Log("First run (no settings in hp2native.ini): recommended preset %d applied%s", static_cast<int>(plan.preset), plan.wholePreset ? "" : " (resolution only)");
       }
     }
+    t_gameThread = true;
     hw::NameThread(L"game");  // (the thread that runs the translated code and the kernel; fibers share it)
     const hw::ProcessHygiene hygiene;  // above-normal priority, no EcoQoS, 1 ms timer resolution until wmain returns (HP2_NO_HYGIENE=1: off)
     Log("Process: %s; %u physical core(s), %u logical CPU(s), %llu MB RAM (texture caches %llu + %llu MB)",

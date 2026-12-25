@@ -5,6 +5,7 @@
 // Safe writes: a file opened for writing is a temporary copy beside it, which replaces it on Close only when every write
 // succeeded; the content it had before is then kept in <saves>\_previous\<card path>. A write cut short changes nothing.
 #include "memcard.h"
+#include "save_phases.h"
 #include "userdata.h"
 
 #include <windows.h>
@@ -131,16 +132,32 @@ std::string Name(const std::uint32_t* send, std::uint32_t sendSize) {  // CMD.na
 
 bool IsTemp(const fs::path& p) { return p.extension() == kTempSuffix; }
 
+// Adds the time of its scope to a phase of the save (a few of these per card command: nothing next to the file work they time).
+savephase::Save g_save;  // (the game thread only)
+class PhaseTimer {
+ public:
+  explicit PhaseTimer(savephase::Phase p) : phase_(p), from_(std::chrono::steady_clock::now()) {}
+  ~PhaseTimer() { g_save.Add(phase_, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from_).count()); }
+  PhaseTimer(const PhaseTimer&) = delete;
+  PhaseTimer& operator=(const PhaseTimer&) = delete;
+
+ private:
+  savephase::Phase phase_;
+  std::chrono::steady_clock::time_point from_;
+};
+
 // Puts the written copy in place of the file, keeping what the file held before. False: the file is unchanged.
 bool Commit(const OpenFile& file) {
   std::error_code ec;
   if (fs::is_regular_file(file.target, ec)) {
+    const PhaseTimer timer(savephase::Phase::Previous);
     std::vector<std::uint8_t> before, after;
     if (!userdata::ReadWholeFile(file.target, before) || !userdata::ReadWholeFile(file.temp, after)) return false;
     if (!before.empty() && before != after &&
         !userdata::AtomicWrite(g_root / "_previous" / file.target.lexically_relative(Card()), before.data(), before.size()))
       return false;
   }
+  const PhaseTimer timer(savephase::Phase::Replace);
   return userdata::ReplaceIfChanged(file.target, file.temp);
 }
 
@@ -148,6 +165,7 @@ bool Commit(const OpenFile& file) {
 // lose that file from the copy). `_previous` holds one generation; this holds the card as the run found it.
 void BackupOnce() {
   if (g_backedUp) return;
+  const PhaseTimer timer(savephase::Phase::Backup);
   try {
     if (userdata::TreeFiles(Card()).empty()) return;  // nothing to keep yet
     g_backedUp = true;
@@ -175,7 +193,10 @@ unsigned g_committed = 0;  // (the game thread only)
 bool CloseFile(OpenFile& file) {
   if (!file.f) return true;
   bool ok = !file.failed;
-  if (!file.temp.empty()) ok = ok && std::fflush(file.f) == 0 && _commit(_fileno(file.f)) == 0;
+  if (!file.temp.empty()) {
+    const PhaseTimer timer(savephase::Phase::DiskCommit);
+    ok = ok && std::fflush(file.f) == 0 && _commit(_fileno(file.f)) == 0;
+  }
   ok = (std::fclose(file.f) == 0) && ok;
   if (file.temp.empty()) return true;
   ok = ok && Commit(file);
@@ -188,6 +209,9 @@ bool CloseFile(OpenFile& file) {
 }  // namespace
 
 unsigned CommittedWrites() { return g_committed; }
+
+void NoteCallTime(double ms, std::uint64_t refresh) { g_save.Call(ms, refresh); }
+std::string TakeSaveTimes(std::uint64_t refresh) { return g_save.Done(refresh) ? g_save.Take() : std::string(); }
 
 std::string TakeBackupReport() { return std::exchange(g_backupReport, {}); }
 
@@ -262,6 +286,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
         if (exists) BackupOnce();
         file.temp = path;
         file.temp += L"." + std::to_wstring(h) + kTempSuffix;
+        const PhaseTimer timer(savephase::Phase::Open);  // (the copy it works on; opening it is only in the call's time)
         if (!truncate && !fs::copy_file(path, file.temp, fs::copy_options::overwrite_existing, ec)) {
           recv[0] = static_cast<std::uint32_t>(kDenied);
           return true;
@@ -313,6 +338,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
     case 0x06: case 0x74: {  // Write: FILECMD {..., size, offset, origin = bytes in `data` first, buffer, param, data[16]}
       const auto it = g_files.find(send[0]);
       if (it == g_files.end() || !it->second.f || it->second.temp.empty()) { recv[0] = static_cast<std::uint32_t>(kDenied); return true; }
+      const PhaseTimer timer(savephase::Phase::Write);
       FILE* f = it->second.f;
       std::uint32_t done = 0;
       const std::uint32_t head = std::min<std::uint32_t>(send[5], 16);
@@ -386,6 +412,7 @@ bool Service(std::uint32_t fn, const std::uint32_t* send, std::uint32_t sendSize
       const bool folder = fs::is_directory(path, ec);
       if (folder && !fs::is_empty(path, ec)) { recv[0] = static_cast<std::uint32_t>(kNotEmpty); return true; }
       BackupOnce();
+      const PhaseTimer timer(savephase::Phase::Remove);
       // The game deletes icon.sys before every overwrite and writes it again, so a dated folder for each would pile up
       // without end: one copy per save folder is kept in _previous instead (and follows the folder if that goes too).
       if (!folder && _wcsicmp(path.filename().c_str(), kIcon) == 0) {

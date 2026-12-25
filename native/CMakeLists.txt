@@ -141,6 +141,8 @@ if(BUILD_TESTING)
   target_include_directories(test_race_log PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_present_hooks SOURCES tests/test_present_hooks.cpp)  # overlay Present hooks keep the graphics lock across Present
   target_include_directories(test_present_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_stall_record SOURCES tests/test_stall_record.cpp)  # slow-frame record: ring of named waits, overlap, line; phases of a save (header only)
+  target_include_directories(test_stall_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_cpu_level SOURCES tests/test_cpu_level.cpp)  # hp2code.dll CPU level from CPUID bits, package string, gate message (header only)
   target_include_directories(test_cpu_level PRIVATE ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_game_paths SOURCES tests/test_game_paths.cpp)  # standalone game: disc order, hp2code.dll order, <exe stem>.log (header only)
