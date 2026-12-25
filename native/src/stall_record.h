@@ -224,12 +224,13 @@ class Scope {
 };
 
 // Outside events a stall may belong to (report 53r: the audio output device and the displays). Noted by the audio and window
-// threads only with the record on; the watcher names the last one near a hold. Kinds and times only, never a device's name.
+// threads only with the record on; the watcher lists those near a hold. Kinds and times only, never a device's name.
+// (A default device change is found by a look every 2 s: its time is when it was noticed.)
 enum class Event { None, AudioLost, AudioDefaultChanged, AudioOpenAgain, DisplayChange, DisplayHandled, DeviceChange, DeviceHandled, Count };
 inline constexpr std::array<const char*, static_cast<std::size_t>(Event::Count)> kEventNames = {
-    "none", "audio output lost", "audio default device changed", "audio output open again", "display change", "display change handled",
+    "none", "audio output lost", "audio default device change noticed", "audio output open again", "display change", "display change handled",
     "device change", "device change handled"};
-inline constexpr std::int64_t kNearEventMs = 2000;
+inline constexpr std::int64_t kNearEventMs = 3000;
 inline std::int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -239,27 +240,34 @@ class Events {
     const std::uint32_t n = next_.fetch_add(1, std::memory_order_relaxed);
     slots_[n % kSize].store(static_cast<std::uint64_t>(ms) << 4 | static_cast<std::uint64_t>(e), std::memory_order_relaxed);
   }
-  // " | near: ..." for the latest event less than kNearEventMs before or after the hold [from, to]; empty: none.
+  // " | near: ..." for every event less than kNearEventMs before or after the hold [from, to], oldest first; empty: none. All are
+  // listed: the cause (output lost, a change) is often followed by its own "open again" or "handled".
   std::string Near(std::int64_t from, std::int64_t to) const {
-    Event best = Event::None;
-    std::int64_t bestMs = 0;
-    for (const auto& slot : slots_) {
-      const std::uint64_t v = slot.load(std::memory_order_relaxed);
+    struct Found {
+      std::int64_t ms;
+      Event event;
+    };
+    std::vector<Found> found;
+    const std::uint32_t next = next_.load(std::memory_order_relaxed);
+    for (std::uint32_t i = 0; i < kSize; ++i) {
+      const std::uint64_t v = slots_[(next + i) % kSize].load(std::memory_order_relaxed);
       const Event e = static_cast<Event>(v & 15);
       const auto ms = static_cast<std::int64_t>(v >> 4);
       const std::int64_t gap = ms < from ? from - ms : ms > to ? ms - to : 0;
-      if (e != Event::None && e < Event::Count && gap < kNearEventMs && (best == Event::None || ms > bestMs)) {
-        best = e;
-        bestMs = ms;
-      }
+      if (e != Event::None && e < Event::Count && gap < kNearEventMs) found.push_back({ms, e});
     }
-    if (best == Event::None) return {};
-    char text[128];
-    const char* name = kEventNames[static_cast<std::size_t>(best)];
-    if (bestMs < from) std::snprintf(text, sizeof text, " | near: %s, %lld ms before it began", name, static_cast<long long>(from - bestMs));
-    else if (bestMs > to) std::snprintf(text, sizeof text, " | near: %s, %lld ms after it ended", name, static_cast<long long>(bestMs - to));
-    else std::snprintf(text, sizeof text, " | near: %s, during it", name);
-    return text;
+    std::stable_sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.ms < b.ms; });
+    std::string out;
+    for (const Found& f : found) {
+      char text[128];
+      const char* name = kEventNames[static_cast<std::size_t>(f.event)];
+      if (f.ms < from) std::snprintf(text, sizeof text, "%s %lld ms before it began", name, static_cast<long long>(from - f.ms));
+      else if (f.ms > to) std::snprintf(text, sizeof text, "%s %lld ms after it ended", name, static_cast<long long>(f.ms - to));
+      else std::snprintf(text, sizeof text, "%s during it", name);
+      out += out.empty() ? " | near: " : "; ";
+      out += text;
+    }
+    return out;
   }
 
  private:
@@ -268,6 +276,35 @@ class Events {
   std::atomic<std::uint32_t> next_{0};
 };
 inline Events g_events;
+// Lets at most kMost through in a second and counts the rest: a burst of device messages must not fill the event slots and the
+// log. One thread only.
+class Burst {
+ public:
+  static constexpr int kMost = 4;
+  static constexpr std::int64_t kSpanMs = 1000;
+  bool Allow(std::int64_t ms) {
+    if (!count_ || ms - from_ >= kSpanMs) {
+      from_ = ms;
+      count_ = 0;
+    }
+    if (count_ >= kMost) {
+      ++skipped_;
+      return false;
+    }
+    ++count_;
+    return true;
+  }
+  unsigned TakeSkipped() {
+    const unsigned n = skipped_;
+    skipped_ = 0;
+    return n;
+  }
+
+ private:
+  std::int64_t from_ = 0;
+  int count_ = 0;
+  unsigned skipped_ = 0;
+};
 inline void NoteEvent(Event e) {
   if (g_on) g_events.Note(e, NowMs());
 }

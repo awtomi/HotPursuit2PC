@@ -907,6 +907,8 @@ void NoteDisplayEvent(const char* what, stall::Event event) {
   g_monitorsSeen = monitors;
 }
 
+stall::Burst g_deviceNotes;  // device messages can come by the dozen (window thread)
+
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_SYSCOMMAND:
@@ -934,9 +936,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       NoteDisplayEvent("display change: after", stall::Event::DisplayHandled);
       return DefWindowProcW(h, m, w, l);
     case WM_DEVICECHANGE:  // (top-level windows get the device tree broadcast without asking; only noted)
-      if (!stall::g_on) break;
-      NoteDisplayEvent("device change: before", stall::Event::DeviceChange);
+      if (!stall::g_on || !g_deviceNotes.Allow(stall::NowMs())) break;
       {
+        char before[64] = "device change: before";
+        if (const unsigned skipped = g_deviceNotes.TakeSkipped()) std::snprintf(before, sizeof before, "device change: before (%u earlier not noted)", skipped);
+        NoteDisplayEvent(before, stall::Event::DeviceChange);
         const LRESULT handled = DefWindowProcW(h, m, w, l);
         NoteDisplayEvent("device change: after", stall::Event::DeviceHandled);
         return handled;
