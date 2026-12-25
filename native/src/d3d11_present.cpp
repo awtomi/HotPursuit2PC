@@ -12,6 +12,7 @@
 #include "present_hooks.h"
 #include "shader_cache.h"
 #include "side_bars.h"
+#include "stall_record.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -1242,7 +1243,10 @@ bool PictureRect(float out[4]) {
 void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged, const std::uint32_t* overlay, int overlayW, int overlayH,
           bool overlayChanged, const ui::Settings& s, void* gpuFrame, int gpuW, int gpuH, int movie, std::uint32_t movieSector, const Layer* card) {
   if (!g_swap || !g_rtv) return;
+  stall::Scope lockHold(stall::Site::WinLock);
   std::unique_lock<std::recursive_mutex> gfxLock(gfx::Lock());  // (the GS thread's renderer uses the same context)
+  lockHold.Stop();
+  stall::Scope drawHold(stall::Site::WinDraw);
   const std::uint64_t heldT0 = __rdtsc();
   bool heldCounted = false;
   struct HeldTimer {
@@ -1543,6 +1547,19 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     g_screenshotFolder.clear();
   }
   if (passTimed) PassTimerEnd();
+  // A Present hook (an overlay) may take the window's size from the viewport it finds: leave the whole back buffer bound, not the
+  // last layer's own viewport (the dev HUD's at 1080p, 1527,18 375x111, matches the -1152x93 an overlay showed).
+  const D3D11_VIEWPORT whole = {0, 0, static_cast<float>(cw), static_cast<float>(ch), 0, 1};
+  g_ctx->RSSetViewports(1, &whole);
+  if (static const bool stateLog = std::getenv("HP2_PRESENT_STATE_LOG") != nullptr; stateLog) {  // development: what a hook finds
+    static char last[96] = {};
+    char note[96] = {};
+    D3D11_VIEWPORT now = {};
+    UINT n = 1;
+    g_ctx->RSGetViewports(&n, &now);
+    std::snprintf(note, sizeof note, "present state: viewport %.0f,%.0f %.0fx%.0f, client %dx%d", now.TopLeftX, now.TopLeftY, now.Width, now.Height, cw, ch);
+    if (std::strcmp(last, note) != 0) std::memcpy(last, note, sizeof note), AddNote(note);
+  }
   // The swap chain's Present (it can block on the GPU or the compositor) runs outside the graphics lock, so the GS thread's batches are
   // not held up behind it; the device is multithread-protected and only this thread presents or resizes. Not with a Present hook
   // (an overlay drawing on the immediate context from inside Present, present_hooks.h): the lock is then kept across Present.
@@ -1554,6 +1571,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
     heldTimer.Stop();
     gfxLock.unlock();
   }
+  drawHold.Stop();
+  stall::Scope presentHold(stall::Site::WinPresent);
   const std::uint64_t swapT0 = __rdtsc();
   LARGE_INTEGER presentQ0 = {}, presentQ1 = {};
   QueryPerformanceCounter(&presentQ0);
@@ -1564,6 +1583,7 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   const HRESULT presentHr = tearingPresent ? g_swap->Present(0, DXGI_PRESENT_ALLOW_TEARING)
                             : s.vsync     ? g_swap->Present(syncOverride > 0 ? static_cast<UINT>(syncOverride) : 1u, 0)
                                           : g_swap->Present(0, g_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+  presentHold.Stop();
   if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) {
     g_deviceLost = true;
     InvalidateRefreshHz();  // the display mode may have changed with the reset

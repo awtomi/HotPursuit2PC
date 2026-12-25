@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -116,6 +117,13 @@ void NameThread(const wchar_t* name) {
   if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   g_threads.push_back({name, h, ThreadTicks(h)});
+}
+
+std::uint64_t ThreadCycles(const wchar_t* name) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Registered& t : g_threads)
+    if (std::wcscmp(t.name, name) == 0) return ThreadTicks(t.handle);
+  return 0;
 }
 
 std::string ThreadCpuReport() {

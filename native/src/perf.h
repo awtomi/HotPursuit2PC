@@ -19,6 +19,7 @@ struct Counters {
   std::atomic<std::uint64_t> flushFallback{0}; // cycles the game's thread waited in LocalToHost's FlushGs
   std::atomic<std::uint64_t> flushFallbacks{0};
   std::atomic<std::uint64_t> depthBlock{0};    // cycles ReadDepth blocked in Map
+  std::atomic<std::uint64_t> depthBlocks{0};   // ... and how often it did
   std::atomic<std::uint64_t> audioStarve{0};   // mixer callbacks with a stream out of samples
   std::atomic<std::uint64_t> discBlocked{0};   // cycles the game's thread waited for disc reads
   std::atomic<std::uint64_t> gpuMicros{0};     // GPU time of finished frames (timestamp queries), microseconds
@@ -37,6 +38,9 @@ struct Counters {
   std::atomic<std::uint64_t> subSkips{0};      // intermediate (duplicate) presents skipped for being late by more than a slot (120 Hz mode)
   std::atomic<std::uint64_t> colorReadbacks{0};  // GPU targets read back into GS memory for a draw that samples them as another format
   std::atomic<std::uint64_t> colorReadNs{0};     // ... and the GS thread's nanoseconds in them
+  std::atomic<std::uint64_t> colorMaps{0};       // Map calls of colour read-backs: each waits until the GPU has finished the copy
+  std::atomic<std::uint64_t> colorMapCycles{0};  // ... the GS thread's cycles in them (colorReadNs also holds the dispatch and the copy out)
+  std::atomic<std::uint64_t> colorMapLongest{0}; // ... the longest since the stutter recorder last took it
   std::atomic<std::uint64_t> bustedNs{0};        // HP2_BUSTED_LOG diagnostic block in GpuTexture (GS thread nanoseconds)
   std::atomic<std::uint64_t> colorStores{0};    // StoreTargetColor runs (read-back picture written into GS memory)
   std::atomic<std::uint64_t> colorStoreNs{0};    // ... and the GS thread's nanoseconds in them
@@ -73,6 +77,11 @@ inline SwapRing swaps;
 inline std::atomic<int> phase{-1};
 inline std::atomic<bool> turbo{false};
 inline void Add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
+inline void NoteColorMap(std::uint64_t cycles) {  // (GS thread)
+  Add(g.colorMaps, 1);
+  Add(g.colorMapCycles, cycles);
+  if (cycles > g.colorMapLongest.load(std::memory_order_relaxed)) g.colorMapLongest.store(cycles, std::memory_order_relaxed);
+}
 inline std::uint64_t Get(const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); }
 
 }  // namespace perf
