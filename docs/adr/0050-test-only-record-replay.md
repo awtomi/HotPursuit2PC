@@ -26,12 +26,20 @@ The causes are all the PC's time reaching the guest:
   What is heard is unchanged.
 - The clock of a recording is the refresh (the pad is written once per refresh, and with the virtual clock the refresh is a
   fixed point of guest execution). The file holds the pad at every change, the state every 30 refreshes
-  (`HP2_CHECK_EVERY`), the autopilot's step marks, pictures and dumps, the build id and settings, and a checksum of its
-  content; a changed or cut file is refused.
+  (`HP2_CHECK_EVERY`), the autopilot's step marks, pictures and dumps, the build id and settings, the last refresh, and a
+  checksum of all of that; a changed or cut file is refused, as is a check without state values or an end before the last
+  check. Format `HP2REC 2`. `HP2REC 1` (checksum without the end number) still loads, with the line
+  `old format: end not protected`: older builds write only that, and old-against-new comparisons record with the old build.
+  A changed end cannot make such a file pass (too low: refused or a shorter tail of pad input; too high: ended early).
 - State compared: loop counter, simulated time, race time, loop time, the three generator seeds, the player's position,
   velocity and axis, the 12 car positions, the screen name. `HP2_RAMHASH=1` while recording adds a hash of all of RAM.
-  The first mismatch is logged with refresh, loop counter and the values' names, and the run stops
-  (`HP2_REPLAY_KEEP=1`: goes on, and logs the first mismatch of each further value).
+  The first mismatch is logged with refresh, loop counter and the values' names, and a state mismatch stops the run
+  (`HP2_REPLAY_KEEP=1`: goes on, and logs the first mismatch of each further value). A difference of the RAM hash alone does
+  not stop it: the verdict reports state and RAM apart.
+- What must be equal: everything recorded (default), or the state alone (`HP2_REPLAY_REQUIRE=state`, `route-test.ps1
+  -Require state`), for builds or settings whose RAM differs for a known harmless reason (depth read-back of the sun glare).
+- Exit code: 0 only for a passed replay; 20 mismatch, 21 refused (file or settings), 22 ended early, 23 nothing compared.
+  `native-test.ps1` and `route-test.ps1` pass it on.
 - Nothing is written into guest memory beyond what the runtime writes anyway; the seed is not set, since the virtual Count
   already fixes it.
 - Test-only, everything that is made deterministic: Count and timers, refresh delivery, streamed sound progress, effect voice
@@ -44,7 +52,8 @@ HP2_RECORD=<file.hp2rec>   with the nfshp2-autotest.exe of preset autotest
 # replay, on a new data folder, same HP2_FPS
 HP2_REPLAY=<file.hp2rec>
 ```
-The log ends with `replay: OK: N of N checks equal` or `replay: FAILED ...`. Set `HP2_BUILD_ID` to note the build.
+The log ends with `replay: OK: game state equal in N of N checks ...` or `replay: FAILED (...)`. The autotest exe names its
+own commit (`-dirty` with changed tracked files), looked up at every build (`tools/build-id.cmake`).
 For an old-against-new comparison, record with the old build and replay with the new one: frames at the same refresh show the
 same moment as long as the checks stay equal. A build that changes game behaviour (as seen by the guest) diverges, and the
 log says where.

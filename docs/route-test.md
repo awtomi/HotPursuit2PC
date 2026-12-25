@@ -51,7 +51,9 @@ pwsh tools/route-test.ps1 -Replay .cache\route\rec1     # the same input again, 
 ```
 The live autopilot run stays the default. A recording or replay run uses the virtual clock, so its frame times are
 not the live run's (slower frames, ADR 0050); compare a replay with another replay of the same recording (`-Against`), not with the accepted baseline.
-A step fails if the replay does not end with all checks equal.
+A step fails if the replay does not end with all checks equal, and the script then ends with the replay's exit code (ADR
+0050): 20 mismatch, 21 refused, 22 ended early, 23 nothing compared. `-Require state` lets a difference of a recorded RAM
+hash pass (another render scale, the HD filter); the game state must still be equal.
 
 ## Limits
 - The driving differs from run to run (rivals, traffic, crashes), so the `finish` step in particular has wide tolerances:

@@ -4,6 +4,8 @@
   scripted pad presses, faster than real time by default, and collect the pictures and a short log summary.
   Everything goes to <repo>\.cache\native\test\<date time>\ (git-ignored): at_<s>.png (game frame), shot_<s>.png (window,
   post-processing and settings menu included), native.log.
+  With HP2_REPLAY set (ADR 0050) the script's exit code is the replay's: 0 passed, 20 mismatch, 21 refused, 22 ended early,
+  23 nothing compared, any other the game's own.
 .PARAMETER Until      game seconds to run (59.94 refreshes per second; the game's own time, independent of the PC's speed)
 .PARAMETER Press      HP2_PRESS script, e.g. "start@124-124.3,cross@176-176.3" (game seconds)
 .PARAMETER DumpAt     game seconds for game-frame pictures, e.g. "130,176"
@@ -98,7 +100,8 @@ try {
   Push-Location $repo
   # real-time limit as a safety net: the game-time limit (--until) ends the run
   $codeArgs = if ($Code) { @('--code', (Resolve-Path $Code).Path) } else { @() }
-  & (Join-Path $out "$stem.exe") --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
+  $replaying = [bool]$env:HP2_REPLAY  # (from -Env or the caller's shell)
+  &(Join-Path $out "$stem.exe") --rom $rom @codeArgs --until $Until --seconds $(if ($RealSeconds -gt 0) { $RealSeconds } else { [math]::Max(60, $Until * 2 + 60) }) 2>&1 | Out-Null
   $code = $LASTEXITCODE
 } finally {
   Pop-Location
@@ -122,6 +125,14 @@ foreach ($f in Get-ChildItem $out -File | Where-Object { $_.Name -match '^(at|sh
 }
 
 $log = Join-Path $run 'native.log'
+$replayLine = ''
+if ($replaying) {
+  # a replay passes only on the game's own "OK" verdict: an exe without the replay code (another -Preset) ends with 0 and none
+  $verdict = Select-String -Path $log -Pattern '^replay: (OK:|FAILED )' | Select-Object -Last 1
+  if ($code -eq 0 -and -not ($verdict -and $verdict.Line.StartsWith('replay: OK:'))) { $code = 23 }
+  $replayLine = if ($verdict -and ($code -eq 0 -or -not $verdict.Line.StartsWith('replay: OK:'))) { "$($verdict.Line) (exit $code)" }
+  else { "replay: FAILED (no passing verdict in the log, exit $code)" }
+}
 "data: $data"
 Test-RunDisplay $screen $log
 "run: $run  (exit $code, $([math]::Round($watch.Elapsed.TotalSeconds)) s real for $Until s of game)"
@@ -130,3 +141,4 @@ if ($perf) { "speed: refreshes/s min $([math]::Round(($perf | Measure-Object -Mi
 $pattern = '^(Stopped|Ran |Turbo|Audio|menu|hook |fast boot)' + $(if ($Grep) { "|$Grep" } else { '' })
 Select-String -Path $log -Pattern $pattern | Select-Object -First 40 | ForEach-Object { $_.Line.Substring(0, [math]::Min(220, $_.Line.Length)) }
 Get-ChildItem $run -Filter *.png | ForEach-Object { "picture: $($_.FullName)" }
+if ($replaying) { $replayLine; exit $code }  # 0 passed, 20 mismatch, 21 refused, 22 ended early, 23 nothing compared
