@@ -8,6 +8,7 @@
 #include <string>
 
 #include "gs_lowres.h"
+#include "hw_budget.h"
 #include "overlay.h"
 
 namespace fs = std::filesystem;
@@ -46,6 +47,45 @@ TEST(the_environment_wins_over_the_setting) {
   CHECK(lowres::Wanted("1", false));
   CHECK(lowres::Wanted("", true));
   CHECK(!lowres::Wanted("x", false));
+}
+
+TEST(automatic_resolution_is_one_more_value_and_an_old_ini_reads_as_before) {
+  const std::wstring ini = ui::IniPath();
+  REQUIRE(ini.find(L"lowres-default-tests") != std::wstring::npos);
+  std::error_code ec;
+  fs::remove(ini, ec);
+  hw::HwProfile strong;
+  strong.vramDedicated = 8ull << 30;
+  strong.featureLevel = 110;
+  strong.physicalCores = 8;
+  strong.ramBytes = 16ull << 30;
+  ui::SetAutoHardware(strong);
+  ui::SetOutputHeight(1440);
+  const auto number = [&](const wchar_t* key) { return static_cast<int>(GetPrivateProfileIntW(L"graphics", key, -1, ini.c_str())); };
+
+  CHECK_EQ(ui::Load().resolution, 3);  // no file: the default stays 4x (automatic is written by the first run only)
+  WritePrivateProfileStringW(L"graphics", L"resolution", L"5", ini.c_str());
+  ui::Settings s = ui::Load();
+  CHECK_EQ(s.resolution, 5);
+  ui::Save(s);
+  CHECK_EQ(number(L"resolution"), 5);
+  CHECK_EQ(number(L"resolution_automatic"), -1);  // no new key in an existing file
+
+  s.resolution = 7;
+  CHECK_EQ(ui::ResolutionScale(s), 4);
+  ui::Save(s);
+  CHECK_EQ(number(L"resolution"), 3);  // an older version reads 4x
+  CHECK_EQ(number(L"resolution_automatic"), 4);
+  CHECK_EQ(ui::Load().resolution, 7);
+  ui::SetOutputHeight(1080);
+  CHECK_EQ(ui::ResolutionScale(s), 3);
+  WritePrivateProfileStringW(L"graphics", L"resolution", L"0", ini.c_str());  // changed by something else: that wins
+  CHECK_EQ(ui::Load().resolution, 0);
+  s.resolution = 1;
+  ui::Save(s);
+  CHECK_EQ(number(L"resolution_automatic"), -1);
+  ui::SetOutputHeight(0);
+  fs::remove(ini, ec);
 }
 
 MINITEST_MAIN()

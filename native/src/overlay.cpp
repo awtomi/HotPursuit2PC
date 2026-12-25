@@ -4,6 +4,7 @@
 #include "overlay.h"
 
 #include "audio_ini.h"
+#include "auto_scale.h"
 #include "deadzone_ini.h"
 #include "rumble_ini.h"
 #include "hd_option.h"
@@ -12,6 +13,8 @@
 #include "frame_rate.h"
 #include "nav_repeat.h"
 #include "monitor_enum.h"
+#include "adapter_pick.h"  // (after monitor_enum.h: NOMINMAX before windows.h)
+#include "hwinfo.h"
 #include "overlay_ini.h"
 #include "tab_slide.h"
 #include "row_help.h"
@@ -22,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 
 namespace ui {
@@ -45,7 +49,7 @@ std::atomic<int> g_legendOverride{-1};  // SetLegendDevice
 using Item = SettingInfo;
 const Item kItems[] = {
     {L"renderer", L"Renderer", &Settings::renderer, 2, {L"Software", L"GPU"}},
-    {L"resolution", L"Internal resolution", &Settings::resolution, 7, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x"}},
+    {L"resolution", L"Internal resolution", &Settings::resolution, 8, {L"1x (native)", L"2x", L"3x", L"4x", L"6x", L"8x", L"16x", L"Automatic"}},
     {L"framerate", L"Frame rate", &Settings::frameRate, 7,
      {L"30 (original)", L"60", L"120 FPS (Experimental)", L"180 FPS (3x, Experimental)", L"240 FPS (4x, Experimental)", L"360 FPS (6x, Experimental)",
       L"Auto-match (Experimental)"}},
@@ -211,7 +215,48 @@ int OptionOf(const monpick::Saved& sv) {  // the option naming that identity (0:
   return i < 0 ? 0 : i + 1;
 }
 
+// Automatic internal resolution: the screen's lines and the hardware's cap. Asked from the window, GS and launcher threads.
+std::atomic<int> g_outputLines{0};  // SetOutputHeight
+std::mutex g_autoMutex;
+std::vector<monpick::MonInfo> g_autoMons;  // (its own list: g_mons is the window thread's)
+bool g_autoMonsReady = false, g_autoHwReady = false;
+int g_autoLevel = 0;
+hw::Preset g_autoPreset = hw::Preset::Ultra;
+void SetAutoHardwareLocked(const hw::HwProfile& p) {
+  g_autoLevel = p.featureLevel;
+  g_autoPreset = autoscale::Hardware(p);
+  g_autoHwReady = true;
+}
+
 }  // namespace
+
+void SetOutputHeight(int lines) { g_outputLines = lines; }
+void SetAutoHardware(const hw::HwProfile& profile) {
+  std::lock_guard<std::mutex> lock(g_autoMutex);
+  SetAutoHardwareLocked(profile);
+}
+int ResolutionScale(const Settings& s) {
+  if (s.resolution != autoscale::kIndex) return gpuscale::kScales[std::clamp(s.resolution, 0, gpuscale::kScaleCount - 1)];
+  std::lock_guard<std::mutex> lock(g_autoMutex);
+  if (!g_autoHwReady) {
+    hw::HwProfile p;
+    gpuadapter::Card card;
+    if (gpuadapter::Read(card)) gpuadapter::Apply(card, p);
+    p.physicalCores = hw::PhysicalCores();
+    p.ramBytes = hw::InstalledRam();
+    SetAutoHardwareLocked(p);
+  }
+  int lines = g_outputLines;
+  if (lines <= 0) {
+    if (!g_autoMonsReady) {
+      g_autoMons = monenum::Infos(monenum::Enumerate());
+      g_autoMonsReady = true;
+    }
+    const int i = monpick::ChooseMonitor(g_autoMons, g_iniMon.id, g_iniMon.device, g_iniMon.w, g_iniMon.h);
+    if (i >= 0) lines = g_autoMons[static_cast<std::size_t>(i)].h;
+  }
+  return autoscale::Scale(lines, g_autoLevel, g_autoPreset);
+}
 
 int MonitorOptionCount() {
   EnsureMons();
@@ -235,6 +280,8 @@ void RefreshMonitors(Settings& s) {
   g_monsReady = false;
   s.monitor = OptionOf(cur);
   g_pend.monitor = OptionOf(pend);
+  std::lock_guard<std::mutex> lock(g_autoMutex);
+  g_autoMonsReady = false;
 }
 
 std::wstring IniPath() { return userdata::IniPath().wstring(); }  // the player's data root (userdata.h)
@@ -249,6 +296,7 @@ Settings Load() {
     const int v = static_cast<int>(GetPrivateProfileIntW(L"graphics", Key(i), s.*kItems[i].field, ini.c_str()));
     s.*kItems[i].field = std::clamp(v, 0, kItems[i].count - 1);
   }
+  s.resolution = LoadResolution(L"graphics", ini, Settings{}.resolution);
   if (GetPrivateProfileIntW(L"graphics", L"language", -1, ini.c_str()) == static_cast<UINT>(-1)) s.language = i18n::Detect();
   {  // HD Textures: [textures] replace (0 = original) and hd_scale, the launcher's keys; HP2_TEX_REPLACE / HP2_HD_SCALE win as in the texture pack
     bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
@@ -280,7 +328,7 @@ Settings Load() {
   if (const char* e = std::getenv("HP2_LETTERBOX_WIDE")) s.letterboxWide = std::atoi(e) ? 1 : 0;
   if (const char* e = std::getenv("HP2_ANISO")) s.aniso = std::clamp(std::atoi(e), 0, 4);
   if (const char* e = std::getenv("HP2_AA")) s.antialias = std::clamp(std::atoi(e), 0, 2);  // 2: right half only
-  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, 6);  // 0 1x ... 5 8x, 6 16x
+  if (const char* e = std::getenv("HP2_RES")) s.resolution = std::clamp(std::atoi(e), 0, autoscale::kIndex);  // 0 1x ... 5 8x, 6 16x, 7 automatic
   if (const char* e = std::getenv("HP2_VSYNC")) s.vsync = std::atoi(e) ? 1 : 0;
   return s;
 }
@@ -294,10 +342,29 @@ void WriteIfChanged(const wchar_t* section, const wchar_t* key, const std::wstri
 }
 }  // namespace
 
+int LoadResolution(const wchar_t* section, const std::wstring& ini, int fallback) {
+  // (a number past 16x in the file means 16x, as it always did: only the mark makes it automatic)
+  const int v = std::clamp(static_cast<int>(GetPrivateProfileIntW(section, L"resolution", fallback, ini.c_str())), 0, gpuscale::kScaleCount - 1);
+  return autoscale::FromIni(v, static_cast<int>(GetPrivateProfileIntW(section, autoscale::kMarkKey, 0, ini.c_str())));
+}
+void SaveResolution(const Settings& s, const wchar_t* section, const std::wstring& ini) {
+  if (s.resolution == autoscale::kIndex) {
+    const int real = autoscale::IndexOf(ResolutionScale(s));
+    WriteIfChanged(section, L"resolution", std::to_wstring(real), ini);
+    WriteIfChanged(section, autoscale::kMarkKey, std::to_wstring(real + 1), ini);
+    return;
+  }
+  WriteIfChanged(section, L"resolution", std::to_wstring(s.resolution), ini);
+  wchar_t mark[16] = {};
+  if (GetPrivateProfileStringW(section, autoscale::kMarkKey, L"", mark, 16, ini.c_str()))
+    WritePrivateProfileStringW(section, autoscale::kMarkKey, nullptr, ini.c_str());
+}
+
 void Save(const Settings& s) {
   i18n::Set(s.language);
   const std::wstring ini = IniPath();
-  for (int i = 0; i < kItemCount; ++i) WriteIfChanged(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field), ini);
+  for (int i = 0; i < kItemCount; ++i)
+    if (kItems[i].field != &Settings::resolution) WriteIfChanged(L"graphics", Key(i), std::to_wstring(s.*kItems[i].field), ini);
   audioini::Save(ini, s.vol);
   deadzone::Save(ini, s.deadzone);
   rumble::Save(ini, s.rumble);
@@ -307,6 +374,7 @@ void Save(const Settings& s) {
     g_iniMon = MonitorSavedFor(s.monitor);
     monenum::SaveSaved(ini, g_iniMon);
   }
+  SaveResolution(s, L"graphics", ini);  // (after the monitor: the automatic number is the chosen screen's)
 }
 
 void SaveHd(int option) {
@@ -395,6 +463,7 @@ std::uint64_t Signature(const Settings& s) {
   mix(g_fromGame ? 1 : 0);
   mix(g_wideActive ? 1 : 0);
   mix(g_hdLive ? 1 : 0);
+  mix(static_cast<std::uint64_t>(g_outputLines.load()));  // (the automatic resolution's number)
   mix(static_cast<std::uint64_t>(g_legendOverride.load() + 2));
   mix(static_cast<std::uint64_t>(glyphs::Current()));  // (the legend shows the device in use)
   for (int i = 0; i < kListCount; ++i) {
@@ -834,6 +903,7 @@ bool Render(const Settings& s, int width, int height, std::vector<std::uint32_t>
       st::Item(g, Row(p).label, label, 21, sel);
       const bool isMonitor = Row(p).field == &Settings::monitor;  // (its names are the connected monitors)
       std::wstring name = isMonitor ? MonitorOptionLabel(g_pend.monitor) : i18n::T(Row(p).names[g_pend.*Row(p).field]);
+      if (Row(p).field == &Settings::resolution && g_pend.resolution == autoscale::kIndex) name = i18n::F(L"Automatic ({0})", {std::to_wstring(ResolutionScale(g_pend)) + L"x"});
       if (Row(p).field == &Settings::hdTextures && g_pend.hdTextures > 0 && !g_hdLive) name += std::wstring(L" ") + i18n::T(L"(restart)");
       if (Row(p).field == &Settings::aspect && (g_pend.aspect == 0) != g_wideActive) name += std::wstring(L" ") + i18n::T(L"(restart)");  // 16:9 <-> 4:3
       const std::wstring shown = sel ? L"‹  " + name + L"  ›" : name;

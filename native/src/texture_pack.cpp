@@ -236,7 +236,7 @@ void Init() {
   if (const char* e = std::getenv("HP2_TEX_MIPSKIP_AUTO")) g_mipSkipAuto = std::atoi(e) != 0;
   {
     int res = static_cast<int>(GetPrivateProfileIntW(L"graphics", L"resolution", 3, ini.c_str()));
-    if (const char* e = std::getenv("HP2_RES")) res = std::atoi(e);
+    if (const char* e = std::getenv("HP2_RES"); e && std::atoi(e) != gpuscale::kScaleCount) res = std::atoi(e);  // (7, automatic: the number main.cpp wrote)
     g_drawScaleAtLoad = gpuscale::kScales[std::clamp<int>(res, 0, static_cast<int>(std::size(gpuscale::kScales)) - 1)];
   }
   bool replace = GetPrivateProfileIntW(L"textures", L"replace", 1, ini.c_str()) != 0;
