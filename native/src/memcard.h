@@ -24,4 +24,9 @@ unsigned CommittedWrites();
 // The line to log about it, once; empty otherwise.
 std::string TakeBackupReport();
 
+// Development (stall_record.h, HP2_STALL_LOG): the time of one Service call, at refresh `refresh`; and once a save has been over for
+// a second, the line with the time of each of its phases (empty otherwise).
+void NoteCallTime(double ms, std::uint64_t refresh);
+std::string TakeSaveTimes(std::uint64_t refresh);
+
 }  // namespace mc
