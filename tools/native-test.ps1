@@ -70,7 +70,7 @@ if (-not $NoBuild) {
   $dll = Join-Path $out 'hp2code.dll'
   $newest = Get-ChildItem (Join-Path $repo 'recomp') -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if (-not (Test-Path $dll) -or $newest.LastWriteTime -gt (Get-Item $dll).LastWriteTime) {
-    & (Join-Path $repo '.cache\build\release\recomp\hp2recomp.exe') package (Join-Path $rom 'SLUS_203.62') $dll | Select-Object -Last 1
+    & (Join-Path $repo ".cache\build\$Preset\recomp\hp2recomp.exe") package (Join-Path $rom 'SLUS_203.62') $dll | Select-Object -Last 1
   }
   # tests run their own copy, so a game the user has open is not disturbed (a running exe cannot be replaced)
   Copy-Item (Join-Path $repo ".cache\build\$Preset\native\nfshp2.exe") (Join-Path $out "$stem.exe") -Force
