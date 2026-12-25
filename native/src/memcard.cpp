@@ -6,6 +6,7 @@
 // succeeded; the content it had before is then kept in <saves>\_previous\<card path>. A write cut short changes nothing.
 #include "memcard.h"
 #include "save_phases.h"
+#include "stall_record.h"
 #include "userdata.h"
 
 #include <windows.h>
@@ -136,8 +137,12 @@ bool IsTemp(const fs::path& p) { return p.extension() == kTempSuffix; }
 savephase::Save g_save;  // (the game thread only)
 class PhaseTimer {
  public:
-  explicit PhaseTimer(savephase::Phase p) : phase_(p), from_(std::chrono::steady_clock::now()) {}
-  ~PhaseTimer() { g_save.Add(phase_, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from_).count()); }
+  explicit PhaseTimer(savephase::Phase p) : phase_(p) {
+    if (stall::g_on) from_ = std::chrono::steady_clock::now();
+  }
+  ~PhaseTimer() {  // (off: no clock read, nothing added, no line)
+    if (stall::g_on) g_save.Add(phase_, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from_).count());
+  }
   PhaseTimer(const PhaseTimer&) = delete;
   PhaseTimer& operator=(const PhaseTimer&) = delete;
 
