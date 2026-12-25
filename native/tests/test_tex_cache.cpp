@@ -315,6 +315,94 @@ TEST(hidden_colour_restored_ahead_and_alpha_reject) {
   CHECK(texcache::Load(reader, *e, 8, 8, dirt2.data(), 0, img, note) == texcache::Use::Png);
 }
 
+TEST(entries_blended_by_an_older_wrap_rule_use_their_png) {
+  Pack p;
+  // cut-out art: like colours at both sides, opaque at the right edge only (the speedometer's face)
+  std::vector<u32> cut(32 * 32), whole(32 * 32);
+  for (std::size_t i = 0; i < cut.size(); ++i) {
+    const std::size_t x = i % 32, y = i / 32;
+    const int v = x == 0 ? 0 : x == 31 ? 6 : x < 16 ? 20 : 120;
+    cut[i] = Rgba(v, v, v, x >= 8 && y >= 8 && y < 24 ? 128 : 0);
+    whole[i] = Rgba(v, v, v, y >= 8 && y < 16 ? 0 : 128);
+  }
+  const std::uint64_t hc = p.Add(cut, 32, 32, Enlarge(cut, 32, 32, false), true);
+  const std::uint64_t hw = p.Add(whole, 32, 32, Enlarge(whole, 32, 32, false), true);
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  REQUIRE(reader.Find(hc) != nullptr && reader.Find(hw) != nullptr);
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  texcache::IndexEntry c = *reader.Find(hc), w = *reader.Find(hw);
+  CHECK((c.flags & texcache::kWrapRule3) != 0);
+  CHECK(texcache::Load(reader, c, 32, 32, cut.data(), 0, img, note) == texcache::Use::Image);
+  constexpr std::uint8_t kOld = texcache::kChecked | texcache::kRestored | texcache::kZeroAlpha;
+  constexpr std::uint8_t kOld2 = kOld | texcache::kWrapRule2;
+  for (const std::uint8_t flags : {kOld, kOld2}) {  // (as an earlier version prepared them)
+    c.flags = w.flags = flags;
+    CHECK(texcache::Load(reader, c, 32, 32, cut.data(), 0, img, note) == texcache::Use::Png);
+    CHECK(texcache::Load(reader, w, 32, 32, whole.data(), 0, img, note) == texcache::Use::Image);  // (the rule is the same for it)
+  }
+}
+
+TEST(png_in_place_of_a_checked_entry_keeps_the_hidden_colours) {
+  Pack p;
+  // opaque art at the right edge only (the old rules blended it), with its own colour (more blue) under the transparent texels
+  std::vector<u32> art(32 * 32);
+  for (std::size_t i = 0; i < art.size(); ++i) {
+    const std::size_t x = i % 32, y = i / 32;
+    const int v = x == 0 ? 0 : x == 31 ? 6 : x < 16 ? 20 : 120;
+    art[i] = x >= 8 && y >= 8 && y < 24 ? Rgba(v, v, v, 128) : Rgba(v, v, v + 60, 0);
+  }
+  const std::uint64_t h = p.Add(art, 32, 32, Enlarge(art, 32, 32, false), true);
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  auto* e = const_cast<texcache::IndexEntry*>(reader.Find(h));  // (the reader's own index, not a const object)
+  REQUIRE(e != nullptr);
+  e->flags = texcache::kChecked | texcache::kRestored | texcache::kZeroAlpha;  // (as an earlier version prepared it)
+  const std::wstring png = (p.root / L"replace" / texpack::DumpName(h, 32, 32)).wstring();
+  // (the last level is the texture's own size, whatever levels the load dropped)
+  const auto hidden = [&](const std::unique_ptr<texpack::Image>& i) { return i->texels[i->texels.size() - 32 * 32 + 7 * 32 + 20]; };
+  const auto checked = texpack::LoadReplacement(h, png, 32, 32, art.data(), &reader, e->stamp);
+  REQUIRE(checked != nullptr);
+  CHECK_EQ(hidden(checked), Rgba(120, 120, 180, 0));
+  const auto plain = texpack::LoadReplacement(h, png, 32, 32, art.data());  // (no prepared entry: bled, as before)
+  REQUIRE(plain != nullptr);
+  CHECK_EQ(hidden(plain), Rgba(120, 120, 120, 0));
+}
+
+// The builder must remake what an older rule restored: entries without kWrapRule3 (flag 64).
+TEST(restored_entries_without_the_alpha_test_flag_are_made_again) {
+  Pack p;
+  std::vector<u32> dirt(8 * 8);
+  for (u32 i = 0; i < dirt.size(); ++i) dirt[i] = (i % 8) < 4 ? Rgba(120, 90, 50, 0) : Rgba(200, 200, 200, 128);
+  const std::uint64_t hd = p.Add(dirt, 8, 8, Enlarge(dirt, 8, 8, true), true);  // (restored)
+  const auto a = Smooth(8, 8);
+  p.Add(a, 8, 8, Enlarge(a, 8, 8, false), true);  // (not restored: the older rule changed nothing in it)
+  REQUIRE(BuildIt(p).ok);
+  const fs::path file = texcache::CachePath(p.root);
+  {  // the flag taken off both entries, as an earlier version wrote them
+    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+    texcache::Header header{};
+    f.read(reinterpret_cast<char*>(&header), sizeof header);
+    std::vector<texcache::IndexEntry> index(header.count);
+    const auto bytes = static_cast<std::streamsize>(index.size() * sizeof(texcache::IndexEntry));
+    f.seekg(static_cast<std::streamoff>(header.indexOffset));
+    f.read(reinterpret_cast<char*>(index.data()), bytes);
+    for (auto& e : index) e.flags = static_cast<std::uint8_t>(e.flags & ~texcache::kWrapRule3);
+    f.seekp(static_cast<std::streamoff>(header.indexOffset));
+    f.write(reinterpret_cast<const char*>(index.data()), bytes);
+    REQUIRE(f.good());
+  }
+  const auto r = BuildIt(p);
+  REQUIRE(r.ok);
+  CHECK_EQ(r.reused, 1u);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(file));
+  CHECK((reader.Find(hd)->flags & texcache::kWrapRule3) != 0);
+}
+
 TEST(damage_and_cancel) {
   Pack p;
   const auto a = Smooth(8, 8);
