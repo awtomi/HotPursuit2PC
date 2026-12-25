@@ -13,7 +13,7 @@ namespace st = hp2style;
 constexpr float kHead = 44, kRowH = 30, kRowTop = 52, kDividerGap = 14, kFoot = 34;
 constexpr int kRaceRows = 8, kMenuRows = 3;
 constexpr float kLabelX = 20, kLabelW = 230, kGlyphRight = 400, kGlyphH = 20;
-constexpr ARGB kAmber = 0xFFFF8C1A, kSteelBlue = 0xFF5B8DB8, kSteelLine = 0xFF6A7884;
+constexpr ARGB kAmber = 0xFFFF8C1A, kSteelBlue = 0xFF5B8DB8;
 
 struct Row {
   const wchar_t* label;

@@ -38,7 +38,6 @@ class Selection {
   // plain: only i; ctrl: toggles i; shift: the range from the anchor to i (added to the selection with ctrl, else replacing it).
   void Click(int i, bool ctrl, bool shift);
   std::vector<int> Indices() const;
-  int Anchor() const { return anchor_; }
 
  private:
   std::vector<char> on_;
