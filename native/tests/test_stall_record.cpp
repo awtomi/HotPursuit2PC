@@ -172,3 +172,20 @@ TEST(watch_line) {
         "GSHOLD 480 ms, GS thread stood at 'Draw' (3 marks on) | CPU ms: gs 0.0, window 0.0, game 470.0 | page faults 2 (whole process, soft and hard)"
         " | watcher late 1 ms | game in: refresh still queued at the GS; window in: idle wait");
 }
+
+TEST(a_hold_names_the_last_outside_event_near_it) {
+  stall::Events e;
+  CHECK(e.Near(10000, 10500).empty());
+  e.Note(stall::Event::AudioDefaultChanged, 7000);  // 3 s before: not near
+  CHECK(e.Near(10000, 10500).empty());
+  e.Note(stall::Event::DisplayChange, 9000);
+  CHECK(e.Near(10000, 10500) == " | near: display change, 1000 ms before it began");
+  e.Note(stall::Event::AudioLost, 10200);
+  CHECK(e.Near(10000, 10500) == " | near: audio output lost, during it");
+  e.Note(stall::Event::AudioOpenAgain, 12000);
+  CHECK(e.Near(10000, 10500) == " | near: audio output open again, 1500 ms after it ended");
+  e.Note(stall::Event::DeviceChange, 12500);  // 2000 ms after: not less than 2 s
+  CHECK(e.Near(10000, 10500) == " | near: audio output open again, 1500 ms after it ended");
+  CHECK(stall::ClockText(9, 5, 3, 7) == " (at 09:05:03.007)");
+  for (const char* n : stall::kEventNames) CHECK(n && *n);
+}

@@ -561,8 +561,25 @@ class GsWatcher {
     QueryPerformanceCounter(&qpc0);
     const std::uint64_t tsc0 = __rdtsc();
     int lines = 0;
+    struct Waiting {  // a line waits kNearEventMs after its hold, for an outside event that only shows afterwards
+      std::int64_t fromMs, toMs;
+      std::string text;
+    };
+    std::vector<Waiting> waiting;
+    const auto release = [&](bool all) {
+      while (!waiting.empty() && (all || stall::NowMs() - waiting.front().toMs >= stall::kNearEventMs)) {
+        const Waiting& w = waiting.front();
+        std::string line = w.text + stall::g_events.Near(w.fromMs, w.toMs);
+        {
+          const std::lock_guard<std::mutex> lock(mutex_);
+          lines_.push_back(std::move(line));
+        }
+        waiting.erase(waiting.begin());
+      }
+    };
     while (!quit.stop_requested() && lines < 500) {
       Sleep(static_cast<DWORD>(stall::kWatchPeriodMs));
+      release(false);
       stall::Sample s;
       s.mark = stall::g_mark.load(std::memory_order_relaxed);
       if (!stall::MarkMoves(s.mark)) continue;  // (no GS thread has begun)
@@ -582,10 +599,10 @@ class GsWatcher {
       GetLocalTime(&st);
       char clock[32];
       snprintf(clock, sizeof clock, " (ended %02u:%02u:%02u.%03u)", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-      std::string line = stall::Describe(held, s.ms / static_cast<double>(tsc - tsc0)) + clock;
-      const std::lock_guard<std::mutex> lock(mutex_);
-      lines_.push_back(std::move(line));
+      const std::int64_t endMs = stall::NowMs();
+      waiting.push_back({endMs - static_cast<std::int64_t>(held.ms), endMs, stall::Describe(held, s.ms / static_cast<double>(tsc - tsc0)) + clock});
     }
+    release(true);
   }
   std::mutex mutex_;
   std::vector<std::string> lines_;

@@ -891,6 +891,22 @@ void ToggleMenu() {
   g_overlayDirty = g_redraw = true;
 }
 
+// Stall record (report 53r): one line with the clock and the number of monitors before and after a display or device change,
+// and the event for the watcher. Nothing while the record is off. (Window thread.)
+int g_monitorsSeen = 0;  // the count of the line before (set when the window is made)
+void NoteDisplayEvent(const char* what, stall::Event event) {
+  if (!stall::g_on) return;
+  stall::NoteEvent(event);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char text[128];
+  const int monitors = GetSystemMetrics(SM_CMONITORS);
+  std::snprintf(text, sizeof text, "%s, %d monitor(s), %d before%s", what, monitors, g_monitorsSeen,
+                stall::ClockText(st.wHour, st.wMinute, st.wSecond, st.wMilliseconds).c_str());
+  present::Note(text);
+  g_monitorsSeen = monitors;
+}
+
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_SYSCOMMAND:
@@ -909,12 +925,22 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_DISPLAYCHANGE:  // a monitor was plugged / unplugged or changed mode: the list is read again and the window is put back on the chosen monitor
+      NoteDisplayEvent("display change: before", stall::Event::DisplayChange);
       if (g_d3dActive) present::InvalidateRefreshHz();
       ui::RefreshMonitors(g_settings);
       PlaceOnChosenMonitor(h);
       NoteMonitorState();
       g_overlayDirty = g_redraw = true;
+      NoteDisplayEvent("display change: after", stall::Event::DisplayHandled);
       return DefWindowProcW(h, m, w, l);
+    case WM_DEVICECHANGE:  // (top-level windows get the device tree broadcast without asking; only noted)
+      if (!stall::g_on) break;
+      NoteDisplayEvent("device change: before", stall::Event::DeviceChange);
+      {
+        const LRESULT handled = DefWindowProcW(h, m, w, l);
+        NoteDisplayEvent("device change: after", stall::Event::DeviceHandled);
+        return handled;
+      }
     case WM_DPICHANGED: {  // the window moved to a monitor with another scale (or the scale was changed): all rects are physical pixels
       const bool full = !(GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW);  // borderless full screen: never resized, it stays on its monitor rectangle
       if (dpiutil::UseSuggestedRect(full)) {
@@ -1139,6 +1165,7 @@ void WindowThread() {
     if (HICON smallIcon = appid::Load(GetSystemMetrics(SM_CXSMICON))) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
   }
   if (g_noActivate && !g_displayMissing) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);  // HP2_NO_ACTIVATE: shown without taking the keyboard focus
+  if (stall::g_on) g_monitorsSeen = GetSystemMetrics(SM_CMONITORS);
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
   if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();
   ApplyDisplayMode(g_hwnd);

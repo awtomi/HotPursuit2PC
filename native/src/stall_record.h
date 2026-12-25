@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -221,5 +222,60 @@ class Scope {
   Hold outer_;
   Site outerStep_ = Site::Count;
 };
+
+// Outside events a stall may belong to (report 53r: the audio output device and the displays). Noted by the audio and window
+// threads only with the record on; the watcher names the last one near a hold. Kinds and times only, never a device's name.
+enum class Event { None, AudioLost, AudioDefaultChanged, AudioOpenAgain, DisplayChange, DisplayHandled, DeviceChange, DeviceHandled, Count };
+inline constexpr std::array<const char*, static_cast<std::size_t>(Event::Count)> kEventNames = {
+    "none", "audio output lost", "audio default device changed", "audio output open again", "display change", "display change handled",
+    "device change", "device change handled"};
+inline constexpr std::int64_t kNearEventMs = 2000;
+inline std::int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+class Events {
+ public:
+  void Note(Event e, std::int64_t ms) {  // (any thread: one store per event)
+    const std::uint32_t n = next_.fetch_add(1, std::memory_order_relaxed);
+    slots_[n % kSize].store(static_cast<std::uint64_t>(ms) << 4 | static_cast<std::uint64_t>(e), std::memory_order_relaxed);
+  }
+  // " | near: ..." for the latest event less than kNearEventMs before or after the hold [from, to]; empty: none.
+  std::string Near(std::int64_t from, std::int64_t to) const {
+    Event best = Event::None;
+    std::int64_t bestMs = 0;
+    for (const auto& slot : slots_) {
+      const std::uint64_t v = slot.load(std::memory_order_relaxed);
+      const Event e = static_cast<Event>(v & 15);
+      const auto ms = static_cast<std::int64_t>(v >> 4);
+      const std::int64_t gap = ms < from ? from - ms : ms > to ? ms - to : 0;
+      if (e != Event::None && e < Event::Count && gap < kNearEventMs && (best == Event::None || ms > bestMs)) {
+        best = e;
+        bestMs = ms;
+      }
+    }
+    if (best == Event::None) return {};
+    char text[128];
+    const char* name = kEventNames[static_cast<std::size_t>(best)];
+    if (bestMs < from) std::snprintf(text, sizeof text, " | near: %s, %lld ms before it began", name, static_cast<long long>(from - bestMs));
+    else if (bestMs > to) std::snprintf(text, sizeof text, " | near: %s, %lld ms after it ended", name, static_cast<long long>(bestMs - to));
+    else std::snprintf(text, sizeof text, " | near: %s, during it", name);
+    return text;
+  }
+
+ private:
+  static constexpr std::uint32_t kSize = 64;
+  std::atomic<std::uint64_t> slots_[kSize]{};
+  std::atomic<std::uint32_t> next_{0};
+};
+inline Events g_events;
+inline void NoteEvent(Event e) {
+  if (g_on) g_events.Note(e, NowMs());
+}
+// " (at 12:33:22.123)": the clock the SLOWFRAME and GSHOLD lines use (local time).
+inline std::string ClockText(unsigned hour, unsigned minute, unsigned second, unsigned ms) {
+  char text[24];
+  std::snprintf(text, sizeof text, " (at %02u:%02u:%02u.%03u)", hour, minute, second, ms);
+  return text;
+}
 
 }  // namespace stall
