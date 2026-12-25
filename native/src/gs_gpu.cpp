@@ -3955,7 +3955,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
                static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<int>((st.prim >> 4) & 1), n);
     }
   }
-  if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+  if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, ((st.prim >> 4) & 1) != 0, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
     const float dx = gpuscale::ShiftRightKeepMargin(448.f, 512.f);
     for (int i = 0; i < n; ++i) g[i].x += dx;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
