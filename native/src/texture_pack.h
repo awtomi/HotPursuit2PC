@@ -151,12 +151,13 @@ bool RestoreHiddenColour(Image& img, const std::uint32_t* original);
 // cut-out art touching one edge only - the speedometer - does: texup::AlphaWraps) and the copy does not (wrap step >
 // 2 * inner step + 4), the copy's edge
 // texels are blended toward the mean of the two opposite edges over min(2 * scale, size / 8) texels. `original` is w x h at 1x,
-// `img` is level 0 at img.scale (levels not built yet, or an image of scale 1). True if anything changed.
+// `img` is level 0 at img.scale (levels not built yet, or an image of scale 1). A line whose original is fully transparent at one
+// edge and at least half opaque at the other (texup::CutAcrossWrap) is not blended. True if anything changed.
 bool SeamlessWrap(Image& img, const std::uint32_t* original);
 // Whether SeamlessWrap would change `img` (no change made).
 bool WrapBroken(const Image& img, const std::uint32_t* original);
 // Whether an earlier rule (1: before texcache::kWrapRule2, 2: before kWrapRule3) took the original for tiling along an axis where
-// today's does not: a prepared copy made under it may have one edge blended into the other.
+// today's does not, or has a line today's rule leaves unblended: a prepared copy made under it may have one edge blended into the other.
 bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule);
 // Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
 // becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.

@@ -4,6 +4,7 @@
 #include "hd_option.h"
 #include "texture_pack.h"
 #include "upscale.h"
+#include "wrap_stats.h"
 
 #include <windows.h>
 
@@ -330,6 +331,29 @@ TEST(seamless_wrap_still_fixes_tiling_art_with_holes) {
     CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 1));
     CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 2));
   }
+}
+
+TEST(seamless_wrap_leaves_cut_lines_of_noisy_cut_out_art_alone) {
+  // a plant: a few leaves end at one side, a few at the other; the mean alpha step still passes, those lines must not blend
+  const auto plant = EdgeArt([](std::uint32_t x, std::uint32_t y) {
+    return (x == 0 && y >= 4 && y < 8) || (x == 31 && y >= 20 && y < 24) ? 0u : 0x7Fu;
+  });
+  CHECK(texup::AlphaWraps(plant.data(), 32, 32, true));
+  texpack::Image img = Nearest4(plant);
+  const auto before = img.texels;
+  CHECK(texpack::SeamlessWrap(img, plant.data()));  // (the other lines still tile)
+  for (std::size_t y = 0; y < 128; ++y) {
+    const bool cut = (y >= 16 && y < 32) || (y >= 80 && y < 96);
+    if (!cut) CHECK_EQ(img.texels[y * 128] & 0xFFu, img.texels[y * 128 + 127] & 0xFFu);
+    for (std::size_t x = 0; cut && x < 128; ++x) CHECK_EQ(img.texels[y * 128 + x], before[y * 128 + x]);
+  }
+  CHECK(texpack::WrapRuleChanged(plant.data(), 32, 32, 1));  // (both earlier rules blended those lines)
+  CHECK(texpack::WrapRuleChanged(plant.data(), 32, 32, 2));
+  CHECK(!texpack::WrapRuleChanged(plant.data(), 32, 32, 3));
+  CHECK(texup::CutAcrossWrap(0u, 64u << 24));
+  CHECK(texup::CutAcrossWrap(128u << 24, 0u));
+  CHECK(!texup::CutAcrossWrap(0u, 63u << 24));
+  CHECK(!texup::CutAcrossWrap(128u << 24, 128u << 24));
 }
 
 TEST(half_averages) {

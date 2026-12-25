@@ -1009,6 +1009,19 @@ bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
   WrapStats(img.texels.data(), img.w, img.h, xAxis, wh, ih);
   return wh > 2.0 * ih + 4.0;
 }
+
+// The two edge texels of line j of the original along the axis, and whether its art ends there.
+bool LineCut(const u32* original, u32 w, u32 h, bool xAxis, u32 j) {
+  const std::size_t first = xAxis ? static_cast<std::size_t>(j) * w : j;
+  const std::size_t last = xAxis ? first + w - 1 : static_cast<std::size_t>(h - 1) * w + j;
+  return texup::CutAcrossWrap(original[first], original[last]);
+}
+
+bool AnyLineCut(const u32* original, u32 w, u32 h, bool xAxis) {
+  for (u32 j = 0; j < (xAxis ? h : w); ++j)
+    if (LineCut(original, w, h, xAxis, j)) return true;
+  return false;
+}
 }  // namespace
 
 bool WrapBroken(const Image& img, const std::uint32_t* original) {
@@ -1016,9 +1029,10 @@ bool WrapBroken(const Image& img, const std::uint32_t* original) {
 }
 
 bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule) {
-  if (w < 4 || h < 4) return false;
+  if (w < 4 || h < 4 || rule >= 3) return false;
   for (const bool xAxis : {true, false})
-    if (AxisTiles(original, w, h, xAxis, rule) && !AxisTiles(original, w, h, xAxis, 3)) return true;
+    if (AxisTiles(original, w, h, xAxis, rule) && (!AxisTiles(original, w, h, xAxis, 3) || AnyLineCut(original, w, h, xAxis)))
+      return true;
   return false;
 }
 
@@ -1031,6 +1045,9 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
     const u32 n = xAxis ? img.w : img.h, lines = xAxis ? img.h : img.w;
     const u32 k = std::max(1u, std::min(2 * std::max(1u, img.scale), n / 8));
     for (u32 j = 0; j < lines; ++j) {
+      const u32 s = std::max(1u, img.scale);
+      if (LineCut(original, img.w / s, img.h / s, xAxis, j / s)) continue;  // (judged on the original, as WrapRuleChanged can)
+      changed = true;
       const auto ref = [&](u32 i) -> u32& { return img.texels[xAxis ? static_cast<std::size_t>(j) * img.w + i : static_cast<std::size_t>(i) * img.w + j]; };
       const u32 e0 = ref(0), eN = ref(n - 1);
       const bool keepAlpha = (e0 >> 24) == (eN >> 24);
@@ -1053,7 +1070,6 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
         b = vb;
       }
     }
-    changed = true;
   }
   return changed;
 }

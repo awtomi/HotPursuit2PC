@@ -49,4 +49,11 @@ inline bool AlphaWraps(const std::uint32_t* p, std::uint32_t w, std::uint32_t h,
   return wrap <= 2.0 * inner + 4.0 * lines;
 }
 
+// A line whose art ends at the wrap: one of its two edge texels is fully transparent, the other at least half opaque (GS units,
+// 128 = opaque). SeamlessWrap leaves such a line alone, also on an axis AlphaWraps passes as a whole (noisy leaves pass its mean).
+inline bool CutAcrossWrap(std::uint32_t first, std::uint32_t last) {
+  const std::uint32_t a = first >> 24, b = last >> 24;
+  return (a == 0 && b >= 64) || (b == 0 && a >= 64);
+}
+
 }  // namespace texup
