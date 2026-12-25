@@ -94,6 +94,51 @@ TEST(mips_down_to_the_texture_size) {
   CHECK_EQ(img.texels[41], 0x80402010u);
 }
 
+TEST(mips_weight_colour_by_alpha) {
+  // 4 x 2 at 2x. Left block: two opaque red texels, two hidden green ones. Right block: all four hidden.
+  texpack::Image img;
+  img.w = 4;
+  img.h = 2;
+  img.scale = 2;
+  img.texels = {0x800000FFu, 0x0000FF00u, 0x00000010u, 0x00000020u,
+                0x0000FF00u, 0x800000FFu, 0x00000030u, 0x00000041u};
+  texpack::BuildMips(img);
+  REQUIRE(img.texels.size() == 10u);
+  CHECK_EQ(img.texels[8], 0x400000FFu);  // colour of the visible texels only; alpha is the plain mean of the four
+  CHECK_EQ(img.texels[9], 0x00000028u);  // nothing visible: the plain mean (a texture drawn without alpha shows it)
+}
+
+TEST(prepare_keeps_restored_colour_and_bleeds_only_without_a_restore) {
+  // the forest's dirt shoulder: the lower half is hidden dirt colour, the 2x copy lost it
+  std::uint32_t orig[16];
+  for (int i = 0; i < 16; ++i) orig[i] = i < 8 ? 0x802A2A2Au : 0x00405060u;
+  texpack::Image img;
+  img.w = img.h = 8;
+  img.scale = 2;
+  img.texels.assign(64, 0x802A2A2Au);
+  for (int i = 32; i < 64; ++i) img.texels[i] = 0;
+  texpack::Image restored = img;
+  REQUIRE(texpack::RestoreHiddenColour(restored, orig));
+  texpack::Image made = img;
+  const texpack::Prepared p = texpack::PrepareReplacement(made, orig);
+  CHECK(p.restored && !p.bled && !p.rejected);
+  CHECK_EQ(made.levels, 2u);
+  REQUIRE(made.texels.size() == 80u);
+  for (int i = 0; i < 64; ++i) CHECK_EQ(made.texels[i], restored.texels[i]);  // nothing written over the restored colour
+  // a cut-out whose hidden colour is the texture's own (black): no restore, so the bleed runs
+  for (int i = 8; i < 16; ++i) orig[i] = 0;
+  texpack::Image cut = img;
+  const texpack::Prepared q = texpack::PrepareReplacement(cut, orig);
+  CHECK(!q.restored && q.bled && !q.rejected);
+  CHECK_EQ(cut.texels[32], 0x002A2A2Au);  // the neighbour's colour, alpha still 0
+  // another picture's alpha: refused, nothing built
+  texpack::Image wrong = img;
+  for (auto& t : wrong.texels) t &= 0x00FFFFFFu;
+  const std::vector<std::uint32_t> before = wrong.texels;
+  CHECK(texpack::PrepareReplacement(wrong, orig).rejected);
+  CHECK(wrong.texels == before);
+}
+
 TEST(mip_skip_drops_the_top_levels) {
   texpack::Image img;
   img.w = 8;

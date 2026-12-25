@@ -346,6 +346,66 @@ TEST(damage_and_cancel) {
   CHECK(!reader.Open(file));
 }
 
+// The same replacement through both loaders: the cache entry (RGBA8, so the texels can be compared) and the PNG.
+TEST(png_path_and_cache_give_the_same_texels) {
+  Pack p;
+  std::vector<u32> cut(16 * 8), dirt(16 * 8);  // a cut-out over black, and hidden dirt the upscaled copy lost
+  for (u32 i = 0; i < cut.size(); ++i) {
+    cut[i] = (i % 16) < 5 ? Rgba(0, 0, 0, 0) : Rgba(40 + static_cast<int>(i % 16) * 9, 180, 60, 128);
+    dirt[i] = (i % 16) < 8 ? Rgba(120, 90, 50, 0) : Rgba(200, 200, 200, 128);
+  }
+  const auto solid = Smooth(16, 8);
+  struct Case { const std::vector<u32>* original; std::vector<u32> replacement; std::uint64_t hash; };
+  Case cases[3] = {{&cut, Enlarge(cut, 16, 8, false), 0}, {&dirt, Enlarge(dirt, 16, 8, true), 0}, {&solid, Enlarge(solid, 16, 8, false), 0}};
+  for (Case& c : cases) c.hash = p.Add(*c.original, 16, 8, c.replacement, true);
+  for (const bool bc7 : {false, true}) {
+    std::error_code ec;
+    fs::remove(texcache::CachePath(p.root), ec);  // (this test's own file: nothing reused)
+    REQUIRE(BuildIt(p, bc7).ok);
+    texcache::Reader reader;
+    REQUIRE(reader.Open(texcache::CachePath(p.root)));
+    for (const Case& c : cases) {
+      const fs::path png = p.root / L"replace" / texpack::DumpName(c.hash, 16, 8);
+      const auto fromPng = texpack::LoadReplacement(c.hash, png.wstring(), 16, 8, c.original->data());
+      std::unique_ptr<texpack::Image> fromCache;
+      std::wstring note;
+      const texcache::IndexEntry* e = reader.Find(c.hash);
+      REQUIRE(fromPng && e);
+      REQUIRE(texcache::Load(reader, *e, 16, 8, c.original->data(), 0, fromCache, note) == texcache::Use::Image);
+      std::vector<u32> expected = fromPng->texels;
+      if (bc7) {  // the cache holds exactly the encoding of what the PNG path makes
+        expected.clear();
+        std::size_t at = 0;
+        for (u32 l = 0; l < fromPng->levels; ++l) {
+          const u32 lw = fromPng->w >> l, lh = fromPng->h >> l;
+          std::vector<u32> blocks(texcache::LevelWords(texcache::kBc7, fromPng->w, fromPng->h, l));
+          bc7::EncodeImage(fromPng->texels.data() + at, lw, lh, reinterpret_cast<std::uint8_t*>(blocks.data()));
+          expected.insert(expected.end(), blocks.begin(), blocks.end());
+          at += static_cast<std::size_t>(lw) * lh;
+        }
+      }
+      CHECK(fromCache->texels == expected);
+    }
+  }
+}
+
+TEST(unchecked_bled_entry_with_hidden_texels_goes_to_the_png) {
+  // No original at build time: the builder can only bleed, but the PNG path may restore instead. Such an entry is not used.
+  Pack p;
+  std::vector<u32> cut(8 * 8);
+  for (u32 i = 0; i < cut.size(); ++i) cut[i] = (i % 8) < 4 ? Rgba(0, 0, 0, 0) : Rgba(40, 180, 60, 128);
+  const std::uint64_t h = p.Add(cut, 8, 8, Enlarge(cut, 8, 8, false), false);
+  REQUIRE(BuildIt(p).ok);
+  texcache::Reader reader;
+  REQUIRE(reader.Open(texcache::CachePath(p.root)));
+  const texcache::IndexEntry* e = reader.Find(h);
+  REQUIRE(e != nullptr);
+  CHECK((e->flags & texcache::kBled) != 0);
+  std::unique_ptr<texpack::Image> img;
+  std::wstring note;
+  CHECK(texcache::Load(reader, *e, 8, 8, cut.data(), 0, img, note) == texcache::Use::Png);
+}
+
 TEST(folder_precedence_user_over_disc_over_auto_and_method_filter) {  // ADR 0026
   Pack p;
   std::error_code ec;

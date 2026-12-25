@@ -76,33 +76,34 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
   bgra.clear();
   bgra.shrink_to_fit();
   std::uint8_t flags = 0;
-  if (!dump.empty()) {  // the game's own texture: the same checks as when the game loads the PNG
+  std::vector<u32> original;  // the game's own texture, when its dump is there: the same checks as when the game loads the PNG
+  if (!dump.empty()) {
     u32 dw = 0, dh = 0;
     std::vector<u32> d;
     if (texpack::ReadPng(dump, dw, dh, d) && dw == ow && dh == oh) {
-      const std::vector<u32> original = FromFile(d);
-      if (texpack::Hash(original.data(), ow, oh) == s.hash) {
+      original = FromFile(d);
+      if (texpack::Hash(original.data(), ow, oh) == s.hash)
         flags |= kChecked | kWrapRule2;
-        const texpack::ReplacementCheck c = texpack::CheckReplacement(img, original.data());
-        if (c.alphaDiff > texpack::kAlphaDiffLimit) {
-          m.e.flags = kChecked | kRejected;
-          m.e.w = iw;
-          m.e.h = ih;
-          m.e.scale = static_cast<std::uint8_t>(scale);
-          m.note = name + L" not used: its alpha differs from the texture's";
-          return;
-        }
-        if (texpack::RestoreHiddenColour(img, original.data())) flags |= kRestored;
-        if (texpack::SeamlessWrap(img, original.data())) flags |= kRestored;
-      }
+      else
+        original.clear();
     }
   }
-  for (u32 v : img.texels)
-    if ((v >> 24) == 0) {
+  const texpack::Prepared p = texpack::PrepareReplacement(img, original.empty() ? nullptr : original.data());
+  if (p.rejected) {
+    m.e.flags = kChecked | kRejected;
+    m.e.w = iw;
+    m.e.h = ih;
+    m.e.scale = static_cast<std::uint8_t>(scale);
+    m.note = name + L" not used: its alpha differs from the texture's";
+    return;
+  }
+  if (p.restored || p.wrapped) flags |= kRestored;
+  if (p.bled) flags |= kBled;
+  for (std::size_t i = 0; i < static_cast<std::size_t>(iw) * ih; ++i)
+    if ((img.texels[i] >> 24) == 0) {
       flags |= kZeroAlpha;
       break;
     }
-  texpack::BuildMips(img);
   const bool bc = useBc7 && iw % 4 == 0 && ih % 4 == 0;
   m.e.w = iw;
   m.e.h = ih;

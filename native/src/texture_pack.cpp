@@ -322,11 +322,13 @@ void Queue(std::function<void()> job) {
 
 // Colour of the visible texels dilated into the fully transparent ones (S1, ADR 0024): a filter that mixes a transparent texel's
 // hidden colour in (a dark halo around smoke) finds the neighbour's colour instead. Alpha untouched; texels with alpha > 0 untouched.
-static void BleedHidden(Image& img) {
+// True when the image has such texels (the bleed ran).
+bool BleedHidden(Image& img) {
   bool any = false;
   for (const u32 t : img.texels)
     if ((t >> 24) == 0) { any = true; break; }
   if (any) gscolor::AlphaBleed(reinterpret_cast<std::uint8_t*>(img.texels.data()), static_cast<int>(img.w), static_cast<int>(img.h), 4);
+  return any;
 }
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
@@ -371,19 +373,15 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
     const u32 v = bgra[i];
     img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
   }
-  if (original) {  // (checked against the texture it replaces: see CheckReplacement)
-    const ReplacementCheck c = CheckReplacement(*img, original);
-    if (c.alphaDiff > kAlphaDiffLimit) {
-      Note(path + L" not used: its alpha differs from the texture's by " + std::to_wstring(static_cast<int>(c.alphaDiff + 0.5)) + L"/128 on average");
-      return nullptr;
-    }
-    if (RestoreHiddenColour(*img, original))
-      Note(path + L": colour under the transparent texels restored from the texture (it differed by " +
-           std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
-    if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
+  const Prepared p = PrepareReplacement(*img, original);
+  if (p.rejected) {
+    Note(path + L" not used: its alpha differs from the texture's by " + std::to_wstring(static_cast<int>(p.check.alphaDiff + 0.5)) + L"/128 on average");
+    return nullptr;
   }
-  BleedHidden(*img);
-  BuildMips(*img);
+  if (p.restored)
+    Note(path + L": colour under the transparent texels restored from the texture (it differed by " +
+         std::to_wstring(static_cast<int>(p.check.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(p.check.hiddenShare * 100 + 0.5)) + L"% of it)");
+  if (p.wrapped) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   DropTopLevels(*img, MipSkipFor(scale));
   return img;
 }
@@ -435,10 +433,7 @@ void AutoMake(u64 hash, u32 w, u32 h, const std::shared_ptr<const u32[]>& origin
       img->texels[i] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (AlphaFromFile(v >> 24) << 24);
     }
     big = {};
-    RestoreHiddenColour(*img, original.get());
-    SeamlessWrap(*img, original.get());
-    BleedHidden(*img);
-    BuildMips(*img);
+    PrepareReplacement(*img, original.get(), false);  // (the upscaler's own picture of this texture: never refused)
     DropTopLevels(*img, MipSkipFor(scale));
     if (img->w % 4 == 0 && img->h % 4 == 0) {  // BC7, as the prepared cache holds it
       std::size_t words = 0;
@@ -900,10 +895,12 @@ void BuildMips(Image& img) {
         const u32 x0 = std::min(2 * x, lw - 1), x1 = std::min(2 * x + 1, lw - 1), y0 = std::min(2 * y, lh - 1), y1 = std::min(2 * y + 1, lh - 1);
         const u32 t[4] = {img.texels[at + static_cast<std::size_t>(y0) * lw + x0], img.texels[at + static_cast<std::size_t>(y0) * lw + x1],
                           img.texels[at + static_cast<std::size_t>(y1) * lw + x0], img.texels[at + static_cast<std::size_t>(y1) * lw + x1]};
-        u32 v = 0;
-        for (int c = 0; c < 4; ++c) {
-          const u32 s = ((t[0] >> (c * 8)) & 0xFF) + ((t[1] >> (c * 8)) & 0xFF) + ((t[2] >> (c * 8)) & 0xFF) + ((t[3] >> (c * 8)) & 0xFF);
-          v |= ((s + 2) / 4) << (c * 8);
+        const u32 alpha = (t[0] >> 24) + (t[1] >> 24) + (t[2] >> 24) + (t[3] >> 24);
+        u32 v = ((alpha + 2) / 4) << 24;
+        for (int c = 0; c < 3; ++c) {
+          u32 s = 0;
+          for (const u32 q : t) s += ((q >> (c * 8)) & 0xFF) * (alpha ? q >> 24 : 1u);
+          v |= (alpha ? (s + alpha / 2) / alpha : (s + 2) / 4) << (c * 8);
         }
         img.texels[next + static_cast<std::size_t>(y) * nw + x] = v;
       }
@@ -1039,6 +1036,22 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
     changed = true;
   }
   return changed;
+}
+
+Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject) {
+  Prepared p;
+  if (original) {
+    p.check = CheckReplacement(img, original);
+    if (mayReject && p.check.alphaDiff > kAlphaDiffLimit) {
+      p.rejected = true;
+      return p;
+    }
+    p.restored = RestoreHiddenColour(img, original);
+    p.wrapped = SeamlessWrap(img, original);
+  }
+  if (!p.restored) p.bled = BleedHidden(img);
+  BuildMips(img);
+  return p;
 }
 
 void DropTopLevels(Image& img, std::uint32_t n) {

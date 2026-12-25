@@ -204,7 +204,9 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
       note = L"prepared texture not used: its alpha differs from the texture's by " + std::to_wstring(static_cast<int>(c.alphaDiff + 0.5)) + L"/128";
       return Use::Rejected;
     }
-    if ((e.flags & kZeroAlpha) && c.hiddenShare >= texpack::kHiddenShareMin && c.hiddenColourDiff > texpack::kHiddenColourLimit) return Use::Png;
+    // (bled: the stored colour says nothing about what the PNG held, and only the PNG path can restore it)
+    if ((e.flags & kZeroAlpha) && c.hiddenShare >= texpack::kHiddenShareMin && ((e.flags & kBled) || c.hiddenColourDiff > texpack::kHiddenColourLimit))
+      return Use::Png;
     if (texpack::WrapBroken(own, original)) return Use::Png;  // (a tiling texture whose copy does not wrap: the PNG path fixes the edges)
   }
   // Mip skip: whole levels off the top; BC7 keeps a top level of whole blocks.
