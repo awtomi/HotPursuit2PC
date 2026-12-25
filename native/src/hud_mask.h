@@ -87,6 +87,20 @@ struct Shot {
   Grid grid = {};
 };
 
+// No sharpening while a film plays and for the kFilmHold presents after it: any film's last picture can still be up, fading
+// out (the number is that of the side bars' longest movie tail, but this count does not depend on the bars). Call once per
+// present; `left` is the caller's count. True: leave this picture unsharpened.
+constexpr int kFilmHold = 120;
+inline bool FilmHold(int& left, bool film) {
+  if (film) {
+    left = kFilmHold;
+    return true;
+  }
+  if (left <= 0) return false;
+  --left;
+  return true;
+}
+
 // One channel of the sharpening filter: the CPU copy of PSSharpen (d3d11_present.cpp), for the unit test. c the pixel, n s w e
 // its neighbours one window pixel away, all 0..1.
 inline float SharpenValue(float c, float n, float s, float w, float e, float strength, float mask) {

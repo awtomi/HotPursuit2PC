@@ -1319,6 +1319,8 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
   GetClientRect(g_hwnd, &rc);
   const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
   if (cw <= 0 || ch <= 0) return;
+  static int filmHold = 0;  // presents left without sharpening after any film (its last picture stays up)
+  const bool filmShown = hudmask::FilmHold(filmHold, movie != 0);
   if (frame && frameW > 0 && frameH > 0 && (frameChanged || !g_frame.tex)) Upload(g_frame, frame, frameW, frameH);
   if (overlay && overlayChanged) Upload(g_overlay, overlay, overlayW, overlayH);
   if (card && card->pixels && card->w > 0 && card->h > 0 && (card->changed || !g_card.tex)) Upload(g_card, card->pixels, card->w, card->h);
@@ -1521,14 +1523,14 @@ void Draw(const std::uint32_t* frame, int frameW, int frameH, bool frameChanged,
       }
     g_ctx->RSSetViewports(1, &vp);
     g_pictureRect[0] = vp.TopLeftX; g_pictureRect[1] = vp.TopLeftY; g_pictureRect[2] = vp.Width; g_pictureRect[3] = vp.Height;
-    // Sharpening (ADR 0053): only the GPU renderer's picture with its mask, never a movie (or its tail) or a menu screen. Anything
+    // Sharpening (ADR 0053): only the GPU renderer's picture with its mask, never a film (or just after one) or a menu screen. Anything
     // that cannot be made leaves the plain path below, so the picture still shows.
     static const float kScan[3] = {0.0f, 0.35f, 0.7f};
     const float scan = kScan[std::min(s.scanlines, 2)];
     bool sharpening = false;
     if (s.sharpen <= 0) {
       ReleaseTarget(g_scaled);
-    } else if (gpuFrame && shot && shot->sharpen && movie == 0 && tail == 0 && g_psSharp && g_sharpCb) {
+    } else if (gpuFrame && shot && shot->sharpen && !filmShown && g_psSharp && g_sharpCb) {
       // the window pixels whose centres the picture covers
       const float x0 = std::max(std::ceil(vp.TopLeftX - 0.5f), 0.0f), y0 = std::max(std::ceil(vp.TopLeftY - 0.5f), 0.0f);
       const float x1 = std::min(std::ceil(vp.TopLeftX + vp.Width - 0.5f) - 1.0f, static_cast<float>(cw - 1));

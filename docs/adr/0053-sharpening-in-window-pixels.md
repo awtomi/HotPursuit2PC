@@ -16,11 +16,14 @@ it cost 5 times the downscale taps. It also sharpened the game's HUD, text, menu
 - HUD and text are excluded by a mask, not by colour: the renderer marks them with an unused SCISSOR bit (31) and draws
   their final boxes, clipped by their scissor, into a 128 x 112 grid (`hud_mask.h`) that travels with the presented picture.
   Boxes over a quarter of the frame (fades, dimming, letterbox) do not count.
-- No sharpening on menu screens (the game's screen name, or a menu panel), during movies and their fade, or with the software
+- No sharpening on menu screens (the game's screen name, or a menu panel), during any film and the 120 presents after it
+  (its last picture stays up while the game fades it out; own count, `hudmask::FilmHold`, side bars or not), or with the software
   renderer (no mask). Any failed resource skips the pass; the picture is still shown.
 
 ## Consequences
 - One window-sized BGRA8 target and a 14 KB upload per present while sharpening is on; the present-pass GPU timer covers it.
 - Scenery behind translucent HUD panels stays unsharpened. Text drawn outside the HUD and glyph rules is sharpened.
 - The first two pictures after a menu screen or after turning the setting on are not sharpened.
+- After a film, a screen that would be sharpened stays unsharpened for those 120 presents.
+- At 1x and 2x on a large window one game pixel covers several window pixels, so the effect is weak there.
 - FXAA is unchanged (SMAA needs a download that was not approved).

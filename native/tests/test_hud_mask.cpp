@@ -74,3 +74,18 @@ TEST(sharpen_leaves_flat_areas_full_edges_and_the_mask_alone) {
   CHECK(hudmask::SharpenValue(0.6f, 0.4f, 0.4f, 0.4f, 0.4f, 0.08f, 0) > 0.6f);   // contrast raised
   CHECK(hudmask::SharpenValue(0.6f, 0.4f, 0.4f, 0.4f, 0.4f, 0.18f, 0) > hudmask::SharpenValue(0.6f, 0.4f, 0.4f, 0.4f, 0.4f, 0.08f, 0));
 }
+
+TEST(no_sharpening_during_a_film_and_just_after_it) {
+  int left = 0;
+  CHECK(!hudmask::FilmHold(left, false));  // no film yet
+  for (int i = 0; i < 3; ++i) CHECK(hudmask::FilmHold(left, true));
+  for (int i = 0; i < hudmask::kFilmHold; ++i) CHECK(hudmask::FilmHold(left, false));  // its last picture
+  CHECK(!hudmask::FilmHold(left, false));
+  CHECK(!hudmask::FilmHold(left, false));
+  CHECK(hudmask::FilmHold(left, true));  // a second film, cut short after one present: the full count again
+  for (int i = 0; i < 5; ++i) CHECK(hudmask::FilmHold(left, false));
+  CHECK(hudmask::FilmHold(left, true));
+  CHECK_EQ(left, hudmask::kFilmHold);
+}
+
+MINITEST_MAIN()
