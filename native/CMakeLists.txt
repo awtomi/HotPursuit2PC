@@ -18,6 +18,12 @@ endif()
 if(HP2_AUTOPILOT)
   target_sources(hp2-native PRIVATE src/autopilot/autopilot.cpp src/autopilot/road.cpp src/autopilot/session.cpp)
   target_compile_definitions(hp2-native PRIVATE HP2_AUTOPILOT)
+  # the commit that replay prints and records (test-only build): looked up at every build, not at configure time
+  add_custom_target(hp2-build-id
+    COMMAND ${CMAKE_COMMAND} -DREPO=${PROJECT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build-id/hp2_build_id.h -P ${PROJECT_SOURCE_DIR}/tools/build-id.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build-id/hp2_build_id.h VERBATIM)
+  add_dependencies(hp2-native hp2-build-id)
+  target_include_directories(hp2-native PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/build-id)
 endif()
 set_target_properties(hp2-native PROPERTIES OUTPUT_NAME nfshp2)
 if(BUILD_TESTING)

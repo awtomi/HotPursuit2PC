@@ -28,7 +28,8 @@ bool Start(const autopilot::Host& host);
 std::string Poll(const autopilot::Host& host, const PadFrame& frame, Pad& pad);
 // An autopilot event while recording ("L text", "S shot", "D address bytes file"); replayed at the same refresh.
 void Mark(const std::string& text);
-// The run ends: the recording is written, the replay's verdict logged.
-void Finish(const autopilot::Host& host);
+// The run ends: the recording is written, the replay's verdict logged. The game's exit code: 0, or a replay's verdict
+// (replay.h, Decide) when it did not pass.
+int Finish(const autopilot::Host& host);
 
 }  // namespace replay

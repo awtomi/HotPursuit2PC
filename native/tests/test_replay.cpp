@@ -29,6 +29,13 @@ Recording Sample() {
   return r;
 }
 
+// The same recording as the builds before format 2 wrote it: their magic, and a checksum that stops before the end line.
+std::string OldFormat(const Recording& r, std::uint64_t end) {
+  const std::string now = Serialize(r);
+  const std::string body = kOldMagic + now.substr(std::strlen(kMagic), now.rfind("\nend ") + 1 - std::strlen(kMagic));
+  return body + "end " + std::to_string(end) + " " + Hex(Fnv(body.data(), body.size())) + "\n";
+}
+
 void Put(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint32_t v) { std::memcpy(ram.data() + at, &v, 4); }
 }  // namespace
 
@@ -55,6 +62,120 @@ TEST(a_changed_or_cut_recording_is_refused) {
   CHECK(!Parse(std::string_view(text).substr(0, text.size() / 2), r, error));
   CHECK(!Parse(std::string_view(text).substr(0, text.size() - 1), r, error));
   CHECK(!Parse("HP2REC 9\n", r, error));
+  CHECK(!Parse("", r, error) && error.find("empty") != std::string::npos);
+  CHECK(!Parse(std::string(kMagic) + "\n", r, error));
+  CHECK(!Parse(std::string(kOldMagic) + "\n", r, error));
+  for (std::size_t n = 0; n < text.size(); ++n) CHECK(!Parse(std::string_view(text).substr(0, n), r, error));  // cut anywhere
+}
+
+TEST(the_end_number_is_inside_the_checksum) {
+  std::string text = Serialize(Sample()), error;
+  Recording r;
+  CHECK(Parse(text, r, error) && r.format == 2);
+  text.replace(text.find("\nend 600 "), 9, "\nend 601 ");
+  CHECK(!Parse(text, r, error) && error.find("checksum") != std::string::npos);
+  std::string renamed = Serialize(Sample());
+  renamed.replace(0, 8, kOldMagic);  // cannot pass a new file off as an old one to drop the protection
+  CHECK(!Parse(renamed, r, error));
+}
+
+TEST(an_old_recording_loads_and_its_end_cannot_fake_a_pass) {
+  std::string error;
+  Recording r;
+  CHECK(Parse(OldFormat(Sample(), 600), r, error));
+  CHECK(r.format == 1 && r.end == 600 && r.checks == Sample().checks);
+  std::string lowered = OldFormat(Sample(), 600);
+  lowered.replace(lowered.find("\nend 600 "), 9, "\nend 29 ");  // below the last check (30): refused
+  CHECK(!Parse(lowered, r, error) && error.find("before the last check") != std::string::npos);
+  std::string raised = OldFormat(Sample(), 600);
+  raised.replace(raised.find("\nend 600 "), 9, "\nend 900 ");  // loads, but the run does not get there
+  CHECK(Parse(raised, r, error));
+  Tally t{r.checks.size(), r.end};
+  Compare(t, 30, r.checks[30], r.checks[30]);
+  t.last = 600;
+  CHECK(Decide(t, Require::All, "").exit == kExitEndedEarly);
+}
+
+TEST(a_check_without_state_values_is_refused) {
+  Recording s = Sample(), r;
+  std::string error;
+  s.checks[60] = {};
+  CHECK(!Parse(Serialize(s), r, error));
+  s.checks[60] = {{"ram", 1}};
+  CHECK(!Parse(Serialize(s), r, error) && error.find("without state") != std::string::npos);
+}
+
+TEST(a_recording_with_no_checks_compares_nothing) {
+  Recording s = Sample(), r;
+  std::string error;
+  s.checks.clear();
+  CHECK(Parse(Serialize(s), r, error));
+  Tally t{r.checks.size(), r.end};
+  t.last = r.end;
+  const Verdict v = Decide(t, Require::All, "");
+  CHECK(v.exit == kExitNothingCompared && v.line.find("nothing was compared") != std::string::npos);
+  CHECK(!v.line.starts_with("OK"));
+  CHECK(Decide(t, Require::State, "").exit == kExitNothingCompared);
+}
+
+TEST(the_verdict_keeps_state_and_ram_apart) {
+  const Values recorded = {{"rng", 1}, {"car0", 2}, {"ram", 3}};
+  const Values ramDiffers = {{"rng", 1}, {"car0", 2}, {"ram", 4}};
+  const Values stateDiffers = {{"rng", 9}, {"car0", 2}, {"ram", 3}};
+  Tally t{2, 60};
+  Differences d = Compare(t, 30, recorded, recorded);
+  CHECK(d.state.empty() && d.ram.empty());
+  d = Compare(t, 60, recorded, ramDiffers);
+  CHECK(d.state.empty() && !d.ram.empty());
+  t.last = 60;
+  Verdict v = Decide(t, Require::All, "");  // strict by default
+  CHECK(v.exit == kExitMismatch && v.line.find("game state equal, RAM differs from refresh 60") != std::string::npos);
+  v = Decide(t, Require::State, "");
+  CHECK(v.exit == kExitOk && v.line.starts_with("OK: ") && v.line.find("RAM differs from refresh 60") != std::string::npos);
+
+  Tally u{1, 30};
+  d = Compare(u, 30, recorded, stateDiffers);
+  CHECK(!d.state.empty() && d.ram.empty());
+  u.last = 30;
+  CHECK(Decide(u, Require::All, "").exit == kExitMismatch);
+  v = Decide(u, Require::State, "");
+  CHECK(v.exit == kExitMismatch && v.line.find("game state differs from refresh 30") != std::string::npos);
+
+  Tally w{1, 30};
+  Compare(w, 30, {{"rng", 1}}, recorded);
+  w.last = 30;
+  v = Decide(w, Require::All, "");
+  CHECK(v.exit == kExitOk && v.line.find("RAM not compared") != std::string::npos);
+}
+
+TEST(each_failure_has_its_own_exit_code) {
+  Tally t{3, 90};
+  CHECK(Decide(t, Require::All, "").exit == kExitNothingCompared);  // stopped before the first check
+  Compare(t, 30, {{"rng", 1}}, {{"rng", 1}});
+  t.last = 45;  // the time limit
+  Verdict v = Decide(t, Require::All, "");
+  CHECK(v.exit == kExitEndedEarly && v.line.find("1 of 3 checks") != std::string::npos);
+  t.compared = 3;  // every check, but not up to the end
+  CHECK(Decide(t, Require::All, "").exit == kExitEndedEarly);
+  t.compared = 2;  // the end reached with a check missed
+  t.last = 90;
+  CHECK(Decide(t, Require::All, "").exit == kExitEndedEarly);
+  t.compared = 3;
+  CHECK(Decide(t, Require::All, "").exit == kExitOk);
+  CHECK(Decide(t, Require::All, "bad file").exit == kExitRefused);
+  const int codes[] = {kExitMismatch, kExitRefused, kExitEndedEarly, kExitNothingCompared};
+  for (int i = 0; i < 4; ++i) {
+    CHECK(codes[i] > 8);  // the game's other exit codes end there
+    for (int j = i + 1; j < 4; ++j) CHECK(codes[i] != codes[j]);
+  }
+}
+
+TEST(the_requirement_word) {
+  Require r = Require::State;
+  CHECK(ParseRequire("", r) && r == Require::All);
+  CHECK(ParseRequire("state", r) && r == Require::State);
+  CHECK(ParseRequire("all", r) && r == Require::All);
+  CHECK(!ParseRequire("State ", r) && !ParseRequire("ram", r));
 }
 
 TEST(state_differences_are_named) {

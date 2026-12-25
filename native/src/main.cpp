@@ -4015,7 +4015,7 @@ int wmain(int argc, wchar_t** argv) {
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
 #ifdef HP2_AUTOPILOT
-    replay::Finish(TestHost());
+    const int replayExit = replay::Finish(TestHost());  // 0, or why a replay did not pass (autopilot/replay.h)
 #endif
     if (const std::string line = g_race.Finish(g_vblanks, gs::GetStats().flips); !line.empty()) Log("%s", line.c_str());
     Log("---");
@@ -4117,7 +4117,11 @@ int wmain(int argc, wchar_t** argv) {
     if (g_deviceLostStop && !std::getenv("HP2_NO_MESSAGEBOX") && !std::getenv("HP2_NO_ACTIVATE"))  // (test runs keep the log line only)
       MessageBoxW(nullptr, i18n::T(L"The graphics device was lost (the driver stopped or was reset), so the game has closed. The reason is in the game's log."),
                   i18n::T(L"Need for Speed: Hot Pursuit 2 - graphics"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#ifdef HP2_AUTOPILOT
+    return replayExit;
+#else
     return 0;
+#endif
   } catch (const std::exception& e) {
     Log("error: %s", e.what());
     gs::Shutdown();

@@ -53,9 +53,13 @@ struct Recording {
   std::map<std::uint64_t, Values> checks;  // refresh -> state values
   std::multimap<std::uint64_t, std::string> marks;  // refresh -> autopilot event ("L text", "S shot", "D addr bytes file")
   std::uint64_t end = 0;                   // the last refresh recorded
+  int format = 2;                          // as read: 1 = the old format, whose checksum does not cover the end number
 };
 
-inline constexpr const char* kMagic = "HP2REC 1";
+inline constexpr const char* kMagic = "HP2REC 2";
+// Still read: the only format older builds write, and old-against-new comparisons record with the old build. A changed end
+// number cannot make such a replay pass: below the last check the file is refused, above the last refresh the run ends early.
+inline constexpr const char* kOldMagic = "HP2REC 1";
 
 inline std::uint64_t Fnv(const void* data, std::size_t size, std::uint64_t h = 0xCBF29CE484222325ull) {
   const auto* p = static_cast<const std::uint8_t*>(data);
@@ -70,7 +74,8 @@ inline std::string Hex(std::uint64_t v) {
 }
 
 // The file: the magic, "set" lines, then "p" (pad), "c" (check) and "m" (mark) lines, then "end <refresh> <checksum>", the
-// checksum (FNV-1a 64) being of every byte before the "end" line.
+// checksum (FNV-1a 64) being of every byte before the space that precedes it, the end number included (format 1: only of the
+// bytes before the "end" line). Serialize always writes format 2.
 inline std::string Serialize(const Recording& r) {
   std::string out = std::string(kMagic) + "\n";
   for (const auto& [k, v] : r.set) out += "set " + k + " " + v + "\n";
@@ -92,8 +97,9 @@ inline std::string Serialize(const Recording& r) {
     out += "\n";
   }
   for (const auto& [at, text] : r.marks) out += "m " + std::to_string(at) + " " + text + "\n";
+  out += "end " + std::to_string(r.end);
   const std::uint64_t sum = Fnv(out.data(), out.size());
-  out += "end " + std::to_string(r.end) + " " + Hex(sum) + "\n";
+  out += " " + Hex(sum) + "\n";
   return out;
 }
 
@@ -126,7 +132,9 @@ inline bool Bytes(std::string_view text, std::uint8_t* out, std::size_t n) {
 inline bool Parse(std::string_view text, Recording& r, std::string& error) {
   r = Recording{};
   const std::size_t endAt = text.rfind("\nend ");
-  if (!text.starts_with(std::string(kMagic) + "\n")) return error = "not a recording of this version", false;
+  if (text.empty()) return error = "the recording is empty", false;
+  if (text.starts_with(std::string(kOldMagic) + "\n")) r.format = 1;
+  else if (!text.starts_with(std::string(kMagic) + "\n")) return error = "not a recording of this version", false;
   if (endAt == std::string_view::npos || !text.ends_with("\n")) return error = "the recording is cut off (no end line)", false;
   {
     std::string_view last = text.substr(endAt + 1);
@@ -134,7 +142,8 @@ inline bool Parse(std::string_view text, Recording& r, std::string& error) {
     detail::Word(last);
     std::uint64_t at = 0, sum = 0;
     if (!detail::Number(detail::Word(last), 10, at) || !detail::Number(last, 16, sum)) return error = "bad end line", false;
-    if (sum != Fnv(text.data(), endAt + 1)) return error = "the checksum does not match: the recording was changed or damaged", false;
+    const std::size_t covered = r.format == 1 ? endAt + 1 : text.rfind(' ');
+    if (sum != Fnv(text.data(), covered)) return error = "the checksum does not match: the recording was changed or damaged", false;
     r.end = at;
   }
   std::string_view body = text.substr(0, endAt + 1);
@@ -166,6 +175,9 @@ inline bool Parse(std::string_view text, Recording& r, std::string& error) {
         ok = eq != std::string_view::npos && detail::Number(word.substr(eq + 1), 16, v);
         if (ok) values.emplace_back(std::string(word.substr(0, eq)), v);
       }
+      // a check that holds no state would count as compared without comparing the game
+      if (ok && std::none_of(values.begin(), values.end(), [](const auto& v) { return v.first != "ram"; }))
+        return error = "line " + std::to_string(number) + " is a check without state values", false;
       if (ok) r.checks[at] = std::move(values);
     } else if (kind == "m") {
       ok = detail::Number(detail::Word(line), 10, at);
@@ -175,6 +187,8 @@ inline bool Parse(std::string_view text, Recording& r, std::string& error) {
     }
     if (!ok) return error = "line " + std::to_string(number) + " cannot be read", false;
   }
+  if (!r.checks.empty() && r.checks.rbegin()->first > r.end)
+    return error = "the end (" + std::to_string(r.end) + ") is before the last check (" + std::to_string(r.checks.rbegin()->first) + ")", false;
   return true;
 }
 
@@ -245,6 +259,74 @@ inline std::string Difference(const Values& recorded, const Values& now) {
     else if (it->second != v) add(name + " recorded " + Hex(v) + ", now " + Hex(it->second));
   }
   return out;
+}
+
+// ---- the verdict ---------------------------------------------------------------------------------------------------------
+// The game's exit code for a replay. 0 only for a replay that passed; none of the others is used by the game elsewhere.
+inline constexpr int kExitOk = 0;
+inline constexpr int kExitMismatch = 20;         // the state (or, when required, the RAM) differs from the recorded one
+inline constexpr int kExitRefused = 21;          // the file or the run's settings were not accepted
+inline constexpr int kExitEndedEarly = 22;       // the run stopped before all checks ran
+inline constexpr int kExitNothingCompared = 23;  // no check was compared
+
+// What must be equal (HP2_REPLAY_REQUIRE): everything the recording holds (default), or the game state alone ("state": a
+// difference of the RAM hash is reported but passes). False: an unknown word.
+enum class Require { All, State };
+inline bool ParseRequire(std::string_view text, Require& out) {
+  if (text.empty() || text == "all") return out = Require::All, true;
+  if (text == "state") return out = Require::State, true;
+  return false;
+}
+
+struct Tally {
+  std::uint64_t total = 0, end = 0;                      // of the recording: its checks, its last refresh
+  std::uint64_t compared = 0, last = 0;                  // of this run: checks compared, the refresh reached
+  std::uint64_t stateDiffs = 0, firstState = 0;          // checks whose state differed, and the first one's refresh
+  std::uint64_t ramDiffs = 0, firstRam = 0, ramChecks = 0;  // the same for the RAM hash; checks that held one
+};
+
+struct Differences {
+  std::string state, ram;  // "" when equal
+};
+
+// One check at refresh `at`: what differs, the game state and the RAM hash apart.
+inline Differences Compare(Tally& t, std::uint64_t at, const Values& recorded, const Values& now) {
+  Values state, ram;
+  for (const auto& v : recorded) (v.first == "ram" ? ram : state).push_back(v);
+  const Differences d{Difference(state, now), Difference(ram, now)};
+  ++t.compared;
+  if (!ram.empty()) ++t.ramChecks;
+  if (!d.state.empty() && !t.stateDiffs++) t.firstState = at;
+  if (!d.ram.empty() && !t.ramDiffs++) t.firstRam = at;
+  return d;
+}
+
+struct Verdict {
+  int exit = kExitOk;
+  std::string line;  // begins "OK: " exactly when exit is 0
+};
+
+// `refused`: why the recording or the run was not accepted, "" when it was.
+inline Verdict Decide(const Tally& t, Require require, std::string_view refused) {
+  const auto n = [](std::uint64_t v) { return std::to_string(v); };
+  if (!refused.empty()) return {kExitRefused, "FAILED (refused): " + std::string(refused)};
+  const std::string ram = t.ramDiffs ? "RAM differs from refresh " + n(t.firstRam) + " (" + n(t.ramDiffs) + " checks)"
+                          : t.ramChecks ? "RAM equal"
+                                        : "RAM not compared";
+  const std::string checks = n(t.compared) + " of " + n(t.total) + " checks";
+  if (t.stateDiffs)
+    return {kExitMismatch, "FAILED (mismatch): game state differs from refresh " + n(t.firstState) + " (" + n(t.stateDiffs) +
+                               " checks; " + checks + " run); " + ram};
+  if (t.ramDiffs && require == Require::All)
+    return {kExitMismatch, "FAILED (mismatch): game state equal, " + ram + "; " + checks + " run"};
+  if (!t.compared)
+    return {kExitNothingCompared, "FAILED (nothing was compared): the recording has " + n(t.total) + " checks, the run reached none (refresh " +
+                                      n(t.last) + " of " + n(t.end) + ")"};
+  if (t.compared != t.total || t.last < t.end)
+    return {kExitEndedEarly, "FAILED (ended early): stopped at refresh " + n(t.last) + " of " + n(t.end) + " after " + checks +
+                                 "; game state equal in those; " + ram};
+  return {kExitOk, "OK: game state equal in " + checks + " to the end (refresh " + n(t.last) + "); " + ram +
+                       (t.ramDiffs ? ", accepted: only the state is required" : "")};
 }
 
 }  // namespace replay
