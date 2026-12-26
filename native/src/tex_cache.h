@@ -38,6 +38,8 @@ enum Flag : std::uint8_t {
   kWrapRule2 = 32, // checked with SeamlessWrap's picture test (2026-11-30): a kChecked | kRestored entry without it may have had
                    // a picture's edges blended by the old rule: prebuild makes it again, and the game loads its PNG meanwhile
                    // when it has no transparent texels (the restore can then only have been the wrap)
+  kWrapRule3 = 64, // checked with SeamlessWrap's alpha test too (2026-12-25). A kChecked | kRestored entry without it: prebuild makes
+                   // it again, and the game meanwhile loads the PNG of the textures the rule changed for (texpack::WrapRuleChanged)
 };
 enum Settings : std::uint32_t { kSettingRgba8 = 1 };  // header settings: kSettingRgba8 = uncompressed (no BC7)
 

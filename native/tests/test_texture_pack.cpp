@@ -4,6 +4,7 @@
 #include "hd_option.h"
 #include "texture_pack.h"
 #include "upscale.h"
+#include "wrap_stats.h"
 
 #include <windows.h>
 
@@ -269,6 +270,90 @@ TEST(seamless_wrap_leaves_a_noisy_picture_alone) {
   CHECK(!texpack::WrapBroken(img, orig.data()));
   CHECK(!texpack::SeamlessWrap(img, orig.data()));
   CHECK(img.texels == same);
+}
+
+namespace {
+// 32 x 32 art whose two side columns have like colours (18 apart, the texels inside further) but where `alpha(x, y)` decides whether
+// it goes on across the edge; and its 4x nearest copy.
+template <typename Alpha>
+std::vector<std::uint32_t> EdgeArt(Alpha alpha) {
+  std::vector<std::uint32_t> o(32 * 32);
+  for (std::uint32_t y = 0; y < 32; ++y)
+    for (std::uint32_t x = 0; x < 32; ++x) {
+      const std::uint32_t v = x == 0 ? 0u : x == 31 ? 6u : x < 16 ? 20u : 120u;
+      o[y * 32 + x] = (alpha(x, y) << 24) | v * 0x010101u;
+    }
+  return o;
+}
+texpack::Image Nearest4(const std::vector<std::uint32_t>& o) {
+  texpack::Image img;
+  img.w = img.h = 128;
+  img.scale = 4;
+  img.texels.resize(128 * 128);
+  for (std::uint32_t y = 0; y < 128; ++y)
+    for (std::uint32_t x = 0; x < 128; ++x) img.texels[y * 128 + x] = o[(y / 4) * 32 + x / 4];
+  return img;
+}
+}  // namespace
+
+TEST(seamless_wrap_leaves_cut_out_art_touching_one_edge_alone) {
+  // the speedometer's face: opaque up to its right edge in some rows, empty at the left; the line it drew at the left was this blend
+  const auto cut = EdgeArt([](std::uint32_t x, std::uint32_t y) { return x >= 8 && y >= 8 && y < 24 ? 0x7Fu : 0u; });
+  texpack::Image img = Nearest4(cut);
+  const auto same = img.texels;
+  CHECK(!texpack::WrapBroken(img, cut.data()));
+  CHECK(!texpack::SeamlessWrap(img, cut.data()));
+  CHECK(img.texels == same);
+  CHECK(texpack::WrapRuleChanged(cut.data(), 32, 32, 1));  // (both earlier rules blended it)
+  CHECK(texpack::WrapRuleChanged(cut.data(), 32, 32, 2));
+  CHECK(!texpack::WrapRuleChanged(cut.data(), 32, 32, 3));
+}
+
+TEST(seamless_wrap_still_fixes_tiling_art_with_holes) {
+  // the controls: the same colours, opaque, or cut out by holes and rows that go on across the edge (a fence): tiling as before
+  const auto solid = EdgeArt([](std::uint32_t, std::uint32_t) { return 0x7Fu; });
+  const auto fence = EdgeArt([](std::uint32_t x, std::uint32_t y) { return (y >= 8 && y < 16) || (x >= 10 && x < 20) ? 0u : 0x7Fu; });
+  const auto ice = EdgeArt([](std::uint32_t x, std::uint32_t) { return x < 16 ? 40u : 20u; });  // (translucent, no holes)
+  CHECK(!texpack::WrapRuleChanged(ice.data(), 32, 32, 2));
+  for (const auto* o : {&solid, &fence}) {
+    texpack::Image img = Nearest4(*o);
+    const auto before = img.texels;
+    CHECK(texpack::WrapBroken(img, o->data()));
+    CHECK(texpack::SeamlessWrap(img, o->data()));
+    CHECK(img.texels != before);
+    for (std::size_t y = 0; y < 128; ++y) {
+      CHECK_EQ(img.texels[y * 128] & 0xFFu, img.texels[y * 128 + 127] & 0xFFu);  // (the two edges meet)
+      for (std::size_t x = 0; x < 128; ++x) {
+        CHECK_EQ(img.texels[y * 128 + x] >> 24, before[y * 128 + x] >> 24);
+        if (x >= 8 && x < 120) CHECK_EQ(img.texels[y * 128 + x], before[y * 128 + x]);  // (interior untouched)
+      }
+    }
+    CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 1));
+    CHECK(!texpack::WrapRuleChanged(o->data(), 32, 32, 2));
+  }
+}
+
+TEST(seamless_wrap_leaves_cut_lines_of_noisy_cut_out_art_alone) {
+  // a plant: a few leaves end at one side, a few at the other; the mean alpha step still passes, those lines must not blend
+  const auto plant = EdgeArt([](std::uint32_t x, std::uint32_t y) {
+    return (x == 0 && y >= 4 && y < 8) || (x == 31 && y >= 20 && y < 24) ? 0u : 0x7Fu;
+  });
+  CHECK(texup::AlphaWraps(plant.data(), 32, 32, true));
+  texpack::Image img = Nearest4(plant);
+  const auto before = img.texels;
+  CHECK(texpack::SeamlessWrap(img, plant.data()));  // (the other lines still tile)
+  for (std::size_t y = 0; y < 128; ++y) {
+    const bool cut = (y >= 16 && y < 32) || (y >= 80 && y < 96);
+    if (!cut) CHECK_EQ(img.texels[y * 128] & 0xFFu, img.texels[y * 128 + 127] & 0xFFu);
+    for (std::size_t x = 0; cut && x < 128; ++x) CHECK_EQ(img.texels[y * 128 + x], before[y * 128 + x]);
+  }
+  CHECK(texpack::WrapRuleChanged(plant.data(), 32, 32, 1));  // (both earlier rules blended those lines)
+  CHECK(texpack::WrapRuleChanged(plant.data(), 32, 32, 2));
+  CHECK(!texpack::WrapRuleChanged(plant.data(), 32, 32, 3));
+  CHECK(texup::CutAcrossWrap(0u, 64u << 24));
+  CHECK(texup::CutAcrossWrap(128u << 24, 0u));
+  CHECK(!texup::CutAcrossWrap(0u, 63u << 24));
+  CHECK(!texup::CutAcrossWrap(128u << 24, 128u << 24));
 }
 
 TEST(half_averages) {

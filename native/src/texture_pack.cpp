@@ -331,11 +331,13 @@ static void BleedHidden(Image& img) {
 
 // Decodes a replacement file into a GPU image for a texture of w x h (worker thread, or the GS thread with HP2_TEX_SYNC).
 // From the prepared cache instead when it holds this file (ADR 0024).
-std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original) {
-  if (const texcache::IndexEntry* c = g_cache.Find(hash); c && c->stamp == stamp) {
+std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& path, u32 w, u32 h, const u32* original,
+                                    const texcache::Reader& cache = g_cache) {
+  bool asPrepared = false;  // the builder checked this file: its PNG must give what preparing it again would
+  if (const texcache::IndexEntry* c = cache.Find(hash); c && c->stamp == stamp) {
     std::unique_ptr<Image> img;
     std::wstring why;
-    const texcache::Use use = texcache::Load(g_cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
+    const texcache::Use use = texcache::Load(cache, *c, w, h, original, MipSkipFor(c->scale), img, why);
     if (!why.empty()) {
       Note(path + L": " + why);
       if (why.find(L"damaged") != std::wstring::npos) QuarantineAdd(path, why);  // (its PNG is used instead; the entry should be regenerated)
@@ -347,6 +349,7 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
     }
     if (use == texcache::Use::Rejected) return nullptr;
     ++g_count.cacheMiss;
+    asPrepared = (c->flags & texcache::kChecked) != 0 && original;
   }
   u32 iw = 0, ih = 0;
   std::vector<u32> bgra;
@@ -382,7 +385,8 @@ std::unique_ptr<Image> LoadUnpadded(u64 hash, u64 stamp, const std::wstring& pat
            std::to_wstring(static_cast<int>(c.hiddenColourDiff + 0.5)) + L" on " + std::to_wstring(static_cast<int>(c.hiddenShare * 100 + 0.5)) + L"% of it)");
     if (SeamlessWrap(*img, original)) Note(path + L": edges made to tile again (the upscaled copy did not wrap like the texture)");
   }
-  BleedHidden(*img);
+  // (the builder never bleeds, and the game draws the colour under alpha 0 of some textures: the forest's road shoulder)
+  if (!asPrepared) BleedHidden(*img);
   BuildMips(*img);
   DropTopLevels(*img, MipSkipFor(scale));
   return img;
@@ -512,8 +516,9 @@ struct WicSession {  // COM for the calling thread (WIC is free-threaded) and th
 
 }  // namespace
 
-std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original) {
-  return LoadUnpadded(hash, 0, path, w, h, original);
+std::unique_ptr<Image> LoadReplacement(std::uint64_t hash, const std::wstring& path, std::uint32_t w, std::uint32_t h, const std::uint32_t* original,
+                                       const texcache::Reader* cache, std::uint64_t stamp) {
+  return LoadUnpadded(hash, stamp, path, w, h, original, cache ? *cache : g_cache);
 }
 
 bool QuarantineAdd(const std::wstring& path, const std::wstring& why) {
@@ -985,24 +990,55 @@ double HalfStep(const u32* p, u32 w, u32 h, bool xAxis) {
   return s / (static_cast<double>(n) * lines);
 }
 
-bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
-  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
-  if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
-  double w0, i0, wh, ih;
+// Whether the original tiles along the axis. `rule`: 1 the first rule, 2 with the picture test (kWrapRule2), 3 with the alpha test
+// too (kWrapRule3, today's); the older ones only tell what an older prepared cache did.
+bool AxisTiles(const u32* original, u32 w, u32 h, bool xAxis, int rule) {
+  double w0, i0;
   WrapStats(original, w, h, xAxis, w0, i0);
   if (w0 > 1.5 * i0 + 4.0) return false;
   // A picture's noisy rows can step as much between neighbours as across its edges (a loading-screen photo: sky row vs road
   // row, 112 vs 78): it tiles only when its two edges are also much closer than lines half the picture apart (the sky that
   // wraps around the track 0.29, that photo 0.58, a sunset sky's top vs bottom 0.48). Measured on 191 disc textures 512x256.
-  if (w0 > 0.4 * HalfStep(original, w, h, xAxis) + 2.0) return false;
+  if (rule >= 2 && w0 > 0.4 * HalfStep(original, w, h, xAxis) + 2.0) return false;
+  // The colours alone took cut-out art for tiling (the speedometer's black ring, solid at the right edge, empty at the left) and
+  // the blend drew a faint copy of one edge at the other.
+  return rule < 3 || texup::AlphaWraps(original, w, h, xAxis);
+}
+
+bool AxisBroken(const Image& img, const u32* original, bool xAxis) {
+  const u32 k = std::max(1u, img.scale), w = img.w / k, h = img.h / k;
+  if ((xAxis ? img.w : img.h) < 8 || w < 4 || h < 4) return false;
+  if (!AxisTiles(original, w, h, xAxis, 3)) return false;
+  double wh, ih;
   // (the copy's steps per fine texel: a clamped upscaler leaves the whole wrap step in one fine texel, the interior's spread)
   WrapStats(img.texels.data(), img.w, img.h, xAxis, wh, ih);
   return wh > 2.0 * ih + 4.0;
+}
+
+// The two edge texels of line j of the original along the axis, and whether its art ends there.
+bool LineCut(const u32* original, u32 w, u32 h, bool xAxis, u32 j) {
+  const std::size_t first = xAxis ? static_cast<std::size_t>(j) * w : j;
+  const std::size_t last = xAxis ? first + w - 1 : static_cast<std::size_t>(h - 1) * w + j;
+  return texup::CutAcrossWrap(original[first], original[last]);
+}
+
+bool AnyLineCut(const u32* original, u32 w, u32 h, bool xAxis) {
+  for (u32 j = 0; j < (xAxis ? h : w); ++j)
+    if (LineCut(original, w, h, xAxis, j)) return true;
+  return false;
 }
 }  // namespace
 
 bool WrapBroken(const Image& img, const std::uint32_t* original) {
   return AxisBroken(img, original, true) || AxisBroken(img, original, false);
+}
+
+bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule) {
+  if (w < 4 || h < 4 || rule >= 3) return false;
+  for (const bool xAxis : {true, false})
+    if (AxisTiles(original, w, h, xAxis, rule) && (!AxisTiles(original, w, h, xAxis, 3) || AnyLineCut(original, w, h, xAxis)))
+      return true;
+  return false;
 }
 
 bool SeamlessWrap(Image& img, const std::uint32_t* original) {
@@ -1014,6 +1050,9 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
     const u32 n = xAxis ? img.w : img.h, lines = xAxis ? img.h : img.w;
     const u32 k = std::max(1u, std::min(2 * std::max(1u, img.scale), n / 8));
     for (u32 j = 0; j < lines; ++j) {
+      const u32 s = std::max(1u, img.scale);
+      if (LineCut(original, img.w / s, img.h / s, xAxis, j / s)) continue;  // (judged on the original, as WrapRuleChanged can)
+      changed = true;
       const auto ref = [&](u32 i) -> u32& { return img.texels[xAxis ? static_cast<std::size_t>(j) * img.w + i : static_cast<std::size_t>(i) * img.w + j]; };
       const u32 e0 = ref(0), eN = ref(n - 1);
       const bool keepAlpha = (e0 >> 24) == (eN >> 24);
@@ -1036,7 +1075,6 @@ bool SeamlessWrap(Image& img, const std::uint32_t* original) {
         b = vb;
       }
     }
-    changed = true;
   }
   return changed;
 }
