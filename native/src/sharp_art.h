@@ -180,7 +180,7 @@ inline std::vector<Stroke> Glyph(int digit) {
     case 6:
     case 9: {
       std::vector<Stroke> g = {
-          {true, {{4.9f, 2.6f}, {4.3f, 1.4f}, {3, 1}, {1.8f, 2}, {1.1f, 4}, {1, 7}, {1.5f, 8.4f}, {3, 9}, {4.5f, 8.4f}, {5, 7}, {4.5f, 5.6f}, {3, 5}, {1.9f, 5.2f}, {1.2f, 5.9f}}}}};
+          {true, {{4.9f, 2.6f}, {4.3f, 1.4f}, {3, 1}, {1.8f, 2}, {1.1f, 4}, {1, 7}, {1.5f, 8.4f}, {3, 9}, {4.5f, 8.4f}, {5, 7}, {4.5f, 5.6f}, {3, 5}, {1.9f, 5.2f}, {1.2f, 5.9f}}}};
       if (digit == 9)  // the 6 turned upside down
         for (Stroke& s : g)
           for (Pt& p : s.pts) p = {6 - p.x, 10 - p.y};
