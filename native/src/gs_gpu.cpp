@@ -983,8 +983,13 @@ struct Picture {
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   int w = 0, h = 0;  // texture size (GS pixels x internal resolution)
+  hudmask::Shot shot;  // its HUD / text mask (under g_pictureMutex)
 };
 Picture g_pictures[3];
+// The sharpening mask (ADR 0053, GS thread): collected only while g_maskOn.
+bool g_maskOn = false;
+hudmask::Collector g_masks;
+int g_maskFrames = 0;  // pictures taken in a row that were no menu screen: sharpened from the second on
 int g_newest = -1, g_next = 0;
 std::mutex g_pictureMutex;
 bool g_pictureShown = false;  // the last refresh's picture came from a GPU target (GS thread)
@@ -2952,6 +2957,16 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   k.rt->lastDraw = g_drawSerial + 1;
   k.rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
   ++g_drawSerial;
+  if (g_maskOn) {  // HUD and text boxes where they are drawn, inside the primitive's scissor (the minimap clips huge geometry)
+    g_masks.Drawn(k.rt);
+    if (st.scissor & hudmask::kBit) {
+      float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+      for (int i = 1; i < n; ++i) x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x), y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
+      const float s = static_cast<float>(g_scale);
+      hudmask::Mark(g_masks.For(k.rt), std::max(x0, static_cast<float>(k.scissor.left) / s), std::max(y0, static_cast<float>(k.scissor.top) / s),
+                    std::min(x1, static_cast<float>(k.scissor.right) / s), std::min(y1, static_cast<float>(k.scissor.bottom) / s));
+    }
+  }
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
 }
@@ -3100,6 +3115,12 @@ void StepUp(const char* why) {
 int Scale() { return g_scale; }
 
 void SetHudEdges(bool on) { g_hudEdges = on; }
+void SetSharpenMask(bool on) {
+  if (on == g_maskOn) return;
+  g_maskOn = on;
+  g_masks.Reset();
+  g_maskFrames = 0;
+}
 void SetLowResDust(bool on) { g_lowResDust = on; }
 void SetAnisotropy(int taps) { g_aniso = std::clamp(taps, 1, 16); }
 void SetHdFilter(int filter) {
@@ -3815,7 +3836,7 @@ void FlushStrips(const Texture& tex, const State& drawn) {
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
-  if (!g_hudEdges && !sharp) return;
+  if (!g_hudEdges && !sharp && !g_maskOn) return;
   float xa = g[0].x, xb = g[0].x;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x);
@@ -3865,6 +3886,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // sharp filter off everywhere. The only place this variable is read.)
   static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
+  if (g_maskOn) st.scissor |= hudmask::kBit;
   if (!g_hudEdges) return;
   float ya2 = g[0].y, yb2 = g[0].y;
   for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
@@ -4176,7 +4198,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       }
     }
   }
-  if (e.glyph) st.scissor |= kHudSharpBit;
+  if (e.glyph) st.scissor |= kHudSharpBit | (g_maskOn ? hudmask::kBit : 0ull);
 }
 
 // HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) beyond z 0.01, one line per texture hash + size
@@ -4624,17 +4646,31 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   NoteVideoMemory();
   stall::Step(stall::Site::GsTimer);
   if (gpuTime) GpuTimerFrameEnd();
+  // Menu screens are not sharpened: the game names every one of them (none in a race), UiFrameNow covers the panels.
+  g_maskFrames = g_maskOn && g_screenHash.load() == 0 && !UiFrameNow() ? std::min(g_maskFrames + 1, 2) : 0;
+  const hudmask::Grid* const mask = g_maskOn ? g_masks.Show(t) : nullptr;
   std::lock_guard<std::mutex> pl(g_pictureMutex);
+  p.shot.sharpen = g_maskFrames >= 2;
+  if (p.shot.sharpen) {
+    p.shot.x = static_cast<float>(x);
+    p.shot.y = static_cast<float>(y);
+    p.shot.w = static_cast<float>(w);
+    p.shot.h = static_cast<float>(h);
+    if (mask) p.shot.grid = *mask;
+    else hudmask::Clear(p.shot.grid);
+  }
   g_newest = g_next;
   g_next = (g_next + 1) % 3;
   g_pictureShown = true;
   return true;
 }
 
-void* AcquireFrame(int* w, int* h) {
+void* AcquireFrame(int* w, int* h, hudmask::Shot* shot) {
   std::lock_guard<std::mutex> pl(g_pictureMutex);
+  if (shot) shot->sharpen = false;
   if (g_newest < 0 || !g_pictures[g_newest].srv) return nullptr;
   Picture& p = g_pictures[g_newest];
+  if (shot && p.shot.sharpen) *shot = p.shot;
   p.srv->AddRef();
   *w = p.w;
   *h = p.h;

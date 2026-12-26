@@ -89,6 +89,8 @@ if(BUILD_TESTING)
   target_include_directories(test_movie_fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hw_budget SOURCES tests/test_hw_budget.cpp)
   target_include_directories(test_hw_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_hud_mask SOURCES tests/test_hud_mask.cpp)  # sharpening: HUD / text mask and the filter CPU copy (ADR 0053)
+  target_include_directories(test_hud_mask PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_gen_usage SOURCES tests/test_hd_gen_usage.cpp)  # Hardware Usage presets of the HD generation (fake hardware), batches, thread pool
   target_include_directories(test_hd_gen_usage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_hd_gen_pipeline SOURCES tests/test_hd_gen_pipeline.cpp)  # double-buffered batch pipeline with a fake GPU stage = sequential results
