@@ -9,6 +9,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Changed
+- Race display labels and times (Lap, Lead, Trail, Record, Current) and small menu text are drawn with sharper edges and the same black outline. Seen at 3x and 8x; at 1x the letters are unchanged.
 - When the memory card holds no save yet, the game's autosave is turned on (not under the PlayStation 2 Native Edition profile). An existing save keeps its own choice. Progress is kept only with autosave on or after a save by hand. Saving a career from start to finish has not been tested.
 - Autosave overwrites the save without asking; the save before it is kept. Saving by hand (Options > Save/Load) still asks, and the PlayStation 2 Native Edition profile asks before every autosave, as the console did.
 - The setup no longer starts HD textures by itself: its last screen asks, with the space they need. Every generation checks the free space first.
@@ -22,6 +23,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- The speed reached (100, 150, 200) stays whole on screen at its largest size.
 - HD textures: the faint line at the left of the speedometer is gone; edges of cut-out art that ends at one side are no longer blended into the other.
 - Fixed: a grey band beside the Select Car picture in 16:9 with "Side bars: Matched edges".
 - Fixed: a letter of the "locked car" text on Select Car was drawn far to the right.

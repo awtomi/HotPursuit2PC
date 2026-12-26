@@ -91,7 +91,9 @@ cbuffer C : register(b0) {
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
+  float4 fontc;   // sharp font (report 93): x on, y the atlas's opaque alpha (GS units)
 };
+Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells): r luminance, g glyph cell, a alpha (255 opaque)
 Texture2D<float4> T : register(t0);
 Texture2D<float4> Pal : register(t1);  // 256 x 1: the palette of a T8H view of a target (ADR 0047)
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -375,6 +377,31 @@ float4 UiArtSample(float2 st, float2 fw, int4 r) {
   }
   return float4(floor(clamp(rgb, 0, 255) + 0.5), floor(clamp(alpha, 0, 255) + 0.5));
 }
+)" R"(  // (a further literal piece)
+// Sharp font (report 93), texup::FontSharpSample line by line: Catmull-Rom coverage and fill of the glyph's own cell only, each cut
+// by a smoothstep; 0.65 coverage, 0.50 fill, greys 0 (outline) and 222 (fill).
+float4 FontSharp(float2 st, int cell, float hw) {
+  const float2 f = st - 0.5;
+  const float2 fl = floor(f), fr = f - fl;
+  const int2 b = int2(fl) - 1;
+  const float4 wx = CR(fr.x), wy = CR(fr.y);
+  float A = 0, Fi = 0;
+  [unroll] for (int j = 0; j < 4; ++j) {
+    [unroll] for (int i = 0; i < 4; ++i) {
+      const float4 t = floor(F.Load(int3(b + int2(i, j), 0)) * 255.0 + 0.5);  // (outside the atlas: 0, cell 0)
+      if (int(t.g) == cell) {
+        const float wa = wx[i] * wy[j] * (t.a / 255.0);
+        A += wa;
+        Fi += wa * saturate(t.r / 222.0);
+      }
+    }
+  }
+  const float cov = smoothstep(0.65 - hw, 0.65 + hw, A);
+  if (cov <= 0) return 0;
+  const float fill = smoothstep(0.50 - hw, 0.50 + hw, saturate(Fi / max(A, 0.02)));
+  const float g = floor(222.0 * fill + 0.5);
+  return float4(g, g, g, floor(cov * fontc.y + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -382,6 +409,7 @@ POut PS(VOut i) {
   if (texi.x != 0) {
     float2 st = texi.y != 0 ? i.uv : (i.stq.z != 0 ? i.stq.xy / i.stq.z * texs.xy : float2(0, 0));
     const float2 dx = ddx(st), dy = ddy(st);  // (before any branch on the pixel)
+    const float2 own = st;  // (the pixel's coordinate before the clamp: the sharp font reads it)
     st = clamp(st, i.lim.xy, i.lim.zw);  // (flat 2D quads: no sample beyond where the 1x GS's edge pixels sample)
     if (dither.w != 0) {
       const float hd0 = length(st / texs.xy - float2(0.5, 0.5)) * 2.0;
@@ -427,6 +455,22 @@ POut PS(VOut i) {
       if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, fw, hd.w, t);
     } else {
       t = Texel(int2(floor(st)));
+    }
+    if (fontc.x != 0) {  // sharp font: today's sample above, replaced as far as the glyph is magnified enough (FontSharpWeight / Blend)
+      const float2 ffw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
+      const float2 size = i.lim.zw - i.lim.xy;
+      const float fw = all(size <= 40.0) ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
+      if (fw > 0) {
+        const int2 mid = int2(clamp((i.lim.xy + i.lim.zw) * 0.5, 0.0, 255.0));  // (past a narrower atlas: Load gives cell 0)
+        const int cell = int(floor(F.Load(int3(mid, 0)).g * 255.0 + 0.5));
+        if (cell != 0) {
+          // texup::FontSharpPixel: past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
+          const float4 s = FontSharp(own, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
+          const float sw = any(own != st) ? 1.0 : fw;
+          const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
+          t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
+        }
+      }
     }
     float4 r;
     if (texi.z == 0) {
@@ -507,6 +551,7 @@ struct Consts {
   float ink1[4];
   u32 dither[4];
   u32 wide[4];
+  float fontc[4];
 };
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
@@ -569,6 +614,7 @@ struct GpuTexture {
   bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash), or classified by content
   float ink[8] = {};      // glyph inks: outline rgb, opaque alpha (GS units), fill rgb, mode (0 none, 1 two inks, 2 alpha cut only)
   bool glyphChecked = false;
+  std::uint8_t sharpFont = 0;  // reports 93, 100: 1 + index into texup::kSharpFonts (by exact content hash), 0: not one of them
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
@@ -585,6 +631,7 @@ struct Key {
   ID3D11ShaderResourceView* srv = nullptr;
   bool palette = false;  // (Pal is g_palSrv: a change of palette flushes)
   bool srvIsRt = false;  // (sampling the target being drawn: copied first)
+  std::uint8_t font = 0;  // (sharp font: 1 + the atlas whose cells are bound at t2)
   Consts c = {};
   u32 srcBlend = 0, destBlend = 0, op = 0, writeMask = 0;
   u32 depthFunc = 0;  // 0 off, else D3D11_COMPARISON_*
@@ -598,7 +645,7 @@ struct Key {
   bool tme = false, fromTarget = false;
 };
 bool SameKey(const Key& a, const Key& b) {
-  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.palette == b.palette && a.srvIsRt == b.srvIsRt && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
+  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.palette == b.palette && a.srvIsRt == b.srvIsRt && a.font == b.font && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
          a.srcBlend == b.srcBlend && a.destBlend == b.destBlend && a.op == b.op && a.writeMask == b.writeMask && a.depthFunc == b.depthFunc &&
          a.depthWrite == b.depthWrite && a.failPass == b.failPass && a.scissor.left == b.scissor.left && a.scissor.top == b.scissor.top &&
          a.scissor.right == b.scissor.right && a.scissor.bottom == b.scissor.bottom;
@@ -969,6 +1016,9 @@ std::string g_traceNotes;
 ID3D11Texture2D* g_palTex = nullptr;
 ID3D11ShaderResourceView* g_palSrv = nullptr;
 std::shared_ptr<const u32[]> g_palNow;
+// Sharp font (reports 93, 100): the cells texture of each small font atlas, made at its first draw and kept (like the device).
+ID3D11ShaderResourceView* g_fontSrv[texup::kSharpFontCount] = {};
+float g_fontOpaque[texup::kSharpFontCount] = {};  // each atlas's opaque alpha, GS units
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
 constexpr u64 kChannelCopy = 1ull << 60, kChannelFromHigh = 1ull << 59, kChannelToHigh = 1ull << 58;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
@@ -2185,6 +2235,7 @@ void Flush() {
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
   if (k.palette) g_ctx->PSSetShaderResources(1, 1, &g_palSrv);
+  if (k.font) g_ctx->PSSetShaderResources(2, 1, &g_fontSrv[k.font - 1]);
   if (k.c.hd[2] < 0) BindHdSamplers(static_cast<int>(-k.c.hd[2]));  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
@@ -2490,6 +2541,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   k.srv = nullptr;
   k.srvIsRt = false;
   k.palette = false;
+  k.font = 0;
   k.tme = tme;
   k.tex0 = tex0;
   k.test = test;
@@ -2660,6 +2712,14 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
                    static_cast<unsigned>((st.clamp >> 4) & 0x3FF), static_cast<unsigned>((st.clamp >> 14) & 0x3FF), static_cast<unsigned>((st.clamp >> 24) & 0x3FF),
                    static_cast<unsigned>((st.clamp >> 34) & 0x3FF), tex.w, tex.h, ge.w, ge.h, ge.padW, ge.padH, ge.cropKeep ? 1 : 0, iw, ih, static_cast<double>(ge.hd[0]), il, fmt,
                    ge.pending ? 1 : 0, static_cast<unsigned long long>(st.prim));
+        }
+      }
+      if (c.hd[3] != 0) {  // sharp font (reports 93, 100): these atlases only, on the text path, with or without a replacement
+        const auto ft = g_textures.find(tex.pix.get());
+        if (ft != g_textures.end() && ft->second.sharpFont != 0) {
+          k.font = ft->second.sharpFont;
+          c.fontc[0] = 1.f;
+          c.fontc[1] = g_fontOpaque[ft->second.sharpFont - 1];
         }
       }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
@@ -3212,6 +3272,10 @@ std::vector<gpuscale::HudBox> g_hudBoxes;
 gpuscale::RadarSpan g_radarCur[16], g_radarPrev[16];  // own-scissor element spans (the radar's pieces move as one group)
 int g_radarCurN = 0, g_radarPrevN = 0;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
+gpuscale::StringPieces g_stringBoxes;  // glyph-like textured HUD pieces of this frame, before any shift
+gpuscale::StringRunSet g_strings;  // the race HUD's strings: one shift each, kept while the string grows
+gpuscale::StringPieces g_popupBoxes;  // textured race HUD glyphs of this frame where they are drawn, before the pop-up offset
+gpuscale::PopupSet g_popups;          // the speed pop-up(s) of the last frames: kept inside the right edge
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
@@ -3293,6 +3357,12 @@ void NavFrameEnd() {
   g_navFeCur = 0;
 }
 
+// HP2_HUD_POPUPMAX=<factor, e.g. 2.1>: test switch, off unless set: the pop-up's largest size (gpuscale::PopupLimit).
+float PopupMaxFactor() {
+  static const float f = [] { const char* e = std::getenv("HP2_HUD_POPUPMAX"); return e ? static_cast<float>(std::atof(e)) : 0.f; }();
+  return f;
+}
+
 void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
@@ -3364,6 +3434,22 @@ void HudFrameEnd() {
       gpuscale::KeptRunsUpdate(g_movedRuns[side], runs, km, g_frames);
     }
   g_hudBoxes.clear();
+  if (g_screenPause) gpuscale::StringRunsHold(g_strings, g_frames);
+  else gpuscale::StringRunsUpdate(g_strings, g_stringBoxes.box, g_stringBoxes.n, g_frames, 512.f);
+  g_stringBoxes.n = 0;
+  if (!g_screenPause) gpuscale::PopupUpdate(g_popups, g_popupBoxes.box, g_popupBoxes.n, g_frames, 512.f, PopupMaxFactor());
+  g_popupBoxes.n = 0;
+  if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {
+    for (int i = 0; i < g_strings.n; ++i) {
+      const gpuscale::StringRun& r = g_strings.run[i];
+      if (r.seen == g_frames) std::fprintf(lf, "string: frame %llu x %.1f..%.1f y %.1f..%.1f h0 %.1f shift %.0f\n", static_cast<unsigned long long>(g_frames), r.box.x0, r.box.x1, r.box.y0, r.box.y1, r.h0, r.shift);
+    }
+    for (int i = 0; i < g_popups.n; ++i) {
+      const gpuscale::HudBox& b = g_popups.box[i];
+      if (g_popups.seen[i] == g_frames) std::fprintf(lf, "popup: frame %llu x %.1f..%.1f y %.1f..%.1f right %.1f\n", static_cast<unsigned long long>(g_frames), b.x0, b.x1, b.y0, b.y1, g_popups.right[i]);
+    }
+    std::fflush(lf);
+  }
   std::copy(g_radarCur, g_radarCur + g_radarCurN, g_radarPrev);
   g_radarPrevN = g_radarCurN;
   g_radarCurN = 0;
@@ -3878,11 +3964,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   if (RecodedFrame() || UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
   if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
-  if (gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
   const bool general = sx0 <= 64 && sx1 >= 447;
+  static const bool noStrings = std::getenv("HP2_HUD_NOSTRINGS") != nullptr;  // (glyphs placed as before the strings, for comparison)
+  const gpuscale::StringRun* string = nullptr;
+  if (general && tex.pix && !noStrings) {
+    g_stringBoxes.Add(box);
+    string = gpuscale::FindString(box, g_strings);
+  }
+  if (!string && gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
@@ -3901,7 +3993,9 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     gpuscale::RadarSpanAdd(g_radarCur, g_radarCurN, 16, grp.x0, grp.x1);
     grp = gpuscale::RadarGroupSpan(g_radarPrev, g_radarPrevN, g_radarCur, g_radarCurN, grp.x0, grp.x1);
   }
-  if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
+  if (string) {
+    d = string->shift;  // (its string decides, at any size)
+  } else if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
     d = -64.f;  // (a side string reaching into the dead zone: its box decides for all its glyphs)
   } else if (general && gpuscale::InMovedRun(box, g_movedRuns[1].box, g_movedRuns[1].n)) {
     d = 64.f;
@@ -3945,6 +4039,33 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   const std::uint64_t nx0 = static_cast<std::uint64_t>(std::max<std::int64_t>(m0, 0));
   const std::uint64_t nx1 = static_cast<std::uint64_t>(std::clamp<std::int64_t>(m1, 0, 2047));
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
+}
+
+// The speed pop-up stays inside the picture at its largest size (gpuscale::PopupLimit, PopupFitShift; 16:9 and 4:3, so it runs after HudEdges,
+// on the drawn positions). Race HUD text only: the same far-depth, depth-masked draws HudEdges places. HP2_HUD_NOPOPUPFIT=1
+// turns it off, for comparison.
+void SpeedPopupFit(const State& st, const Texture& tex, GpuVertex* g, int n) {
+  static const bool off = std::getenv("HP2_HUD_NOPOPUPFIT") != nullptr;
+  if (off || RecodedFrame() || UiFrameNow() || !tex.pix || tex.target || tex.w != 512 || tex.h != 512 || !((st.prim >> 4) & 1) ||
+      ((st.frame >> 16) & 63) != 8 || !((st.zbuf >> 32) & 1) || n > 6) return;
+  gpuscale::HudBox box = {g[0].x, g[0].x, g[0].y, g[0].y};
+  for (int i = 0; i < n; ++i) {
+    if (g[i].z < 0.99f) return;
+    box = {std::min(box.x0, g[i].x), std::max(box.x1, g[i].x), std::min(box.y0, g[i].y), std::max(box.y1, g[i].y)};
+  }
+  g_popupBoxes.Add(box);
+  const int i = gpuscale::PopupFind(box, g_popups);
+  if (i < 0) return;
+  const gpuscale::PopupScaling s = gpuscale::PopupLimit(gpuscale::BoxH(box), g_popups.under[i], PopupMaxFactor());
+  const float d = gpuscale::PopupFitShift(g_popups.right[i], 512.f);
+  for (int k = 0; k < n; ++k) {
+    g[k].x = s.X(g[k].x) + d;
+    g[k].y = s.Y(g[k].y);
+  }
+  if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {  // what is drawn (frame: as in the "popup:" line of this picture)
+    const gpuscale::HudBox drawn = s.Box(box);
+    std::fprintf(lf, "popupdraw: frame %llu x %.1f..%.1f y %.1f..%.1f shift %.1f\n", static_cast<unsigned long long>(g_frames + 1), drawn.x0 + d, drawn.x1 + d, drawn.y0, drawn.y1, d);
+  }
 }
 
 // Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
@@ -4106,6 +4227,34 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
 }
 }  // namespace
 
+// Sharp font: the cells texture from the texels of atlas `font` (index into texup::kSharpFonts), once. False when it cannot be made
+// (the text stays as before).
+bool MakeFontCells(const Texture& tex, int font) {
+  if (g_fontSrv[font]) return true;
+  std::uint32_t opaque = 0;
+  const std::size_t n = static_cast<std::size_t>(tex.w) * tex.h;
+  const std::vector<std::uint32_t> cells =
+      texup::BuildFontCells(std::vector<std::uint32_t>(tex.pix.get(), tex.pix.get() + n), tex.w, tex.h, texup::kSharpFonts[font].row, opaque);
+  if (cells.empty()) return false;
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = tex.w;
+  d.Height = tex.h;
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_IMMUTABLE;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const D3D11_SUBRESOURCE_DATA data = {cells.data(), tex.w * 4, 0};
+  const GsLockGuard lock;
+  ID3D11Texture2D* t = nullptr;
+  if (FAILED(g_dev->CreateTexture2D(&d, &data, &t))) return false;
+  const bool ok = SUCCEEDED(g_dev->CreateShaderResourceView(t, nullptr, &g_fontSrv[font]));
+  Release(t);  // (the view keeps it)
+  g_fontOpaque[font] = static_cast<float>(opaque);
+  if (ok) DiagNote("sharp font: cells of atlas %016llX made", static_cast<unsigned long long>(texup::kSharpFonts[font].hash));
+  return ok;
+}
+
 // ADR 0027: a glyph texture (the pack's glyphs.txt: anti-aliased fonts and UI text), with or without its replacement, is drawn through the
 // sharp text path wherever it is on a screen: a menu / front-end frame or the far end of the depth range (the race HUD), whatever the
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
@@ -4138,6 +4287,14 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     const bool cropped = e.cropKeep && e.w != 0 && e.h != 0;
     const u32 w = cropped ? e.w : tex.w, h = cropped ? e.h : tex.h;
     const u32* src = cropped ? e.cropKeep.get() : tex.pix.get();
+    static const bool fontSharp = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }();
+    bool fontSize = false;  // (only a texture of an atlas's size is hashed)
+    for (const texup::SharpFont& f : texup::kSharpFonts) fontSize = fontSize || (tex.w == f.w && tex.h == f.h);
+    if (fontSharp && !cropped && !tex.noPack && fontSize) {
+      const u64 hash = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
+      const int font = texup::SharpFontIndex(hash, tex.w, tex.h);
+      if (font >= 0 && MakeFontCells(tex, font)) e.sharpFont = static_cast<std::uint8_t>(font + 1);
+    }
     if ((listed || autoGlyph) && !tex.noPack && w != 0 && h != 0 && src) {
       const u64 key = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
       const auto known = g_glyphInks.find(key);
@@ -4254,6 +4411,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 3);
+    SpeedPopupFit(s2, tex, g, 3);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
@@ -4288,6 +4446,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 6);
+    SpeedPopupFit(s2, tex, g, 6);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);
