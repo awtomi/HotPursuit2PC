@@ -3963,18 +3963,18 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   }
   if (RecodedFrame() || UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   const gpuscale::HudBox box = {xa, xb, ya2, yb2};
-  if (g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
+  const bool award = tex.pix && gpuscale::AwardRowPiece(box, tex.w, tex.h);  // (stars panel: always to the right, report 108)
+  if (!award && g_hudBoxes.size() < 512) g_hudBoxes.push_back(box);
   const std::uint64_t sx0 = st.scissor & 0x7FF, sx1 = (st.scissor >> 16) & 0x7FF;
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
   const bool general = sx0 <= 64 && sx1 >= 447;
   static const bool noStrings = std::getenv("HP2_HUD_NOSTRINGS") != nullptr;  // (glyphs placed as before the strings, for comparison)
   const gpuscale::StringRun* string = nullptr;
-  if (general && tex.pix && !noStrings) {
+  if (general && tex.pix && gpuscale::GlyphAtlasSize(tex.w, tex.h) && !noStrings) {  // (glyphs only: icons never)
     g_stringBoxes.Add(box);
     string = gpuscale::FindString(box, g_strings);
   }
-  if (!string && gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   // An element with its own scissor (the minimap draws huge geometry and lets its box clip it) is placed by the scissor
   // rect's centre, not by the primitive's bounding box (which spans the dead zone and would stay behind).
   // The proximity / radar light bar under the rear-view mirror (10 small rectangular cells, top centre): one transform for the whole strip
@@ -3987,13 +3987,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
       return;
     }
   }
+  // (after the light strip: a cell of it is never part of a centred string; a stars-panel piece belongs to its corner)
+  if (!award && !string && gpuscale::InKeptRun(box, g_keptRuns.box, g_keptRuns.n)) return;  // (part of a centred string)
   float d;
   gpuscale::RadarSpan grp = {static_cast<int>(sx0), static_cast<int>(sx1)};  // (own-scissor pieces: left/right halves, sweep, icons = one widget)
   if (!general) {
     gpuscale::RadarSpanAdd(g_radarCur, g_radarCurN, 16, grp.x0, grp.x1);
     grp = gpuscale::RadarGroupSpan(g_radarPrev, g_radarPrevN, g_radarCur, g_radarCurN, grp.x0, grp.x1);
   }
-  if (string) {
+  if (award && general) {
+    d = 64.f;
+  } else if (string) {
     d = string->shift;  // (its string decides, at any size)
   } else if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {
     d = -64.f;  // (a side string reaching into the dead zone: its box decides for all its glyphs)

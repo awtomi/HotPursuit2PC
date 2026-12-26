@@ -231,6 +231,33 @@ TEST(a_growing_number_keeps_one_shift) {  // "150", "200": three digits, 12 to 1
   }
 }
 
+// Report 108, probe frames 11070..11849 (16:9): the stars panel is one group at the right; no icon is a glyph.
+TEST(stars_panel_pieces_are_one_group_and_icons_are_no_glyphs) {
+  struct Q { float x0, x1, y0, y1; std::uint32_t w, h; };
+  const Q panel[] = {{327.f, 389.f, 75.f, 90.f, 128, 16}, {378.f, 436.f, 75.f, 90.f, 128, 16},  // the two strips
+                     {349.f, 356.f, 75.f, 89.f, 16, 16},                                       // X mark
+                     {219.f, 276.f, 75.f, 134.f, 32, 16}, {301.f, 338.f, 75.f, 113.f, 32, 16},  // stars flying in
+                     {386.f, 401.f, 75.f, 90.f, 32, 16}, {397.f, 412.f, 75.f, 90.f, 32, 16}, {409.f, 423.f, 75.f, 90.f, 32, 16}};
+  for (const Q& q : panel) {
+    const gpuscale::HudBox b = {q.x0, q.x1, q.y0, q.y1};
+    CHECK(gpuscale::AwardRowPiece(b, q.w, q.h));
+    CHECK(!gpuscale::GlyphAtlasSize(q.w, q.h));
+  }
+  const Q other[] = {{295.f, 304.f, 84.f, 94.f, 16, 16},    // a cell under the mirror
+                     {330.f, 436.f, 57.f, 73.f, 16, 16},    // the row above
+                     {320.f, 337.f, 398.f, 424.f, 16, 16},  // the marker below the car
+                     {111.f, 126.f, 225.f, 237.f, 32, 32},  // map arrow
+                     {188.f, 221.f, 37.f, 70.f, 128, 128}};  // wrong-way sign
+  for (const Q& q : other) {
+    const gpuscale::HudBox b = {q.x0, q.x1, q.y0, q.y1};
+    CHECK(!gpuscale::AwardRowPiece(b, q.w, q.h));
+    CHECK(!gpuscale::GlyphAtlasSize(q.w, q.h));
+  }
+  CHECK(gpuscale::GlyphAtlasSize(128, 256));  // A483995F, the race HUD text
+  CHECK(gpuscale::GlyphAtlasSize(256, 256));
+  CHECK(gpuscale::GlyphAtlasSize(512, 512));  // the speed number and titles
+}
+
 TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {
   using gpuscale::HudBox;
   gpuscale::StringRunSet s;

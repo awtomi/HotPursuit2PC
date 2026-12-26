@@ -247,6 +247,19 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
+// Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
+// 3A7980E1 256x256, the large HUD fonts 512x512 and up; report 93). The HUD's icons are not (stars 32x16, X mark 16x16, map marks
+// 8x8 / 32x32, wrong-way sign 128x128, the panel's strips 128x16): none of them may join a string (report 108).
+inline bool GlyphAtlasSize(std::uint32_t texW, std::uint32_t texH) { return texW >= 128 && texH >= 256; }
+
+// The stars panel at the top right: its strips, X marks and stars (landed, and flying in: they fly with their top on the row) are
+// drawn from 16-row textures with their top at row 75 (report 108, probe frames 11070..11849). One group, anchored to the right in
+// every frame: neither a string nor a kept run may decide for one of its pieces.
+inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && std::fabs(b.y0 - 75.f) <= 0.5f && b.x0 >= 200.f &&
+         b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
+}
+
 // One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
 // one digit at a time (column 180, column 330, then the band's edges), each digit jumping 64 columns by itself; it is also too
 // big for the runs above (kGlyphMax) long before that. Here the glyphs of a frame are joined whatever their size (gap by glyph
