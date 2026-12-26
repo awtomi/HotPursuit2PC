@@ -25,8 +25,11 @@ namespace texcache {
 namespace fs = std::filesystem;
 
 constexpr char kMagic[8] = {'H', 'P', '2', 'T', 'E', 'X', 'C', '\x1A'};
-constexpr std::uint32_t kVersion = 1;         // the file layout
-constexpr std::uint32_t kEncoderVersion = 2;  // what the data is (BC7 encoder, checks, mips): a change rebuilds every entry
+constexpr std::uint32_t kVersion = 2;         // the file layout
+constexpr std::uint32_t kEncoderVersion = 3;  // what the data is (BC7 encoder, checks, mips): a change rebuilds every entry
+// The pair before these (no index checksum, the older mips and crop padding): still read, as before, and reported out of date;
+// a build makes every entry again. Never rewritten in place.
+constexpr std::uint32_t kOldVersion = 1, kOldEncoderVersion = 2;
 
 enum Format : std::uint8_t { kRgba8 = 0, kBc7 = 1 };  // texpack::Image::format
 enum Flag : std::uint8_t {
@@ -38,6 +41,7 @@ enum Flag : std::uint8_t {
   kWrapRule2 = 32, // checked with SeamlessWrap's picture test (2026-11-30): a kChecked | kRestored entry without it may have had
                    // a picture's edges blended by the old rule: prebuild makes it again, and the game loads its PNG meanwhile
                    // when it has no transparent texels (the restore can then only have been the wrap)
+  kEdgeBlocks = 128,  // BC7, a crop picture: after every level's blocks come every level's edge blocks (bc7::EncodeEdges)
 };
 enum Settings : std::uint32_t { kSettingRgba8 = 1 };  // header settings: kSettingRgba8 = uncompressed (no BC7)
 
@@ -49,6 +53,7 @@ struct Header {
   std::uint32_t count, settings;
   std::uint64_t dataBytes;
   std::uint64_t reserved[2];  // [0]: upscaler profile (ADR 0037): FNV-1a 64 of the canonical (ui, world) upscaler pair, 0 = the Standard pair (and every older cache)
+                              // [1]: layout 2: texpack::Hash of the index (as u32 words)
 };
 static_assert(sizeof(Header) == 64);
 
@@ -98,11 +103,15 @@ bool ParseSize(const std::wstring& fileName, std::uint32_t& w, std::uint32_t& h)
 // Words of level `l` and its row pitch in bytes, for an image of `format` with level 0 of w x h.
 std::size_t LevelWords(std::uint32_t format, std::uint32_t w, std::uint32_t h, std::uint32_t l);
 
+// Words of level `l`'s edge blocks.
+std::size_t EdgeWords(std::uint32_t w, std::uint32_t h, std::uint32_t l);
+
 // ---- reading (the game) ----
 class Reader {
  public:
   ~Reader();
-  bool Open(const fs::path& file);  // false: missing, another version, or damaged (the index does not fit)
+  bool Open(const fs::path& file);  // false: missing, another version, or damaged (the index does not fit or fails its checksum)
+  bool outdated() const { return header_.version != kVersion; }  // the older pair: usable, to be rebuilt
   const IndexEntry* Find(std::uint64_t hash) const;
   bool Read(const IndexEntry& e, std::vector<std::uint32_t>& words) const;  // thread-safe; checks the checksum
   const Header& header() const { return header_; }
@@ -124,6 +133,7 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
 
 struct Status {
   bool exists = false, valid = false, upToDate = false;
+  bool outdated = false;  // valid, but in the older layout (upToDate is false)
   std::uint32_t sources = 0;  // PNGs in the replace folder
   std::uint32_t entries = 0;  // in the cache
   std::uint32_t current = 0;  // sources the cache holds as they are now

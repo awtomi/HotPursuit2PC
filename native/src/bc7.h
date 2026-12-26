@@ -20,6 +20,9 @@ bool DecodeBlock(const std::uint8_t in[16], std::uint32_t texels[16]);
 // the last row/column.
 void EncodeImage(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h, std::uint8_t* blocks);
 void DecodeImage(const std::uint8_t* blocks, std::uint32_t w, std::uint32_t h, std::uint32_t* rgba);
+// The blocks that continue the level beyond its right and bottom edges, repeating its last column / row: ceil(h/4) blocks for
+// the right, then ceil(w/4) for below, then the corner; 16 bytes each.
+void EncodeEdges(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h, std::uint8_t* blocks);
 inline std::uint64_t ImageBytes(std::uint32_t w, std::uint32_t h) { return static_cast<std::uint64_t>((w + 3) / 4) * ((h + 3) / 4) * 16; }
 
 }  // namespace bc7
