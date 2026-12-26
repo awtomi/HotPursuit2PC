@@ -765,7 +765,7 @@ bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, s
 std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque) {
   opaque = 0;
   const std::size_t n = static_cast<std::size_t>(w) * h;
-  if (n == 0 || row == 0 || rgba.size() < n) return {};
+  if (n == 0 || rgba.size() < n) return {};
   for (std::size_t i = 0; i < n; ++i) opaque = std::max<std::uint32_t>(opaque, rgba[i] >> 24);
   if (opaque == 0) return {};
   std::vector<std::uint32_t> out(n);
@@ -779,12 +779,33 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   }
   struct Run { int x0, x1, low; };  // bright columns x0..x1; low: the lowest bright row within the line
   std::uint32_t id = 0;
-  const int half = static_cast<int>(row / 2);
-  for (std::uint32_t y0 = 0; y0 + row <= h; y0 += row) {
+  struct Line { std::uint32_t y0, y1; };  // rows y0 .. y1 - 1
+  std::vector<Line> lines;
+  if (row != 0) {
+    for (std::uint32_t y0 = 0; y0 + row <= h; y0 += row) lines.push_back({y0, y0 + row});
+  } else {
+    std::uint32_t from = 0, last = 0;  // the line being read starts at `from`; `last`: its last row with alpha + 1 (0: none yet)
+    for (std::uint32_t y = 0; y < h; ++y) {
+      bool any = false;
+      for (std::uint32_t x = 0; x < w && !any; ++x) any = (rgba[static_cast<std::size_t>(y) * w + x] >> 24) != 0;
+      if (!any) continue;
+      if (last != 0 && y > last) {  // empty rows since the line above: it ends halfway into them
+        const std::uint32_t mid = (last + y + 1) / 2;
+        lines.push_back({from, mid});
+        from = mid;
+      }
+      last = y + 1;
+    }
+    if (last != 0) lines.push_back({from, h});
+  }
+  for (const Line& line : lines) {
+    const std::uint32_t y0 = line.y0, rows = line.y1 - line.y0;
+    const int half = static_cast<int>(rows / 2);
+    const int narrow = std::max(3, static_cast<int>(rows / 8));  // (a quote mark is this narrow: 3 columns in the small atlases, 5 in a 42-row line)
     std::vector<Run> runs;
     for (int x = 0; x < static_cast<int>(w); ++x) {
       int low = -1;
-      for (std::uint32_t y = 0; y < row; ++y)
+      for (std::uint32_t y = 0; y < rows; ++y)
         if (bright[static_cast<std::size_t>(y0 + y) * w + static_cast<std::size_t>(x)]) low = static_cast<int>(y);
       if (low < 0) continue;
       if (!runs.empty() && runs.back().x1 == x - 1) {
@@ -798,7 +819,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
     for (std::size_t i = 0; i + 1 < runs.size();) {
       Run& a = runs[i];
       const Run& b = runs[i + 1];
-      if (a.low < half && b.low < half && a.x1 - a.x0 < 3 && b.x1 - b.x0 < 3 && b.x0 - a.x1 <= 4) {
+      if (a.low < half && b.low < half && a.x1 - a.x0 < narrow && b.x1 - b.x0 < narrow && b.x0 - a.x1 <= 4) {
         a.x1 = b.x1;
         runs.erase(runs.begin() + static_cast<std::ptrdiff_t>(i + 1));
       } else {
@@ -809,7 +830,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
     for (std::size_t i = 0; i < runs.size() && id < 255; ++i) {
       const int right = i + 1 < runs.size() ? (runs[i].x1 + runs[i + 1].x0 + 1) / 2 : static_cast<int>(w);
       ++id;
-      for (std::uint32_t y = y0; y < y0 + row; ++y)
+      for (std::uint32_t y = y0; y < y0 + rows; ++y)
         for (int x = left; x < right; ++x) out[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] |= id << 8;
       left = right;
     }
@@ -817,25 +838,49 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   return out;
 }
 
-std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw) {
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]) {
+  for (std::uint32_t& t : cells)
+    for (const std::uint8_t id : plain)
+      if (id != 0 && ((t >> 8) & 0xFF) == id) t |= 0xFF0000u;
+}
+
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw, bool smooth) {
   if (w == 0 || h == 0 || cell == 0 || cells.size() < static_cast<std::size_t>(w) * h) return 0;
   const float fu = u - 0.5f, fv = v - 0.5f;
   const float flx = std::floor(fu), fly = std::floor(fv);
   float wx[4], wy[4];
   CatmullRom(fu - flx, wx);
   CatmullRom(fv - fly, wy);
+  float ux[4], uy[4];  // the cubic B-spline's weights at the same texels
+  const auto bspline = [](float t, float out[4]) {
+    const float t2 = t * t, t3 = t2 * t;
+    out[0] = (1 - t) * (1 - t) * (1 - t) / 6;
+    out[1] = (3 * t3 - 6 * t2 + 4) / 6;
+    out[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+    out[3] = t3 / 6;
+  };
+  bspline(fu - flx, ux);
+  bspline(fv - fly, uy);
   const int bx = static_cast<int>(flx) - 1, by = static_cast<int>(fly) - 1;
-  float A = 0, F = 0;
+  float A = 0, F = 0, B = 0, G = 0;
   for (int j = 0; j < 4; ++j)
     for (int i = 0; i < 4; ++i) {
       const int sx = bx + i, sy = by + j;
       if (sx < 0 || sy < 0 || sx >= static_cast<int>(w) || sy >= static_cast<int>(h)) continue;
       const std::uint32_t t = cells[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
       if (static_cast<int>((t >> 8) & 0xFF) != cell) continue;
-      const float wa = wx[i] * wy[j] * (static_cast<float>(t >> 24) / 255.0f);
+      const float q = static_cast<float>(t >> 24) / 255.0f, f = std::clamp((static_cast<float>(t & 0xFF) - kFontDarkLum) / (kFontFillLum - kFontDarkLum), 0.0f, 1.0f);
+      const float wa = wx[i] * wy[j] * q, wb = ux[i] * uy[j] * q;
       A += wa;
-      F += wa * std::clamp((static_cast<float>(t & 0xFF) - kFontDarkLum) / (kFontFillLum - kFontDarkLum), 0.0f, 1.0f);
+      F += wa * f;
+      B += wb;
+      G += wb * f;
     }
+  if (smooth) {  // where the two kernels agree (straight edges) the B-spline, where they differ (corners, thin ends) Catmull-Rom
+    const float m = std::clamp((std::max(std::abs(A - B), std::abs(F - G)) - 0.10f) / 0.12f, 0.0f, 1.0f);
+    A = B + (A - B) * m;
+    F = G + (F - G) * m;
+  }
   const float cov = Smooth(kFontCovCut - hw, kFontCovCut + hw, A);
   if (cov <= 0.0f) return 0;
   const float fill = Smooth(kFontFillCut - hw, kFontFillCut + hw, std::clamp(F / std::max(A, 0.02f), 0.0f, 1.0f));
@@ -844,21 +889,33 @@ std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint
   return (a << 24) | (c << 16) | (c << 8) | c;
 }
 
-float FontSharpWeight(float fwx, float fwy, float limW, float limH) {
-  if (!(limW <= kFontMaxQuad && limH <= kFontMaxQuad)) return 0.0f;
+float FontSharpWeight(float fwx, float fwy, float limW, float limH, float maxQuad) {
+  if (!(limW <= maxQuad && limH <= maxQuad)) return 0.0f;
   return Smooth(1.4f, 1.8f, 1.0f / std::max({fwx, fwy, 1e-4f}));
 }
 
+bool FontCellOwns(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell) {
+  const auto at = [&](float x) {
+    const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(v));
+    if (ix < 0 || iy < 0 || ix >= static_cast<int>(w) || iy >= static_cast<int>(h) || cells.size() < static_cast<std::size_t>(w) * h) return 0;
+    return static_cast<int>((cells[static_cast<std::size_t>(iy) * w + static_cast<std::size_t>(ix)] >> 8) & 0xFF);
+  };
+  return at(u - 0.25f) == cell && at(u + 0.25f) == cell;
+}
+
 std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
-                             float fwx, float fwy, float opaque) {
-  const float weight = FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1]);
-  if (weight <= 0.0f) return today;
-  const auto mx = static_cast<std::uint32_t>(std::clamp((lim[0] + lim[2]) * 0.5f, 0.0f, 255.0f));
-  const auto my = static_cast<std::uint32_t>(std::clamp((lim[1] + lim[3]) * 0.5f, 0.0f, 255.0f));
+                             float fwx, float fwy, float opaque, float maxQuad, bool cut, bool cellExact, bool smooth) {
+  if (!(lim[2] - lim[0] <= maxQuad && lim[3] - lim[1] <= maxQuad)) return today;
+  const auto mx = static_cast<std::uint32_t>(std::clamp((lim[0] + lim[2]) * 0.5f, 0.0f, 4095.0f));
+  const auto my = static_cast<std::uint32_t>(std::clamp((lim[1] + lim[3]) * 0.5f, 0.0f, 4095.0f));
   if (mx >= w || my >= h || cells.size() < static_cast<std::size_t>(w) * h) return today;
   const int cell = static_cast<int>((cells[static_cast<std::size_t>(my) * w + mx] >> 8) & 0xFF);
   if (cell == 0) return today;
-  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f));
+  smooth = smooth && ((cells[static_cast<std::size_t>(my) * w + mx] >> 16) & 0xFF) == 0;  // (MarkPlainCells)
+  if (cellExact && !FontCellOwns(cells, w, h, u, v, cell)) today = 0;
+  const float weight = cut ? FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1], maxQuad) : 0.0f;
+  if (weight <= 0.0f) return today;
+  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp((smooth ? 0.45f : 0.6f) * std::max(fwx, fwy), 0.02f, 0.45f), smooth);  // (narrower: the B-spline's slope is shallower)
   const bool past = u < lim[0] || u > lim[2] || v < lim[1] || v > lim[3];
   return FontSharpBlend(today, sharp, past ? 1.0f : weight);
 }

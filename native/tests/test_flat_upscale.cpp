@@ -616,9 +616,10 @@ float WorstEdge(const std::vector<float>& line) {
 }
 }  // namespace
 
-TEST(sharp_font_is_two_atlases_by_exact_hash_and_size) {
+TEST(sharp_font_atlases_are_known_by_exact_hash_and_size) {
   CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415668ull, 256, 256), 0);
   CHECK_EQ(texup::SharpFontIndex(0xA483995FEB1A5199ull, 128, 256), 1);
+  CHECK_EQ(texup::SharpFontIndex(0x1B3F064459C26901ull, 512, 512), 2);
   CHECK_EQ(texup::kSharpFonts[0].row, 24u);
   CHECK_EQ(texup::kSharpFonts[1].row, 20u);
   CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415669ull, 256, 256), -1);
@@ -764,6 +765,179 @@ TEST(sharp_font_reads_the_glyphs_own_outline_past_the_quads_sample_limits) {
     for (float u = static_cast<float>(c.last) + 2.5f; u < static_cast<float>(c.last) + 5.0f; u += 0.1f) CHECK_EQ(at(u) >> 24, 0u);  // no neighbour
     // 1x (0.75 internal pixels per texel): today's sample, untouched
     CHECK_EQ(texup::FontSharpPixel(cells, w, h, kGrey, out, 149.5f, lim, 1.0f / 0.75f, 1.0f / 0.95f, static_cast<float>(opaque)), kGrey);
+  }
+}
+
+
+// A large italic atlas (report 106): lines of unequal pitch split by empty rows, outlines two texels wide, and four columns between
+// two glyphs' fills. The neighbour's outline stands left of the letter's own, above it: the dark line seen beside BUSTED's letters.
+TEST(cell_exact_sampling_keeps_a_neighbours_outline_out_of_a_quad_that_starts_early) {
+  constexpr std::uint32_t side = 128;
+  std::vector<std::uint32_t> atlas(side * side, 0);
+  const auto box = [&](int x0, int x1, int y0, int y1, std::uint32_t texel) {
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x) atlas[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] = texel;
+  };
+  box(20, 34, 11, 38, kFontFill);  // the left glyph
+  box(35, 36, 9, 14, kFontDark);   // its outline at the top right
+  box(38, 39, 9, 34, kFontDark);   // the letter's left outline
+  box(40, 62, 11, 38, kFontFill);
+  box(1, 1, 2, 41, kFontDark);    // the first line spans rows 2..41
+  box(40, 62, 44, 83, kFontFill);  // the second, rows 44..83
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(atlas, side, side, 0, opaque);
+  const auto cell = [&](int x, int y) { return static_cast<int>((cells[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] >> 8) & 0xFF); };
+  const int own = cell(50, 20);
+  CHECK(own != 0 && cell(30, 20) != 0 && own != cell(30, 20));
+  CHECK_EQ(cell(36, 10), cell(30, 20));  // columns 35 and 36 are the neighbour's
+  CHECK_EQ(cell(37, 10), own);
+  CHECK_EQ(cell(50, 42), own);  // the lines meet halfway through the empty rows
+  CHECK(cell(50, 43) != own && cell(50, 43) != 0);
+  CHECK(!texup::FontCellOwns(cells, side, side, 37.2f, 10.5f, own));  // a quarter texel from the boundary
+  CHECK(texup::FontCellOwns(cells, side, side, 37.3f, 10.5f, own));
+
+  const float lim[4] = {35.2f, 9.0f, 60.0f, 40.0f};
+  constexpr std::uint32_t kToday = 0x7F000000u;  // what the plain sampler reads there: the neighbour's black
+  const auto at = [&](float u, bool cut, bool cellExact) {
+    return texup::FontSharpPixel(cells, side, side, kToday, u, 10.5f, lim, 1.0f / 6.0f, 1.0f / 6.0f, static_cast<float>(opaque), 40.0f, cut, cellExact);
+  };
+  CHECK_EQ(at(35.5f, false, false), kToday);
+  CHECK_EQ(at(35.5f, false, true), 0u);
+  CHECK_EQ(at(36.5f, false, true), 0u);
+  CHECK_EQ(at(38.5f, false, true), kToday);  // the letter's own outline
+  CHECK_EQ(at(36.5f, true, true) >> 24, 0u);
+  CHECK_EQ(at(38.5f, true, true), 0x7F000000u);
+  CHECK_EQ(at(45.5f, true, true), 0x7FDEDEDEu);
+  // a quad wider than the atlas's limit is left alone
+  const float wide[4] = {20.0f, 9.0f, 70.0f, 40.0f};
+  CHECK_EQ(texup::FontSharpPixel(cells, side, side, kToday, 35.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 40.0f, true, true), kToday);
+  CHECK(texup::FontSharpPixel(cells, side, side, kToday, 45.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 64.0f, true, true) != kToday);
+}
+
+
+// The menu fonts (report 119). Both have the outline drawn in and lines split by empty rows, so row is 0.
+TEST(sharp_font_menu_atlases_are_cell_exact_everywhere) {
+  const int menu = texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 256), tall = texup::SharpFontIndex(0x16BD31EBF8755231ull, 256, 512);
+  CHECK(menu >= 0 && tall >= 0 && menu != tall);
+  if (menu < 0 || tall < 0) return;
+  for (const int i : {menu, tall}) {
+    CHECK_EQ(texup::kSharpFonts[i].row, 0u);
+    CHECK(texup::kSharpFonts[i].cellExact && !texup::kSharpFonts[i].keepMenus);
+  }
+  CHECK(texup::kSharpFonts[tall].maxQuad >= 44.0f);
+  CHECK_EQ(texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 512), -1);
+  CHECK_EQ(texup::SharpFontIndex(0x888272A778F402A9ull, 512, 512), -1);  // title font: not proven by a log, fill 255
+}
+
+namespace {
+// `box` paints x0..x1, y0..y1 of a w x h atlas; `cellAt` reads the cell number.
+struct FontAtlas {
+  std::uint32_t w, h, opaque = 0;
+  std::vector<std::uint32_t> texels, cells;
+  FontAtlas(std::uint32_t w_, std::uint32_t h_) : w(w_), h(h_), texels(static_cast<std::size_t>(w_) * h_, 0) {}
+  void box(int x0, int x1, int y0, int y1) {
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x) texels[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = kFontFill;
+  }
+  void build() { cells = texup::BuildFontCells(texels, w, h, 0, opaque); }
+  int cellAt(int x, int y) const { return static_cast<int>((cells[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] >> 8) & 0xFF); }
+};
+}  // namespace
+
+// 16BD31EB: the two marks of the double quote are five columns each, one apart, in a 42-row line. They are one glyph: split, one
+// mark would be blanked by cell-exact sampling.
+TEST(sharp_font_double_quote_of_a_tall_line_is_one_cell) {
+  FontAtlas a(64, 64);
+  a.box(2, 16, 4, 38);   // a letter, the line's full height
+  a.box(24, 28, 4, 20);  // the quote's marks
+  a.box(30, 34, 4, 20);
+  a.box(42, 56, 4, 38);
+  a.build();
+  CHECK_EQ(a.cellAt(26, 10), a.cellAt(32, 10));
+  CHECK(a.cellAt(26, 10) != a.cellAt(10, 10) && a.cellAt(26, 10) != a.cellAt(50, 10));
+}
+
+// 51EA9341: two columns between fills, and accents above their letters within the line.
+TEST(sharp_font_menu_text_cells_keep_accents_with_their_letter) {
+  FontAtlas a(64, 64);
+  a.box(2, 12, 3, 24);
+  a.box(15, 25, 8, 24);
+  a.box(17, 19, 3, 5);  // the two dots over the second letter, a gap of two rows under them
+  a.box(22, 23, 3, 5);
+  a.box(2, 12, 30, 48);  // the next line, after empty rows
+  a.build();
+  CHECK_EQ(a.cellAt(18, 4), a.cellAt(20, 15));
+  CHECK_EQ(a.cellAt(22, 4), a.cellAt(20, 15));
+  CHECK(a.cellAt(12, 15) != a.cellAt(15, 15));
+  CHECK(a.cellAt(5, 40) != a.cellAt(5, 15));
+}
+
+// The smooth cut (report 119): a slanted edge in antialiased 1x texels follows its line with about half the dents, and the corner of a
+// block stays where Catmull-Rom has it.
+TEST(sharp_font_smooth_kernel_straightens_slanted_edges_and_keeps_corners) {
+  FontAtlas slant(32, 32), block(32, 32);
+  for (int y = 4; y < 28; ++y)
+    for (int x = 4; x < 32; ++x) {
+      const float c = std::clamp(10.0f + 0.3f * (static_cast<float>(y) + 0.5f) - static_cast<float>(x), 0.0f, 1.0f);
+      const auto a = static_cast<std::uint32_t>(std::floor(c * 127.0f + 0.5f));
+      if (a != 0) slant.texels[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = (a << 24) | 0x00DEDEDEu;
+    }
+  block.box(8, 21, 8, 21);
+  slant.build();
+  block.build();
+  // where coverage crosses a half, going left along u from `hi`
+  const auto edge = [](const FontAtlas& a, float v, int cell, float lo, float hi, bool smooth) {
+    for (int n = 0; n < 16; ++n) {
+      const float mid = (lo + hi) / 2;
+      const std::uint32_t s = texup::FontSharpSample(a.cells, a.w, a.h, mid, v, cell, static_cast<float>(a.opaque), 0.135f, smooth);
+      ((s >> 24) * 2 >= a.opaque ? lo : hi) = mid;
+    }
+    return lo;
+  };
+  const auto dents = [&](bool smooth) {
+    float sum = 0, sum2 = 0;
+    int n = 0;
+    for (float v = 10.0f; v < 22.0f; v += 0.25f, ++n) {
+      const float off = edge(slant, v, slant.cellAt(8, 16), 8.0f, 24.0f, smooth) - (10.0f + 0.3f * v);
+      sum += off;
+      sum2 += off * off;
+    }
+    return std::sqrt(std::max(0.0f, sum2 / static_cast<float>(n) - (sum / static_cast<float>(n)) * (sum / static_cast<float>(n))));
+  };
+  CHECK(dents(true) < dents(false) * 0.7f);
+  // the top right corner, along its diagonal
+  const auto corner = [&](bool smooth) {
+    float d = -0.5f;
+    while (d < 3.0f && (texup::FontSharpSample(block.cells, block.w, block.h, 22.0f - d, 8.0f + d, block.cellAt(12, 12), static_cast<float>(block.opaque), 0.135f, smooth) >> 24) * 2 <
+                           block.opaque)
+      d += 0.02f;
+    return d;
+  };
+  CHECK(std::abs(corner(true) - corner(false)) < 0.1f);
+}
+
+// Glyphs whose holes the smooth kernel would close or split keep Catmull-Rom: the mark sits in the cells' byte 2.
+TEST(sharp_font_plain_cells_are_drawn_without_the_smooth_kernel) {
+  FontAtlas a(32, 32);
+  a.box(4, 13, 6, 25);
+  a.box(18, 27, 6, 25);
+  a.build();
+  const int left = a.cellAt(8, 12), right = a.cellAt(22, 12);
+  const std::uint8_t plain[8] = {static_cast<std::uint8_t>(right)};
+  auto marked = a.cells;
+  texup::MarkPlainCells(marked, plain);
+  CHECK_EQ((marked[12 * 32 + 8] >> 16) & 0xFF, 0u);
+  CHECK_EQ((marked[12 * 32 + 22] >> 16) & 0xFF, 0xFFu);
+  CHECK_EQ(marked[12 * 32 + 22] & 0xFF00FFFFu, a.cells[12 * 32 + 22]);
+  CHECK(left != right);
+  // a corner sample: the marked glyph is drawn as without `smooth`, the other is not changed by the mark
+  const auto at = [&](const std::vector<std::uint32_t>& cells, float u, float x0, bool smooth) {
+    const float lim[4] = {x0, 6.0f, x0 + 9.0f, 25.0f};
+    return texup::FontSharpPixel(cells, 32, 32, 0u, u, 6.4f, lim, 0.2f, 0.2f, static_cast<float>(a.opaque), 40.0f, true, true, smooth);
+  };
+  for (float d = 0.1f; d < 1.0f; d += 0.1f) {
+    CHECK_EQ(at(marked, 18.0f + d, 18.0f, true), at(a.cells, 18.0f + d, 18.0f, false));
+    CHECK_EQ(at(marked, 4.0f + d, 4.0f, true), at(a.cells, 4.0f + d, 4.0f, true));
   }
 }
 

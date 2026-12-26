@@ -112,22 +112,30 @@ inline bool IsScreenSpaceUi(const float* z, const float* q, int n, bool useQ) {
   return true;
 }
 
-// Sharp font (reports 93, 100): the game's two small outlined font atlases, cut sharp from their 1x texels at draw time. By the exact
+// Sharp font (reports 93, 100, 119): the game's outlined font atlases, cut sharp from their 1x texels at draw time. By the exact
 // content hash of the GS texture: nothing else is touched. HP2_FONT_SHARP=0 turns it off.
+constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph, unless an atlas says otherwise
 struct SharpFont {
   std::uint64_t hash;
   std::uint32_t w, h;
-  std::uint32_t row;  // texel rows per line of glyphs
+  std::uint32_t row;               // texel rows per line of glyphs; 0: the lines are split at the atlas's empty rows
+  float maxQuad = kFontMaxQuad;    // (large fonts have larger quads)
+  bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
+  bool keepMenus = false;          // left as before on menu screens other than the pause and its pages
+  bool smooth = true;              // the cut's kernel: B-spline along straight edges (no dents at the texel rows), Catmull-Rom at corners
+  std::uint8_t plain[8] = {};      // glyph cells (BuildFontCells' numbers, 0 ends) drawn without `smooth`: it would change a hole of theirs
 };
 constexpr SharpFont kSharpFonts[] = {
-    {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
-    {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
+    {0xC45B333E1F415668ull, 256, 256, 24, 40.0f, false, false, true, {}},  // lists, Help, track facts, "Coastal Parklands"
+    {0xA483995FEB1A5199ull, 128, 256, 20, 40.0f, false, false, true, {84}},  // race HUD: lap, lead / trail, record, current and their digits
+    {0x1B3F064459C26901ull, 512, 512, 0, 48.0f, true, false, true, {26, 83, 108, 119}},  // wide italic: BUSTED, the pause, front-end menus, results (report 106)
+    {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true, false, true, {32, 73, 88, 102}},  // heavy condensed: menu text (report 119)
+    {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true, false, true, {20, 32, 44, 56, 63, 71, 114, 125}},  // upright condensed, 42-row lines: menu screens (report 119)
 };
-constexpr int kSharpFontCount = 2;
+constexpr int kSharpFontCount = 5;
 constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
 constexpr float kFontFillCut = 0.50f;  // fill / outline cut: keeps the fill's area (0.996 and 1.001 of the atlases' own)
 constexpr float kFontDarkLum = 0.0f, kFontFillLum = 222.0f;  // the atlases' outline (black) and fill greys
-constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph
 // Index into kSharpFonts, -1 for every other texture.
 inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
   for (int i = 0; i < kSharpFontCount; ++i)
@@ -137,17 +145,26 @@ inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) 
 
 // The atlas rewritten for the sampler: byte 0 luminance, byte 1 the glyph cell's number (0: none), byte 3 alpha with `opaque` (the
 // atlas's largest alpha, returned) scaled to 255. Cells are found in the texels: per line of glyphs, the runs of bright columns; a
-// boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs.
+// boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs; 0: a line is a run of
+// rows with any alpha, its cells reaching halfway into the empty rows above and below.
 std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque);
+
+// Sets byte 2 of every texel of the `plain` cells: FontSharpPixel and the shader draw those without the smooth kernel.
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]);
 
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
 // transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.
 // FontSharp in gs_gpu.cpp mirrors this line by line.
-std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw);
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw,
+                              bool smooth = false);
 
 // How much of the sharp sample replaces today's: 0 below 1.4 internal pixels per texel (the glyph cannot get sharper there), 1 from
 // 1.8. fwx / fwy: texels per internal pixel. 0 also when the sample range (limW x limH texels) is not one glyph's.
-float FontSharpWeight(float fwx, float fwy, float limW, float limH);
+float FontSharpWeight(float fwx, float fwy, float limW, float limH, float maxQuad = kFontMaxQuad);
+
+// Cell-exact sampling: true when (u, v) is at least a quarter texel inside the columns of `cell` (a 2x replacement's bilinear then
+// reads no other cell).
+bool FontCellOwns(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell);
 
 // Today's sample and the sharp one mixed by `w`, colour weighted by alpha.
 std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
@@ -157,6 +174,6 @@ std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
 // drawn wider than that has pixels past the limits: there the clamp repeats one column (a grey block without outline), so the sharp
 // sample reads the atlas at (u, v) itself, inside the glyph's cell only, and replaces today's entirely.
 std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
-                             float fwx, float fwy, float opaque);
+                             float fwx, float fwy, float opaque, float maxQuad = kFontMaxQuad, bool cut = true, bool cellExact = false, bool smooth = false);
 
 }  // namespace texup

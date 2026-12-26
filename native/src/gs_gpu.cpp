@@ -92,7 +92,8 @@ cbuffer C : register(b0) {
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
-  float4 fontc;   // x: 0 off, 1 sharp font (report 93), 2 + texup::ArtKind sharp HUD art (107, icons 115); y opaque alpha; art: z, w two colours, r + 256 g + 65536 b
+  float4 fontc;   // x: 0 off; sharp font (reports 93, 106) 1 cell-exact + 2 sharp cut + 4 smooth kernel; 8 + texup::ArtKind sharp HUD art (107, icons 115)
+                  // y the atlas's opaque alpha (GS units); font: z largest quad; art: z, w two colours, r + 256 g + 65536 b
 };
 Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells) or a sharp HUD art helper (texup::BuildArt)
 Texture2D<float4> T : register(t0);
@@ -379,23 +380,33 @@ float4 UiArtSample(float2 st, float2 fw, int4 r) {
   return float4(floor(clamp(rgb, 0, 255) + 0.5), floor(clamp(alpha, 0, 255) + 0.5));
 }
 )" R"(  // (a further literal piece)
-// Sharp font (report 93), texup::FontSharpSample line by line: Catmull-Rom coverage and fill of the glyph's own cell only, each cut
+// Sharp font (reports 93, 119), texup::FontSharpSample line by line: Catmull-Rom (smooth: B-spline along straight edges) coverage and fill of the glyph's own cell only, each cut
 // by a smoothstep; 0.65 coverage, 0.50 fill, greys 0 (outline) and 222 (fill).
-float4 FontSharp(float2 st, int cell, float hw) {
+float4 FontSharp(float2 st, int cell, float hw, bool smooth) {
   const float2 f = st - 0.5;
   const float2 fl = floor(f), fr = f - fl;
   const int2 b = int2(fl) - 1;
   const float4 wx = CR(fr.x), wy = CR(fr.y);
-  float A = 0, Fi = 0;
+  const float2 q2 = fr * fr, q3 = q2 * fr, m1 = 1 - fr;  // the cubic B-spline's weights at the same texels
+  const float4 sx = float4(m1.x * m1.x * m1.x, 3 * q3.x - 6 * q2.x + 4, -3 * q3.x + 3 * q2.x + 3 * fr.x + 1, q3.x) / 6;
+  const float4 sy = float4(m1.y * m1.y * m1.y, 3 * q3.y - 6 * q2.y + 4, -3 * q3.y + 3 * q2.y + 3 * fr.y + 1, q3.y) / 6;
+  float A = 0, Fi = 0, B = 0, Gi = 0;
   [unroll] for (int j = 0; j < 4; ++j) {
     [unroll] for (int i = 0; i < 4; ++i) {
       const float4 t = floor(F.Load(int3(b + int2(i, j), 0)) * 255.0 + 0.5);  // (outside the atlas: 0, cell 0)
       if (int(t.g) == cell) {
-        const float wa = wx[i] * wy[j] * (t.a / 255.0);
+        const float wa = wx[i] * wy[j] * (t.a / 255.0), wb = sx[i] * sy[j] * (t.a / 255.0);
         A += wa;
         Fi += wa * saturate(t.r / 222.0);
+        B += wb;
+        Gi += wb * saturate(t.r / 222.0);
       }
     }
+  }
+  if (smooth) {
+    const float m = saturate((max(abs(A - B), abs(Fi - Gi)) - 0.10) / 0.12);
+    A = lerp(B, A, m);
+    Fi = lerp(Gi, Fi, m);
   }
   const float cov = smoothstep(0.65 - hw, 0.65 + hw, A);
   if (cov <= 0) return 0;
@@ -403,9 +414,9 @@ float4 FontSharp(float2 st, int cell, float hw) {
   const float g = floor(222.0 * fill + 0.5);
   return float4(g, g, g, floor(cov * fontc.y + 0.5));
 }
-// Sharp HUD art, texup::ArtSample line by line. Line (fontc.x 2): B-spline coverage (a) and fill (r) of the original texels, each cut
-// by a smoothstep. Shape (3) and Paint (4): the signed distance in r (8 field texels per texel), g 255 where Paint counts.
-// Frame (5): r the outline's distance, b the inner edge's, g the line's grey; fontc.z the glass's alpha.
+// Sharp HUD art, texup::ArtSample line by line. Line (fontc.x 8): B-spline coverage (a) and fill (r) of the original texels, each cut
+// by a smoothstep. Shape (9) and Paint (10): the signed distance in r (8 field texels per texel), g 255 where Paint counts.
+// Frame (11): r the outline's distance, b the inner edge's, g the line's grey; fontc.z the glass's alpha.
 float4 ArtSpline(float t) {
   const float t2 = t * t, t3 = t2 * t;
   return float4((1 - t) * (1 - t) * (1 - t), 3 * t3 - 6 * t2 + 4, -3 * t3 + 3 * t2 + 3 * t + 1, t3) / 6.0;
@@ -414,7 +425,7 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
   uint aw, ah;
   F.GetDimensions(aw, ah);
   const int2 hi = int2(aw, ah) - 1;
-  if (fontc.x == 6) {  // button icons (report 115): the mean of four bilinear taps; a helper alpha of 0 leaves today's
+  if (fontc.x == 12) {  // button icons (report 115): the mean of four bilinear taps; a helper alpha of 0 leaves today's
     if (F.Load(int3(clamp(int2(floor(st * 4.0)), 0, hi), 0)).a == 0) return today;
     const float off = 0.25 * hw / 0.6;
     float4 sum = 0;
@@ -429,7 +440,7 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
     return float4(floor(sum.rgb + 0.5), floor(smoothstep(-hw, hw, (sum.a - 128.0) / 64.0) * fontc.y + 0.5));
   }
   float cov = 0, mixv = 1;
-  if (fontc.x == 5) {
+  if (fontc.x == 11) {
     const float2 f = st * 8.0 - 0.5;
     const float2 fl = floor(f), fr = f - fl;
     const int2 p = int2(fl);
@@ -442,7 +453,7 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
     const float g = floor(v.g * ln / alpha + 0.5);
     return float4(g, g, g, floor(alpha + 0.5));
   }
-  if (fontc.x == 2) {
+  if (fontc.x == 8) {
     const float2 f = st - 0.5;
     const float2 fl = floor(f), fr = f - fl;
     const int2 b = int2(fl) - 1;
@@ -459,18 +470,18 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
     cov = smoothstep(0.5 - hw, 0.5 + hw, A);
     mixv = smoothstep(0.5 - hw, 0.5 + hw, saturate(Fi / max(A, 0.02)));
   } else {
-    if (fontc.x == 4 && F.Load(int3(clamp(int2(floor(st * 8.0)), 0, hi), 0)).g < 0.5) return today;
+    if (fontc.x == 10 && F.Load(int3(clamp(int2(floor(st * 8.0)), 0, hi), 0)).g < 0.5) return today;
     const float2 f = st * 8.0 - 0.5;
     const float2 fl = floor(f), fr = f - fl;
     const int2 p = int2(fl);
     const float r00 = F.Load(int3(clamp(p, 0, hi), 0)).r, r10 = F.Load(int3(clamp(p + int2(1, 0), 0, hi), 0)).r;
     const float r01 = F.Load(int3(clamp(p + int2(0, 1), 0, hi), 0)).r, r11 = F.Load(int3(clamp(p + int2(1, 1), 0, hi), 0)).r;
     cov = smoothstep(-hw, hw, (lerp(lerp(r00, r10, fr.x), lerp(r01, r11, fr.x), fr.y) * 255.0 - 128.0) / 64.0);
-    mixv = fontc.x == 3 ? 1.0 : cov;
+    mixv = fontc.x == 9 ? 1.0 : cov;
   }
   const uint lo = uint(fontc.z), hc = uint(fontc.w);
   const float3 rgb = floor(lerp(float3(lo & 255, (lo >> 8) & 255, lo >> 16), float3(hc & 255, (hc >> 8) & 255, hc >> 16), mixv) + 0.5);
-  if (fontc.x == 4) return float4(rgb, today.a);
+  if (fontc.x == 10) return float4(rgb, today.a);
   return float4(rgb, floor(cov * fontc.y + 0.5));
 }
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
@@ -527,7 +538,7 @@ POut PS(VOut i) {
     } else {
       t = Texel(int2(floor(st)));
     }
-    if (fontc.x > 1) {  // sharp HUD art: the same rule of how much (texup::ArtPixel), at the pixel's own coordinate
+    if (fontc.x >= 8) {  // sharp HUD art: the same rule of how much (texup::ArtPixel), at the pixel's own coordinate
       const float2 afw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
       const float sw = smoothstep(1.4, 1.8, 1.0 / max(afw.x, afw.y));
       if (sw > 0) {
@@ -536,19 +547,27 @@ POut PS(VOut i) {
         t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
       }
     }
-    if (fontc.x == 1) {  // sharp font: today's sample above, replaced as far as the glyph is magnified enough (FontSharpWeight / Blend)
+    if (fontc.x != 0 && fontc.x < 8) {  // sharp font, texup::FontSharpPixel: today's sample above, cell-exact and / or replaced by the cut
       const float2 ffw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
       const float2 size = i.lim.zw - i.lim.xy;
-      const float fw = all(size <= 40.0) ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
-      if (fw > 0) {
-        const int2 mid = int2(clamp((i.lim.xy + i.lim.zw) * 0.5, 0.0, 255.0));  // (past a narrower atlas: Load gives cell 0)
+      if (all(size <= fontc.z)) {
+        const int2 mid = int2(clamp((i.lim.xy + i.lim.zw) * 0.5, 0.0, 4095.0));  // (past a narrower atlas: Load gives cell 0)
         const int cell = int(floor(F.Load(int3(mid, 0)).g * 255.0 + 0.5));
         if (cell != 0) {
-          // texup::FontSharpPixel: past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
-          const float4 s = FontSharp(own, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
-          const float sw = any(own != st) ? 1.0 : fw;
-          const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
-          t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
+          const int mode = int(fontc.x);
+          // cell-exact (texup::FontCellOwns): nothing of a neighbouring cell, in today's sample too
+          if ((mode & 1) != 0 && (int(floor(F.Load(int3(int2(floor(own + float2(-0.25, 0.0))), 0)).g * 255.0 + 0.5)) != cell ||
+                                  int(floor(F.Load(int3(int2(floor(own + float2(0.25, 0.0))), 0)).g * 255.0 + 0.5)) != cell))
+            t = float4(0, 0, 0, 0);
+          const float fw = (mode & 2) != 0 ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
+          if (fw > 0) {
+            // past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
+            const bool smooth = (mode & 4) != 0 && F.Load(int3(mid, 0)).b < 0.5;  // (b: texup::MarkPlainCells)
+            const float4 s = FontSharp(own, cell, clamp((smooth ? 0.45 : 0.6) * max(ffw.x, ffw.y), 0.02, 0.45), smooth);
+            const float sw = any(own != st) ? 1.0 : fw;
+            const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
+            t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
+          }
         }
       }
     }
@@ -633,6 +652,7 @@ struct Consts {
   u32 wide[4];
   float fontc[4];
 };
+using gpuscale::kFontMenuBit;
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
@@ -1105,6 +1125,8 @@ ID3D11ShaderResourceView* g_fontSrv[texup::kSharpFontCount + texup::kSharpArtCou
 float g_fontOpaque[texup::kSharpFontCount] = {};  // each atlas's opaque alpha, GS units
 struct ArtConsts { float mode, opaque, dark, light; };  // (the colours packed as fontc.z / w take them)
 ArtConsts g_artConsts[texup::kSharpArtCount] = {};
+bool FontCutOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }(); return on; }
+bool FontCellOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_CELL"); return !v || std::atoi(v) != 0; }(); return on; }
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
 constexpr u64 kChannelCopy = 1ull << 60, kChannelFromHigh = 1ull << 59, kChannelToHigh = 1ull << 58;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
@@ -2803,17 +2825,24 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
       if (c.hd[3] != 0) {  // sharp font (reports 93, 100): these atlases only, on the text path, with or without a replacement
         const auto ft = g_textures.find(tex.pix.get());
         if (ft != g_textures.end() && ft->second.sharpFont != 0) {
-          k.font = ft->second.sharpFont;
-          c.fontc[0] = 1.f;
-          const int art = ft->second.sharpFont - 1 - texup::kSharpFontCount;
-          if (art < 0) {
-            c.fontc[1] = g_fontOpaque[ft->second.sharpFont - 1];
-          } else {
+          const int i = ft->second.sharpFont - 1;
+          const int art = i - texup::kSharpFontCount;
+          if (art >= 0) {
             const ArtConsts& ac = g_artConsts[art];
+            k.font = ft->second.sharpFont;
             c.fontc[0] = ac.mode;
             c.fontc[1] = ac.opaque;
             c.fontc[2] = ac.dark;
             c.fontc[3] = ac.light;
+          } else {
+            const texup::SharpFont& f = texup::kSharpFonts[i];
+            const int mode = (f.cellExact && FontCellOn() ? 1 : 0) | (FontCutOn() ? (f.smooth ? 6 : 2) : 0);
+            if (mode != 0 && !(f.keepMenus && (st.scissor & kFontMenuBit))) {
+              k.font = ft->second.sharpFont;
+              c.fontc[0] = static_cast<float>(mode);
+              c.fontc[1] = g_fontOpaque[i];
+              c.fontc[2] = f.maxQuad;
+            }
           }
         }
       }
@@ -4422,9 +4451,10 @@ bool MakeFontCells(const Texture& tex, int font) {
   if (g_fontSrv[font]) return true;
   std::uint32_t opaque = 0;
   const std::size_t n = static_cast<std::size_t>(tex.w) * tex.h;
-  const std::vector<std::uint32_t> cells =
+  std::vector<std::uint32_t> cells =
       texup::BuildFontCells(std::vector<std::uint32_t>(tex.pix.get(), tex.pix.get() + n), tex.w, tex.h, texup::kSharpFonts[font].row, opaque);
   if (cells.empty()) return false;
+  texup::MarkPlainCells(cells, texup::kSharpFonts[font].plain);
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = tex.w;
   d.Height = tex.h;
@@ -4481,7 +4511,7 @@ int FindArt(const Texture& tex) {
     Release(t);  // (the view keeps it)
     if (!ok) return 0;
     ArtConsts& c = g_artConsts[i];
-    c.mode = 2.f + static_cast<float>(static_cast<int>(img.kind));
+    c.mode = 8.f + static_cast<float>(static_cast<int>(img.kind));
     c.opaque = img.opaque;
     c.dark = img.dark[0] + 256.f * img.dark[1] + 65536.f * img.dark[2];
     c.light = img.light[0] + 256.f * img.light[1] + 65536.f * img.light[2];
@@ -4496,6 +4526,8 @@ int FindArt(const Texture& tex) {
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
 // filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
 void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
+  // Not the pause (its menu and its pages, "Pause...": the owner asked for those letters sharp too); every other menu keeps them as before.
+  if (UiFrameNow() && !g_screenPause) st.scissor |= kFontMenuBit;  // (part of the state: the key memo and the batches see the difference)
   // [graphics] text_sharp in hp2native.ini (the launcher's PlayStation 2 Native Edition profile writes 0); HP2_TEXT_SHARP wins
   static const bool on = [] {
     if (const char* e = std::getenv("HP2_TEXT_SHARP")) return std::atoi(e) != 0;
@@ -4523,10 +4555,9 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     const bool cropped = e.cropKeep && e.w != 0 && e.h != 0;
     const u32 w = cropped ? e.w : tex.w, h = cropped ? e.h : tex.h;
     const u32* src = cropped ? e.cropKeep.get() : tex.pix.get();
-    static const bool fontSharp = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }();
     bool fontSize = false;  // (only a texture of an atlas's size is hashed)
     for (const texup::SharpFont& f : texup::kSharpFonts) fontSize = fontSize || (tex.w == f.w && tex.h == f.h);
-    if (fontSharp && !cropped && !tex.noPack && fontSize) {
+    if ((FontCutOn() || FontCellOn()) && !cropped && !tex.noPack && fontSize) {
       const u64 hash = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
       const int font = texup::SharpFontIndex(hash, tex.w, tex.h);
       if (font >= 0 && MakeFontCells(tex, font)) e.sharpFont = static_cast<std::uint8_t>(font + 1);
