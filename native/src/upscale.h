@@ -122,10 +122,11 @@ struct SharpFont {
   float maxQuad = kFontMaxQuad;    // (large fonts have larger quads)
   bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
   bool keepMenus = false;          // left as before on menu screens other than the pause and its pages
+  bool smooth = true;              // the cut's kernel: B-spline along straight edges (no dents at the texel rows), Catmull-Rom at corners
 };
 constexpr SharpFont kSharpFonts[] = {
-    {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
-    {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
+    {0xC45B333E1F415668ull, 256, 256, 24, 40.0f, false, false, false},  // lists, Help, track facts, "Coastal Parklands"
+    {0xA483995FEB1A5199ull, 128, 256, 20, 40.0f, false, false, false},  // race HUD: lap, lead / trail, record, current and their digits
     {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true},  // heavy condensed: menu text (report 119)
     {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true},  // upright condensed, 42-row lines: menu screens (report 119)
 };
@@ -149,7 +150,8 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
 // transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.
 // FontSharp in gs_gpu.cpp mirrors this line by line.
-std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw);
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw,
+                              bool smooth = false);
 
 // How much of the sharp sample replaces today's: 0 below 1.4 internal pixels per texel (the glyph cannot get sharper there), 1 from
 // 1.8. fwx / fwy: texels per internal pixel. 0 also when the sample range (limW x limH texels) is not one glyph's.
@@ -167,6 +169,6 @@ std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
 // drawn wider than that has pixels past the limits: there the clamp repeats one column (a grey block without outline), so the sharp
 // sample reads the atlas at (u, v) itself, inside the glyph's cell only, and replaces today's entirely.
 std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
-                             float fwx, float fwy, float opaque, float maxQuad = kFontMaxQuad, bool cut = true, bool cellExact = false);
+                             float fwx, float fwy, float opaque, float maxQuad = kFontMaxQuad, bool cut = true, bool cellExact = false, bool smooth = false);
 
 }  // namespace texup

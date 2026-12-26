@@ -871,4 +871,48 @@ TEST(sharp_font_menu_text_cells_keep_accents_with_their_letter) {
   CHECK(a.cellAt(5, 40) != a.cellAt(5, 15));
 }
 
+// The smooth cut (report 119): a slanted edge in antialiased 1x texels follows its line with about half the dents, and the corner of a
+// block stays where Catmull-Rom has it.
+TEST(sharp_font_smooth_kernel_straightens_slanted_edges_and_keeps_corners) {
+  FontAtlas slant(32, 32), block(32, 32);
+  for (int y = 4; y < 28; ++y)
+    for (int x = 4; x < 32; ++x) {
+      const float c = std::clamp(10.0f + 0.3f * (static_cast<float>(y) + 0.5f) - static_cast<float>(x), 0.0f, 1.0f);
+      const auto a = static_cast<std::uint32_t>(std::floor(c * 127.0f + 0.5f));
+      if (a != 0) slant.texels[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = (a << 24) | 0x00DEDEDEu;
+    }
+  block.box(8, 21, 8, 21);
+  slant.build();
+  block.build();
+  // where coverage crosses a half, going left along u from `hi`
+  const auto edge = [](const FontAtlas& a, float v, int cell, float lo, float hi, bool smooth) {
+    for (int n = 0; n < 16; ++n) {
+      const float mid = (lo + hi) / 2;
+      const std::uint32_t s = texup::FontSharpSample(a.cells, a.w, a.h, mid, v, cell, static_cast<float>(a.opaque), 0.135f, smooth);
+      ((s >> 24) * 2 >= a.opaque ? lo : hi) = mid;
+    }
+    return lo;
+  };
+  const auto dents = [&](bool smooth) {
+    float sum = 0, sum2 = 0;
+    int n = 0;
+    for (float v = 10.0f; v < 22.0f; v += 0.25f, ++n) {
+      const float off = edge(slant, v, slant.cellAt(8, 16), 8.0f, 24.0f, smooth) - (10.0f + 0.3f * v);
+      sum += off;
+      sum2 += off * off;
+    }
+    return std::sqrt(std::max(0.0f, sum2 / static_cast<float>(n) - (sum / static_cast<float>(n)) * (sum / static_cast<float>(n))));
+  };
+  CHECK(dents(true) < dents(false) * 0.7f);
+  // the top right corner, along its diagonal
+  const auto corner = [&](bool smooth) {
+    float d = -0.5f;
+    while (d < 3.0f && (texup::FontSharpSample(block.cells, block.w, block.h, 22.0f - d, 8.0f + d, block.cellAt(12, 12), static_cast<float>(block.opaque), 0.135f, smooth) >> 24) * 2 <
+                           block.opaque)
+      d += 0.02f;
+    return d;
+  };
+  CHECK(std::abs(corner(true) - corner(false)) < 0.1f);
+}
+
 MINITEST_MAIN()

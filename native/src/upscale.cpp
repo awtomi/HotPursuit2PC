@@ -838,25 +838,43 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   return out;
 }
 
-std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw) {
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw, bool smooth) {
   if (w == 0 || h == 0 || cell == 0 || cells.size() < static_cast<std::size_t>(w) * h) return 0;
   const float fu = u - 0.5f, fv = v - 0.5f;
   const float flx = std::floor(fu), fly = std::floor(fv);
   float wx[4], wy[4];
   CatmullRom(fu - flx, wx);
   CatmullRom(fv - fly, wy);
+  float ux[4], uy[4];  // the cubic B-spline's weights at the same texels
+  const auto bspline = [](float t, float out[4]) {
+    const float t2 = t * t, t3 = t2 * t;
+    out[0] = (1 - t) * (1 - t) * (1 - t) / 6;
+    out[1] = (3 * t3 - 6 * t2 + 4) / 6;
+    out[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+    out[3] = t3 / 6;
+  };
+  bspline(fu - flx, ux);
+  bspline(fv - fly, uy);
   const int bx = static_cast<int>(flx) - 1, by = static_cast<int>(fly) - 1;
-  float A = 0, F = 0;
+  float A = 0, F = 0, B = 0, G = 0;
   for (int j = 0; j < 4; ++j)
     for (int i = 0; i < 4; ++i) {
       const int sx = bx + i, sy = by + j;
       if (sx < 0 || sy < 0 || sx >= static_cast<int>(w) || sy >= static_cast<int>(h)) continue;
       const std::uint32_t t = cells[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
       if (static_cast<int>((t >> 8) & 0xFF) != cell) continue;
-      const float wa = wx[i] * wy[j] * (static_cast<float>(t >> 24) / 255.0f);
+      const float q = static_cast<float>(t >> 24) / 255.0f, f = std::clamp((static_cast<float>(t & 0xFF) - kFontDarkLum) / (kFontFillLum - kFontDarkLum), 0.0f, 1.0f);
+      const float wa = wx[i] * wy[j] * q, wb = ux[i] * uy[j] * q;
       A += wa;
-      F += wa * std::clamp((static_cast<float>(t & 0xFF) - kFontDarkLum) / (kFontFillLum - kFontDarkLum), 0.0f, 1.0f);
+      F += wa * f;
+      B += wb;
+      G += wb * f;
     }
+  if (smooth) {  // where the two kernels agree (straight edges) the B-spline, where they differ (corners, thin ends) Catmull-Rom
+    const float m = std::clamp((std::max(std::abs(A - B), std::abs(F - G)) - 0.10f) / 0.12f, 0.0f, 1.0f);
+    A = B + (A - B) * m;
+    F = G + (F - G) * m;
+  }
   const float cov = Smooth(kFontCovCut - hw, kFontCovCut + hw, A);
   if (cov <= 0.0f) return 0;
   const float fill = Smooth(kFontFillCut - hw, kFontFillCut + hw, std::clamp(F / std::max(A, 0.02f), 0.0f, 1.0f));
@@ -880,7 +898,7 @@ bool FontCellOwns(const std::vector<std::uint32_t>& cells, std::uint32_t w, std:
 }
 
 std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
-                             float fwx, float fwy, float opaque, float maxQuad, bool cut, bool cellExact) {
+                             float fwx, float fwy, float opaque, float maxQuad, bool cut, bool cellExact, bool smooth) {
   if (!(lim[2] - lim[0] <= maxQuad && lim[3] - lim[1] <= maxQuad)) return today;
   const auto mx = static_cast<std::uint32_t>(std::clamp((lim[0] + lim[2]) * 0.5f, 0.0f, 4095.0f));
   const auto my = static_cast<std::uint32_t>(std::clamp((lim[1] + lim[3]) * 0.5f, 0.0f, 4095.0f));
@@ -890,7 +908,7 @@ std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint3
   if (cellExact && !FontCellOwns(cells, w, h, u, v, cell)) today = 0;
   const float weight = cut ? FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1], maxQuad) : 0.0f;
   if (weight <= 0.0f) return today;
-  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f));
+  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp((smooth ? 0.45f : 0.6f) * std::max(fwx, fwy), 0.02f, 0.45f), smooth);  // (narrower: the B-spline's slope is shallower)
   const bool past = u < lim[0] || u > lim[2] || v < lim[1] || v > lim[3];
   return FontSharpBlend(today, sharp, past ? 1.0f : weight);
 }

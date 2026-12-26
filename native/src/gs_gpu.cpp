@@ -91,7 +91,7 @@ cbuffer C : register(b0) {
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
-  float4 fontc;   // sharp font (reports 93, 106): x 1 cell-exact + 2 sharp cut (0 off), y the atlas's opaque alpha (GS units), z largest quad
+  float4 fontc;   // sharp font (reports 93, 106): x 1 cell-exact + 2 sharp cut + 4 smooth kernel (0 off), y the atlas's opaque alpha (GS units), z largest quad
 };
 Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells): r luminance, g glyph cell, a alpha (255 opaque)
 Texture2D<float4> T : register(t0);
@@ -378,23 +378,33 @@ float4 UiArtSample(float2 st, float2 fw, int4 r) {
   return float4(floor(clamp(rgb, 0, 255) + 0.5), floor(clamp(alpha, 0, 255) + 0.5));
 }
 )" R"(  // (a further literal piece)
-// Sharp font (report 93), texup::FontSharpSample line by line: Catmull-Rom coverage and fill of the glyph's own cell only, each cut
+// Sharp font (reports 93, 119), texup::FontSharpSample line by line: Catmull-Rom (smooth: B-spline along straight edges) coverage and fill of the glyph's own cell only, each cut
 // by a smoothstep; 0.65 coverage, 0.50 fill, greys 0 (outline) and 222 (fill).
-float4 FontSharp(float2 st, int cell, float hw) {
+float4 FontSharp(float2 st, int cell, float hw, bool smooth) {
   const float2 f = st - 0.5;
   const float2 fl = floor(f), fr = f - fl;
   const int2 b = int2(fl) - 1;
   const float4 wx = CR(fr.x), wy = CR(fr.y);
-  float A = 0, Fi = 0;
+  const float2 q2 = fr * fr, q3 = q2 * fr, m1 = 1 - fr;  // the cubic B-spline's weights at the same texels
+  const float4 sx = float4(m1.x * m1.x * m1.x, 3 * q3.x - 6 * q2.x + 4, -3 * q3.x + 3 * q2.x + 3 * fr.x + 1, q3.x) / 6;
+  const float4 sy = float4(m1.y * m1.y * m1.y, 3 * q3.y - 6 * q2.y + 4, -3 * q3.y + 3 * q2.y + 3 * fr.y + 1, q3.y) / 6;
+  float A = 0, Fi = 0, B = 0, Gi = 0;
   [unroll] for (int j = 0; j < 4; ++j) {
     [unroll] for (int i = 0; i < 4; ++i) {
       const float4 t = floor(F.Load(int3(b + int2(i, j), 0)) * 255.0 + 0.5);  // (outside the atlas: 0, cell 0)
       if (int(t.g) == cell) {
-        const float wa = wx[i] * wy[j] * (t.a / 255.0);
+        const float wa = wx[i] * wy[j] * (t.a / 255.0), wb = sx[i] * sy[j] * (t.a / 255.0);
         A += wa;
         Fi += wa * saturate(t.r / 222.0);
+        B += wb;
+        Gi += wb * saturate(t.r / 222.0);
       }
     }
+  }
+  if (smooth) {
+    const float m = saturate((max(abs(A - B), abs(Fi - Gi)) - 0.10) / 0.12);
+    A = lerp(B, A, m);
+    Fi = lerp(Gi, Fi, m);
   }
   const float cov = smoothstep(0.65 - hw, 0.65 + hw, A);
   if (cov <= 0) return 0;
@@ -471,7 +481,8 @@ POut PS(VOut i) {
           const float fw = (mode & 2) != 0 ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
           if (fw > 0) {
             // past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
-            const float4 s = FontSharp(own, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
+            const bool smooth = (mode & 4) != 0;
+            const float4 s = FontSharp(own, cell, clamp((smooth ? 0.45 : 0.6) * max(ffw.x, ffw.y), 0.02, 0.45), smooth);
             const float sw = any(own != st) ? 1.0 : fw;
             const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
             t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
@@ -2729,7 +2740,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         if (ft != g_textures.end() && ft->second.sharpFont != 0) {
           const int i = ft->second.sharpFont - 1;
           const texup::SharpFont& f = texup::kSharpFonts[i];
-          const int mode = (f.cellExact && FontCellOn() ? 1 : 0) | (FontCutOn() ? 2 : 0);
+          const int mode = (f.cellExact && FontCellOn() ? 1 : 0) | (FontCutOn() ? (f.smooth ? 6 : 2) : 0);
           if (mode != 0 && !(f.keepMenus && (st.scissor & kFontMenuBit))) {
             k.font = ft->second.sharpFont;
             c.fontc[0] = static_cast<float>(mode);
