@@ -3829,19 +3829,20 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
                static_cast<unsigned long long>(st.clamp & 0xF), gpuscale::IsRightSlideIn(xa, xb, ya, yb) ? 1 : 0);
     }
   }
+  bool listed = false;  // this primitive is the last of g_uiBoxes: a rule below that moves it says so (placed)
+  const auto placed = [&] { if (listed) g_uiUnplaced.back() = 0; };
   {  // corner groups (logo, credits, prompts): found from the last frame's elements, so every piece of one moves
     const gpuscale::HudBox box = {xa, xb, ya, yb};
     // (not the scene behind the pause; and nothing of the autosave dialog, which has no corner pieces: its title's first word
     // took over the shift of the logo still drawn while the screen came in)
     static const std::uint32_t kAutosave = screenstate::Hash("Autosave");
     const bool piece = g_screenHash != kAutosave && gpuscale::UiGroupPiece(g_screenPause, zlo, ((st.zbuf >> 32) & 1) != 0);
-    const bool listed = piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f;
+    listed = piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f;
     if (listed) {
       g_uiBoxes.push_back(box);
       g_uiUnplaced.push_back(((st.zbuf >> 32) & 1) != 0 && zlo >= 0.003f ? 1 : 0);
       g_uiPage = static_cast<std::uint32_t>(st.frame & 0x1FF);
     }
-    const auto placed = [&] { if (listed) g_uiUnplaced.back() = 0; };
     static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
     for (std::size_t k = 0; k < g_uiGroupBoxes.size() && piece && !noGroups && !holdShift; ++k) {
       const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
