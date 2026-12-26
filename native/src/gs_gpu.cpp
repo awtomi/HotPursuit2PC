@@ -405,6 +405,7 @@ float4 FontSharp(float2 st, int cell, float hw) {
 }
 // Sharp HUD art, texup::ArtSample line by line. Line (fontc.x 2): B-spline coverage (a) and fill (r) of the original texels, each cut
 // by a smoothstep. Shape (3) and Paint (4): the signed distance in r (8 field texels per texel), g 255 where Paint counts.
+// Frame (5): r the outline's distance, b the inner edge's, g the line's grey; fontc.z the glass's alpha.
 float4 ArtSpline(float t) {
   const float t2 = t * t, t3 = t2 * t;
   return float4((1 - t) * (1 - t) * (1 - t), 3 * t3 - 6 * t2 + 4, -3 * t3 + 3 * t2 + 3 * t + 1, t3) / 6.0;
@@ -428,6 +429,19 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
     return float4(floor(sum.rgb + 0.5), floor(smoothstep(-hw, hw, (sum.a - 128.0) / 64.0) * fontc.y + 0.5));
   }
   float cov = 0, mixv = 1;
+  if (fontc.x == 5) {
+    const float2 f = st * 8.0 - 0.5;
+    const float2 fl = floor(f), fr = f - fl;
+    const int2 p = int2(fl);
+    const float3 c00 = F.Load(int3(clamp(p, 0, hi), 0)).rgb, c10 = F.Load(int3(clamp(p + int2(1, 0), 0, hi), 0)).rgb;
+    const float3 c01 = F.Load(int3(clamp(p + int2(0, 1), 0, hi), 0)).rgb, c11 = F.Load(int3(clamp(p + int2(1, 1), 0, hi), 0)).rgb;
+    const float3 v = lerp(lerp(c00, c10, fr.x), lerp(c01, c11, fr.x), fr.y) * 255.0;
+    const float outer = smoothstep(-hw, hw, (v.r - 128.0) / 64.0), inner = smoothstep(-hw, hw, (v.b - 128.0) / 64.0);
+    const float ln = max(outer - inner, 0.0) * fontc.y, alpha = ln + inner * fontc.z;
+    if (alpha <= 0) return 0;
+    const float g = floor(v.g * ln / alpha + 0.5);
+    return float4(g, g, g, floor(alpha + 0.5));
+  }
   if (fontc.x == 2) {
     const float2 f = st - 0.5;
     const float2 fl = floor(f), fr = f - fl;

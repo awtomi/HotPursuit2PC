@@ -6,6 +6,8 @@
 //   Icon  - the button pictures (report 115, sharp_icons.h): rebuilt larger from their own texels, the dither smoothed away.
 //   Paint - the dial: only inside each number's box, the number redrawn with strokes of one width; everything else (ring, shadow,
 //           alpha) stays as it is drawn today.
+//   Frame - the rear-view mirror's frame: one smooth outline, the line the same width all round, left and right identical; its
+//           highlights are the original texels, the tinted glass inside keeps its alpha.
 // Shape and Paint are kept as a signed distance field, kArtScale field texels per texture texel.
 #pragma once
 
@@ -20,7 +22,7 @@
 
 namespace texup {
 
-enum class ArtKind : std::uint8_t { Line, Shape, Paint, Icon = 4 };  // (3: the mirror frame of wave/sharp-hud-art)
+enum class ArtKind : std::uint8_t { Line, Shape, Paint, Frame, Icon };
 
 struct SharpArt {
   std::uint64_t hash;
@@ -43,6 +45,7 @@ constexpr SharpArt kSharpArt[] = {
     {0xA3A1A6AD3A1CA86Dull, 176, 16, ArtKind::Shape}, {0xC80B39751C694E24ull, 176, 16, ArtKind::Shape},
     {0x1D9D27CF110AD71Aull, 176, 16, ArtKind::Shape}, {0xEBC1E80E4A87D609ull, 24, 16, ArtKind::Shape},
     {0xC08F322C21826095ull, 16, 16, ArtKind::Shape},
+    {0x7C224C38B7E05DE4ull, 128, 64, ArtKind::Frame},  // rear-view mirror
     // dial faces, 0..8, 0..7, 0..10, 0..9, 0..6
     {0x0D45F91E3B372F3Cull, 128, 128, ArtKind::Paint}, {0x3CAFACD222D62D64ull, 128, 128, ArtKind::Paint},
     {0x4C2EEF81A31D38F0ull, 128, 128, ArtKind::Paint}, {0x93D4A7B242ACC51Dull, 128, 128, ArtKind::Paint},
@@ -54,6 +57,8 @@ constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharp
 constexpr int kArtScale = 8;         // field texels per texture texel
 constexpr float kArtStrokeHalf = 0.8f;  // half the width of every stroke of the dial's numbers, in texels
 constexpr float kStarApex = 0.35f;     // texel row of a star's upper tip
+constexpr float kFrameWidth = 3.08f;  // texels: the mirror frame's line, all round
+constexpr float kFrameGlass = 32.0f;  // GS alpha of the tinted glass inside it
 
 inline std::uint32_t ArtPow2(std::uint32_t v) {
   std::uint32_t p = 1;
@@ -70,6 +75,7 @@ inline int SharpArtIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
 // The helper texture. Line: the picture's size, r fill weight, g 255, a coverage (255 = the body's alpha). Shape / Paint: kArtScale
 // times the size, r = 128 + 64 x signed distance to the outline in texels (inside positive), g 255 where the field counts.
 // Icon: kIconScale times the size, the finished colour and in alpha the silhouette's distance, 0 = today's (sharp_icons.h).
+// Frame: the same field, r for the outline, b for the line's inner edge; g the line's grey.
 struct ArtImage {
   ArtKind kind = ArtKind::Line;
   std::uint32_t w = 0, h = 0;
@@ -205,6 +211,50 @@ inline std::vector<DialNumber> DialNumbers(std::uint64_t hash) {
   }
 }
 
+// The mirror frame's outer outline in the texture's texels: the left half fitted to the dump, the right half its mirror image.
+inline Poly MirrorOutline() {
+  const Poly left = {{14, 54},       {11.7f, 53.5f}, {9.05f, 52.5f}, {7.6f, 51.5f},  {6.6f, 50.5f},  {5.42f, 48.5f}, {4.03f, 44.5f},
+                     {3.15f, 40.5f}, {2.61f, 36.5f}, {1.99f, 32.5f}, {1.49f, 28.5f}, {1.07f, 24.5f}, {0.83f, 20.5f}, {0.7f, 16.5f},
+                     {0.75f, 14},    {1.1f, 12.5f},  {2, 11.4f},     {3.6f, 10.4f},  {6, 10}};
+  Poly p;  // a Catmull-Rom curve through the fitted points: no facets at the corners
+  for (std::size_t i = 0; i + 1 < left.size(); ++i) {
+    const Pt a = left[i == 0 ? 0 : i - 1], b = left[i], c = left[i + 1], d = left[std::min(i + 2, left.size() - 1)];
+    for (int k = 0; k < 4; ++k) {
+      const float t = static_cast<float>(k) / 4, t2 = t * t, t3 = t2 * t;
+      const auto cr = [&](float p0, float p1, float p2, float p3) {
+        return 0.5f * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (3 * p1 - p0 - 3 * p2 + p3) * t3);
+      };
+      p.push_back({cr(a.x, b.x, c.x, d.x), cr(a.y, b.y, c.y, d.y)});
+    }
+  }
+  p.push_back(left.back());
+  for (std::size_t i = p.size(); i-- > 0;) p.push_back({128 - p[i].x, p[i].y});
+  return p;
+}
+
+// The line's grey at (u, v): the original's opaque texels, bilinear (the highlights; the rest of the line is black).
+inline float FrameGrey(const std::vector<std::uint32_t>& rgba, float u, float v) {
+  const float fu = u - 0.5f, fv = v - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
+  const auto spline = [](float t, float* w) {
+    const float t2 = t * t, t3 = t2 * t;
+    w[0] = (1 - t) * (1 - t) * (1 - t) / 6, w[1] = (3 * t3 - 6 * t2 + 4) / 6, w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, w[3] = t3 / 6;
+  };
+  float wx[4], wy[4], sum = 0, weight = 0;
+  spline(fu - flx, wx);
+  spline(fv - fly, wy);
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 4; ++i) {
+      const int x = std::clamp(static_cast<int>(flx) - 1 + i, 0, 127), y = std::clamp(static_cast<int>(fly) - 1 + j, 0, 63);
+      const std::uint32_t t = rgba[static_cast<std::size_t>(y) * 128 + static_cast<std::size_t>(x)];
+      if ((t >> 24) < 100) continue;  // glass or outside
+      const float tent = std::max(0.0f, 1 - std::fabs(flx - 1 + static_cast<float>(i) - fu)) * std::max(0.0f, 1 - std::fabs(fly - 1 + static_cast<float>(j) - fv));
+      const float k = tent + 0.02f * wx[i] * wy[j];  // bilinear keeps the thin highlights; the spline only fills where it has nothing
+      sum += k * static_cast<float>(t & 0xFF);
+      weight += k;
+    }
+  return weight > 0 ? sum / weight : 0.0f;
+}
+
 struct Segment { Pt a, b; };
 struct Number {
   float x0, y0, x1, y1;  // the box the number may repaint: the original's, 1.5 texels wider on every side
@@ -298,6 +348,27 @@ inline bool BuildArt(int index, const std::vector<std::uint32_t>& rgba, ArtImage
     out.h = static_cast<std::uint32_t>(a.h) * kIconScale;
     return BuildIcons(rgba, a.w, a.h, out.opaque, out.px);
   }
+  if (a.kind == ArtKind::Frame) {
+    out.opaque = 127.0f;  // (the line; the most common alpha of this picture is the glass)
+    out.dark[0] = kFrameGlass;  // (carried where the other kinds carry a colour)
+    out.dark[1] = out.dark[2] = 0;
+    out.w = static_cast<std::uint32_t>(a.w) * kArtScale;
+    out.h = static_cast<std::uint32_t>(a.h) * kArtScale;
+    out.px.resize(static_cast<std::size_t>(out.w) * out.h);
+    const art::Poly outline = art::MirrorOutline();
+    for (std::uint32_t y = 0; y < out.h; ++y)
+      for (std::uint32_t x = 0; x < out.w / 2; ++x) {  // the left half, written to both sides
+        const float u = (static_cast<float>(x) + 0.5f) / kArtScale, v = (static_cast<float>(y) + 0.5f) / kArtScale;
+        const float sd = art::SdPoly(outline, u, v);
+        const float grey = sd > -0.5f && sd < kFrameWidth + 0.5f ? (art::FrameGrey(rgba, u, v) + art::FrameGrey(rgba, 128 - u, v)) * 0.5f : 0.0f;
+        const std::uint32_t px = (art::Field(sd, false) & 0xFFu) | (static_cast<std::uint32_t>(std::clamp(grey + 0.5f, 0.0f, 255.0f)) << 8) |
+                                 ((art::Field(sd - kFrameWidth, false) & 0xFFu) << 16) | 0xFF000000u;
+        out.px[static_cast<std::size_t>(y) * out.w + x] = px;
+        out.px[static_cast<std::size_t>(y) * out.w + (out.w - 1 - x)] = px;
+      }
+    return true;
+  }
+
   if (a.kind == ArtKind::Line) {
     const auto lum = [](std::uint32_t t) { return (299 * (t & 0xFF) + 587 * ((t >> 8) & 0xFF) + 114 * ((t >> 16) & 0xFF) + 500) / 1000; };
     std::uint32_t lo = 255, hi = 0;
@@ -378,6 +449,20 @@ inline std::uint32_t ArtSample(const ArtImage& a, float u, float v, std::uint32_
     std::uint32_t px = static_cast<std::uint32_t>(std::floor(art::Smooth(-hw, hw, (sum[3] - 128.0f) / 64.0f) * a.opaque + 0.5f)) << 24;
     for (int k = 0; k < 3; ++k) px |= static_cast<std::uint32_t>(std::floor(sum[k] + 0.5f)) << (8 * k);
     return px;
+  }
+  if (a.kind == ArtKind::Frame) {
+    const float fu = u * kArtScale - 0.5f, fv = v * kArtScale - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
+    const int x = static_cast<int>(flx), y = static_cast<int>(fly);
+    const auto lerped = [&](int shift) {
+      const auto c = [&](int i, int j) { return static_cast<float>((at(i, j) >> shift) & 0xFF); };
+      const float top = c(x, y) + (c(x + 1, y) - c(x, y)) * (fu - flx), bottom = c(x, y + 1) + (c(x + 1, y + 1) - c(x, y + 1)) * (fu - flx);
+      return top + (bottom - top) * (fv - fly);
+    };
+    const float outer = art::Smooth(-hw, hw, (lerped(0) - 128.0f) / 64.0f), inner = art::Smooth(-hw, hw, (lerped(16) - 128.0f) / 64.0f);
+    const float line = std::max(outer - inner, 0.0f) * a.opaque, alpha = line + inner * a.dark[0];
+    if (alpha <= 0) return 0;
+    const auto g = static_cast<std::uint32_t>(std::floor(lerped(8) * line / alpha + 0.5f));
+    return (static_cast<std::uint32_t>(std::floor(alpha + 0.5f)) << 24) | (g << 16) | (g << 8) | g;
   }
   float cov = 0, fill = 1;
   if (a.kind == ArtKind::Line) {

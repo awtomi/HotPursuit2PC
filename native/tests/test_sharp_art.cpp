@@ -39,7 +39,7 @@ float Run(float u, float v, float du, float dv, F inside) {
 }  // namespace
 
 TEST(art_is_found_by_exact_hash_and_size) {
-  CHECK_EQ(texup::kSharpArtCount, 28);
+  CHECK_EQ(texup::kSharpArtCount, 29);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Eull, 256, 256), 0);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Full, 256, 256), -1);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Eull, 128, 256), -1);
@@ -201,6 +201,19 @@ TEST(icon_wheel_and_pedals_stay_as_today) {
   const texup::ArtImage a = Icons();
   CHECK_EQ(At(a, 65.0f, 180.0f), kToday);
   CHECK_EQ(At(a, 65.0f, 220.0f), kToday);
+}
+
+TEST(art_mirror_frame_has_one_width_is_symmetric_and_keeps_the_glass) {
+  const texup::ArtImage a = Flat(0x7C224C38B7E05DE4ull, 0x20000000u);
+  const auto line = [&](float u, float v) { return (At(a, u, v) >> 24) > 79; };  // halfway between the glass (32) and the line (127)
+  CHECK_EQ(At(a, 64, 32) >> 24, 32u);
+  CHECK_EQ(At(a, 64, 5) >> 24, 0u);
+  CHECK(std::fabs(Run(64, 11.5f, 0, 1, line) - texup::kFrameWidth) < 0.1f);   // top
+  CHECK(std::fabs(Run(64, 52.5f, 0, 1, line) - texup::kFrameWidth) < 0.1f);   // bottom
+  CHECK(std::fabs(Run(2.5f, 24.5f, 1, 0, line) - texup::kFrameWidth) < 0.1f);  // left (the side leans 3 degrees)
+  CHECK(std::fabs(Run(125.5f, 24.5f, 1, 0, line) - texup::kFrameWidth) < 0.1f);
+  for (float v = 9.3f; v < 55; v += 0.71f)
+    for (float u = 0.2f; u < 20; u += 0.63f) CHECK(std::abs(static_cast<int>(At(a, u, v) >> 24) - static_cast<int>(At(a, 128 - u, v) >> 24)) <= 1);
 }
 
 MINITEST_MAIN()
