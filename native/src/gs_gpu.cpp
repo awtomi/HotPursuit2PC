@@ -3836,10 +3836,27 @@ void FrontEndClip(State& st, const Texture& tex, float xa, float xb, float ya, f
   st.scissor = (st.scissor & ~0x07FF0000ull) | (447ull << 16);
 }
 
+// The box of a primitive as it came in (report 97): Triangle and Sprite work it out once and hand it to HudEdges as well, unless a
+// rule has moved the vertices since. g_movedInPlace: set where a rule writes them and can still leave the primitive to the rules
+// after it (SelectCarWide growing the podium); every other rule that writes them answers true, and HudEdges is not reached.
+struct Box {
+  float x0, x1, y0, y1;
+};
+bool g_movedInPlace = false;
+
 void Bounds(const GpuVertex* g, int n, float& x0, float& x1, float& y0, float& y1) {  // (before anything moves it)
   x0 = x1 = g[0].x;
   y0 = y1 = g[0].y;
   for (int i = 1; i < n; ++i) { x0 = std::min(x0, g[i].x); x1 = std::max(x1, g[i].x); y0 = std::min(y0, g[i].y); y1 = std::max(y1, g[i].y); }
+}
+
+// HP2_PRIM_CHECK: the box handed over is, bit for bit, the box of the vertices as they are now.
+__declspec(noinline) void CheckBox(const GpuVertex* g, int n, const Box& box) {
+  static primfast::Check check;
+  Box now;
+  Bounds(g, n, now.x0, now.x1, now.y0, now.y1);
+  if (check.Count(std::memcmp(&now, &box, sizeof box) == 0))
+    NoteForLog("prim-check: box " + std::to_string(check.checked) + " checked, " + std::to_string(check.mismatches) + " mismatches");
 }
 
 // The strips queued for the primitive just added (drawn with `drawn`, its final state): filtered like it.
@@ -3852,11 +3869,12 @@ void FlushStrips(const Texture& tex, const State& drawn) {
   g_strips.clear();
 }
 
-void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
+void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n, const Box* known) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
   if (!g_hudEdges && !sharp) return;
-  float xa = g[0].x, xb = g[0].x;
-  for (int i = 1; i < n; ++i) {
+  if (known && primfast::Checking()) CheckBox(g, n, *known);
+  float xa = known ? known->x0 : g[0].x, xb = known ? known->x1 : g[0].x;
+  for (int i = 1; !known && i < n; ++i) {
     xa = std::min(xa, g[i].x);
     xb = std::max(xb, g[i].x);
   }
@@ -3905,8 +3923,8 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
   if (!g_hudEdges) return;
-  float ya2 = g[0].y, yb2 = g[0].y;
-  for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
+  float ya2 = known ? known->y0 : g[0].y, yb2 = known ? known->y1 : g[0].y;
+  for (int i = 1; !known && i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
   if (gpuscale::IsBandPanel(xa, xb, ya2, yb2, 512.f)) {
     if (!RecodedFrame()) g_menuPanelClock = g_frames + 1;  // (a menu screen: until a few presents after the last panel)
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
@@ -4028,6 +4046,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
         g[i].a = 0.f;  // (outer vertices fade to A = 0: no vertical cut against the black margins; no clamp, which smeared a dark edge texel)
         if (fst) g[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
         else g[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
+        g_movedInPlace = true;
       }
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     }
@@ -4281,6 +4300,8 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 3, gx0, gx1, gy0, gy1);
+  const Box box = {gx0, gx1, gy0, gy1};
+  g_movedInPlace = false;
   const char* path = "hud";
   // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
   const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
@@ -4290,7 +4311,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 3);
+    HudEdges(s2, tex, g, 3, primfast::g_on && !g_movedInPlace ? &box : nullptr);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
@@ -4317,6 +4338,8 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
+  const Box box = {gx0, gx1, gy0, gy1};
+  g_movedInPlace = false;
   if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
   const char* path = "hud";
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
@@ -4324,7 +4347,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   } else if (FeGrid(s2, tex, g, 6)) { path = "fegrid";
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 6);
+    HudEdges(s2, tex, g, 6, primfast::g_on && !g_movedInPlace ? &box : nullptr);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);
