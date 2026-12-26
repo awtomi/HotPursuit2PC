@@ -261,16 +261,17 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
-// The arrest camera's BUSTED picture (16:9, report 111): the date (bottom left), the time (bottom right) and "REC" with its dot (top
-// right) keep their distance to the picture's edges; BUSTED and everything else stay. Per glyph from where it is, so no first-frame
-// jump: the rows name the text (centres read from a picture: 350 and 116), the side of column 330 its corner (the date starts at
-// column 86 and has to grow to 24 letters before it gets there; the time starts near 369, "REC" near 374).
-constexpr float kArrestDateRow = 350.f, kArrestRecRow = 116.f, kArrestRowSlack = 14.f, kArrestSplitCol = 330.f;
-inline float ArrestTextShift(const HudBox& b) {
-  if (b.x1 - b.x0 > 64.f || b.y1 - b.y0 > 40.f) return 0.f;  // (no glyph or dot of these texts)
-  const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1);
-  if (std::fabs(cy - kArrestDateRow) <= kArrestRowSlack) return cx < kArrestSplitCol ? -64.f : 64.f;
-  if (std::fabs(cy - kArrestRecRow) <= kArrestRowSlack) return cx < kArrestSplitCol ? 0.f : 64.f;
+// The arrest camera's BUSTED picture (16:9, reports 111 and 95): the date (bottom left), the time (bottom right) and "REC" with its
+// dot (top right) keep their distance to the picture's edges; BUSTED! and everything else stay. Per quad from what it is, so no
+// first-frame jump. Logged boxes: date x 87..196 and time x 368..422, rows 334..356, glyphs of a 256 x 256 atlas; "REC" x 373..398,
+// rows 104..126, the same atlas; its dot x 404..413, rows 108..123, a 16 x 16 texture (blinks). The date has room to column 330.
+constexpr float kArrestSplitCol = 330.f;
+inline float ArrestTextShift(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  if (b.x1 - b.x0 > 40.f) return 0.f;  // (no glyph or dot)
+  const float cx = 0.5f * (b.x0 + b.x1);
+  const bool glyph = texW == 256 && texH == 256, dot = texW == 16 && texH == 16;
+  if ((glyph || dot) && b.y0 >= 102.5f && b.y1 <= 127.5f) return cx < kArrestSplitCol ? 0.f : 64.f;
+  if (glyph && b.y0 >= 332.5f && b.y1 <= 357.5f) return cx < kArrestSplitCol ? -64.f : 64.f;
   return 0.f;
 }
 

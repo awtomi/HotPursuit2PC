@@ -43,19 +43,23 @@ TEST(a_640_wide_target_fits_at_16x) {
   CHECK_EQ(gpuscale::Fit(16, 10, kH, kL), 16);
 }
 
-// Report 111: the BUSTED picture, 16:9, positions read off a 1911 x 1069 picture (columns = x * 512 / 1911, rows = y * 448 / 1069).
+// Reports 111 / 95: the BUSTED picture, 16:9, the logged boxes.
 TEST(arrest_texts_go_to_the_corners_and_busted_stays) {
-  const auto at = [](float x, float cy, float w, float h) { return gpuscale::ArrestTextShift({x, x + w, cy - h / 2.f, cy + h / 2.f}); };
-  // "September 28 2002", columns 86.5 .. 195, and a long month name, to column 320: one side, whole
-  for (float x = 86.5f; x + 10.f <= 320.f; x += 9.f) CHECK(at(x, 350.f, 10.f, 18.f) == -64.f);
-  // "18:24:1000", columns 369 .. 422.5: the other side, whole
-  for (float x = 369.f; x + 6.f <= 423.f; x += 5.f) CHECK(at(x, 350.f, 6.f, 18.f) == 64.f);
-  // the red dot and "REC", columns 374 .. 414
-  for (float x = 374.f; x + 9.f <= 415.f; x += 10.f) CHECK(at(x, 116.f, 9.f, 18.f) == 64.f);
-  CHECK(at(200.f, 224.f, 40.f, 80.f) == 0.f && at(360.f, 224.f, 40.f, 80.f) == 0.f);  // BUSTED: the middle, large
-  CHECK(at(360.f, 224.f, 10.f, 18.f) == 0.f);   // other rows
-  CHECK(at(250.f, 116.f, 10.f, 18.f) == 0.f);   // a centred piece on the top row
-  CHECK(at(64.f, 350.f, 384.f, 18.f) == 0.f);   // a full-width piece is no glyph
+  const auto text = [](float x0, float x1, float y0, float y1) { return gpuscale::ArrestTextShift({x0, x1, y0, y1}, 256, 256); };
+  // the date, columns 87 .. 196, and a long month name, to column 320: one side, whole
+  for (float x = 87.f; x + 10.f <= 320.f; x += 9.f) CHECK(text(x, x + 10.f, 334.f, 356.f) == -64.f);
+  // the time, columns 368 .. 422
+  for (float x = 368.f; x + 6.f <= 422.f; x += 6.f) CHECK(text(x, x + 6.f, 334.f, 356.f) == 64.f);
+  // "R", "E", "C" and the dot: always the same shift (the dot is there half of the time)
+  CHECK(text(373.f, 382.f, 104.f, 126.f) == 64.f && text(382.f, 389.f, 104.f, 126.f) == 64.f && text(389.f, 398.f, 104.f, 126.f) == 64.f);
+  const gpuscale::HudBox dot = {404.f, 413.f, 108.f, 123.f};
+  CHECK(gpuscale::ArrestTextShift(dot, 16, 16) == 64.f);
+  const gpuscale::HudBox letter = {165.f, 200.f, 162.f, 242.f}, last = {330.f, 362.f, 162.f, 242.f};
+  CHECK(gpuscale::ArrestTextShift(letter, 512, 512) == 0.f && gpuscale::ArrestTextShift(last, 512, 512) == 0.f);  // BUSTED!
+  CHECK(text(360.f, 370.f, 224.f, 246.f) == 0.f);  // other rows
+  CHECK(text(360.f, 370.f, 340.f, 362.f) == 0.f);  // near the date's row but not on it (a table)
+  CHECK(text(250.f, 260.f, 104.f, 126.f) == 0.f);  // a centred piece on the top row
+  CHECK(text(64.f, 448.f, 334.f, 356.f) == 0.f);   // a full-width piece is no glyph
 }
 
 TEST(a_4096_wide_target_falls_to_4x) {
