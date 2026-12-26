@@ -1,5 +1,6 @@
 #include "gs.h"
 #include "present_repeat.h"
+#include "screen_state.h"
 #include <map>
 
 #include "adapter_pick.h"
@@ -4055,7 +4056,7 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
 #pragma warning(disable : 4324)  // padded on purpose: each side's counters on cache lines of their own
 class GsThread {
  public:
-  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset, kGif, kRgba };
+  enum Type : u32 { kReg, kStQ, kImage, kPriv, kPresent, kReset, kGif, kRgba, kScreen };
   GsThread() {
     const char* e = std::getenv("HP2_GS_ASYNC");
     m_on = !(e && e[0] == '0');
@@ -4192,6 +4193,10 @@ class GsThread {
           case kPriv: DoPrivWrite(c.a, c.v, static_cast<u32>(c.w)); break;
           case kPresent: DoPresent(); m_presents.fetch_sub(1); break;
           case kReset: DoReset(); break;
+          case kScreen:
+            gpu::SetScreenName(reinterpret_cast<const char*>(&m_bytes[c.v % kBytes]));
+            m_byteTail.store(c.v + c.w, std::memory_order_release);
+            break;
           default: break;
         }
         m_tail.store(tail + 1, std::memory_order_release);
@@ -4335,6 +4340,13 @@ void PrivWrite(std::uint32_t address, std::uint64_t value, std::uint32_t size) {
 void Present() {
   if (Gs().On()) Gs().PushPresent();
   else DoPresent();
+}
+bool ScreenName(const char* name) {
+  static screenstate::LastName last;  // (game thread only)
+  if (!last.Take(name)) return false;
+  if (Gs().On()) Gs().PushImage(reinterpret_cast<const u8*>(last.name), sizeof last.name, GsThread::kScreen);
+  else gpu::SetScreenName(last.name);
+  return true;
 }
 
 double FillTest(int quads, bool linear, bool blend) {  // development: see gs.h

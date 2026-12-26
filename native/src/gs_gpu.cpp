@@ -612,7 +612,9 @@ struct HdSamplerSet {
   ID3D11SamplerState* s[4] = {};
 } g_hdSamplers[17];
 std::atomic<bool> g_letterboxWide{false};  // SetLetterboxWide
-std::atomic<std::uint32_t> g_screenHash{0};  // SetScreenName: the game's own current screen (0: none known)
+// SetScreenName: the game's own current screen (0: none known). Written and read by the drawing thread (the GS thread; the
+// game's thread with HP2_GS_ASYNC=0), in order with the primitives; atomic for ScreenHash, read by the game's thread.
+std::atomic<std::uint32_t> g_screenHash{0};
 std::atomic<bool> g_screenPause{false};
 std::atomic<bool> g_screenAfterRace{false};  // (results, rewards, autosave: menus, whatever they draw)
 int g_scale = 1;       // internal resolution (Graphics Settings; SetScale applies it between frames)
@@ -3293,6 +3295,35 @@ void NavFrameEnd() {
   g_navFeCur = 0;
 }
 
+#ifdef HP2_AUTOPILOT
+int g_selcarMoved = 0;  // primitives SelectCarWide placed since the last drawn frame
+// (autotest builds: the two drawn frames before a screen change, the first one of the new screen and the two after it: a frame
+// laid out under another screen's name shows in its counts - report 101)
+void NoteScreenPresent(bool changed, int boxes) {
+  struct Frame { std::uint64_t frame; std::uint32_t screen; int changed, boxes, selcar; };
+  static Frame before[2] = {};
+  static int after = 0, noted = 0;
+  const Frame now = {g_frames, g_screenHash.load(), changed ? 1 : 0, boxes, g_selcarMoved};
+  g_selcarMoved = 0;
+  const auto note = [](const Frame& f) {
+    if (noted >= 300) return;
+    ++noted;
+    DiagNote("screen-present: frame %llu screen %08x changed %d boxes %d selcar %d", static_cast<unsigned long long>(f.frame), static_cast<unsigned>(f.screen), f.changed, f.boxes, f.selcar);
+  };
+  if (changed) {
+    note(before[0]);
+    note(before[1]);
+    after = 3;
+  }
+  if (after > 0) {
+    --after;
+    note(now);
+  }
+  before[0] = before[1];
+  before[1] = now;
+}
+#endif
+
 void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
@@ -3357,6 +3388,9 @@ void HudFrameEnd() {
       for (int i = 0; i < k; ++i) std::fprintf(lf, "group: x %.1f..%.1f y %.1f..%.1f dir %d\n", gb[i].x0, gb[i].x1, gb[i].y0, gb[i].y1, gd[i]);
       std::fflush(lf);
     }
+#ifdef HP2_AUTOPILOT
+    NoteScreenPresent(screenChanged, static_cast<int>(g_uiBoxes.size()));
+#endif
     g_uiBoxes.clear();
   }
   g_fePrev = g_feCur;
@@ -4261,6 +4295,9 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
                         gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f);
   if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
   else if ((HalfOfAxisQuad(g) || carArrow) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
+#ifdef HP2_AUTOPILOT
+    ++g_selcarMoved;
+#endif
   } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
@@ -4295,6 +4332,9 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   const char* path = "hud";
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
   else if (SelectCarWide(s2, tex, g, 6)) { path = "selcar";
+#ifdef HP2_AUTOPILOT
+    ++g_selcarMoved;
+#endif
   } else if (FeGrid(s2, tex, g, 6)) { path = "fegrid";
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {

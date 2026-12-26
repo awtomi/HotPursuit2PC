@@ -383,6 +383,7 @@ std::uint32_t g_heapStart = 0, g_heapEnd = 0;
 std::deque<std::pair<std::uint32_t, std::uint32_t>> g_pendingDmac;  // channel, unused
 std::map<std::uint32_t, std::uint32_t> g_hw;                       // hardware registers as last written
 void PadPoll();
+void SendScreenName(std::uint32_t channel);  // (defined with the pad code below)
 void PadActDma(std::uint32_t src);
 std::uint64_t g_vblanks = 0, g_steps = 0, g_syscalls = 0, g_rpcCalls = 0;
 #ifdef HP2_AUTOPILOT
@@ -1408,6 +1409,9 @@ void RunDma(std::uint32_t channel, std::uint32_t base, std::uint32_t chcr) {
     }
     return;
   }
+  // VIF1 / GIF: what this transfer draws is laid out under the screen the game is on now, not at the next refresh (the game
+  // changes screen and draws the new one's first frame before it: report 101)
+  if (channel == 1 || channel == 2) SendScreenName(channel);
   static std::vector<std::uint8_t> sharedData;
   static bool dataBusy = false;
   Scratch gathered(sharedData, dataBusy);
@@ -3018,6 +3022,26 @@ const autopilot::Host& TestHost() {  // what the test-only code may do besides r
   return host;
 }
 #endif
+screenstate::Where ReadScreenName(char (&name)[screenstate::kNameSize]) {
+  if (g_knownElf) return screenstate::ReadName(g_ram, kNativeRamSize, name);
+  name[0] = 0;
+  return {0, 0};
+}
+
+// The screen name to the renderer, in order with the drawing (`channel`: the DMA channel about to draw, 0 at the refresh).
+void SendScreenName([[maybe_unused]] std::uint32_t channel) {
+  char name[screenstate::kNameSize];
+  ReadScreenName(name);
+  [[maybe_unused]] const bool changed = gs::ScreenName(name);
+#ifdef HP2_AUTOPILOT
+  // (autotest builds: whether a drawing DMA saw the change first (channel 1 / 2) or only the refresh did (0) - report 101)
+  if (static int noted = 0; changed && noted < 100) {
+    ++noted;
+    Log("screen-kick: vblank %llu channel %u \"%s\"", static_cast<unsigned long long>(g_vblanks), channel, name);
+  }
+#endif
+}
+
 // Keyboard and the XInput controller in use (pad_device.h), read at every vertical blank.
 void PadPoll() {
 
@@ -3356,18 +3380,11 @@ void PadPoll() {
       Log("fast boot: main menu reached at game second %.1f; scripted times count from here", static_cast<double>(g_vblanks) * 1001.0 / 60000.0);
     }
   }
-  char screenName[48] = {};  // (for the mouse control of the menus below)
-  {  // the game's current screen name (front-end screen list; verified chain: u32 @0x003305A4 -> cur = [list+0x19C] -> desc = [cur+0x10]
-     // -> name char* = [desc+0x08]); HP2_SCREEN_LOG=1 logs the changes
-    const auto ptr = [](std::uint32_t a) -> std::uint32_t { return g_knownElf && a && InRam(a) ? Rd<std::uint32_t>(a) : 0; };
-    const std::uint32_t list = ptr(0x003305A4), cur = list ? ptr(list + 0x19C) : 0, desc = cur ? ptr(cur + 0x10) : 0, namep = desc ? ptr(desc + 8) : 0;
-    char name[48] = {};
-    for (std::uint32_t i = 0; namep && i + 1 < sizeof name && InRam(namep + i, 1); ++i) {
-      const char c = static_cast<char>(g_ram[Phys(namep + i)]);
-      if (c == 0) break;
-      name[i] = c >= 32 && c < 127 ? c : '?';
-    }
-    gpu::SetScreenName(name);
+  char screenName[screenstate::kNameSize] = {};  // (for the mouse control of the menus below)
+  {  // the game's current screen name (screen_state.h); HP2_SCREEN_LOG=1 logs the changes
+    char name[screenstate::kNameSize] = {};
+    const auto [list, cur] = ReadScreenName(name);
+    SendScreenName(0);  // (a change no drawing DMA has carried to the renderer yet)
     memcpy(screenName, name, sizeof screenName);
     g_padScreenKind = !name[0] ? 0 : screenstate::IsPause(name) ? 2 : std::strcmp(name, "Select Car") == 0 ? 3 : 1;  // (CurrentPadContext)
     static const bool screenLog = [] { const char* e = getenv("HP2_SCREEN_LOG"); return !e || std::strcmp(e, "0") != 0; }();
