@@ -261,6 +261,19 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
+// The arrest camera's BUSTED picture (16:9, report 111): the date (bottom left), the time (bottom right) and "REC" with its dot (top
+// right) keep their distance to the picture's edges; BUSTED and everything else stay. Per glyph from where it is, so no first-frame
+// jump: the rows name the text (centres read from a picture: 350 and 116), the side of column 330 its corner (the date starts at
+// column 86 and has to grow to 24 letters before it gets there; the time starts near 369, "REC" near 374).
+constexpr float kArrestDateRow = 350.f, kArrestRecRow = 116.f, kArrestRowSlack = 14.f, kArrestSplitCol = 330.f;
+inline float ArrestTextShift(const HudBox& b) {
+  if (b.x1 - b.x0 > 64.f || b.y1 - b.y0 > 40.f) return 0.f;  // (no glyph or dot of these texts)
+  const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1);
+  if (std::fabs(cy - kArrestDateRow) <= kArrestRowSlack) return cx < kArrestSplitCol ? -64.f : 64.f;
+  if (std::fabs(cy - kArrestRecRow) <= kArrestRowSlack) return cx < kArrestSplitCol ? 0.f : 64.f;
+  return 0.f;
+}
+
 // Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
 // 3A7980E1 256x256, the large HUD fonts 512x512 and up; report 93). The HUD's icons are not (stars 32x16, X mark 16x16, map marks
 // 8x8 / 32x32, wrong-way sign 128x128, the panel's strips 128x16): none of them may join a string (report 108).
