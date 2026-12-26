@@ -91,7 +91,9 @@ cbuffer C : register(b0) {
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
+  float4 fontc;   // sharp font (report 93): x on, y the atlas's opaque alpha (GS units)
 };
+Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells): r luminance, g glyph cell, a alpha (255 opaque)
 Texture2D<float4> T : register(t0);
 Texture2D<float4> Pal : register(t1);  // 256 x 1: the palette of a T8H view of a target (ADR 0047)
 struct VIn { float2 xy : POSITION; float z : DEPTH; float4 c : COLOR; float3 stq : TEXCOORD0; float2 uv : TEXCOORD1; float4 lim : TEXCOORD2; };
@@ -375,6 +377,31 @@ float4 UiArtSample(float2 st, float2 fw, int4 r) {
   }
   return float4(floor(clamp(rgb, 0, 255) + 0.5), floor(clamp(alpha, 0, 255) + 0.5));
 }
+)" R"(  // (a further literal piece)
+// Sharp font (report 93), texup::FontSharpSample line by line: Catmull-Rom coverage and fill of the glyph's own cell only, each cut
+// by a smoothstep; 0.65 coverage, 0.48 fill, greys 28 (outline) and 222 (fill).
+float4 FontSharp(float2 st, int cell, float hw) {
+  const float2 f = st - 0.5;
+  const float2 fl = floor(f), fr = f - fl;
+  const int2 b = int2(fl) - 1;
+  const float4 wx = CR(fr.x), wy = CR(fr.y);
+  float A = 0, Fi = 0;
+  [unroll] for (int j = 0; j < 4; ++j) {
+    [unroll] for (int i = 0; i < 4; ++i) {
+      const float4 t = floor(F.Load(int3(b + int2(i, j), 0)) * 255.0 + 0.5);  // (outside the atlas: 0, cell 0)
+      if (int(t.g) == cell) {
+        const float wa = wx[i] * wy[j] * (t.a / 255.0);
+        A += wa;
+        Fi += wa * saturate((t.r - 28.0) / (222.0 - 28.0));
+      }
+    }
+  }
+  const float cov = smoothstep(0.65 - hw, 0.65 + hw, A);
+  if (cov <= 0) return 0;
+  const float fill = smoothstep(0.48 - hw, 0.48 + hw, saturate(Fi / max(A, 0.02)));
+  const float g = floor(28.0 + (222.0 - 28.0) * fill + 0.5);
+  return float4(g, g, g, floor(cov * fontc.y + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -427,6 +454,20 @@ POut PS(VOut i) {
       if (hd.w != 0) t = ReconstructTextEdge(t00, t10, t01, t11, wb, fw, hd.w, t);
     } else {
       t = Texel(int2(floor(st)));
+    }
+    if (fontc.x != 0) {  // sharp font: today's sample above, replaced as far as the glyph is magnified enough (FontSharpWeight / Blend)
+      const float2 ffw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
+      const float2 size = i.lim.zw - i.lim.xy;
+      const float fw = all(size <= 40.0) ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
+      if (fw > 0) {
+        const int2 mid = int2(clamp((i.lim.xy + i.lim.zw) * 0.5, 0.0, 255.0));
+        const int cell = int(floor(F.Load(int3(mid, 0)).g * 255.0 + 0.5));
+        if (cell != 0) {
+          const float4 s = FontSharp(st, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
+          const float a0 = t.a * (1 - fw), a1 = s.a * fw, a = a0 + a1;
+          t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
+        }
+      }
     }
     float4 r;
     if (texi.z == 0) {
@@ -507,6 +548,7 @@ struct Consts {
   float ink1[4];
   u32 dither[4];
   u32 wide[4];
+  float fontc[4];
 };
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
@@ -569,6 +611,7 @@ struct GpuTexture {
   bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash), or classified by content
   float ink[8] = {};      // glyph inks: outline rgb, opaque alpha (GS units), fill rgb, mode (0 none, 1 two inks, 2 alpha cut only)
   bool glyphChecked = false;
+  bool sharpFont = false;  // report 93: the small font atlas (by exact content hash)
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
@@ -585,6 +628,7 @@ struct Key {
   ID3D11ShaderResourceView* srv = nullptr;
   bool palette = false;  // (Pal is g_palSrv: a change of palette flushes)
   bool srvIsRt = false;  // (sampling the target being drawn: copied first)
+  bool font = false;     // (sharp font: g_fontSrv is bound at t2)
   Consts c = {};
   u32 srcBlend = 0, destBlend = 0, op = 0, writeMask = 0;
   u32 depthFunc = 0;  // 0 off, else D3D11_COMPARISON_*
@@ -598,7 +642,7 @@ struct Key {
   bool tme = false, fromTarget = false;
 };
 bool SameKey(const Key& a, const Key& b) {
-  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.palette == b.palette && a.srvIsRt == b.srvIsRt && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
+  return a.rt == b.rt && a.ds == b.ds && a.srv == b.srv && a.palette == b.palette && a.srvIsRt == b.srvIsRt && a.font == b.font && std::memcmp(&a.c, &b.c, sizeof a.c) == 0 &&
          a.srcBlend == b.srcBlend && a.destBlend == b.destBlend && a.op == b.op && a.writeMask == b.writeMask && a.depthFunc == b.depthFunc &&
          a.depthWrite == b.depthWrite && a.failPass == b.failPass && a.scissor.left == b.scissor.left && a.scissor.top == b.scissor.top &&
          a.scissor.right == b.scissor.right && a.scissor.bottom == b.scissor.bottom;
@@ -969,6 +1013,9 @@ std::string g_traceNotes;
 ID3D11Texture2D* g_palTex = nullptr;
 ID3D11ShaderResourceView* g_palSrv = nullptr;
 std::shared_ptr<const u32[]> g_palNow;
+// Sharp font (report 93): the cells texture of the one small font atlas, made at its first draw and kept (like the device).
+ID3D11ShaderResourceView* g_fontSrv = nullptr;
+float g_fontOpaque = 0.f;  // the atlas's opaque alpha, GS units
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
 constexpr u64 kChannelCopy = 1ull << 60, kChannelFromHigh = 1ull << 59, kChannelToHigh = 1ull << 58;
 ID3D11Texture2D* g_copyTex = nullptr;  // a copy of a target sampled while being drawn
@@ -2185,6 +2232,7 @@ void Flush() {
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
   if (k.palette) g_ctx->PSSetShaderResources(1, 1, &g_palSrv);
+  if (k.font) g_ctx->PSSetShaderResources(2, 1, &g_fontSrv);
   if (k.c.hd[2] < 0) BindHdSamplers(static_cast<int>(-k.c.hd[2]));  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
@@ -2490,6 +2538,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
   k.srv = nullptr;
   k.srvIsRt = false;
   k.palette = false;
+  k.font = false;
   k.tme = tme;
   k.tex0 = tex0;
   k.test = test;
@@ -2660,6 +2709,14 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
                    static_cast<unsigned>((st.clamp >> 4) & 0x3FF), static_cast<unsigned>((st.clamp >> 14) & 0x3FF), static_cast<unsigned>((st.clamp >> 24) & 0x3FF),
                    static_cast<unsigned>((st.clamp >> 34) & 0x3FF), tex.w, tex.h, ge.w, ge.h, ge.padW, ge.padH, ge.cropKeep ? 1 : 0, iw, ih, static_cast<double>(ge.hd[0]), il, fmt,
                    ge.pending ? 1 : 0, static_cast<unsigned long long>(st.prim));
+        }
+      }
+      if (c.hd[3] != 0 && g_fontSrv) {  // sharp font (report 93): this atlas only, on the text path, with or without a replacement
+        const auto ft = g_textures.find(tex.pix.get());
+        if (ft != g_textures.end() && ft->second.sharpFont) {
+          k.font = true;
+          c.fontc[0] = 1.f;
+          c.fontc[1] = g_fontOpaque;
         }
       }
       if (c.hd[3] != 0 && c.hd[0] == 0) {  // glyph inks (text sharpness v3): the entry's classification, found by TextSharp
@@ -4167,6 +4224,31 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
 }
 }  // namespace
 
+// Sharp font (report 93): the cells texture from the atlas's texels, once. False when it cannot be made (the text stays as before).
+bool MakeFontCells(const Texture& tex) {
+  if (g_fontSrv) return true;
+  std::uint32_t opaque = 0;
+  const std::size_t n = static_cast<std::size_t>(tex.w) * tex.h;
+  const std::vector<std::uint32_t> cells = texup::BuildFontCells(std::vector<std::uint32_t>(tex.pix.get(), tex.pix.get() + n), tex.w, tex.h, opaque);
+  if (cells.empty()) return false;
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = tex.w;
+  d.Height = tex.h;
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_IMMUTABLE;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const D3D11_SUBRESOURCE_DATA data = {cells.data(), tex.w * 4, 0};
+  const GsLockGuard lock;
+  ID3D11Texture2D* t = nullptr;
+  if (FAILED(g_dev->CreateTexture2D(&d, &data, &t))) return false;
+  const bool ok = SUCCEEDED(g_dev->CreateShaderResourceView(t, nullptr, &g_fontSrv));
+  Release(t);  // (the view keeps it)
+  g_fontOpaque = static_cast<float>(opaque);
+  return ok;
+}
+
 // ADR 0027: a glyph texture (the pack's glyphs.txt: anti-aliased fonts and UI text), with or without its replacement, is drawn through the
 // sharp text path wherever it is on a screen: a menu / front-end frame or the far end of the depth range (the race HUD), whatever the
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
@@ -4199,6 +4281,11 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     const bool cropped = e.cropKeep && e.w != 0 && e.h != 0;
     const u32 w = cropped ? e.w : tex.w, h = cropped ? e.h : tex.h;
     const u32* src = cropped ? e.cropKeep.get() : tex.pix.get();
+    static const bool fontSharp = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }();
+    if (fontSharp && !cropped && !tex.noPack && tex.w == texup::kSharpFontSide && tex.h == texup::kSharpFontSide) {
+      const u64 hash = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
+      if (texup::IsSharpFont(hash, tex.w, tex.h)) e.sharpFont = MakeFontCells(tex);
+    }
     if ((listed || autoGlyph) && !tex.noPack && w != 0 && h != 0 && src) {
       const u64 key = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
       const auto known = g_glyphInks.find(key);
