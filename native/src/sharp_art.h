@@ -65,6 +65,12 @@ inline std::uint32_t ArtPow2(std::uint32_t v) {
   while (p < v) p *= 2;
   return p;
 }
+// Whether a GS texture of this size can hold one of them (only those are hashed).
+inline bool IsSharpArtSize(std::uint32_t texW, std::uint32_t texH) {
+  for (const SharpArt& a : kSharpArt)
+    if (ArtPow2(a.w) == texW && ArtPow2(a.h) == texH) return true;
+  return false;
+}
 // Index into kSharpArt of the picture with this hash and size, -1 for every other one.
 inline int SharpArtIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
   for (int i = 0; i < kSharpArtCount; ++i)
@@ -584,9 +590,21 @@ inline std::uint32_t ArtSample(const ArtImage& a, float u, float v, std::uint32_
   return out | (static_cast<std::uint32_t>(std::floor(cov * a.opaque + 0.5f)) << 24);
 }
 
-// How much of the sharp picture replaces today's: the fonts' rule (0 below 1.4 internal pixels per texel, 1 from 1.8).
+// Texels per internal pixel along u and along v, from the screen derivatives: the whole gradient of each, so turning the quad does
+// not change it (|d/dx| + |d/dy| grows by 1.41 at 45 degrees: the map's sharpness came and went as it turned).
+inline void ArtFootprint(float dudx, float dudy, float dvdx, float dvdy, float& fwu, float& fwv) {
+  fwu = std::sqrt(dudx * dudx + dudy * dudy);
+  fwv = std::sqrt(dvdx * dvdx + dvdy * dvdy);
+}
+// How much of the sharp picture replaces today's: the fonts' rule (0 below 1.4 internal pixels per texel, 1 from 1.8); the maps'
+// lines, 3 texels wide and more, from 0.8 to 1 (the game draws them at little more than a pixel per texel).
+inline float ArtWeight(ArtKind kind, float fwu, float fwv) {
+  if (kind != ArtKind::Line) return FontSharpWeight(fwu, fwv, 1.0f, 1.0f);
+  const float t = std::clamp((1.0f / std::max({fwu, fwv, 1e-4f}) - 0.8f) / 0.2f, 0.0f, 1.0f);
+  return t * t * (3 - 2 * t);
+}
 inline std::uint32_t ArtPixel(const ArtImage& a, float u, float v, std::uint32_t today, float fwx, float fwy) {
-  const float weight = FontSharpWeight(fwx, fwy, 1.0f, 1.0f);
+  const float weight = ArtWeight(a.kind, fwx, fwy);
   if (weight <= 0.0f) return today;
   return FontSharpBlend(today, ArtSample(a, u, v, today, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f)), weight);
 }
