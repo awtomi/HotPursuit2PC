@@ -75,6 +75,8 @@ if(BUILD_TESTING)
   target_include_directories(test_tex_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_flat_upscale SOURCES tests/test_flat_upscale.cpp src/upscale.cpp)  # few-colour flat art gate and narrow-edge upscaler
   target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_sharp_art SOURCES tests/test_sharp_art.cpp src/upscale.cpp)  # sharp HUD art (report 107): tables, widths, borders
+  target_include_directories(test_sharp_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_class SOURCES tests/test_upscale_class.cpp src/upscale_class.cpp src/upscale.cpp)  # model classifier cascade, stats, override table parser
   target_include_directories(test_upscale_class PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_method SOURCES tests/test_upscale_method.cpp)  # --method / --models-dir parsing, model resolution, grouping per model
