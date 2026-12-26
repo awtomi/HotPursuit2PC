@@ -4392,7 +4392,7 @@ void PaintWizard(Graphics& gr) {
         const int level = oobe::EffectsLevel(c);
         const std::wstring values[6] = {
             F(L"{0}: {1}", {T(L"Internal resolution"), FreshInstall() && c.id == oobe::Profile::Recommended
-                                                          ? F(L"Automatic ({0})", {AutomaticNumber()})
+                                                          ? F(L"Auto ({0})", {AutomaticNumber()})  // (short: the card line holds 228 px)
                                                           : std::to_wstring(gpuscale::kScales[std::clamp(c.resolution, 0, gpuscale::kScaleCount - 1)]) + L"x"}),
             F(L"{0}: {1}", {L"FPS", framerate::FpsText(c.fps)}),
             F(L"{0}: {1}", {T(L"Aspect ratio"), T(ui::Setting(6).names[std::clamp(c.aspect, 0, 3)])}),
