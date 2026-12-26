@@ -3651,6 +3651,10 @@ void Hook(NativeState& s) {
           now = {st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond};
         }
         rtc::WriteReply(g_ram + Phys(recv), now);
+        // USA edition: "September 28 2026" in place of "Sept 28 2026" (HP2_LONG_DATE=0: the game's own). Every other edition keeps
+        // its format. Written here, just before the game formats the date it has asked for.
+        static const bool longDate = [] { const char* v = std::getenv("HP2_LONG_DATE"); return !v || strcmp(v, "0") != 0; }();
+        if (g_knownElf && longDate) rtc::WriteLongDateFormat(g_ram + rtc::kUsDateFormat, now.month, now.year);
       }
     }
     if (server == 0x80000597 && fn == 0 && A(s, 3) && InRam(A(s, 3), 300) && recv && InRam(recv, 4)) {  // sceCdSearchFile

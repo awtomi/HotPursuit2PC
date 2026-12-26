@@ -6,6 +6,7 @@
 // Header only: no windows, no game.
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 
 namespace rtc {
 
@@ -49,6 +50,21 @@ inline void WriteReply(std::uint8_t* reply, const Time& local) {
                                            ToBcd(t.month),
                                            ToBcd(t.year % 100)};
   for (std::uint32_t i = 0; i < kReplyBytes; ++i) reply[i] = bytes[i];
+}
+
+// USA edition (SLUS-20362) only: the arrest picture's date with the month in full, "December 26 2026" (no comma, day as the
+// game writes it). The game formats it with "%s %d 20%02d" from its month strings "Jan" .. "Sept" .. "Dec"; those stay as they are
+// and the format gets the rest of the month's name and the year as text (the two together are what fits its 16 bytes).
+inline constexpr std::uint32_t kUsDateFormat = 0x002B4000u, kUsDateFormatBytes = 16u;
+
+// Writes the format for this month and year. Nothing is written (false) when the bytes are not a format that begins with "%s".
+inline bool WriteLongDateFormat(std::uint8_t* format, int month, int year) {
+  static constexpr const char* kRest[12] = {"uary", "ruary", "ch", "il", "", "", "", "ust", "ember", "ober", "ember", "ember"};
+  if (month < 1 || month > 12 || year < 1000 || year > 9999 || format[0] != '%' || format[1] != 's') return false;
+  char text[kUsDateFormatBytes] = {};
+  std::snprintf(text, sizeof text, "%%s%s %%d %d", kRest[month - 1], year);
+  for (std::uint32_t i = 0; i < kUsDateFormatBytes; ++i) format[i] = static_cast<std::uint8_t>(text[i]);
+  return true;
 }
 
 }  // namespace rtc

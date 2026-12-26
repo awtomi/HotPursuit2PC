@@ -3,6 +3,9 @@
 
 #include "minitest.h"
 
+#include <cstdio>
+#include <string>
+
 TEST(bcd) {
   CHECK_EQ(rtc::ToBcd(0), 0x00);
   CHECK_EQ(rtc::ToBcd(9), 0x09);
@@ -53,6 +56,28 @@ TEST(fixed_clock_runs_with_the_refreshes) {
   CHECK_EQ(b.second, 59);
   CHECK_EQ(c.minute, 25);
   CHECK_EQ(c.second, 0);
+}
+
+TEST(long_month_names_for_all_twelve_months) {
+  const char* shortName[12] = {"Jan", "Feb", "Mar", "Apr", "May", "June", "July", "Aug", "Sept", "Oct", "Nov", "Dec"};  // the disc's strings
+  const char* full[12] = {"January", "February", "March",     "April",   "May",      "June",
+                          "July",    "August",   "September", "October", "November", "December"};
+  for (int m = 1; m <= 12; ++m) {
+    std::uint8_t format[rtc::kUsDateFormatBytes] = "%s %d 20%02d";
+    REQUIRE(rtc::WriteLongDateFormat(format, m, 2026));
+    CHECK_EQ(format[rtc::kUsDateFormatBytes - 1], 0);
+    char got[64] = {}, want[64] = {};
+    std::snprintf(got, sizeof got, reinterpret_cast<const char*>(format), shortName[m - 1], 30, 26);
+    std::snprintf(want, sizeof want, "%s 30 2026", full[m - 1]);
+    CHECK(std::string(got) == want);
+    REQUIRE(rtc::WriteLongDateFormat(format, m, 2027));  // (again, over its own format)
+    std::snprintf(got, sizeof got, reinterpret_cast<const char*>(format), shortName[m - 1], 5, 27);
+    std::snprintf(want, sizeof want, "%s 5 2027", full[m - 1]);
+    CHECK(std::string(got) == want);
+  }
+  std::uint8_t other[rtc::kUsDateFormatBytes] = "%d %s 20%02d";
+  CHECK(!rtc::WriteLongDateFormat(other, 9, 2026));
+  CHECK_EQ(other[1], 'd');
 }
 
 MINITEST_MAIN()
