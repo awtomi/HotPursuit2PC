@@ -13,6 +13,22 @@ namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
 }
 
+// Report 108: fly-in pieces. Star path (16:9 probe frames 11120..11213): centre 246 -> 404.5; the sign: ~188 -> 166.
+TEST(a_fly_in_shift_glides_from_the_centre_to_the_corner) {
+  const auto star = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kPictureCentreCol, gpuscale::kStarsEdgeCol, 64.f); };
+  CHECK(star(235.f) == 0.f && star(246.f) == 0.f && star(256.f) == 0.f);
+  CHECK(star(352.5f) == 64.f && star(393.5f) == 64.f && star(416.f) == 64.f);  // at rest: exactly full
+  float last = 246.f;
+  for (float c = 246.f; c <= 416.f; c += 0.5f) {
+    const float x = c + star(c);
+    CHECK(x >= last && x - last <= 1.f);  // on screen: monotonic, no step
+    last = x;
+  }
+  const auto sign = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kPictureCentreCol, gpuscale::kSignEdgeCol, -64.f); };
+  CHECK(sign(256.f) == 0.f && sign(300.f) == 0.f && sign(166.f) == -64.f);
+  CHECK(sign(188.f) < -48.f && sign(188.f) > -54.f);
+}
+
 TEST(a_640_wide_target_fits_at_16x) {
   CHECK(gpuscale::Fits(10, kH, 16, kL));
   CHECK_EQ(gpuscale::Fit(16, 10, kH, kL), 16);
