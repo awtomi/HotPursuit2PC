@@ -619,6 +619,7 @@ float WorstEdge(const std::vector<float>& line) {
 TEST(sharp_font_is_two_atlases_by_exact_hash_and_size) {
   CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415668ull, 256, 256), 0);
   CHECK_EQ(texup::SharpFontIndex(0xA483995FEB1A5199ull, 128, 256), 1);
+  CHECK_EQ(texup::SharpFontIndex(0x1B3F064459C26901ull, 512, 512), 2);
   CHECK_EQ(texup::kSharpFonts[0].row, 24u);
   CHECK_EQ(texup::kSharpFonts[1].row, 20u);
   CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415669ull, 256, 256), -1);
