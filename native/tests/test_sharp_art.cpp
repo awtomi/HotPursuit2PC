@@ -274,4 +274,31 @@ TEST(art_mirror_frame_keeps_the_line_width_is_symmetric_and_keeps_the_glass) {
     for (float u = 0.2f; u < 20; u += 0.63f) CHECK(std::abs(static_cast<int>(At(a, u, v) >> 24) - static_cast<int>(At(a, 128 - u, v) >> 24)) <= 1);
 }
 
+TEST(art_weight_is_the_same_however_the_quad_is_turned) {
+  for (const float s : {0.7f, 0.9f, 1.2f, 2.0f, 4.0f}) {  // internal pixels per texel
+    float u0 = 0, v0 = 0;
+    texup::ArtFootprint(1 / s, 0, 0, 1 / s, u0, v0);
+    for (int deg = 0; deg <= 180; deg += 5) {
+      const float t = static_cast<float>(deg) * 3.14159265f / 180, c = std::cos(t) / s, n = std::sin(t) / s;
+      float fwu = 0, fwv = 0;
+      texup::ArtFootprint(c, n, -n, c, fwu, fwv);
+      CHECK(std::fabs(fwu - u0) < 1e-5f);
+      CHECK(std::fabs(fwv - v0) < 1e-5f);
+      for (const texup::ArtKind k : {texup::ArtKind::Line, texup::ArtKind::Frame})
+        CHECK(std::fabs(texup::ArtWeight(k, fwu, fwv) - texup::ArtWeight(k, u0, v0)) < 1e-3f);
+    }
+  }
+  CHECK_EQ(texup::ArtWeight(texup::ArtKind::Line, 1 / 1.2f, 1 / 1.2f), 1.0f);  // a map at little more than a pixel per texel
+  CHECK_EQ(texup::ArtWeight(texup::ArtKind::Line, 1 / 0.7f, 1 / 0.7f), 0.0f);
+  CHECK_EQ(texup::ArtWeight(texup::ArtKind::Frame, 1 / 1.2f, 1 / 1.2f), 0.0f);
+  CHECK_EQ(texup::ArtWeight(texup::ArtKind::Frame, 0.25f, 0.25f), 1.0f);
+}
+
+TEST(art_is_looked_for_only_in_textures_of_its_sizes) {
+  CHECK(texup::IsSharpArtSize(256, 256));  // maps
+  CHECK(texup::IsSharpArtSize(128, 64));   // mirror frame
+  CHECK(texup::IsSharpArtSize(128, 16));   // a 96 x 16 strip in its GS texture
+  CHECK(!texup::IsSharpArtSize(8, 8));
+}
+
 MINITEST_MAIN()

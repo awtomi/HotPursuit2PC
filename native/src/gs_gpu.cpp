@@ -538,9 +538,10 @@ POut PS(VOut i) {
     } else {
       t = Texel(int2(floor(st)));
     }
-    if (fontc.x >= 8) {  // sharp HUD art: the same rule of how much (texup::ArtPixel), at the pixel's own coordinate
-      const float2 afw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
-      const float sw = smoothstep(1.4, 1.8, 1.0 / max(afw.x, afw.y));
+    if (fontc.x >= 8) {  // sharp HUD art (texup::ArtPixel); the footprint is each texel axis's whole gradient, so a turning quad stays calm
+      const float2 afw = max(float2(length(float2(dx.x, dy.x)), length(float2(dx.y, dy.y))), 1e-4);
+      const float apx = 1.0 / max(afw.x, afw.y);  // internal pixels per texel
+      const float sw = fontc.x == 8 ? smoothstep(0.8, 1.0, apx) : smoothstep(1.4, 1.8, apx);  // (8: the maps' lines, 3 texels wide and more)
       if (sw > 0) {
         const float4 s = ArtSharp(own, t, clamp(0.6 * max(afw.x, afw.y), 0.02, 0.45));
         const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
@@ -714,6 +715,7 @@ struct GpuTexture {
   bool glyph = false;     // ADR 0027: in the pack's glyph list (fullHash or, for a crop, the picture's hash), or classified by content
   float ink[8] = {};      // glyph inks: outline rgb, opaque alpha (GS units), fill rgb, mode (0 none, 1 two inks, 2 alpha cut only)
   bool glyphChecked = false;
+  bool artChecked = false;  // (FindArt has looked at it)
   std::uint8_t sharpFont = 0;  // reports 93, 100: 1 + index into texup::kSharpFonts (by exact content hash), 0: not one of them
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
   std::uint8_t sign = 0;  // report 108: 0 not looked at, 1 the wrong-way sign, 2 another texture
@@ -2822,7 +2824,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
                    ge.pending ? 1 : 0, static_cast<unsigned long long>(st.prim));
         }
       }
-      if (c.hd[3] != 0) {  // sharp font (reports 93, 100): these atlases only, on the text path, with or without a replacement
+      {  // sharp font (reports 93, 100: these atlases only, on the text path) and sharp HUD art (107: wherever its content is drawn)
         const auto ft = g_textures.find(tex.pix.get());
         if (ft != g_textures.end() && ft->second.sharpFont != 0) {
           const int i = ft->second.sharpFont - 1;
@@ -2834,7 +2836,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
             c.fontc[1] = ac.opaque;
             c.fontc[2] = ac.dark;
             c.fontc[3] = ac.light;
-          } else {
+          } else if (c.hd[3] != 0) {
             const texup::SharpFont& f = texup::kSharpFonts[i];
             const int mode = (f.cellExact && FontCellOn() ? 1 : 0) | (FontCutOn() ? (f.smooth ? 6 : 2) : 0);
             if (mode != 0 && !(f.keepMenus && (st.scissor & kFontMenuBit))) {
@@ -4536,6 +4538,21 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   // Text sharpness v3: a glyph is also recognised by its content (HP2_GLYPH_AUTO=0: only the pack's list), so no pack is needed.
   static const bool autoGlyph = [] { const char* e = std::getenv("HP2_GLYPH_AUTO"); return !e || std::atoi(e) != 0; }();
   if (!on || !texpack::HdOn() || tex.target || !tex.pix) return;  // (1x / Original: the game's own texture, no glyph shader)
+  // Sharp HUD art (report 107) is known by its exact content alone: found before the depth, shape and pack rules below, which are
+  // for glyphs (the game draws some of this art where those rules do not look).
+  static const bool artSharp = [] { const char* v = std::getenv("HP2_ART_SHARP"); return !v || std::atoi(v) != 0; }();
+  if (artSharp && texup::IsSharpArtSize(tex.w, tex.h)) {  // (3D textures have these sizes too: one map lookup per primitive for them)
+    auto at = g_textures.find(tex.pix.get());
+    if (at == g_textures.end() || !at->second.artChecked) {
+      float artHd[4];
+      GetTexture(tex, artHd);  // (the entry Add would make a moment later)
+      at = g_textures.find(tex.pix.get());
+    if (at != g_textures.end() && !at->second.artChecked) {
+      at->second.artChecked = true;
+      if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex));
+    }
+    }
+  }
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
   if (!UiFrameNow() && zlo < 0.99f) return;
@@ -4562,8 +4579,6 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       const int font = texup::SharpFontIndex(hash, tex.w, tex.h);
       if (font >= 0 && MakeFontCells(tex, font)) e.sharpFont = static_cast<std::uint8_t>(font + 1);
     }
-    static const bool artSharp = [] { const char* v = std::getenv("HP2_ART_SHARP"); return !v || std::atoi(v) != 0; }();
-    if (artSharp && !tex.noPack && e.sharpFont == 0) e.sharpFont = static_cast<std::uint8_t>(FindArt(tex));
     if ((listed || autoGlyph) && !tex.noPack && w != 0 && h != 0 && src) {
       const u64 key = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
       const auto known = g_glyphInks.find(key);
