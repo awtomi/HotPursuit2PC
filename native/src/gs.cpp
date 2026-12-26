@@ -2890,8 +2890,12 @@ const gpu::Texture& GpuTexture() {  // a GPU target when TEX0 names one, else th
 // size, alpha registers, the texture's alpha range, the primitive's screen size and colour) to .cache/native/draw_log.txt.
 u64 g_smokeCount = 0, g_sceneCount = 0;
 double g_smokeAlpha = 0, g_smokeArea = 0;
-void LogGpuDraw(const char* kind, const gpu::State& st, const gpu::Texture& tex, float w, float h, const Vertex& c) {
+int DrawLogMode() {
   static const int on = getenv("HP2_DRAW_LOG") ? atoi(getenv("HP2_DRAW_LOG")) : 0;  // 2: every draw into frame pages >= 384
+  return on;
+}
+void LogGpuDraw(const char* kind, const gpu::State& st, const gpu::Texture& tex, float w, float h, const Vertex& c) {
+  const int on = DrawLogMode();
   if (on == 4) {  // per refresh while HP2_PRIMLOG_AT runs: flat blended 8-bit quads (smoke, dust) summed, written by DoPresent
     if (g_primLog && (st.frame & 0x1FF) < 384) ++g_sceneCount;
     if (g_primLog && (st.prim & 0x5F) == 0x54 && ((st.tex0 >> 20) & 0x3F) == T8 && ((st.frame >> 16) & 0x3F) == 8) {  // (main view)
@@ -3056,8 +3060,9 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
     std::optional<gpu::Texture> copy;  // HP2_PRIM_FAST=0: by value, as before; HP2_PRIM_CHECK: to compare after the triangle
     if (!primfast::g_on || primfast::Checking()) copy.emplace(answer);
     const gpu::Texture& tex = primfast::g_on ? answer : *copy;
-    LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
-               static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
+    if (!primfast::g_on || DrawLogMode() != 0)  // (the box of the three vertices is for the log alone)
+      LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
+                 static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
     ProbeTextures(st, tex, v);
     gpu::Triangle(st, tex, v);
     if (primfast::g_on && primfast::Checking()) CheckTextureStayed(*copy, answer);
