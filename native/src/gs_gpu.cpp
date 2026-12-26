@@ -4276,7 +4276,8 @@ bool MakeFontCells(const Texture& tex, int font) {
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
 // filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
 void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
-  if (UiFrameNow()) st.scissor |= kFontMenuBit;  // (part of the state: the key memo and the batches see the difference)
+  // Not the pause (its menu and its pages, "Pause...": the owner asked for those letters sharp too); every other menu keeps them as before.
+  if (UiFrameNow() && !g_screenPause) st.scissor |= kFontMenuBit;  // (part of the state: the key memo and the batches see the difference)
   // [graphics] text_sharp in hp2native.ini (the launcher's PlayStation 2 Native Edition profile writes 0); HP2_TEXT_SHARP wins
   static const bool on = [] {
     if (const char* e = std::getenv("HP2_TEXT_SHARP")) return std::atoi(e) != 0;

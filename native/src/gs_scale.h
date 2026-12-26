@@ -548,7 +548,7 @@ inline float StripSeamX(float xa, float xb, bool right) { return right ? std::fm
 
 // State::scissor's unused bit 15: a HUD primitive, magnified with the sharp bilinear filter (set by HudEdges).
 constexpr std::uint64_t kHudSharpBit = 1ull << 15;
-// State::scissor's unused bit 31: drawn on a menu screen or the pause (an atlas with texup::SharpFont::keepMenus is left alone there).
+// State::scissor's unused bit 31: drawn on a menu screen other than the pause (an atlas with texup::SharpFont::keepMenus is left alone there).
 constexpr std::uint64_t kFontMenuBit = 1ull << 31;
 // The scissor an edge strip is drawn with: its own clip, and the texture filter the quad it continues was drawn with. The strip's
 // state is copied before HudEdges marks the quad sharp; a strip filtered differently shifts a 1-texel bevel by half a texel

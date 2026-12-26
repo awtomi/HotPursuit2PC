@@ -121,7 +121,7 @@ struct SharpFont {
   std::uint32_t row;               // texel rows per line of glyphs; 0: the lines are split at the atlas's empty rows
   float maxQuad = kFontMaxQuad;    // (large fonts have larger quads)
   bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
-  bool keepMenus = false;          // left exactly as before on menu screens and the pause (the approved pause menu uses the atlas)
+  bool keepMenus = false;          // left as before on menu screens other than the pause and its pages
 };
 constexpr SharpFont kSharpFonts[] = {
     {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
