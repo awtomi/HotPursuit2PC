@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 #include "gs_lowres.h"
 #include "present_repeat.h"
+#include "prim_fast.h"
 #include "scale_hold.h"
 
 #include "channel_copy.h"
@@ -48,6 +49,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <set>
 #include <unordered_set>

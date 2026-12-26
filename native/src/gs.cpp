@@ -1,6 +1,8 @@
 #include "gs.h"
 #include "present_repeat.h"
+#include "prim_fast.h"
 #include <map>
+#include <optional>
 
 #include "adapter_pick.h"
 #include "app_identity.h"
