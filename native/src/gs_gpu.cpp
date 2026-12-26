@@ -3299,11 +3299,13 @@ void HudFrameEnd() {
   ++g_frames;
   NavFrameEnd();
   g_feBgPhase = true;
+  [[maybe_unused]] bool screenChanged = false;  // (first seen by this present)
   {  // the game changed screen: nothing of the old one (corner groups, menu clocks, front-end memory) may place the new one's elements
     static std::uint32_t lastScreen = 0;
     static bool lastPause = false;
     const std::uint32_t now = g_screenHash;
     if (now != lastScreen) {
+      screenChanged = true;
       lastScreen = now;
       const bool pause = g_screenPause;
       if (!(pause && lastPause)) {  // (the pause menu's pages share its logo and prompts: their groups carry over)
@@ -3333,6 +3335,15 @@ void HudFrameEnd() {
         g_uiGroupBoxes.push_back(gb[i]);
         g_uiGroupDir.push_back(gd[i]);
         g_uiGroupSeen.push_back(g_frames);
+#ifdef HP2_AUTOPILOT
+        // (autotest builds: which corner group appears, on which screen, from how many pieces; not through HP2_HUD_LOG, whose cost
+        // moves the frame boundaries it is meant to show - report 87)
+        if (static int noted = 0; noted < 200) {
+          ++noted;
+          DiagNote("uigroup-new: frame %llu screen %08x changed %d x %.1f..%.1f rows %.1f..%.1f dir %d boxes %d", static_cast<unsigned long long>(g_frames), static_cast<unsigned>(g_screenHash.load()),
+                   screenChanged ? 1 : 0, gb[i].x0, gb[i].x1, gb[i].y0, gb[i].y1, gd[i], static_cast<int>(g_uiBoxes.size()));
+        }
+#endif
       }
     }
     for (std::size_t j = g_uiGroupBoxes.size(); j-- > 0;)
