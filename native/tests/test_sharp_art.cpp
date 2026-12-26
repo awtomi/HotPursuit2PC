@@ -66,8 +66,16 @@ TEST(art_strip_is_cut_with_no_seam_at_the_border) {
   CHECK_EQ(At(a, 6.0f, 8.0f) >> 24, 0u);      // left of the slanted edge
   CHECK_EQ(At(a, 25.7f, 7.8f) >> 24, 0u);     // the first star's hole
   CHECK_EQ(At(a, 81.7f, 7.8f) >> 24, 0u);     // the fourth's
+  for (float u = 17.5f; u < 90.0f; u += 0.13f) CHECK_EQ(At(a, u, 0.1f) >> 24, 127u);  // no star's tip cuts the strip's top edge
   CHECK_EQ(At(a, 95.99f, 0.01f) >> 24, 127u);  // corners on the picture's border stay solid: two pieces side by side show no seam
   CHECK_EQ(At(a, 95.99f, 15.99f) >> 24, 127u);
+}
+
+TEST(art_yellow_star_covers_the_strips_hole) {
+  const texup::ArtImage strip = Flat(0x1C7EDDB5473499E0ull, 0x7F000000u), star = Flat(0xEBC1E80E4A87D609ull, 0x7F1CBBEAu);
+  for (float v = 0.5f; v < 15.5f; v += 0.31f)
+    for (float u = 4.0f; u < 20.5f; u += 0.31f)
+      if ((At(strip, u + 25.7f - 11.8f, v) >> 24) == 0) CHECK_EQ(At(star, u, v) >> 24, 127u);  // every clear pixel of the hole is star
 }
 
 TEST(art_dial_repaints_only_inside_the_number_boxes_and_keeps_the_alpha) {

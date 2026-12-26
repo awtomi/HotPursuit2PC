@@ -49,6 +49,7 @@ constexpr SharpArt kSharpArt[] = {
 constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharpArt[0]);
 constexpr int kArtScale = 8;         // field texels per texture texel
 constexpr float kArtStrokeHalf = 0.8f;  // half the width of every stroke of the dial's numbers, in texels
+constexpr float kStarApex = 0.35f;     // texel row of a star's upper tip
 
 inline std::uint32_t ArtPow2(std::uint32_t v) {
   std::uint32_t p = 1;
@@ -94,19 +95,21 @@ inline float SdPoly(const Poly& p, float x, float y) {
 
 struct Shapes {
   std::vector<Poly> fill, holes;  // inside = in any of fill and in none of holes
+  float grow = 0;                 // the fill's outline moved outwards, texels
   float Sd(float x, float y) const {
     float d = -1e9f;
-    for (const Poly& p : fill) d = std::max(d, SdPoly(p, x, y));
+    for (const Poly& p : fill) d = std::max(d, SdPoly(p, x, y) + grow);
     for (const Poly& p : holes) d = std::min(d, -SdPoly(p, x, y));
     return d;
   }
 };
 
-inline Poly Star(float cx, float cy, float outer, float inner) {
+// apex: the row the upper tip may not pass (the star's tip stays inside the picture, so a strip's top edge stays whole).
+inline Poly Star(float cx, float cy, float outer, float inner, float apex) {
   Poly p;
   for (int k = 0; k < 10; ++k) {
     const float t = (-90.0f + 36.0f * static_cast<float>(k)) * 3.14159265f / 180.0f, r = (k & 1) ? inner : outer;
-    p.push_back({cx + r * std::cos(t), cy + r * std::sin(t)});
+    p.push_back({cx + r * std::cos(t), k == 0 ? std::max(cy + r * std::sin(t), apex) : cy + r * std::sin(t)});
   }
   return p;
 }
@@ -122,7 +125,7 @@ inline Shapes PanelShapes(std::uint64_t hash) {
   Shapes s;
   if (hash == 0x1C7EDDB5473499E0ull) {  // slanted left edge and four stars cut out
     s.fill.push_back({{29.08f, -12}, {140, -12}, {140, 28}, {-10.18f, 28}});
-    for (const float cx : {25.7f, 43.7f, 62.7f, 81.7f}) s.holes.push_back(Star(cx, 7.8f, 8.8f, 3.1f));
+    for (const float cx : {25.7f, 43.7f, 62.7f, 81.7f}) s.holes.push_back(Star(cx, 7.8f, 8.8f, 3.1f, kStarApex));
   } else if (hash == 0x023D43F3E9C39225ull) {  // three X cut out and slanted right edge
     s.fill.push_back({{4, -12}, {111.4f, -12}, {71.7f, 28}, {4, 28}});
     for (const float cx : {43.3f, 58.4f, 74.3f}) Cross(s.holes, cx, 4.0f, 1.07f, 2.1f, 13.6f);
@@ -137,7 +140,8 @@ inline Shapes PanelShapes(std::uint64_t hash) {
       if (hash == 0xC80B39751C694E24ull) Cross(s.holes, 109.0f, 5.7f, 1.2f, 2.3f, 13.9f);
     }
   } else if (hash == 0xEBC1E80E4A87D609ull) {
-    s.fill.push_back(Star(11.8f, 7.9f, 8.6f, 3.4f));
+    s.fill.push_back(Star(11.8f, 7.8f, 8.8f, 3.1f, kStarApex));  // the strip's hole, a hair larger: no seam round it
+    s.grow = 0.2f;
   } else if (hash == 0xC08F322C21826095ull) {
     Cross(s.fill, 8.4f, 5.4f, 2.6f, 1.2f, 16.0f);
   }
