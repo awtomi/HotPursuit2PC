@@ -123,13 +123,14 @@ struct SharpFont {
   bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
   bool keepMenus = false;          // left as before on menu screens other than the pause and its pages
   bool smooth = true;              // the cut's kernel: B-spline along straight edges (no dents at the texel rows), Catmull-Rom at corners
+  std::uint8_t plain[8] = {};      // glyph cells (BuildFontCells' numbers, 0 ends) drawn without `smooth`: it would change a hole of theirs
 };
 constexpr SharpFont kSharpFonts[] = {
-    {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
-    {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
-    {0x1B3F064459C26901ull, 512, 512, 0, 48.0f, true, false},  // wide italic: BUSTED, the pause, front-end menus, results (report 106)
-    {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true},  // heavy condensed: menu text (report 119)
-    {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true},  // upright condensed, 42-row lines: menu screens (report 119)
+    {0xC45B333E1F415668ull, 256, 256, 24, 40.0f, false, false, true, {}},  // lists, Help, track facts, "Coastal Parklands"
+    {0xA483995FEB1A5199ull, 128, 256, 20, 40.0f, false, false, true, {84}},  // race HUD: lap, lead / trail, record, current and their digits
+    {0x1B3F064459C26901ull, 512, 512, 0, 48.0f, true, false, true, {26, 83, 108, 119}},  // wide italic: BUSTED, the pause, front-end menus, results (report 106)
+    {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true, false, true, {32, 73, 88, 102}},  // heavy condensed: menu text (report 119)
+    {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true, false, true, {20, 32, 44, 56, 63, 71, 114, 125}},  // upright condensed, 42-row lines: menu screens (report 119)
 };
 constexpr int kSharpFontCount = 5;
 constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
@@ -147,6 +148,9 @@ inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) 
 // boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs; 0: a line is a run of
 // rows with any alpha, its cells reaching halfway into the empty rows above and below.
 std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque);
+
+// Sets byte 2 of every texel of the `plain` cells: FontSharpPixel and the shader draw those without the smooth kernel.
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]);
 
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
 // transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.

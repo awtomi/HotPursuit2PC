@@ -916,4 +916,29 @@ TEST(sharp_font_smooth_kernel_straightens_slanted_edges_and_keeps_corners) {
   CHECK(std::abs(corner(true) - corner(false)) < 0.1f);
 }
 
+// Glyphs whose holes the smooth kernel would close or split keep Catmull-Rom: the mark sits in the cells' byte 2.
+TEST(sharp_font_plain_cells_are_drawn_without_the_smooth_kernel) {
+  FontAtlas a(32, 32);
+  a.box(4, 13, 6, 25);
+  a.box(18, 27, 6, 25);
+  a.build();
+  const int left = a.cellAt(8, 12), right = a.cellAt(22, 12);
+  const std::uint8_t plain[8] = {static_cast<std::uint8_t>(right)};
+  auto marked = a.cells;
+  texup::MarkPlainCells(marked, plain);
+  CHECK_EQ((marked[12 * 32 + 8] >> 16) & 0xFF, 0u);
+  CHECK_EQ((marked[12 * 32 + 22] >> 16) & 0xFF, 0xFFu);
+  CHECK_EQ(marked[12 * 32 + 22] & 0xFF00FFFFu, a.cells[12 * 32 + 22]);
+  CHECK(left != right);
+  // a corner sample: the marked glyph is drawn as without `smooth`, the other is not changed by the mark
+  const auto at = [&](const std::vector<std::uint32_t>& cells, float u, float x0, bool smooth) {
+    const float lim[4] = {x0, 6.0f, x0 + 9.0f, 25.0f};
+    return texup::FontSharpPixel(cells, 32, 32, 0u, u, 6.4f, lim, 0.2f, 0.2f, static_cast<float>(a.opaque), 40.0f, true, true, smooth);
+  };
+  for (float d = 0.1f; d < 1.0f; d += 0.1f) {
+    CHECK_EQ(at(marked, 18.0f + d, 18.0f, true), at(a.cells, 18.0f + d, 18.0f, false));
+    CHECK_EQ(at(marked, 4.0f + d, 4.0f, true), at(a.cells, 4.0f + d, 4.0f, true));
+  }
+}
+
 MINITEST_MAIN()

@@ -838,6 +838,12 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   return out;
 }
 
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]) {
+  for (std::uint32_t& t : cells)
+    for (const std::uint8_t id : plain)
+      if (id != 0 && ((t >> 8) & 0xFF) == id) t |= 0xFF0000u;
+}
+
 std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw, bool smooth) {
   if (w == 0 || h == 0 || cell == 0 || cells.size() < static_cast<std::size_t>(w) * h) return 0;
   const float fu = u - 0.5f, fv = v - 0.5f;
@@ -905,6 +911,7 @@ std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint3
   if (mx >= w || my >= h || cells.size() < static_cast<std::size_t>(w) * h) return today;
   const int cell = static_cast<int>((cells[static_cast<std::size_t>(my) * w + mx] >> 8) & 0xFF);
   if (cell == 0) return today;
+  smooth = smooth && ((cells[static_cast<std::size_t>(my) * w + mx] >> 16) & 0xFF) == 0;  // (MarkPlainCells)
   if (cellExact && !FontCellOwns(cells, w, h, u, v, cell)) today = 0;
   const float weight = cut ? FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1], maxQuad) : 0.0f;
   if (weight <= 0.0f) return today;

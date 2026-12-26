@@ -481,7 +481,7 @@ POut PS(VOut i) {
           const float fw = (mode & 2) != 0 ? smoothstep(1.4, 1.8, 1.0 / max(ffw.x, ffw.y)) : 0.0;
           if (fw > 0) {
             // past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
-            const bool smooth = (mode & 4) != 0;
+            const bool smooth = (mode & 4) != 0 && F.Load(int3(mid, 0)).b < 0.5;  // (b: texup::MarkPlainCells)
             const float4 s = FontSharp(own, cell, clamp((smooth ? 0.45 : 0.6) * max(ffw.x, ffw.y), 0.02, 0.45), smooth);
             const float sw = any(own != st) ? 1.0 : fw;
             const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
@@ -4260,9 +4260,10 @@ bool MakeFontCells(const Texture& tex, int font) {
   if (g_fontSrv[font]) return true;
   std::uint32_t opaque = 0;
   const std::size_t n = static_cast<std::size_t>(tex.w) * tex.h;
-  const std::vector<std::uint32_t> cells =
+  std::vector<std::uint32_t> cells =
       texup::BuildFontCells(std::vector<std::uint32_t>(tex.pix.get(), tex.pix.get() + n), tex.w, tex.h, texup::kSharpFonts[font].row, opaque);
   if (cells.empty()) return false;
+  texup::MarkPlainCells(cells, texup::kSharpFonts[font].plain);
   D3D11_TEXTURE2D_DESC d = {};
   d.Width = tex.w;
   d.Height = tex.h;
