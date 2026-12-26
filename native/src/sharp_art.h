@@ -41,6 +41,10 @@ constexpr SharpArt kSharpArt[] = {
     {0xA3A1A6AD3A1CA86Dull, 176, 16, ArtKind::Shape}, {0xC80B39751C694E24ull, 176, 16, ArtKind::Shape},
     {0x1D9D27CF110AD71Aull, 176, 16, ArtKind::Shape}, {0xEBC1E80E4A87D609ull, 24, 16, ArtKind::Shape},
     {0xC08F322C21826095ull, 16, 16, ArtKind::Shape},
+    // dial faces, 0..8, 0..7, 0..10, 0..9, 0..6
+    {0x0D45F91E3B372F3Cull, 128, 128, ArtKind::Paint}, {0x3CAFACD222D62D64ull, 128, 128, ArtKind::Paint},
+    {0x4C2EEF81A31D38F0ull, 128, 128, ArtKind::Paint}, {0x93D4A7B242ACC51Dull, 128, 128, ArtKind::Paint},
+    {0xBF28B2D58067D2D1ull, 128, 128, ArtKind::Paint},
 };
 constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharpArt[0]);
 constexpr int kArtScale = 8;         // field texels per texture texel
