@@ -3969,6 +3969,10 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // The general HUD scissor (the squeezed band or wider) widens to the frame; an element's own (the minimap's box clips its
   // markers) moves with the element, so it clips the same pixels of it.
   const bool general = sx0 <= 64 && sx1 >= 447;
+  if (tex.pix && gpuscale::CarMarkerPiece(box, tex.w, tex.h)) {  // (stays in the game's column; only the band's clip opens, report 113)
+    if (general) st.scissor = (st.scissor & ~0x07FF07FFull) | (sx0 > 64 ? sx0 - 64 : 0) | (std::min<std::uint64_t>(sx1 + 64, 2047) << 16);
+    return;
+  }
   static const bool noStrings = std::getenv("HP2_HUD_NOSTRINGS") != nullptr;  // (glyphs placed as before the strings, for comparison)
   const gpuscale::StringRun* string = nullptr;
   if (general && tex.pix && gpuscale::GlyphAtlasSize(tex.w, tex.h) && !noStrings) {  // (glyphs only: icons never)

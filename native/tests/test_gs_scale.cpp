@@ -914,6 +914,19 @@ TEST(light_strip_cells_keep_uniform_spacing) {
   }
 }
 
+TEST(marker_below_the_car_is_told_from_the_other_small_hud_pieces) {
+  using gpuscale::CarMarkerPiece;
+  using gpuscale::HudBox;
+  // Logged quads (frames 11228..11247): the same piece on both sides of the old step at column 330.
+  CHECK(CarMarkerPiece(HudBox{374.f, 391.f, 398.f, 425.f}, 16, 16));
+  CHECK(CarMarkerPiece(HudBox{331.f, 348.f, 398.f, 425.f}, 16, 16));
+  CHECK(CarMarkerPiece(HudBox{316.f, 332.f, 398.f, 424.f}, 16, 16));
+  CHECK(CarMarkerPiece(HudBox{100.f, 118.f, 398.f, 425.f}, 16, 16));   // the left side too
+  CHECK(!CarMarkerPiece(HudBox{295.f, 304.f, 84.f, 94.f}, 16, 16));    // a radar cell
+  CHECK(!CarMarkerPiece(HudBox{349.f, 356.f, 75.f, 89.f}, 16, 16));    // the stars panel's X
+  CHECK(!CarMarkerPiece(HudBox{374.f, 391.f, 398.f, 425.f}, 32, 32));  // another texture
+}
+
 TEST(young_original_hold_is_select_car_only_and_bounded) {
   using gpuscale::HoldYoungOriginal;
   CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held
