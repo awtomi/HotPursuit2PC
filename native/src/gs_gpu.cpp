@@ -3996,7 +3996,8 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     grp = gpuscale::RadarGroupSpan(g_radarPrev, g_radarPrevN, g_radarCur, g_radarCurN, grp.x0, grp.x1);
   }
   if (award && general) {
-    d = 64.f;
+    // Strips are still; stars and X marks: full once in their slot, gliding with a star that flies in from the centre.
+    d = tex.w >= 128 ? 64.f : gpuscale::FlyInShift(0.5f * (xa + xb), gpuscale::kPictureCentreCol, gpuscale::kStarsEdgeCol, 64.f);
   } else if (string) {
     d = string->shift;  // (its string decides, at any size)
   } else if (general && gpuscale::InMovedRun(box, g_movedRuns[0].box, g_movedRuns[0].n)) {

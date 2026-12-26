@@ -264,8 +264,8 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
 inline bool GlyphAtlasSize(std::uint32_t texW, std::uint32_t texH) { return texW >= 128 && texH >= 256; }
 
 // The stars panel at the top right: its strips, X marks and stars (landed, and flying in: they fly with their top on the row) are
-// drawn from 16-row textures with their top at row 75 (report 108, probe frames 11070..11849). One group, anchored to the right in
-// every frame: neither a string nor a kept run may decide for one of its pieces.
+// drawn from 16-row textures with their top at row 75 (report 108, probe frames 11070..11849). One group at the right: neither a
+// string nor a kept run may decide for one of its pieces (a star in flight: FlyInShift).
 inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
   return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && std::fabs(b.y0 - 75.f) <= 0.5f && b.x0 >= 200.f &&
          b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
