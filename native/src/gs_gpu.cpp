@@ -3274,8 +3274,6 @@ int g_radarCurN = 0, g_radarPrevN = 0;
 gpuscale::KeptRunSet g_keptRuns;  // (remembered 30 frames: a string whose width changes keeps its decision)
 gpuscale::StringPieces g_stringBoxes;  // glyph-like textured HUD pieces of this frame, before any shift
 gpuscale::StringRunSet g_strings;  // the race HUD's strings: one shift each, kept while the string grows
-gpuscale::StringPieces g_popupBoxes;  // textured race HUD glyphs of this frame where they are drawn, before the pop-up offset
-gpuscale::PopupSet g_popups;          // the speed pop-up(s) of the last frames: kept inside the right edge
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
 std::vector<int> g_uiGroupDir;
@@ -3357,12 +3355,6 @@ void NavFrameEnd() {
   g_navFeCur = 0;
 }
 
-// HP2_HUD_POPUPMAX=<factor, e.g. 2.1>: test switch, off unless set: the pop-up's largest size (gpuscale::PopupLimit).
-float PopupMaxFactor() {
-  static const float f = [] { const char* e = std::getenv("HP2_HUD_POPUPMAX"); return e ? static_cast<float>(std::atof(e)) : 0.f; }();
-  return f;
-}
-
 void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
@@ -3437,16 +3429,10 @@ void HudFrameEnd() {
   if (g_screenPause) gpuscale::StringRunsHold(g_strings, g_frames);
   else gpuscale::StringRunsUpdate(g_strings, g_stringBoxes.box, g_stringBoxes.n, g_frames, 512.f);
   g_stringBoxes.n = 0;
-  if (!g_screenPause) gpuscale::PopupUpdate(g_popups, g_popupBoxes.box, g_popupBoxes.n, g_frames, 512.f, PopupMaxFactor());
-  g_popupBoxes.n = 0;
   if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {
     for (int i = 0; i < g_strings.n; ++i) {
       const gpuscale::StringRun& r = g_strings.run[i];
       if (r.seen == g_frames) std::fprintf(lf, "string: frame %llu x %.1f..%.1f y %.1f..%.1f h0 %.1f shift %.0f\n", static_cast<unsigned long long>(g_frames), r.box.x0, r.box.x1, r.box.y0, r.box.y1, r.h0, r.shift);
-    }
-    for (int i = 0; i < g_popups.n; ++i) {
-      const gpuscale::HudBox& b = g_popups.box[i];
-      if (g_popups.seen[i] == g_frames) std::fprintf(lf, "popup: frame %llu x %.1f..%.1f y %.1f..%.1f right %.1f\n", static_cast<unsigned long long>(g_frames), b.x0, b.x1, b.y0, b.y1, g_popups.right[i]);
     }
     std::fflush(lf);
   }
@@ -4041,33 +4027,6 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
 }
 
-// The speed pop-up stays inside the picture at its largest size (gpuscale::PopupLimit, PopupFitShift; 16:9 and 4:3, so it runs after HudEdges,
-// on the drawn positions). Race HUD text only: the same far-depth, depth-masked draws HudEdges places. HP2_HUD_NOPOPUPFIT=1
-// turns it off, for comparison.
-void SpeedPopupFit(const State& st, const Texture& tex, GpuVertex* g, int n) {
-  static const bool off = std::getenv("HP2_HUD_NOPOPUPFIT") != nullptr;
-  if (off || RecodedFrame() || UiFrameNow() || !tex.pix || tex.target || tex.w != 512 || tex.h != 512 || !((st.prim >> 4) & 1) ||
-      ((st.frame >> 16) & 63) != 8 || !((st.zbuf >> 32) & 1) || n > 6) return;
-  gpuscale::HudBox box = {g[0].x, g[0].x, g[0].y, g[0].y};
-  for (int i = 0; i < n; ++i) {
-    if (g[i].z < 0.99f) return;
-    box = {std::min(box.x0, g[i].x), std::max(box.x1, g[i].x), std::min(box.y0, g[i].y), std::max(box.y1, g[i].y)};
-  }
-  g_popupBoxes.Add(box);
-  const int i = gpuscale::PopupFind(box, g_popups);
-  if (i < 0) return;
-  const gpuscale::PopupScaling s = gpuscale::PopupLimit(gpuscale::BoxH(box), g_popups.under[i], PopupMaxFactor());
-  const float d = gpuscale::PopupFitShift(g_popups.right[i], 512.f);
-  for (int k = 0; k < n; ++k) {
-    g[k].x = s.X(g[k].x) + d;
-    g[k].y = s.Y(g[k].y);
-  }
-  if (std::FILE* lf = HudLogFile(); lf && std::getenv("HP2_HUD_LOG_ALL")) {  // what is drawn (frame: as in the "popup:" line of this picture)
-    const gpuscale::HudBox drawn = s.Box(box);
-    std::fprintf(lf, "popupdraw: frame %llu x %.1f..%.1f y %.1f..%.1f shift %.1f\n", static_cast<unsigned long long>(g_frames + 1), drawn.x0 + d, drawn.x1 + d, drawn.y0, drawn.y1, d);
-  }
-}
-
 // Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
 // (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
 // to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
@@ -4411,7 +4370,6 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 3);
-    SpeedPopupFit(s2, tex, g, 3);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
@@ -4446,7 +4404,6 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
     HudEdges(s2, tex, g, 6);
-    SpeedPopupFit(s2, tex, g, 6);
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);
