@@ -2675,18 +2675,24 @@ void ReadBufferRows(u32 bp, u32 bw, int y, int h, std::vector<u32>& rgba) {  // 
   for (u32 r = 0; r < static_cast<u32>(h); ++r)
     for (u32 x = 0; x < w; ++x) rgba[static_cast<std::size_t>(r) * w + x] = ReadPixel(CT32, bp, bw, x, static_cast<u32>(y) + r);
 }
-gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
-  gpu::Texture t;
-  if (!((g_prim >> 4) & 1)) return t;
+// The answer is by reference (no copy of its two shared_ptrs per primitive): it stays as it is until the next call of this function.
+const gpu::Texture& GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
+  static const gpu::Texture untextured;
+  if (!((g_prim >> 4) & 1)) return untextured;
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
   if (gpu::IsTarget(c.tex0)) {
-    t.target = true;
-    return t;
+    static const gpu::Texture target = [] {
+      gpu::Texture x;
+      x.target = true;
+      return x;
+    }();
+    return target;
   }
   if (gpu::IsIndexedTarget(c.tex0)) {
-    t.target = true;
-    t.palette = PaletteColours(c);
-    return t;
+    static gpu::Texture indexed;
+    indexed.target = true;
+    indexed.palette = PaletteColours(c);
+    return indexed;
   }
   // A primitive that uses the texture state of the one before it (the same TEX0 and TEXA, no write into local memory, no palette load,
   // no change to the GPU's targets in between) gets that answer again: the decode lookup and the target coverage test are skipped.
@@ -2717,6 +2723,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     if (memo.what[0]) gpu::Note(memo.what);
     return memo.result;
   }
+  gpu::Texture t;
   const TexCache* tcp = &GetTexture(c);
   char what[96] = {};
   u64 readSerial = 0, readGen = 0;
@@ -2877,7 +2884,7 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   if (readGen) memo.pages = tcp->pageList;
   memo.result = t;
   std::memcpy(memo.what, what, sizeof what);
-  return t;
+  return memo.result;
 }
 // Development: HP2_DRAW_LOG=1 writes each distinct blended, textured state the GPU renderer draws (texture format and
 // size, alpha registers, the texture's alpha range, the primitive's screen size and colour) to .cache/native/draw_log.txt.
@@ -3030,6 +3037,14 @@ inline void CountRareState() {
   }
 }
 
+// HP2_PRIM_CHECK: the memo's answer, drawn by reference, is still what it was when the triangle started.
+__declspec(noinline) void CheckTextureStayed(const gpu::Texture& before, const gpu::Texture& after) {
+  static primfast::Check check;
+  if (check.Count(before.pix == after.pix && before.palette == after.palette && before.w == after.w && before.h == after.h &&
+                  before.target == after.target && before.noPack == after.noPack && before.slot == after.slot))
+    gpu::NoteForLog("prim-check: texture " + std::to_string(check.checked) + " checked, " + std::to_string(check.mismatches) + " mismatches");
+}
+
 void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool flat) {
   CountRareState();
   static const bool skip = getenv("HP2_NOGS") != nullptr;  // development: measure the rest of the runtime without rasterising
@@ -3037,11 +3052,15 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
   if (gpu::Enabled()) {
     const gpu::Vertex v[3] = {GpuVertex(v0, flat ? v2_ : v0), GpuVertex(v1_, flat ? v2_ : v1_), GpuVertex(v2_, v2_)};
     const gpu::State st = GpuState();
-    const gpu::Texture tex = GpuTexture();
+    const gpu::Texture& answer = GpuTexture();
+    std::optional<gpu::Texture> copy;  // HP2_PRIM_FAST=0: by value, as before; HP2_PRIM_CHECK: to compare after the triangle
+    if (!primfast::g_on || primfast::Checking()) copy.emplace(answer);
+    const gpu::Texture& tex = primfast::g_on ? answer : *copy;
     LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
                static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
     ProbeTextures(st, tex, v);
     gpu::Triangle(st, tex, v);
+    if (primfast::g_on && primfast::Checking()) CheckTextureStayed(*copy, answer);
     return;
   }
   Job& j = NewJob();
