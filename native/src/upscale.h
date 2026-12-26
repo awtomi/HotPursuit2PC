@@ -125,8 +125,8 @@ struct SharpFont {
   bool smooth = true;              // the cut's kernel: B-spline along straight edges (no dents at the texel rows), Catmull-Rom at corners
 };
 constexpr SharpFont kSharpFonts[] = {
-    {0xC45B333E1F415668ull, 256, 256, 24, 40.0f, false, false, false},  // lists, Help, track facts, "Coastal Parklands"
-    {0xA483995FEB1A5199ull, 128, 256, 20, 40.0f, false, false, false},  // race HUD: lap, lead / trail, record, current and their digits
+    {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
+    {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
     {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true},  // heavy condensed: menu text (report 119)
     {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true},  // upright condensed, 42-row lines: menu screens (report 119)
 };
