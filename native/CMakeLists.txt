@@ -45,6 +45,8 @@ if(BUILD_TESTING)
   target_include_directories(test_memcard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_units SOURCES tests/test_units.cpp src/units.cpp)  # speed units: region table, parsing, auto detection, patch words
   target_include_directories(test_units PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/recomp/include)
+  hp2_add_test(test_disc_message SOURCES tests/test_disc_message.cpp src/i18n.cpp LIBS user32)  # disc problem window: not in test runs, translated
+  target_include_directories(test_disc_message PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_patch_guard SOURCES tests/test_patch_guard.cpp)  # runtime patch guards: original/patched/mismatch, alignment, patch table
   target_include_directories(test_patch_guard PRIVATE ${PROJECT_SOURCE_DIR}/recomp/include)
   hp2_add_test(test_camera_orbit SOURCES tests/test_camera_orbit.cpp)  # orbit camera: stick shaping, clamps, recentring, pose turn, matrix rows

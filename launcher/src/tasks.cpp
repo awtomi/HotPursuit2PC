@@ -17,6 +17,7 @@
 #include "settings_groups.h"
 #include "storage.h"
 #include "iso_disc.h"
+#include "disc_files.h"
 #include "disk_need.h"
 #include "page_transition.h"
 #include "overlay.h"
@@ -400,7 +401,25 @@ DiscCheck QuickCheck(const fs::path& folder) {
   std::string hex;
   if (fs::file_size(exe, ec) != e.size || !HashFile(exe, hex, [](DWORD) { return true; }) || hex != e.sha256) {
     r.state = DiscState::WrongVersion;
-    r.detail = L"SLUS_203.62 is not the supported version (another edition or a damaged copy).";
+    r.detail = L"SLUS_203.62 is not the supported version. Only the North American release (SLUS-20362, version 1.00) is supported.";
+    return r;
+  }
+  const ManifestEntry* bad = FirstBadDiscFile(
+      std::begin(kManifest), std::end(kManifest),
+      [&](const ManifestEntry& m) -> std::optional<std::uint64_t> {
+        std::error_code e2;
+        const std::uint64_t size = fs::file_size(folder / m.path, e2);
+        if (e2) return std::nullopt;
+        return size;
+      },
+      [&](const ManifestEntry& m) {
+        std::string h;
+        if (!HashFile(folder / m.path, h, [](DWORD) { return true; })) h.clear();
+        return h;
+      });
+  if (bad != std::end(kManifest)) {
+    r.state = DiscState::WrongVersion;
+    r.detail = i18n::F(L"{0} is not as on the North American disc (SLUS-20362): another release, or an incomplete or damaged copy.", {bad->path});
     return r;
   }
   r.state = DiscState::Ok;
@@ -547,7 +566,26 @@ bool StartCopyIso(Progress& pr, const fs::path& iso, const fs::path& to, void* w
       Hasher h;
       h.Update(exe.data(), exe.size());
       if (exe.size() != m.size || h.Hex() != m.sha256)
-        return Finish(pr, L"SLUS_203.62 is not the supported version (another edition or a damaged copy).", window, done);
+        return Finish(pr, L"SLUS_203.62 is not the supported version. Only the North American release (SLUS-20362, version 1.00) is supported.", window, done);
+    }
+    {  // and the rest of the disc as the game will check it: nothing is copied that would not start
+      const ManifestEntry* bad = FirstBadDiscFile(
+          std::begin(kManifest), std::end(kManifest),
+          [&](const ManifestEntry& m) -> std::optional<std::uint64_t> {
+            const IsoEntry* e = img.Find(Narrow(m.path));
+            if (!e || e->dir) return std::nullopt;
+            return e->size;
+          },
+          [&](const ManifestEntry& m) {
+            std::vector<unsigned char> data;
+            const IsoEntry* e = img.Find(Narrow(m.path));
+            if (!e || !img.ReadAll(*e, data)) return std::string();
+            Hasher h;
+            h.Update(data.data(), data.size());
+            return h.Hex();
+          });
+      if (bad != std::end(kManifest))
+        return Finish(pr, i18n::F(L"{0} is not as on the North American disc (SLUS-20362): another release, or an incomplete or damaged copy.", {bad->path}), window, done);
     }
     pr.total = img.TotalBytes();
     pr.SetStatus(i18n::F(L"Copying {0}", {iso.filename().wstring()}));
