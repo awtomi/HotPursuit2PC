@@ -3,6 +3,7 @@
 // renderer asks; a test checks it).
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -416,6 +417,83 @@ struct StringPieces {
     box[n++] = b;
   }
 };
+
+// The speed pop-up ("100", "150", "200") grows from the speed readout until it hangs past the right edge (the game's own layout, in
+// 4:3 too). While it would, all its glyphs move left by one common offset, a continuous function of their size. Boxes here are in
+// drawn columns (after the 16:9 placement), so one rule serves both aspects. The pop-up is told by what it is drawn over: a row
+// of like glyphs in the right half of the frame across a lower row of two or more smaller ones (the speed readout).
+constexpr float kPopupMargin = 6.f;  // columns kept free at the right edge
+constexpr float kPopupSlope = 2.f;   // most columns its right end gains per row of glyph height (measured: 1.5..2.0)
+constexpr float kPopupMaxH = 100.f;  // largest seen: 79 rows (the tachometer dial, over the readout too, is 120)
+constexpr std::uint64_t kPopupHold = 8;
+
+struct PopupSet {
+  static constexpr int kMax = 4;  // (one per split half, and room to spare)
+  HudBox box[kMax];               // the pop-up as last seen whole
+  std::uint64_t seen[kMax];
+  int n = 0;
+};
+
+// The offset (0 or negative) for a pop-up of glyph height `h` whose right end was at column `right` at height `seenH`. The
+// glyphs of this picture are placed before its last one is known, hence the estimate from the last one.
+inline float PopupFitShift(float right, float h, float seenH, float frameW) {
+  return std::fmin(0.f, frameW - kPopupMargin - (right + kPopupSlope * std::fmax(0.f, h - seenH)));
+}
+
+// The same pop-up, at most one picture of growth apart.
+inline bool PopupSame(const HudBox& b, const HudBox& p) {
+  const float h = BoxH(b), ph = BoxH(p), reach = 0.25f * (p.x1 - p.x0) + 8.f, cx = 0.5f * (b.x0 + b.x1);
+  return h >= 0.9f * ph && h <= 1.4f * ph && std::fabs(b.y0 + b.y1 - p.y0 - p.y1) <= 0.2f * ph + 6.f && cx >= p.x0 - reach && cx <= p.x1 + reach;
+}
+
+// The offset of one glyph drawn at `b`: every glyph of a pop-up has the same height, so they all get the same one.
+inline float PopupShift(const HudBox& b, const PopupSet& s, float frameW) {
+  for (int i = 0; i < s.n; ++i)
+    if (PopupSame(b, s.box[i])) return PopupFitShift(s.box[i].x1, BoxH(b), BoxH(s.box[i]), frameW);
+  return 0.f;
+}
+
+// End of a drawn frame: the pop-ups among its `n` glyphs (drawn columns, before PopupShift). A string's glyphs share their top
+// and bottom rows. A picture cut by a refresh (less of the pop-up than before) keeps what was seen.
+inline void PopupUpdate(PopupSet& s, const HudBox* boxes, int n, std::uint64_t frame, float frameW) {
+  constexpr int kBoxes = 512, kRows = 96;
+  HudBox sorted[kBoxes], row[kRows];
+  int count[kRows], rows = 0;
+  n = std::min(n, kBoxes);
+  std::copy(boxes, boxes + n, sorted);
+  std::sort(sorted, sorted + n, [](const HudBox& a, const HudBox& b) { return a.x0 < b.x0; });
+  for (int i = 0; i < n; ++i) {
+    const HudBox& b = sorted[i];
+    int r = 0;
+    while (r < rows && !(std::fabs(b.y0 - row[r].y0) <= 0.5f && std::fabs(b.y1 - row[r].y1) <= 0.5f && b.x0 - row[r].x1 <= std::fmax(kRunGap, 0.35f * BoxH(b)))) ++r;
+    if (r < rows) row[r] = RunUnion(row[r], b), ++count[r];
+    else if (rows < kRows) row[rows] = b, count[rows++] = 1;
+  }
+  for (int p = 0; p < rows; ++p) {
+    const HudBox& u = row[p];
+    if (u.x0 < 0.5f * frameW || u.x0 >= frameW || BoxH(u) > kPopupMaxH) continue;
+    bool overReadout = false;
+    for (int r = 0; r < rows && !overReadout; ++r) {
+      const HudBox& q = row[r];
+      const float cy = 0.5f * (q.y0 + q.y1);
+      overReadout = count[r] >= 2 && BoxH(q) <= 0.9f * BoxH(u) && cy >= u.y0 && cy <= u.y1 && std::fmin(u.x1, q.x1) - std::fmax(u.x0, q.x0) >= 0.5f * (q.x1 - q.x0);
+    }
+    if (!overReadout) continue;
+    int j = 0;
+    while (j < s.n && !PopupSame(u, s.box[j])) ++j;
+    if (j == s.n) {
+      if (s.n == PopupSet::kMax) continue;
+      s.box[s.n++] = u;
+    } else if (BoxH(u) < BoxH(s.box[j]) - 0.5f || u.x1 >= s.box[j].x1) {
+      s.box[j] = u;
+    }
+    s.seen[j] = frame;
+  }
+  int k = 0;
+  for (int j = 0; j < s.n; ++j)
+    if (s.seen[j] + kPopupHold >= frame) s.box[k] = s.box[j], s.seen[k++] = s.seen[j];
+  s.n = k;
+}
 
 // A right slide-in of the front end (a panel or row bar up to 320 columns wide and 4..60 high, coming from the right and resting
 // at 447): while any part is past the band's edge (448.5: a row bar resting at 448..456 neither pops its clip on and off) it
