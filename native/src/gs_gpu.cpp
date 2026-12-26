@@ -92,7 +92,7 @@ cbuffer C : register(b0) {
   float4 ink1;    // glyph sampling: fill ink rgb, mode (0 off, 1 two inks, 2 alpha cut only, 3 UI art)
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
-  float4 fontc;   // x: 0 off, 1 sharp font (report 93), 2 + texup::ArtKind sharp HUD art (107); y opaque alpha; art: z, w two colours, r + 256 g + 65536 b
+  float4 fontc;   // x: 0 off, 1 sharp font (report 93), 2 + texup::ArtKind sharp HUD art (107, icons 115); y opaque alpha; art: z, w two colours, r + 256 g + 65536 b
 };
 Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells) or a sharp HUD art helper (texup::BuildArt)
 Texture2D<float4> T : register(t0);
@@ -413,6 +413,20 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
   uint aw, ah;
   F.GetDimensions(aw, ah);
   const int2 hi = int2(aw, ah) - 1;
+  if (fontc.x == 6) {  // button icons (report 115): the mean of four bilinear taps; a helper alpha of 0 leaves today's
+    if (F.Load(int3(clamp(int2(floor(st * 4.0)), 0, hi), 0)).a == 0) return today;
+    const float off = 0.25 * hw / 0.6;
+    float4 sum = 0;
+    [unroll] for (int k = 0; k < 4; ++k) {
+      const float2 f = (st + float2((k & 1) != 0 ? off : -off, (k & 2) != 0 ? off : -off)) * 4.0 - 0.5;
+      const float2 fl = floor(f), fr = f - fl;
+      const int2 p = int2(fl);
+      const float4 top = lerp(F.Load(int3(clamp(p, 0, hi), 0)), F.Load(int3(clamp(p + int2(1, 0), 0, hi), 0)), fr.x);
+      const float4 bottom = lerp(F.Load(int3(clamp(p + int2(0, 1), 0, hi), 0)), F.Load(int3(clamp(p + int2(1, 1), 0, hi), 0)), fr.x);
+      sum += 0.25 * 255.0 * lerp(top, bottom, fr.y);
+    }
+    return float4(floor(sum.rgb + 0.5), floor(smoothstep(-hw, hw, (sum.a - 128.0) / 64.0) * fontc.y + 0.5));
+  }
   float cov = 0, mixv = 1;
   if (fontc.x == 2) {
     const float2 f = st - 0.5;
