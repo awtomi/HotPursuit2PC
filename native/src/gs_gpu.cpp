@@ -3346,18 +3346,6 @@ void HudFrameEnd() {
 #endif
       }
     }
-    // A present that shows a remembered group inside a row too wide for a corner drops it at once (not after 30 presents): the
-    // group came from part of that row. Not on the pause screen (ADR 0021; its approved look stays as it is).
-    if (!g_screenPause && !g_uiGroupBoxes.empty()) {
-      gpuscale::HudBox rows[24];
-      const int nr = gpuscale::UiWideRows(g_uiBoxes.data(), static_cast<int>(g_uiBoxes.size()), rows, 24, 512.f);
-      for (std::size_t j = g_uiGroupBoxes.size(); j-- > 0;)
-        if (gpuscale::UiInsideRow(g_uiGroupBoxes[j], rows, nr)) {
-          g_uiGroupBoxes.erase(g_uiGroupBoxes.begin() + static_cast<std::ptrdiff_t>(j));
-          g_uiGroupDir.erase(g_uiGroupDir.begin() + static_cast<std::ptrdiff_t>(j));
-          g_uiGroupSeen.erase(g_uiGroupSeen.begin() + static_cast<std::ptrdiff_t>(j));
-        }
-    }
     for (std::size_t j = g_uiGroupBoxes.size(); j-- > 0;)
       if (g_uiGroupSeen[j] + 30 < g_frames) {
         g_uiGroupBoxes.erase(g_uiGroupBoxes.begin() + static_cast<std::ptrdiff_t>(j));
