@@ -13,20 +13,31 @@ namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
 }
 
-// Report 108: fly-in pieces. Star path (16:9 probe frames 11120..11213): centre 246 -> 404.5; the sign: ~188 -> 166.
+// Report 108: fly-in pieces, box centres of report 95's per-refresh tables (16:9), in frame order.
 TEST(a_fly_in_shift_glides_from_the_centre_to_the_corner) {
-  const auto star = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kPictureCentreCol, gpuscale::kStarsEdgeCol, 64.f); };
-  CHECK(star(235.f) == 0.f && star(246.f) == 0.f && star(256.f) == 0.f);
-  CHECK(star(352.5f) == 64.f && star(393.5f) == 64.f && star(416.f) == 64.f);  // at rest: exactly full
-  float last = 246.f;
-  for (float c = 246.f; c <= 416.f; c += 0.5f) {
+  const auto star = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kStarsStartCol, gpuscale::kStarsEdgeCol, 64.f); };
+  CHECK(star(235.f) == 0.f && star(246.f) == 0.f && star(257.5f) == 0.f);  // the flights' first pictures: the game's place
+  CHECK(star(352.5f) == 64.f && star(393.5f) == 64.f && star(404.5f) == 64.f && star(416.f) == 64.f);  // at rest: the slot
+  const float stars[] = {246.f, 273.f, 283.5f, 295.f, 305.f, 315.5f, 326.f, 336.5f, 347.f, 358.f, 369.5f, 379.f, 389.5f, 402.f, 416.f};
+  float game = 0.f, shown = 0.f;
+  for (const float c : stars) {
     const float x = c + star(c);
-    CHECK(x >= last && x - last <= 1.f);  // on screen: monotonic, no step
-    last = x;
+    if (game != 0.f) CHECK(x > shown && x - shown <= 2.f * (c - game));  // forwards only, no step
+    game = c;
+    shown = x;
   }
-  const auto sign = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kPictureCentreCol, gpuscale::kSignEdgeCol, -64.f); };
-  CHECK(sign(256.f) == 0.f && sign(300.f) == 0.f && sign(166.f) == -64.f);
-  CHECK(sign(188.f) < -48.f && sign(188.f) > -54.f);
+  const auto sign = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kSignStartCol, gpuscale::kSignEdgeCol, -64.f); };
+  // frames 11461, 11464 .. 11512
+  const float path[] = {229.f, 225.f, 219.f, 212.5f, 206.5f, 200.5f, 194.5f, 188.f, 182.5f, 176.5f, 170.5f, 166.5f, 166.5f, 166.5f};
+  CHECK(sign(path[0]) == 0.f);
+  CHECK(sign(166.5f) == -64.f);
+  game = shown = 0.f;
+  for (const float c : path) {
+    const float x = c + sign(c);
+    if (game != 0.f) CHECK(x <= shown && shown - x <= 2.1f * (game - c) + 0.01f);
+    game = c;
+    shown = x;
+  }
 }
 
 TEST(a_640_wide_target_fits_at_16x) {

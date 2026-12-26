@@ -123,9 +123,12 @@ inline float HudEdgeShift(float x0, float x1, float frameW) {
 // A piece that flies from the picture's centre to its place in a corner group (report 108): its 16:9 shift from where it is on the
 // path - 0 at `start`, `full` at `edge` and beyond, linear between, so there is no step and no memory of earlier frames.
 // `edge` may lie on either side of `start`; take it no farther than the resting centre, so that a resting piece has the full shift.
-constexpr float kPictureCentreCol = 256.f;
-constexpr float kStarsEdgeCol = 330.f;  // stars panel: the right zone's edge (HudEdgeShift); every slot measured is beyond (>= 352.5)
-constexpr float kSignEdgeCol = 170.f;   // wrong-way sign: rest centre read as 166 from one picture - TO BE CONFIRMED by its path
+// The limits, from report 95's per-refresh paths (whole columns; box centres). Stars: flights start at 235 .. 257.5 and rest at
+// 393.5 / 404.5 / 416 (X mark 352.5). Wrong-way sign: starts at 229 (box 199..259), rests at 166.5 (box 155..178).
+constexpr float kStarsStartCol = 258.f;
+constexpr float kStarsEdgeCol = 330.f;  // the right zone's edge (HudEdgeShift)
+constexpr float kSignStartCol = 229.f;
+constexpr float kSignEdgeCol = 168.f;
 inline float FlyInShift(float centre, float start, float edge, float full) {
   const float t = (centre - start) / (edge - start);
   return full * (t <= 0.f ? 0.f : t >= 1.f ? 1.f : t);

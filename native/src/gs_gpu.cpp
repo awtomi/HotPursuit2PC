@@ -4059,7 +4059,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // where it is on that path, and no string or kept run decides for it (report 108). 16:9 only (g_hudEdges).
   if (g_hudEdges && tex.pix && tex.w == 128 && tex.h == 128 && (st.scissor & 0x7FF) <= 64 && ((st.scissor >> 16) & 0x7FF) >= 447 &&
       texpack::Hash(tex.pix.get(), tex.w, tex.h) == gpuscale::kSignHash) {
-    const float d = gpuscale::FlyInShift(0.5f * (xa + xb), gpuscale::kPictureCentreCol, gpuscale::kSignEdgeCol, -64.f);
+    const float d = gpuscale::FlyInShift(0.5f * (xa + xb), gpuscale::kSignStartCol, gpuscale::kSignEdgeCol, -64.f);
     for (int i = 0; i < n; ++i) g[i].x += d;
     const std::uint64_t x0 = st.scissor & 0x7FF, x1 = (st.scissor >> 16) & 0x7FF;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (x0 > 64 ? x0 - 64 : 0) | (std::min<std::uint64_t>(x1 + 64, 2047) << 16);
