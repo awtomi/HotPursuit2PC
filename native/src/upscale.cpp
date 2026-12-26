@@ -801,6 +801,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   for (const Line& line : lines) {
     const std::uint32_t y0 = line.y0, rows = line.y1 - line.y0;
     const int half = static_cast<int>(rows / 2);
+    const int narrow = std::max(3, static_cast<int>(rows / 8));  // (a quote mark is this narrow: 3 columns in the small atlases, 5 in a 42-row line)
     std::vector<Run> runs;
     for (int x = 0; x < static_cast<int>(w); ++x) {
       int low = -1;
@@ -818,7 +819,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
     for (std::size_t i = 0; i + 1 < runs.size();) {
       Run& a = runs[i];
       const Run& b = runs[i + 1];
-      if (a.low < half && b.low < half && a.x1 - a.x0 < 3 && b.x1 - b.x0 < 3 && b.x0 - a.x1 <= 4) {
+      if (a.low < half && b.low < half && a.x1 - a.x0 < narrow && b.x1 - b.x0 < narrow && b.x0 - a.x1 <= 4) {
         a.x1 = b.x1;
         runs.erase(runs.begin() + static_cast<std::ptrdiff_t>(i + 1));
       } else {

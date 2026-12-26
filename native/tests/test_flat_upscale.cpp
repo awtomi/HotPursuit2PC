@@ -616,7 +616,7 @@ float WorstEdge(const std::vector<float>& line) {
 }
 }  // namespace
 
-TEST(sharp_font_is_two_atlases_by_exact_hash_and_size) {
+TEST(sharp_font_atlases_are_known_by_exact_hash_and_size) {
   CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415668ull, 256, 256), 0);
   CHECK_EQ(texup::SharpFontIndex(0xA483995FEB1A5199ull, 128, 256), 1);
   CHECK_EQ(texup::kSharpFonts[0].row, 24u);
@@ -811,6 +811,64 @@ TEST(cell_exact_sampling_keeps_a_neighbours_outline_out_of_a_quad_that_starts_ea
   const float wide[4] = {20.0f, 9.0f, 70.0f, 40.0f};
   CHECK_EQ(texup::FontSharpPixel(cells, side, side, kToday, 35.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 40.0f, true, true), kToday);
   CHECK(texup::FontSharpPixel(cells, side, side, kToday, 45.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 64.0f, true, true) != kToday);
+}
+
+
+// The menu fonts (report 119). Both have the outline drawn in and lines split by empty rows, so row is 0.
+TEST(sharp_font_menu_atlases_are_cell_exact_everywhere) {
+  const int menu = texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 256), italic = texup::SharpFontIndex(0x16BD31EBF8755231ull, 256, 512);
+  CHECK(menu >= 0 && italic >= 0 && menu != italic);
+  if (menu < 0 || italic < 0) return;
+  for (const int i : {menu, italic}) {
+    CHECK_EQ(texup::kSharpFonts[i].row, 0u);
+    CHECK(texup::kSharpFonts[i].cellExact && !texup::kSharpFonts[i].keepMenus);
+  }
+  CHECK(texup::kSharpFonts[italic].maxQuad >= 44.0f);
+  CHECK_EQ(texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 512), -1);
+  CHECK_EQ(texup::SharpFontIndex(0x888272A778F402A9ull, 512, 512), -1);  // title font: not proven by a log, fill 255
+}
+
+namespace {
+// `box` paints x0..x1, y0..y1 of a w x h atlas; `cellAt` reads the cell number.
+struct FontAtlas {
+  std::uint32_t w, h, opaque = 0;
+  std::vector<std::uint32_t> texels, cells;
+  FontAtlas(std::uint32_t w_, std::uint32_t h_) : w(w_), h(h_), texels(static_cast<std::size_t>(w_) * h_, 0) {}
+  void box(int x0, int x1, int y0, int y1) {
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x) texels[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = kFontFill;
+  }
+  void build() { cells = texup::BuildFontCells(texels, w, h, 0, opaque); }
+  int cellAt(int x, int y) const { return static_cast<int>((cells[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] >> 8) & 0xFF); }
+};
+}  // namespace
+
+// 16BD31EB: the two marks of the double quote are five columns each, one apart, in a 42-row line. They are one glyph: split, one
+// mark would be blanked by cell-exact sampling.
+TEST(sharp_font_double_quote_of_a_tall_line_is_one_cell) {
+  FontAtlas a(64, 64);
+  a.box(2, 16, 4, 38);   // a letter, the line's full height
+  a.box(24, 28, 4, 20);  // the quote's marks
+  a.box(30, 34, 4, 20);
+  a.box(42, 56, 4, 38);
+  a.build();
+  CHECK_EQ(a.cellAt(26, 10), a.cellAt(32, 10));
+  CHECK(a.cellAt(26, 10) != a.cellAt(10, 10) && a.cellAt(26, 10) != a.cellAt(50, 10));
+}
+
+// 51EA9341: two columns between fills, and accents above their letters within the line.
+TEST(sharp_font_menu_text_cells_keep_accents_with_their_letter) {
+  FontAtlas a(64, 64);
+  a.box(2, 12, 3, 24);
+  a.box(15, 25, 8, 24);
+  a.box(17, 19, 3, 5);  // the two dots over the second letter, a gap of two rows under them
+  a.box(22, 23, 3, 5);
+  a.box(2, 12, 30, 48);  // the next line, after empty rows
+  a.build();
+  CHECK_EQ(a.cellAt(18, 4), a.cellAt(20, 15));
+  CHECK_EQ(a.cellAt(22, 4), a.cellAt(20, 15));
+  CHECK(a.cellAt(12, 15) != a.cellAt(15, 15));
+  CHECK(a.cellAt(5, 40) != a.cellAt(5, 15));
 }
 
 MINITEST_MAIN()
