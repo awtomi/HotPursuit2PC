@@ -1339,20 +1339,28 @@ TEST(frame_with_an_unplaced_corner_piece_is_not_shown) {
   CHECK(!gpuscale::UiGroupShowsUnplaced(junk, boxes, unplaced, 2));  // (off the band: 3D menu junk)
   gpuscale::UiHold h;
   h.Frame(false, true, 0);  // no screen change seen yet: nothing is held
-  CHECK(!h.Skip(0));
+  CHECK(!h.Skip(0, 1));
   h.Frame(true, false, 0);  // 5141: the screen changes
-  CHECK(!h.Skip(0));
-  h.Frame(false, true, 0);  // 5142: the logo still at its 4:3 place
-  CHECK(!h.Skip(140));      // (the other buffer is on the display)
-  CHECK(h.Skip(0));         // its own picture is not shown, once
-  CHECK(!h.Skip(0));
+  CHECK(!h.Skip(0, 2));
+  h.Frame(false, true, 0);   // 5142: the logo still at its 4:3 place
+  CHECK(!h.Skip(140, 7));    // (the other buffer is on the display)
+  CHECK(h.Skip(0, 3));       // its own picture is not shown
+  CHECK(h.Skip(0, 3));       // presented again, unchanged (30 fps, a load): still not
+  CHECK(!h.Skip(140, 8));    // the other page is shown as usual
+  CHECK(h.Skip(0, 3));
+  CHECK(!h.Skip(0, 4));      // drawn again: shown
+  CHECK(!h.Skip(0, 4));
   h.Frame(false, true, 140);
-  h.Frame(false, true, 0);  // a third: over the limit, shown
+  CHECK(h.Skip(140, 9));
+  for (int i = 0; i < gpuscale::UiHold::kRepeats; ++i) CHECK(h.Skip(140, 9));
+  CHECK(!h.Skip(140, 9));    // never for ever
+  h.Frame(false, true, 0);   // a third: over the limit, shown
   CHECK(h.held == gpuscale::UiHold::kMax);
+  CHECK(!h.Skip(0, 5));
   h.Frame(true, false, 0);
   for (int i = 0; i < gpuscale::UiHold::kFrames; ++i) h.Frame(false, false, 0);
   h.Frame(false, true, 0);  // long after the change: shown
-  for (int i = 0; i < gpuscale::UiHold::kPresents; ++i) CHECK(!h.Skip(0));
+  CHECK(!h.Skip(0, 6));
 }
 
 TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
