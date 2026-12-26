@@ -1,5 +1,6 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
 #include <cmath>
+#include <initializer_list>
 #include <utility>
 
 #include "minitest.h"
@@ -1110,20 +1111,69 @@ inline void Readout(gpuscale::StringPieces& p, bool wide, float dy = 0.f) {
 }
 }  // namespace popup
 
-TEST(the_popup_shift_is_zero_below_the_limit_and_grows_continuously_past_it) {
-  CHECK_EQ(gpuscale::PopupFitShift(470.f, 60.f, 60.f, 512.f), 0.f);
-  CHECK_EQ(gpuscale::PopupFitShift(506.f, 60.f, 60.f, 512.f), 0.f);   // at the limit
-  CHECK_EQ(gpuscale::PopupFitShift(507.f, 60.f, 60.f, 512.f), -1.f);  // past it
-  CHECK_EQ(gpuscale::PopupFitShift(555.f, 79.f, 79.f, 512.f), -49.f);
-  CHECK_EQ(gpuscale::PopupFitShift(500.f, 62.f, 60.f, 512.f), 0.f);   // two rows taller than seen: up to 4 columns further
-  CHECK_EQ(gpuscale::PopupFitShift(504.f, 62.f, 60.f, 512.f), -2.f);
-  CHECK_EQ(gpuscale::PopupFitShift(510.f, 50.f, 60.f, 512.f), -4.f);  // smaller than seen: no estimate
+namespace popup {
+// The same "150", every logged picture of it from 48 to 79 rows (game columns of its three quads). Heights repeat, as they do.
+struct Row { float h, x[3][2]; };
+constexpr Row kRows[] = {
+    {48,{{386,401},{400,422},{416,438}}},
+    {49,{{386,401},{400,423},{417,439}}},
+    {49,{{386,402},{400,424},{417,441}}},
+    {50,{{386,401},{400,424},{417,441}}},
+    {51,{{386,402},{400,425},{418,443}}},
+    {52,{{385,402},{400,426},{418,443}}},
+    {52,{{385,402},{400,427},{418,445}}},
+    {53,{{385,403},{401,428},{419,446}}},
+    {53,{{385,403},{400,428},{419,447}}},
+    {54,{{385,403},{401,430},{419,448}}},
+    {55,{{385,404},{401,431},{420,450}}},
+    {56,{{384,404},{401,431},{420,451}}},
+    {57,{{384,405},{401,432},{420,452}}},
+    {58,{{383,405},{401,433},{420,453}}},
+    {58,{{383,405},{401,434},{421,454}}},
+    {59,{{383,406},{401,435},{422,456}}},
+    {60,{{383,406},{401,436},{421,457}}},
+    {61,{{383,406},{401,437},{422,458}}},
+    {62,{{383,407},{401,438},{423,460}}},
+    {62,{{382,407},{401,439},{423,461}}},
+    {63,{{382,408},{401,440},{423,462}}},
+    {64,{{382,408},{401,441},{423,463}}},
+    {65,{{382,408},{401,442},{424,465}}},
+    {66,{{382,409},{401,444},{424,466}}},
+    {67,{{381,409},{401,444},{424,467}}},
+    {67,{{381,410},{401,446},{425,469}}},
+    {68,{{381,411},{402,447},{425,471}}},
+    {69,{{380,411},{401,448},{425,472}}},
+    {70,{{380,411},{402,449},{426,473}}},
+    {71,{{380,411},{401,450},{426,474}}},
+    {72,{{380,412},{402,451},{426,476}}},
+    {72,{{380,413},{402,453},{427,478}}},
+    {73,{{379,413},{402,454},{427,479}}},
+    {74,{{379,414},{402,455},{427,480}}},
+    {75,{{379,415},{402,456},{428,482}}},
+    {76,{{379,415},{402,457},{428,483}}},
+    {77,{{379,416},{402,459},{428,485}}},
+    {77,{{378,416},{402,460},{428,486}}},
+    {78,{{378,417},{402,461},{429,488}}},
+    {78,{{378,417},{402,463},{429,490}}},
+    {79,{{377,418},{402,464},{429,491}}},
+};
+inline HudBox Logged(const Row& r, int i, bool wide) {
+  const float y0 = Digit(r.h < 49.f ? 49.f : r.h, i, wide).y0;
+  return {Col(r.x[i][0], wide), Col(r.x[i][1], wide), y0, y0 + r.h};
+}
+}  // namespace popup
+
+TEST(the_popup_shift_is_zero_up_to_the_limit_and_one_column_per_column_past_it) {
+  CHECK_EQ(gpuscale::PopupFitShift(470.f, 512.f), 0.f);
+  CHECK_EQ(gpuscale::PopupFitShift(506.f, 512.f), 0.f);   // at the limit
+  CHECK_EQ(gpuscale::PopupFitShift(507.f, 512.f), -1.f);  // past it
+  CHECK_EQ(gpuscale::PopupFitShift(555.f, 512.f), -49.f);
 }
 
 TEST(a_growing_speed_popup_stays_whole_as_one_unit) {
   for (const bool wide : {true, false})
     for (const float step : {1.f, 2.f})  // rows of growth a picture: 60 and 30 FPS
-      for (const int digits : {1, 2, 3}) {
+      for (const int digits : {2, 3}) {
         gpuscale::PopupSet s;
         std::uint64_t frame = 100;
         float last = 0.f;
@@ -1134,19 +1184,65 @@ TEST(a_growing_speed_popup_stays_whole_as_one_unit) {
           for (int i = 0; i < digits; ++i) {
             const gpuscale::HudBox b = popup::Digit(h, i, wide);
             CHECK_EQ(gpuscale::PopupShift(b, s, 512.f), d);  // one offset: spacing and order kept
-            CHECK(b.x1 + d <= 509.f);
+            CHECK(b.x1 + d < 512.f);
             CHECK(b.x0 + d >= 256.f);
             p.Add(b);
           }
-          for (int i = 0; i < p.n; ++i)
-            if (gpuscale::BoxH(p.box[i]) == 32.f && h >= 36.f) CHECK_EQ(gpuscale::PopupShift(p.box[i], s, 512.f), 0.f);  // the readout stays
-          CHECK(d <= 0.f);
-          CHECK(std::fabs(d - last) <= 4.f * step);  // no jump
+          if (h >= 36.f) CHECK_EQ(gpuscale::PopupShift(p.box[0], s, 512.f), 0.f);  // the readout stays
+          CHECK(d <= last);             // never back
+          CHECK(last - d <= 4.f * step);  // no jump
           last = d;
           gpuscale::PopupUpdate(s, p.box, p.n, frame, 512.f);
         }
-        if (digits == 3) CHECK(last < (wide ? -45.f : -55.f));
+        if (digits == 3) CHECK(last < (wide ? -44.f : -55.f));  // (one picture behind the full -49 / -63)
       }
+}
+
+TEST(the_logged_popup_never_steps_back_and_stays_inside) {
+  constexpr int kN = static_cast<int>(sizeof popup::kRows / sizeof popup::kRows[0]);
+  for (const float factor : {0.f, 2.1f})
+    for (const bool wide : {true, false})
+      for (const int step : {1, 2})  // every logged picture (60 FPS), every other one (30 FPS, both phases)
+        for (int phase = 0; phase < step; ++phase) {
+          gpuscale::PopupSet s;
+          std::uint64_t frame = 100;
+          float last = 0.f;
+          for (int r = phase; r < kN; r += step, ++frame) {
+            gpuscale::StringPieces p;
+            popup::Readout(p, wide);
+            for (int i = 0; i < 3; ++i) p.Add(popup::Logged(popup::kRows[r], i, wide));
+            const int at = gpuscale::PopupFind(p.box[3], s);
+            const float d = gpuscale::PopupShift(p.box[3], s, 512.f);
+            for (int i = 3; i < 6; ++i) {
+              const gpuscale::PopupScaling k = at < 0 ? gpuscale::PopupScaling{} : gpuscale::PopupLimit(gpuscale::BoxH(p.box[i]), s.under[at], factor);
+              CHECK(k.X(p.box[i].x1) + d < 511.5f);
+            }
+            CHECK(d <= last);
+            last = d;
+            gpuscale::PopupUpdate(s, p.box, p.n, frame, 512.f, factor);
+          }
+          const float end = gpuscale::PopupShift(popup::Logged(popup::kRows[kN - 1], 0, wide), s, 512.f);
+          if (factor == 0.f) CHECK(wide ? (end <= -48.f && end >= -49.f) : end < -60.f);  // (a phase can end one picture short)
+          else CHECK(wide ? (end < -22.f && end > -30.f) : (end < -28.f && end > -37.f));
+        }
+}
+
+TEST(the_size_limit_scales_the_quads_back_to_the_games_own_smaller_picture) {
+  const gpuscale::HudBox readout = {391.f, 420.f, 385.f, 417.f};
+  const float factor = 67.f / 32.f;
+  const gpuscale::PopupScaling off = gpuscale::PopupLimit(79.f, readout, 0.f);
+  CHECK_EQ(off.X(491.f), 491.f);
+  CHECK_EQ(off.Y(448.f), 448.f);
+  CHECK_EQ(gpuscale::PopupLimit(60.f, readout, factor).X(452.f), 452.f);  // below the limit
+  const gpuscale::PopupScaling near = gpuscale::PopupLimit(67.01f, readout, factor);
+  CHECK(std::fabs(near.X(467.f) - 467.f) < 0.1f && std::fabs(near.Y(440.f) - 440.f) < 0.1f);  // no jump at it
+  const gpuscale::PopupScaling k = gpuscale::PopupLimit(79.f, readout, factor);
+  const float at79[3][2] = {{377, 418}, {402, 464}, {429, 491}}, at67[3][2] = {{381, 409}, {401, 444}, {424, 467}};
+  for (int i = 0; i < 3; ++i)
+    for (int e = 0; e < 2; ++e) CHECK(std::fabs(k.X(at79[i][e]) - at67[i][e]) <= 4.f);
+  CHECK(std::fabs(k.Y(369.f) - 373.f) <= 1.f);
+  CHECK(std::fabs(k.Y(448.f) - 440.f) <= 1.f);
+  CHECK(std::fabs((k.Y(448.f) - k.Y(369.f)) - 67.f) < 0.01f);
 }
 
 TEST(half_pictures_do_not_move_the_popup_back) {
@@ -1182,17 +1278,26 @@ TEST(each_split_half_has_its_own_popup) {
 }
 
 TEST(other_race_text_is_not_taken_for_the_popup) {
-  gpuscale::PopupSet s;
-  gpuscale::StringPieces p;
-  popup::Readout(p, true);
-  p.Add({423.f, 500.f, 297.f, 417.f});  // the dial
-  for (int i = 0; i < 6; ++i) {
-    p.Add({400.f + 18.f * i, 418.f + 18.f * i, 55.f, 74.f});    // a time at the top right
-    p.Add({176.f + 30.f * i, 210.f + 30.f * i, 150.f, 200.f});  // a centred message
-    p.Add({420.f + 20.f * i, 450.f + 20.f * i, 200.f, 260.f});  // a big one past the right edge, with no readout under it
-  }
-  gpuscale::PopupUpdate(s, p.box, p.n, 1, 512.f);
-  for (int i = 0; i < p.n; ++i) CHECK_EQ(gpuscale::PopupShift(p.box[i], s, 512.f), 0.f);
+  using gpuscale::HudBox;
+  // the pop-ups found among a row of `tall` glyphs from x0 (30 x 60, rows 360..420) and `under` smaller ones
+  const auto found = [](float x0, int tall, std::initializer_list<HudBox> under) {
+    HudBox b[12];
+    int n = 0;
+    for (int i = 0; i < tall; ++i) b[n++] = {x0 + 30.f * i, x0 + 30.f * i + 30.f, 360.f, 420.f};
+    for (const HudBox& u : under) b[n++] = u;
+    gpuscale::PopupSet s;
+    gpuscale::PopupUpdate(s, b, n, 1, 512.f);
+    return s.n ? 1 + (gpuscale::PopupShift(b[0], s, 512.f) < 0.f ? 1 : 0) : 0;  // 0 none, 1 found and not moved, 2 moved
+  };
+  const HudBox a = {450, 460, 380, 410}, c = {462, 472, 380, 410};
+  CHECK_EQ(found(410.f, 3, {a, c}), 1);  // control: matched, ends at 500
+  CHECK_EQ(found(440.f, 3, {a, c}), 2);  // control: matched, ends at 530
+  CHECK_EQ(found(440.f, 3, {a}), 0);                                                  // one small glyph under it
+  CHECK_EQ(found(440.f, 1, {a, c}), 0);                                               // one tall glyph
+  CHECK_EQ(found(440.f, 3, {{450, 460, 362, 418}, {462, 472, 362, 418}}), 0);         // nearly as tall
+  CHECK_EQ(found(440.f, 3, {{420, 432, 380, 410}, {434, 446, 380, 410}}), 0);         // mostly beside it
+  CHECK_EQ(found(440.f, 3, {{450, 460, 418, 448}, {462, 472, 418, 448}}), 0);         // mostly below it
+  CHECK_EQ(found(230.f, 7, {{300, 310, 380, 410}, {312, 322, 380, 410}}), 0);          // starts left of the middle
 }
 
 MINITEST_MAIN()

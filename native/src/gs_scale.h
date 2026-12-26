@@ -419,25 +419,46 @@ struct StringPieces {
 };
 
 // The speed pop-up ("100", "150", "200") grows from the speed readout until it hangs past the right edge (the game's own layout, in
-// 4:3 too). While it would, all its glyphs move left by one common offset, a continuous function of their size. Boxes here are in
-// drawn columns (after the 16:9 placement), so one rule serves both aspects. The pop-up is told by what it is drawn over: a row
-// of like glyphs in the right half of the frame across a lower row of two or more smaller ones (the speed readout).
-constexpr float kPopupMargin = 6.f;  // columns kept free at the right edge
-constexpr float kPopupSlope = 2.f;   // most columns its right end gains per row of glyph height (measured: 1.5..2.0)
+// 4:3 too). While it would, all its glyphs move left by one common offset, which never steps back while the number grows. Boxes
+// here are in drawn columns (after the 16:9 placement), so one rule serves both aspects. The pop-up is told by what it is drawn
+// over: a row of two or more like glyphs in the right half of the frame across a lower row of two or more smaller ones (the speed
+// readout).
+constexpr float kPopupMargin = 6.f;  // columns kept free at the right edge (less one picture of growth, see PopupFitShift)
 constexpr float kPopupMaxH = 100.f;  // largest seen: 79 rows (the tachometer dial, over the readout too, is 120)
 constexpr std::uint64_t kPopupHold = 8;
 
 struct PopupSet {
   static constexpr int kMax = 4;  // (one per split half, and room to spare)
-  HudBox box[kMax];               // the pop-up as last seen whole
+  HudBox box[kMax];               // the pop-up as last seen whole, as the game drew it
+  HudBox under[kMax];             // the readout under it
+  float right[kMax];              // the furthest right end it is to be drawn at (after PopupLimit) so far in this growth
   std::uint64_t seen[kMax];
   int n = 0;
 };
 
-// The offset (0 or negative) for a pop-up of glyph height `h` whose right end was at column `right` at height `seenH`. The
-// glyphs of this picture are placed before its last one is known, hence the estimate from the last one.
-inline float PopupFitShift(float right, float h, float seenH, float frameW) {
-  return std::fmin(0.f, frameW - kPopupMargin - (right + kPopupSlope * std::fmax(0.f, h - seenH)));
+// The offset (0 or negative) for a pop-up whose right end was at column `right` in the last picture: the glyphs of this one are
+// placed before its last is known. It lags by one picture's growth (in the logged rows the digits still end inside the frame, at
+// 511.3 at most at 30 FPS). No estimate of the growth: the real heights repeat, and an estimate made the number step back.
+inline float PopupFitShift(float right, float frameW) { return std::fmin(0.f, frameW - kPopupMargin - right); }
+
+// Test switch HP2_HUD_POPUPMAX: the pop-up no larger than `factor` times the readout's glyph height. Every corner is scaled about
+// one point near the readout's first digit, rows and columns each by the game's own law of growth (height from 0, width from the
+// readout's height: fitted to the logged quads), so the limited number looks as the game drew it at that size. factor <= 0: off.
+struct PopupScaling {
+  float ax = 0.f, ay = 0.f, kx = 1.f, ky = 1.f;
+  float X(float x) const { return kx == 1.f ? x : ax + (x - ax) * kx; }
+  float Y(float y) const { return ky == 1.f ? y : ay + (y - ay) * ky; }
+  HudBox Box(const HudBox& b) const { return {X(b.x0), X(b.x1), Y(b.y0), Y(b.y1)}; }
+};
+inline PopupScaling PopupLimit(float h, const HudBox& readout, float factor) {
+  PopupScaling s;
+  const float base = BoxH(readout), cap = factor * base;
+  if (!(factor > 0.f) || cap <= base || h <= cap) return s;
+  s.ax = readout.x0 + 0.2f * (readout.x1 - readout.x0);
+  s.ay = readout.y0 + base / 3.f;
+  s.kx = (cap - base) / (h - base);
+  s.ky = cap / h;
+  return s;
 }
 
 // The same pop-up, at most one picture of growth apart.
@@ -446,16 +467,22 @@ inline bool PopupSame(const HudBox& b, const HudBox& p) {
   return h >= 0.9f * ph && h <= 1.4f * ph && std::fabs(b.y0 + b.y1 - p.y0 - p.y1) <= 0.2f * ph + 6.f && cx >= p.x0 - reach && cx <= p.x1 + reach;
 }
 
-// The offset of one glyph drawn at `b`: every glyph of a pop-up has the same height, so they all get the same one.
-inline float PopupShift(const HudBox& b, const PopupSet& s, float frameW) {
+// The remembered pop-up a glyph belongs to (-1: none).
+inline int PopupFind(const HudBox& b, const PopupSet& s) {
   for (int i = 0; i < s.n; ++i)
-    if (PopupSame(b, s.box[i])) return PopupFitShift(s.box[i].x1, BoxH(b), BoxH(s.box[i]), frameW);
-  return 0.f;
+    if (PopupSame(b, s.box[i])) return i;
+  return -1;
 }
 
-// End of a drawn frame: the pop-ups among its `n` glyphs (drawn columns, before PopupShift). A string's glyphs share their top
-// and bottom rows. A picture cut by a refresh (less of the pop-up than before) keeps what was seen.
-inline void PopupUpdate(PopupSet& s, const HudBox* boxes, int n, std::uint64_t frame, float frameW) {
+// The offset of one glyph the game draws at `b`: the same for every glyph of a pop-up.
+inline float PopupShift(const HudBox& b, const PopupSet& s, float frameW) {
+  const int i = PopupFind(b, s);
+  return i < 0 ? 0.f : PopupFitShift(s.right[i], frameW);
+}
+
+// End of a drawn frame: the pop-ups among its `n` glyphs (drawn columns, before PopupLimit and PopupShift). A string's glyphs
+// share their top and bottom rows. A picture cut by a refresh (less of the pop-up than before) keeps what was seen.
+inline void PopupUpdate(PopupSet& s, const HudBox* boxes, int n, std::uint64_t frame, float frameW, float factor = 0.f) {
   constexpr int kBoxes = 512, kRows = 96;
   HudBox sorted[kBoxes], row[kRows];
   int count[kRows], rows = 0;
@@ -471,27 +498,34 @@ inline void PopupUpdate(PopupSet& s, const HudBox* boxes, int n, std::uint64_t f
   }
   for (int p = 0; p < rows; ++p) {
     const HudBox& u = row[p];
-    if (u.x0 < 0.5f * frameW || u.x0 >= frameW || BoxH(u) > kPopupMaxH) continue;
-    bool overReadout = false;
-    for (int r = 0; r < rows && !overReadout; ++r) {
+    if (count[p] < 2 || u.x0 < 0.5f * frameW || u.x0 >= frameW || BoxH(u) > kPopupMaxH) continue;
+    int under = -1;
+    for (int r = 0; r < rows && under < 0; ++r) {
       const HudBox& q = row[r];
       const float cy = 0.5f * (q.y0 + q.y1);
-      overReadout = count[r] >= 2 && BoxH(q) <= 0.9f * BoxH(u) && cy >= u.y0 && cy <= u.y1 && std::fmin(u.x1, q.x1) - std::fmax(u.x0, q.x0) >= 0.5f * (q.x1 - q.x0);
+      if (count[r] >= 2 && BoxH(q) <= 0.9f * BoxH(u) && cy >= u.y0 && cy <= u.y1 && std::fmin(u.x1, q.x1) - std::fmax(u.x0, q.x0) >= 0.5f * (q.x1 - q.x0)) under = r;
     }
-    if (!overReadout) continue;
-    int j = 0;
-    while (j < s.n && !PopupSame(u, s.box[j])) ++j;
-    if (j == s.n) {
+    if (under < 0) continue;
+    const float right = PopupLimit(BoxH(u), row[under], factor).X(u.x1);
+    int j = PopupFind(u, s);
+    if (j < 0) {
       if (s.n == PopupSet::kMax) continue;
-      s.box[s.n++] = u;
-    } else if (BoxH(u) < BoxH(s.box[j]) - 0.5f || u.x1 >= s.box[j].x1) {
+      j = s.n++;
       s.box[j] = u;
+      s.right[j] = right;
+    } else if (BoxH(u) < BoxH(s.box[j]) - 0.5f) {  // (shrinking: nothing to hold)
+      s.box[j] = u;
+      s.right[j] = right;
+    } else {
+      if (u.x1 >= s.box[j].x1) s.box[j] = u;
+      s.right[j] = std::fmax(s.right[j], right);
     }
+    s.under[j] = row[under];
     s.seen[j] = frame;
   }
   int k = 0;
   for (int j = 0; j < s.n; ++j)
-    if (s.seen[j] + kPopupHold >= frame) s.box[k] = s.box[j], s.seen[k++] = s.seen[j];
+    if (s.seen[j] + kPopupHold >= frame) s.box[k] = s.box[j], s.under[k] = s.under[j], s.right[k] = s.right[j], s.seen[k++] = s.seen[j];
   s.n = k;
 }
 
