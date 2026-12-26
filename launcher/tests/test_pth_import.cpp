@@ -158,7 +158,7 @@ TEST(command_line_quoting_roundtrips_through_the_windows_parser) {
     if (argv && argc == 3) CHECK(std::wstring(argv[1]) == a);
     if (argv) LocalFree(argv);
   }
-  const fs::path host = L"C:\\Win dows\\powershell.exe", script = L"D:\\Claude Files\\tools\\convert-pth-to-ncnn.ps1", pth = L"E:\\my models\\a b.pth", out = L"D:\\data dir\\tmp\\out";
+  const fs::path host = L"C:\\Win dows\\powershell.exe", script = L"D:\\My Files\\tools\\convert-pth-to-ncnn.ps1", pth = L"E:\\my models\\a b.pth", out = L"D:\\data dir\\tmp\\out";
   const std::wstring cl = BuildConvertCommand(host, script, pth, out, L"C:\\Py 3\\python.exe", L"");
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(cl.c_str(), &argc);

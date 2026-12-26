@@ -19,7 +19,7 @@ Input: no-collect-hd.md. Prototype (throwaway, git-ignored): `.cache\research\hd
   - everything else (smaller, non-power-of-two such as the 512x320 car skins, CT32): written as itself, TBW = max(1, TW/64);
   - T8 palette = entry `Swap34(e)` of the stored 256 (CSM1 bits 3/4, gs.cpp:1011-1013); T4 palette linear 16. RGBA = palette value
     as stored (GS alpha 0..0x80), i.e. exactly what gs.cpp:1338-1350 feeds texpack::Hash (texture_pack.cpp:251).
-- **Oracle** `D:\Claude Files\WIP\downloaded build\textures\dump` (3945 PNG, hash = file name; Python/C++ Hash re-verified on it):
+- **Oracle** `<install folder>\textures\dump` (3945 PNG, hash = file name; Python/C++ Hash re-verified on it):
   **3942 / 3945 = 99.92 % reproduced**: 805 by full key, 3137 by crop key; 3 misses (256x512). Earlier rules gave 20.5 %.
 - **Key finding (affects every method, also today's Collect)**: 324 disc textures are smaller than TW x TH (512x320 car skins in
   512x512, 128x80 in 128x128, HUD gauges 104x40 in 128x64...; 82 shapes, all multiples of 8, TW/TH = next power of two). The GS
@@ -148,8 +148,8 @@ Input: no-collect-hd.md. Prototype (throwaway, git-ignored): `.cache\research\hd
 - `native/tests/test_tex_cache.cpp`: originals found in `disc\`.
 
 ## 6. Validation
-1. `pwsh tools/build.ps1 -Preset dev` (all tests). 2. `hp2-texup --extract "<ROM>" .cache\hdtex\disc --oracle "D:\Claude Files\WIP\
-downloaded build\textures\dump"` -> >= 3942/3945. 3. Launcher on an empty textures folder: Generate at 2x Lanczos, then 4x
+1. `pwsh tools/build.ps1 -Preset dev` (all tests). 2. `hp2-texup --extract "<ROM>" .cache\hdtex\disc --oracle "<install folder>\
+textures\dump"` -> >= 3942/3945. 3. Launcher on an empty textures folder: Generate at 2x Lanczos, then 4x
 (ESRGAN if present); times and sizes into ADR 0026. 4. `tools/native-test.ps1` forest + car select + HUD, each method: native.log
 `texture pack:` line shows replaced > 0, `cropHits` > 0 (car skins, gauges), disc method `autoQueued` = 0, hybrid autoQueued
 small; perf stats max frame time not above the Collect-era baseline; screenshots (F12) of car skins at 4x with no dark seams.

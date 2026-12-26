@@ -42,5 +42,5 @@ the side bars' brightness per shot, and the paths of the shots. Open a shot only
 
 ## Rules that always apply
 
-No game data in git (ROM, ISO, dumps, packs, screenshots of game art: all under `.cache\`). Never delete: archive with
-`py "C:\AI\Tools\file_guard\file_guard.py" archive ...`. Commit locally; push only when asked.
+No game data in git (ROM, ISO, dumps, packs, screenshots of game art: all under `.cache\`). Never delete:
+move old files into a `_to_delete` folder. Commit locally; push only when asked.

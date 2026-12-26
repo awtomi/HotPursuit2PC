@@ -3,7 +3,7 @@
 Runs (release exe md5 93c2f2e8 = HEAD build, copied to the test exe before every launch): `.cache\native\perf2\20261129-151556\`
 R1-verify (L2 route, HP2_VERIFY_CACHES=1), R2-measure (L2, user settings), R3-sample (L3, HP2_SAMPLE=37), R4-res2x (L2, HP2_RES=1).
 Script: `.cache\research\pt2.ps1` (scratch copy with an `-Extra` env table). Windows: countdown 88-97 s, race 97-136 s, race2 146-176 s
-(stutter.log game seconds; same windows as the a30f5b1 numbers). BMP shots archived to `D:\Claude Files\_to_delete\hp2-perf2-20261129-151556`.
+(stutter.log game seconds; same windows as the a30f5b1 numbers). BMP shots archived to `<workspace>\_to_delete\hp2-perf2-20261129-151556`.
 
 ## 1. Correctness
 R1: **0 mismatches in 15,385,248 cache checks** (texture hits 83,770, misses 99,528, block rows 8,568,751). ee1e9bc's fixes hold.

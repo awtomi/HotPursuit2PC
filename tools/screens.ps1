@@ -3,7 +3,7 @@
   Visual regression harness: scripted runs of the native game that photograph named screens (menus, race, pause...),
   a golden set per aspect/resolution, and a per-pixel comparison with a diff heatmap and one PASS/FAIL line per screen.
 .DESCRIPTION
-  The game is never run from its install folder: the executable (default: the installed copy) is copied into
+  The game is never run from its install folder: the executable (-Exe, default: HP2_INSTALL_EXE) is copied into
   <repo>\.cache\native\screens\bin\ and run with --rom/--code pointing at the install (disc\ and hp2code.dll), with a fixed
   hp2native.ini in a new, empty data folder (.cache\test-data): no save is read or written. It opens on a monitor, never
   on a TV (tools/test-env.ps1). The install folder is only read.
@@ -34,7 +34,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)][ValidateSet('capture', 'bless', 'compare', 'list', 'explore')][string]$Mode = 'capture',
-  [string]$Exe = 'D:\Claude Files\WIP\downloaded build\nfshp2.exe',
+  [string]$Exe = $env:HP2_INSTALL_EXE,      # the installed nfshp2.exe (its folder has disc\ and hp2code.dll)
   [string[]]$Screens = @('all'),
   [ValidateSet('16:9', '4:3', 'both')][string]$Aspect = 'both',
   [int]$Res = 2,
@@ -150,7 +150,7 @@ function Assert-Free {
 }
 
 function Prepare-Bin {
-  if (-not (Test-Path $Exe)) { throw "no executable: $Exe" }
+  if (-not $Exe -or -not (Test-Path $Exe)) { throw "no executable: give -Exe <installed nfshp2.exe> or set HP2_INSTALL_EXE (got '$Exe')" }
   $exeDir = Split-Path -Parent (Resolve-Path $Exe).Path
   $bin = Join-Path $base 'bin'
   New-Item -ItemType Directory -Force -Path $bin | Out-Null

@@ -17,6 +17,6 @@ Zip check: `Expand-Archive` to temp; list files; must be only launcher/game/hp2r
 git push origin main; git tag v0.4.1; git push origin v0.4.1
 gh release create v0.4.1 dist\HotPursuit2PC-v0.4.1-win64.zip --title "v0.4.1" --notes-file <notes.md>  (notes = [0.4.1] section + last line `SHA-256: <hash>`)
 ## Owner install
-1. Move old exes from download folder to D:\Claude Files\_to_delete\2026-11-29-downloaded-build-N (next free N).
+1. Move old exes from download folder to <workspace>\_to_delete\2026-11-29-downloaded-build-N (next free N).
 2. Unzip, copy launcher/game/hp2recomp into "<dl>".
 3. `nfshp2.exe --check-package --rom "<dl>\disc" --code "<dl>\hp2code.dll"` -> must report OK (regenerate hp2code.dll if fingerprint changed).

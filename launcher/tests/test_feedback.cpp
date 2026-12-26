@@ -48,12 +48,12 @@ TEST(sanitize_removes_paths_names_and_disc_images) {
   CHECK(Sanitize(L"user ANN on pc1-desk", L"ann", L"PC1-Desk") == L"user <user> on <pc>");
   CHECK(Sanitize(L"image HotPursuit2.ISO and disc.bin and a.img", L"", L"") == L"image <redacted> and <redacted> and <redacted>");
   CHECK(Sanitize(L"plain line 123", L"", L"") == L"plain line 123");
-  CHECK(!Has(Sanitize(L"D:\\Claude Files\\ROM\\game.iso", L"", L""), L"ROM"));
+  CHECK(!Has(Sanitize(L"D:\\My Files\\ROM\\game.iso", L"", L""), L"ROM"));
 }
 
 TEST(sanitize_takes_whole_paths_with_spaces_accents_and_quotes) {
   CHECK(Sanitize(L"Data root: C:\\Users\\John Smith\\AppData\\Local\\HotPursuit2PC", L"John Smith", L"PC1") == L"Data root: <path>");
-  CHECK(Sanitize(L"Memory card: D:\\Claude Files\\WIP\\hp2\\saves\\mc0", L"", L"") == L"Memory card: <path>");
+  CHECK(Sanitize(L"Memory card: D:\\My Files\\WIP\\hp2\\saves\\mc0", L"", L"") == L"Memory card: <path>");
   CHECK(Sanitize(L"dir E:\\Juegos de Jos\u00e9 \u0141ukasz\\(mis copias)\\x", L"", L"") == L"dir <path>");
   CHECK(Sanitize(L"cannot open 'D:\\My Games\\O'Brien Jr\\a b.dat' for reading", L"", L"") == L"cannot open '<path>' for reading");
   CHECK(Sanitize(L"run \"C:\\Program Files (x86)\\My HP2\\x\" ok", L"", L"") == L"run \"<path>\" ok");

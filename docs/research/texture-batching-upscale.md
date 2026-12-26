@@ -166,7 +166,7 @@ before the gutter penalty. So C cannot be a large win unless the benchmark shows
 Phase 0 (no new GPU run, no code): the next normal Generate already writes `texup.log` with "tool running (GPU busy) X s of Y s streaming
 wall time" and megapixel totals. If X/Y >= 0.9 and X ~ 190-250 s, the GPU is the bottleneck and nothing below is worth it. Free.
 
-Phase 1 benchmark script (new, under `tools\`, scratch on `D:\Claude Files\WIP\HotPursuit2PC\.cache\scratch\`), over the 24-sample set
+Phase 1 benchmark script (new, under `tools\`, scratch on `<repo>\.cache\scratch\`), over the 24-sample set
 (the one of the session comparison) plus a second set of 200 small (<=128²) textures from `textures\disc`; model x4plus, `-t 0`, native GPU:
 1. per-file loop (24 processes) -> seconds, per-image seconds (this reproduces 2.4 s).
 2. one folder run `-j 4:4:6` -> seconds; repeat with `-j 2:2:2` and `-j 6:4:8`.

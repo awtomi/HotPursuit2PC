@@ -6,7 +6,7 @@ using esrgan::Gpu;
 
 namespace {
 // The measured list of a single RTX 5070 Ti PC: the native driver, the same card through Direct3D 12, the CPU renderer.
-std::vector<Gpu> Tomi() {
+std::vector<Gpu> SingleCardPc() {
   return {{L"NVIDIA GeForce RTX 5070 Ti", esrgan::kDiscrete},
           {L"Microsoft Direct3D12 (NVIDIA GeForce RTX 5070 Ti)", esrgan::kDiscrete},
           {L"Microsoft Basic Render Driver", esrgan::kCpu}};
@@ -14,8 +14,8 @@ std::vector<Gpu> Tomi() {
 }  // namespace
 
 TEST(safe_picks_the_direct3d12_layer_of_the_native_card) {
-  CHECK_EQ(esrgan::ChooseSafe(Tomi()), 1);
-  CHECK_EQ(esrgan::ChooseFast(Tomi()), 0);
+  CHECK_EQ(esrgan::ChooseSafe(SingleCardPc()), 1);
+  CHECK_EQ(esrgan::ChooseFast(SingleCardPc()), 0);
 }
 
 TEST(safe_follows_enumeration_order) {
@@ -75,7 +75,7 @@ TEST(retry_batches_hold_at_most_16) {
 }
 
 TEST(auto_prefers_the_native_discrete_gpu_over_d3d12_igpu_and_cpu) {
-  CHECK_EQ(esrgan::ChooseAuto(Tomi()), 0);
+  CHECK_EQ(esrgan::ChooseAuto(SingleCardPc()), 0);
   const std::vector<Gpu> mixed = {{L"Microsoft Basic Render Driver", esrgan::kCpu},
                                   {L"Microsoft Direct3D12 (NVIDIA GeForce RTX 5070 Ti)", esrgan::kDiscrete, 16000},
                                   {L"Intel(R) UHD Graphics", esrgan::kIntegrated, 2000},
@@ -93,8 +93,8 @@ TEST(auto_without_a_native_discrete_gpu_keeps_the_safe_choice) {
   CHECK_EQ(esrgan::ChooseAuto(onlyCpu), -1);
   const std::vector<Gpu> layerOnly = {{L"Microsoft Direct3D12 (NVIDIA GeForce RTX 4060)", esrgan::kDiscrete}, {L"Intel(R) UHD Graphics", esrgan::kIntegrated}};
   CHECK_EQ(esrgan::ChooseAuto(layerOnly), esrgan::ChooseSafe(layerOnly));
-  CHECK_EQ(esrgan::ChooseSafe(Tomi()), 1);  // explicit Safe unchanged
-  CHECK_EQ(esrgan::ChooseFast(Tomi()), 0);  // explicit fast unchanged
+  CHECK_EQ(esrgan::ChooseSafe(SingleCardPc()), 1);  // explicit Safe unchanged
+  CHECK_EQ(esrgan::ChooseFast(SingleCardPc()), 0);  // explicit fast unchanged
 }
 
 TEST(probe_failure_rules) {

@@ -1,7 +1,7 @@
 # Multi-model texture upscaling: integration spec
 
 Status: design only (no code changed, nothing run; no GPU). Anchors are file:line at commit f973af8.
-Evidence base: `.cache/scratch/upscale-compare/` (24 samples, `samples.csv`, sheets `sheet_*_v2.png`), `D:\Claude Files\WIP\upscale-models\README.md`.
+Evidence base: `.cache/scratch/upscale-compare/` (24 samples, `samples.csv`, sheets `sheet_*_v2.png`), `<workspace>\upscale-models\README.md`.
 
 Findings to preserve: x4plus best for signs/UI/fonts/car panel lines; 4xNomos8kSC best for vegetation/asphalt/car paint, weak on brick tilers;
 Lanczos safest for smoke/sky/soft-alpha sprites; x4plus needs wrap padding on tilers; Nomos fp16 on GPU vs fp32 CPU = 33.8 dB (visually fine).
