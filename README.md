@@ -56,6 +56,7 @@
 
 - Windows 10/11 x64.
 - Your own PS2 disc of *Need for Speed: Hot Pursuit 2* (North America, `SLUS-20362`), or an `.iso` image of it (the launcher can open it directly).
+- Only that North American edition (`SLUS-20362`, version 1.00) is supported. Other editions (Europe, Japan, Korea, Asia, demo discs) are not supported yet and have not been tested; the launcher tells you and does not import them.
 - No game files are included or downloaded.
 - To build: *Build Tools for Visual Studio 2022* (C++ workload), Git and PowerShell 7.
 - To build the recompiler: LLVM; without it, the translator and its tests are skipped.
@@ -216,7 +217,7 @@ KOFI-END -->
 ## Future Roadmap
 
 - **v0.6.0 — Ray Tracing / Path Tracing Research:** Feasibility study and experimental hardware-accelerated lighting/reflections by intercepting pre-VU1 world-space geometry and matrices (`hp2code.dll`) on compatible GPUs.
-- **v0.7.0 — Multi-Region & Demo Disc Support:** Full compatibility with all commercial releases (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asia/Japan/Korea**) and **PS2 Demo discs** (standalone, magazine/OPM, and kiosk discs) via `SYSTEM.CNF` executable detection and signature-based patch tables.
+- **v0.7.0 — Multi-Region & Demo Disc Support (a goal, not available yet):** compatibility with all commercial releases (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asia/Japan/Korea**) and **PS2 Demo discs** (standalone, magazine/OPM, and kiosk discs) via `SYSTEM.CNF` executable detection and signature-based patch tables.
 
 ## Feedback & Bug Reports
 
