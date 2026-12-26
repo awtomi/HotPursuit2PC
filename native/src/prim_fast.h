@@ -1,6 +1,7 @@
 // The per-primitive shortcuts of the GPU path (report 97): work that the same GS state made identical for the primitive before is
 // not done again. Output is the same either way. HP2_PRIM_FAST=0 (read once) takes the full way, to compare old and new with one
-// build. HP2_PRIM_CHECK=1, autotest builds only, does both and logs the first differences.
+// build. HP2_PRIM_CHECK=1, autotest builds only: every textured triangle's texture answer and every memoised primitive's batch key
+// are also worked out anew, past the memos, and compared; the log says how many. No other switch is needed.
 #pragma once
 #include <bit>
 #include <cstdint>

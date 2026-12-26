@@ -2679,7 +2679,8 @@ void ReadBufferRows(u32 bp, u32 bw, int y, int h, std::vector<u32>& rgba) {  // 
     for (u32 x = 0; x < w; ++x) rgba[static_cast<std::size_t>(r) * w + x] = ReadPixel(CT32, bp, bw, x, static_cast<u32>(y) + r);
 }
 // The answer is by reference (no copy of its two shared_ptrs per primitive): it stays as it is until the next call of this function.
-const gpu::Texture& GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
+// fresh: past the memo, the full way (HP2_PRIM_CHECK; HP2_VERIFY_CACHES does the same and compares here).
+const gpu::Texture& GpuTexture(bool fresh = false) {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
   static const gpu::Texture untextured;
   if (!((g_prim >> 4) & 1)) return untextured;
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
@@ -2722,7 +2723,7 @@ const gpu::Texture& GpuTexture() {  // a GPU target when TEX0 names one, else th
     u64 gen = 0;
     hit = gpu::CachedReadGen(memo.pages, gen) && gen == memo.readGen;
   }
-  if (hit && !verify) {
+  if (hit && !verify && !fresh) {
     if (memo.what[0]) gpu::Note(memo.what);
     return memo.result;
   }
@@ -3044,12 +3045,19 @@ inline void CountRareState() {
   }
 }
 
-// HP2_PRIM_CHECK: the memo's answer, drawn by reference, is still what it was when the triangle started.
-__declspec(noinline) void CheckTextureStayed(const gpu::Texture& before, const gpu::Texture& after) {
+// HP2_PRIM_CHECK: the answer the triangle is drawn with against one worked out anew, past the memo (the same texels, palette and
+// flags; texels compared by content when the buffers differ). Textured triangles only.
+bool SameWords(const std::shared_ptr<const u32[]>& a, const std::shared_ptr<const u32[]>& b, std::size_t count) {
+  return a == b || (a && b && std::memcmp(a.get(), b.get(), count * 4) == 0);
+}
+__declspec(noinline) void CheckTexture(const gpu::Texture& drawn) {
+  if (!((g_prim >> 4) & 1)) return;
   static primfast::Check check;
-  if (check.Count(before.pix == after.pix && before.palette == after.palette && before.w == after.w && before.h == after.h &&
-                  before.target == after.target && before.noPack == after.noPack && before.slot == after.slot))
-    gpu::NoteForLog("prim-check: texture " + std::to_string(check.checked) + " checked, " + std::to_string(check.mismatches) + " mismatches");
+  const gpu::Texture& full = GpuTexture(true);
+  const bool same = drawn.w == full.w && drawn.h == full.h && drawn.target == full.target && drawn.noPack == full.noPack && drawn.slot == full.slot &&
+                    SameWords(drawn.pix, full.pix, static_cast<std::size_t>(full.w) * full.h) && SameWords(drawn.palette, full.palette, 256);
+  if (check.Count(same))
+    gpu::NoteForLog("prim-check: texture " + std::to_string(check.checked) + " triangles compared, " + std::to_string(check.mismatches) + " mismatches");
 }
 
 void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool flat) {
@@ -3062,13 +3070,13 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
     const gpu::Texture& answer = GpuTexture();
     std::optional<gpu::Texture> copy;  // HP2_PRIM_FAST=0: by value, as before; HP2_PRIM_CHECK: to compare after the triangle
     if (!primfast::g_on || primfast::Checking()) copy.emplace(answer);
-    const gpu::Texture& tex = primfast::g_on ? answer : *copy;
+    const gpu::Texture& tex = copy ? *copy : answer;
+    if (primfast::Checking()) CheckTexture(*copy);
     if (!primfast::g_on || DrawLogMode() != 0)  // (the box of the three vertices is for the log alone)
       LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
                  static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
     ProbeTextures(st, tex, v);
     gpu::Triangle(st, tex, v);
-    if (primfast::g_on && primfast::Checking()) CheckTextureStayed(*copy, answer);
     return;
   }
   Job& j = NewJob();

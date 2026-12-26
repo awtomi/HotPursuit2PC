@@ -2898,13 +2898,22 @@ struct KeyMemo {
 KeyMemo g_keyMemo;
 primfast::BatchSerial g_batchSerial;  // what g_key is proven equal to (prim_fast.h)
 primfast::Check g_keyCheck;  // HP2_PRIM_CHECK
+u64 g_keyTriangles = 0;       // ... triangles among what it compared
 
-// HP2_PRIM_CHECK: the batch's key was kept; the full way (the memo's key copied, the taps set) must say the same.
-__declspec(noinline) void CheckKeptKey(const Key& memo, float taps) {
-  Key full = memo;
-  full.c.hd[2] = taps;
-  if (g_keyCheck.Count(SameKey(full, g_key)))
-    NoteForLog("prim-check: batch key " + std::to_string(g_keyCheck.checked) + " checked, " + std::to_string(g_keyCheck.mismatches) + " mismatches");
+// HP2_PRIM_CHECK: after a primitive whose key is memoised went into the batch, the batch's key against one made from scratch
+// (MakeKey past the memo, the taps from these vertices). Kept or not, stored or not: the primitive is drawn with g_key.
+__declspec(noinline) void CheckKey(const State& st, const Texture& tex, const GpuVertex* v, int n, float maxZ) {
+  Key full;
+  bool same = MakeKey(st, tex, full);
+  if (same) {
+    full.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, full.c.hd[2], maxZ);
+    if (full.frontEnd) full.c.hd[2] = FrontEndTaps(full.c.hd[2], v, n);
+    same = SameKey(full, g_key);
+  }
+  g_keyTriangles += static_cast<u64>(n / 3);
+  if (g_keyCheck.Count(same))
+    NoteForLog("prim-check: batch key " + std::to_string(g_keyCheck.checked) + " primitives compared (" + std::to_string(g_keyTriangles) +
+               " triangles), " + std::to_string(g_keyCheck.mismatches) + " mismatches");
 }
 
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
@@ -2963,8 +2972,6 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   if (!kept) {
     if (hit && primfast::g_on) own.emplace(m.key);
     own->c.hd[2] = taps;
-  } else if (primfast::Checking()) {
-    CheckKeptKey(m.key, taps);
   }
   const Key& use = kept ? g_key : *own;  // (equal in every field read below)
   const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(use.scissor.bottom / g_scale));
@@ -2990,6 +2997,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
+  if (primfast::Checking() && memoHolds) CheckKey(st, tex, v, n, maxZ);
 }
 
 }  // namespace
