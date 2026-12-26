@@ -1127,6 +1127,57 @@ ID3D11ShaderResourceView* g_fontSrv[texup::kSharpFontCount + texup::kSharpArtCou
 float g_fontOpaque[texup::kSharpFontCount] = {};  // each atlas's opaque alpha, GS units
 struct ArtConsts { float mode, opaque, dark, light; };  // (the colours packed as fontc.z / w take them)
 ArtConsts g_artConsts[texup::kSharpArtCount] = {};
+// The helpers are built on a thread below normal priority and uploaded by the GS thread, one a refresh; both are kept for the run
+// (under 40 MB if every one is seen: a second race builds nothing).
+texup::HelperBuilder& Helpers() {  // (never destroyed: the process's exit ends the thread)
+  static auto* builder = new texup::HelperBuilder(texup::kSharpFontCount + texup::kSharpArtCount, [] {
+    hw::NameThread(L"texhelper");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  });
+  return *builder;
+}
+// Replays and frame dumps wait for the thread, so that their pictures do not depend on its speed. HP2_HELPER_WAIT=0 / 1 decides
+// otherwise (0 for a timing run that is a replay).
+bool HelperWait() {
+  static const bool wait = [] {
+    if (const char* v = std::getenv("HP2_HELPER_WAIT")) return std::atoi(v) != 0;
+    return std::getenv("HP2_REPLAY") != nullptr || std::getenv("HP2_DUMP_EVERY") != nullptr || std::getenv("HP2_TEX_SYNC") != nullptr;
+  }();
+  return wait;
+}
+// Whether t2 slot `slot` can be drawn with; uploads it when the thread has finished it. False: draw as before.
+bool HelperReady(int slot) {
+  if (g_fontSrv[slot]) return true;
+  static u64 uploadClock = ~u64{0};
+  const bool wait = HelperWait();
+  if (!wait && uploadClock == g_clock) return false;
+  texup::Helper h;
+  if (!Helpers().Take(slot, h, wait)) return false;
+  uploadClock = g_clock;
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = h.w;
+  d.Height = h.h;
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = h.bpp == 1 ? DXGI_FORMAT_R8_UNORM : h.bpp == 2 ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_IMMUTABLE;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const D3D11_SUBRESOURCE_DATA data = {h.bytes.data(), h.w * h.bpp, 0};
+  const GsLockGuard lock;
+  ID3D11Texture2D* t = nullptr;
+  const bool made = SUCCEEDED(g_dev->CreateTexture2D(&d, &data, &t));
+  const bool ok = made && SUCCEEDED(g_dev->CreateShaderResourceView(t, nullptr, &g_fontSrv[slot]));
+  if (made) Release(t);  // (the view keeps it)
+  if (!ok) {
+    Helpers().Fail(slot);
+    return false;
+  }
+  if (slot < texup::kSharpFontCount) g_fontOpaque[slot] = h.opaque;
+  else g_artConsts[slot - texup::kSharpFontCount] = {h.mode, h.opaque, h.dark, h.light};
+  if (slot < texup::kSharpFontCount) DiagNote("sharp font: cells of atlas %016llX made", static_cast<unsigned long long>(texup::kSharpFonts[slot].hash));
+  else DiagNote("sharp art: %016llX made", static_cast<unsigned long long>(texup::kSharpArt[slot - texup::kSharpFontCount].hash));
+  return true;
+}
 bool FontCutOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }(); return on; }
 bool FontCellOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_CELL"); return !v || std::atoi(v) != 0; }(); return on; }
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
@@ -2829,7 +2880,8 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
         if (ft != g_textures.end() && ft->second.sharpFont != 0) {
           const int i = ft->second.sharpFont - 1;
           const int art = i - texup::kSharpFontCount;
-          if (art >= 0) {
+          if (art >= 0 && !HelperReady(i)) {  // (still being built: drawn as before)
+          } else if (art >= 0) {
             const ArtConsts& ac = g_artConsts[art];
             k.font = ft->second.sharpFont;
             c.fontc[0] = ac.mode;
@@ -2839,7 +2891,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
           } else if (c.hd[3] != 0) {
             const texup::SharpFont& f = texup::kSharpFonts[i];
             const int mode = (f.cellExact && FontCellOn() ? 1 : 0) | (FontCutOn() ? (f.smooth ? 6 : 2) : 0);
-            if (mode != 0 && !(f.keepMenus && (st.scissor & kFontMenuBit))) {
+            if (mode != 0 && !(f.keepMenus && (st.scissor & kFontMenuBit)) && HelperReady(i)) {
               k.font = ft->second.sharpFont;
               c.fontc[0] = static_cast<float>(mode);
               c.fontc[1] = g_fontOpaque[i];
@@ -4447,38 +4499,30 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
 }
 }  // namespace
 
-// Sharp font: the cells texture from the texels of atlas `font` (index into texup::kSharpFonts), once. False when it cannot be made
-// (the text stays as before).
+// Sharp font: asks for the cells texture of atlas `font` (index into texup::kSharpFonts), once. HelperReady says when it is there;
+// until then, and when it cannot be made, the text stays as before.
 bool MakeFontCells(const Texture& tex, int font) {
   if (g_fontSrv[font]) return true;
-  std::uint32_t opaque = 0;
-  const std::size_t n = static_cast<std::size_t>(tex.w) * tex.h;
-  std::vector<std::uint32_t> cells =
-      texup::BuildFontCells(std::vector<std::uint32_t>(tex.pix.get(), tex.pix.get() + n), tex.w, tex.h, texup::kSharpFonts[font].row, opaque);
-  if (cells.empty()) return false;
-  texup::MarkPlainCells(cells, texup::kSharpFonts[font].plain);
-  D3D11_TEXTURE2D_DESC d = {};
-  d.Width = tex.w;
-  d.Height = tex.h;
-  d.MipLevels = d.ArraySize = 1;
-  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  d.SampleDesc.Count = 1;
-  d.Usage = D3D11_USAGE_IMMUTABLE;
-  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  const D3D11_SUBRESOURCE_DATA data = {cells.data(), tex.w * 4, 0};
-  const GsLockGuard lock;
-  ID3D11Texture2D* t = nullptr;
-  if (FAILED(g_dev->CreateTexture2D(&d, &data, &t))) return false;
-  const bool ok = SUCCEEDED(g_dev->CreateShaderResourceView(t, nullptr, &g_fontSrv[font]));
-  Release(t);  // (the view keeps it)
-  g_fontOpaque[font] = static_cast<float>(opaque);
-  if (ok) DiagNote("sharp font: cells of atlas %016llX made", static_cast<unsigned long long>(texup::kSharpFonts[font].hash));
-  return ok;
+  Helpers().Request(font, [pix = tex.pix, w = tex.w, h = tex.h, font](texup::Helper& out) {
+    std::uint32_t opaque = 0;
+    const std::size_t n = static_cast<std::size_t>(w) * h;
+    std::vector<std::uint32_t> cells = texup::BuildFontCells(std::vector<std::uint32_t>(pix.get(), pix.get() + n), w, h, texup::kSharpFonts[font].row, opaque);
+    if (cells.empty()) return false;
+    texup::MarkPlainCells(cells, texup::kSharpFonts[font].plain);
+    out.w = w;
+    out.h = h;
+    out.opaque = static_cast<float>(opaque);
+    out.bytes.resize(n * 4);
+    std::memcpy(out.bytes.data(), cells.data(), n * 4);
+    return true;
+  });
+  return true;
 }
 
 // Sharp HUD art (report 107): 0 when `tex` is none of texup::kSharpArt, else 1 + its index at t2 (after the fonts'). The picture is the
-// top left w x h of the GS texture; its hash is taken once per size that fits, and its helper texture is built once.
-int FindArt(const Texture& tex) {
+// top left w x h of the GS texture; its hash is taken once per size that fits (`fullHash`: the texture pack's hash of the whole
+// texture, 0 when it has none - not hashed twice), and its helper texture is asked for once (HelperReady).
+int FindArt(const Texture& tex, std::uint64_t fullHash) {
   std::uint32_t lastW = 0, lastH = 0;
   std::uint64_t hash = 0;
   std::vector<std::uint32_t> crop;
@@ -4488,36 +4532,21 @@ int FindArt(const Texture& tex) {
     if (a.w != lastW || a.h != lastH) {
       lastW = a.w;
       lastH = a.h;
-      crop.resize(static_cast<std::size_t>(a.w) * a.h);
-      for (std::uint32_t y = 0; y < a.h; ++y) std::memcpy(&crop[static_cast<std::size_t>(y) * a.w], tex.pix.get() + static_cast<std::size_t>(y) * tex.w, a.w * std::size_t{4});
-      hash = texpack::Hash(crop.data(), a.w, a.h);
+      const bool whole = static_cast<std::uint32_t>(a.w) == tex.w && static_cast<std::uint32_t>(a.h) == tex.h && fullHash != 0;
+      if (!whole) {
+        crop.resize(static_cast<std::size_t>(a.w) * a.h);
+        for (std::uint32_t y = 0; y < a.h; ++y) std::memcpy(&crop[static_cast<std::size_t>(y) * a.w], tex.pix.get() + static_cast<std::size_t>(y) * tex.w, a.w * std::size_t{4});
+      } else {
+        crop.clear();
+      }
+      hash = whole ? fullHash : texpack::Hash(crop.data(), a.w, a.h);
     }
     if (a.hash != hash) continue;
     const int slot = texup::kSharpFontCount + i;
-    if (g_fontSrv[slot]) return slot + 1;
-    texup::ArtImage img;
-    if (!texup::BuildArt(i, crop, img)) return 0;
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = img.w;
-    d.Height = img.h;
-    d.MipLevels = d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_IMMUTABLE;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    const D3D11_SUBRESOURCE_DATA data = {img.px.data(), img.w * 4, 0};
-    const GsLockGuard lock;
-    ID3D11Texture2D* t = nullptr;
-    if (FAILED(g_dev->CreateTexture2D(&d, &data, &t))) return 0;
-    const bool ok = SUCCEEDED(g_dev->CreateShaderResourceView(t, nullptr, &g_fontSrv[slot]));
-    Release(t);  // (the view keeps it)
-    if (!ok) return 0;
-    ArtConsts& c = g_artConsts[i];
-    c.mode = 8.f + static_cast<float>(static_cast<int>(img.kind));
-    c.opaque = img.opaque;
-    c.dark = img.dark[0] + 256.f * img.dark[1] + 65536.f * img.dark[2];
-    c.light = img.light[0] + 256.f * img.light[1] + 65536.f * img.light[2];
-    DiagNote("sharp art: %016llX made", static_cast<unsigned long long>(a.hash));
+    if (!g_fontSrv[slot] && Helpers().Get(slot) == texup::HelperBuilder::State::None) {
+      if (crop.empty()) crop.assign(tex.pix.get(), tex.pix.get() + static_cast<std::size_t>(a.w) * a.h);
+      Helpers().Request(slot, [i, texels = std::move(crop)](texup::Helper& out) { return texup::MakeArtHelper(i, texels, out); });
+    }
     return slot + 1;
   }
   return 0;
@@ -4550,7 +4579,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     }
     if (at != g_textures.end() && !at->second.artChecked) {
       at->second.artChecked = true;
-      if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex));
+      if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex, at->second.fullHash));
     }
   }
   float zlo = g[0].z;
@@ -4620,7 +4649,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       }
     }
   }
-  if (e.glyph || e.sharpFont > texup::kSharpFontCount) st.scissor |= kHudSharpBit;
+  if (e.glyph || (e.sharpFont > texup::kSharpFontCount && HelperReady(e.sharpFont - 1))) st.scissor |= kHudSharpBit;
 }
 
 // HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) beyond z 0.01, one line per texture hash + size
