@@ -4547,10 +4547,10 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       float artHd[4];
       GetTexture(tex, artHd);  // (the entry Add would make a moment later)
       at = g_textures.find(tex.pix.get());
+    }
     if (at != g_textures.end() && !at->second.artChecked) {
       at->second.artChecked = true;
       if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex));
-    }
     }
   }
   float zlo = g[0].z;
