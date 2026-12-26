@@ -124,7 +124,7 @@ inline bool BuildIcons(const std::vector<std::uint32_t>& rgba, int w, int h, flo
 
       // the body's shade: a Gaussian over body texels (a face button: also none of the symbol's, which is drawn again over it)
       float sum = 0, body[3] = {0, 0, 0};
-      const int cx = static_cast<int>(std::floor(u)), cy = static_cast<int>(std::floor(v)), r = face ? 5 : 2;
+      const int cx = static_cast<int>(std::floor(u)), cy = static_cast<int>(std::floor(v)), r = face ? 4 : 2;
       for (int ty = std::max(cy - r, 0); ty <= std::min(cy + r, h - 1); ++ty)
         for (int tx = std::max(cx - r, 0); tx <= std::min(cx + r, w - 1); ++tx) {
           const std::size_t p = static_cast<std::size_t>(ty) * w + tx;
