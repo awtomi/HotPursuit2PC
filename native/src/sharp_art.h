@@ -6,14 +6,15 @@
 //   Icon  - the button pictures (report 115, sharp_icons.h): rebuilt larger from their own texels, the dither smoothed away.
 //   Paint - the dial: only inside each number's box, the number redrawn with strokes of one width; everything else (ring, shadow,
 //           alpha) stays as it is drawn today.
-//   Frame - the rear-view mirror's frame: one smooth outline, the line the same width all round, left and right identical; its
-//           highlights are the original texels, the tinted glass inside keeps its alpha.
+//   Frame - the rear-view mirror's frame: the outer edge one smooth outline, the inner edge the half-way contour of its texels (so the
+//           line keeps the original's width, 2.8 to 3.4 texels), its highlights smoothed along the line; the tinted glass keeps its alpha.
 // Shape and Paint are kept as a signed distance field, kArtScale field texels per texture texel.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <initializer_list>
 #include <vector>
 
@@ -57,7 +58,6 @@ constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharp
 constexpr int kArtScale = 8;         // field texels per texture texel
 constexpr float kArtStrokeHalf = 0.8f;  // half the width of every stroke of the dial's numbers, in texels
 constexpr float kStarApex = 0.35f;     // texel row of a star's upper tip
-constexpr float kFrameWidth = 3.08f;  // texels: the mirror frame's line, all round
 constexpr float kFrameGlass = 32.0f;  // GS alpha of the tinted glass inside it
 
 inline std::uint32_t ArtPow2(std::uint32_t v) {
@@ -232,27 +232,99 @@ inline Poly MirrorOutline() {
   return p;
 }
 
-// The line's grey at (u, v): the original's opaque texels, bilinear (the highlights; the rest of the line is black).
-inline float FrameGrey(const std::vector<std::uint32_t>& rgba, float u, float v) {
+// The mirror frame's two inner fields are read from its own texels (128x64, GS alpha: line 127, glass 32, outside 0).
+// The signed distance (texels, within +-2) to the half-way contour of the cubic B-spline of a per-texel field.
+inline float SplineSd(const std::vector<float>& f, float u, float v) {
   const float fu = u - 0.5f, fv = v - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
-  const auto spline = [](float t, float* w) {
+  const auto spline = [](float t, float* w, float* d) {
     const float t2 = t * t, t3 = t2 * t;
     w[0] = (1 - t) * (1 - t) * (1 - t) / 6, w[1] = (3 * t3 - 6 * t2 + 4) / 6, w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, w[3] = t3 / 6;
+    d[0] = -(1 - t) * (1 - t) / 2, d[1] = (3 * t2 - 4 * t) / 2, d[2] = (-3 * t2 + 2 * t + 1) / 2, d[3] = t2 / 2;
   };
-  float wx[4], wy[4], sum = 0, weight = 0;
-  spline(fu - flx, wx);
-  spline(fv - fly, wy);
+  float wx[4], wy[4], dx[4], dy[4], value = 0, gx = 0, gy = 0;
+  spline(fu - flx, wx, dx);
+  spline(fv - fly, wy, dy);
   for (int j = 0; j < 4; ++j)
     for (int i = 0; i < 4; ++i) {
       const int x = std::clamp(static_cast<int>(flx) - 1 + i, 0, 127), y = std::clamp(static_cast<int>(fly) - 1 + j, 0, 63);
-      const std::uint32_t t = rgba[static_cast<std::size_t>(y) * 128 + static_cast<std::size_t>(x)];
-      if ((t >> 24) < 100) continue;  // glass or outside
-      const float tent = std::max(0.0f, 1 - std::fabs(flx - 1 + static_cast<float>(i) - fu)) * std::max(0.0f, 1 - std::fabs(fly - 1 + static_cast<float>(j) - fv));
-      const float k = tent + 0.02f * wx[i] * wy[j];  // bilinear keeps the thin highlights; the spline only fills where it has nothing
-      sum += k * static_cast<float>(t & 0xFF);
-      weight += k;
+      const float t = f[static_cast<std::size_t>(y * 128 + x)];
+      value += wx[i] * wy[j] * t;
+      gx += dx[i] * wy[j] * t;
+      gy += wx[i] * dy[j] * t;
     }
-  return weight > 0 ? sum / weight : 0.0f;
+  const float g = std::sqrt(gx * gx + gy * gy);
+  if (g < 0.05f) return value > 0.5f ? 2.0f : -2.0f;
+  return std::clamp((value - 0.5f) / g, -2.0f, 2.0f);
+}
+
+inline float Bilinear(const std::vector<float>& f, float u, float v) {
+  const float fu = u - 0.5f, fv = v - 0.5f, flx = std::floor(fu), fly = std::floor(fv), a = fu - flx, b = fv - fly;
+  const auto at = [&](int x, int y) { return f[static_cast<std::size_t>(std::clamp(y, 0, 63) * 128 + std::clamp(x, 0, 127))]; };
+  const int x = static_cast<int>(flx), y = static_cast<int>(fly);
+  return (at(x, y) * (1 - a) + at(x + 1, y) * a) * (1 - b) + (at(x, y + 1) * (1 - a) + at(x + 1, y + 1) * a) * b;
+}
+
+// The line's light by place along the outline and depth under it (-1..5 texels), averaged left with right and smoothed along the
+// outline over one texel to each side: a smooth gradient with the original's profile across the line.
+struct Shine {
+  static constexpr int kDepths = 25;
+  std::vector<float> len, light;  // the outline's length up to each of its points; samples along x depths
+  int along = 0;
+  Pt Point(const Poly& p, float s) const {
+    const float total = len.back();
+    s = std::fmod(std::fmod(s, total) + total, total);
+    const std::size_t next = static_cast<std::size_t>(std::upper_bound(len.begin(), len.end(), s) - len.begin());
+    const std::size_t q = std::min(next, p.size()) - 1;
+    const float seg = len[q + 1] - len[q], t = seg > 1e-6f ? (s - len[q]) / seg : 0.0f;
+    const Pt a = p[q], b = p[(q + 1) % p.size()];
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+  }
+  // At the outline point nearest to (x, y), `depth` texels inside it.
+  float At(const Poly& p, float x, float y, float depth) const {
+    float best = 1e18f, s = 0;
+    for (std::size_t k = 0; k < p.size(); ++k) {
+      const Pt a = p[k], b = p[(k + 1) % p.size()];
+      const float ex = b.x - a.x, ey = b.y - a.y, wx = x - a.x, wy = y - a.y;
+      const float t = std::clamp((wx * ex + wy * ey) / std::max(ex * ex + ey * ey, 1e-12f), 0.0f, 1.0f);
+      const float d = (wx - ex * t) * (wx - ex * t) + (wy - ey * t) * (wy - ey * t);
+      if (d < best) best = d, s = len[k] + t * (len[k + 1] - len[k]);
+    }
+    const float fi = s / len.back() * static_cast<float>(along), fj = std::clamp((depth + 1) * 4, 0.0f, kDepths - 1.001f);
+    const int i = static_cast<int>(fi), j = static_cast<int>(fj);
+    const float a = fi - static_cast<float>(i), b = fj - static_cast<float>(j);
+    const auto g = [&](int ii, int jj) { return light[static_cast<std::size_t>((ii % along) * kDepths + jj)]; };
+    return (g(i, j) * (1 - a) + g(i + 1, j) * a) * (1 - b) + (g(i, j + 1) * (1 - a) + g(i + 1, j + 1) * a) * b;
+  }
+};
+
+inline Shine MakeShine(const Poly& p, const std::vector<float>& texels) {
+  Shine out;
+  out.len.push_back(0);
+  for (std::size_t k = 0; k < p.size(); ++k) {
+    const Pt a = p[k], b = p[(k + 1) % p.size()];
+    out.len.push_back(out.len.back() + std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)));
+  }
+  out.along = static_cast<int>(std::ceil(out.len.back() * 4));
+  std::vector<float> raw(static_cast<std::size_t>(out.along) * Shine::kDepths);
+  for (int i = 0; i < out.along; ++i) {
+    const float s = static_cast<float>(i) * out.len.back() / static_cast<float>(out.along);
+    const Pt at = out.Point(p, s), a = out.Point(p, s - 0.75f), b = out.Point(p, s + 0.75f);
+    const float l = std::max(std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)), 1e-6f);
+    float nx = -(b.y - a.y) / l, ny = (b.x - a.x) / l;  // across the line
+    if (SdPoly(p, at.x + nx * 0.5f, at.y + ny * 0.5f) < 0) nx = -nx, ny = -ny;  // inwards
+    for (int j = 0; j < Shine::kDepths; ++j) {
+      const float t = -1 + static_cast<float>(j) * 0.25f, u = at.x + nx * t, v = at.y + ny * t;
+      raw[static_cast<std::size_t>(i * Shine::kDepths + j)] = (Bilinear(texels, u, v) + Bilinear(texels, 128 - u, v)) * 0.5f;
+    }
+  }
+  out.light.resize(raw.size());
+  for (int i = 0; i < out.along; ++i)
+    for (int j = 0; j < Shine::kDepths; ++j) {
+      float sum = 0;
+      for (int k = -4; k <= 4; ++k) sum += static_cast<float>(5 - std::abs(k)) * raw[static_cast<std::size_t>(((i + k + out.along) % out.along) * Shine::kDepths + j)];
+      out.light[static_cast<std::size_t>(i * Shine::kDepths + j)] = sum / 25;
+    }
+  return out;
 }
 
 struct Segment { Pt a, b; };
@@ -356,13 +428,24 @@ inline bool BuildArt(int index, const std::vector<std::uint32_t>& rgba, ArtImage
     out.h = static_cast<std::uint32_t>(a.h) * kArtScale;
     out.px.resize(static_cast<std::size_t>(out.w) * out.h);
     const art::Poly outline = art::MirrorOutline();
+    const std::size_t tw = static_cast<std::size_t>(a.w), scale = static_cast<std::size_t>(kArtScale);
+    std::vector<float> sd(n), glass(n), light(n);  // per texel
+    for (std::size_t i = 0; i < n; ++i) {
+      const float alpha = std::min(static_cast<float>(rgba[i] >> 24), 127.0f);
+      sd[i] = art::SdPoly(outline, static_cast<float>(i % tw) + 0.5f, static_cast<float>(i / tw) + 0.5f);
+      glass[i] = sd[i] > 1.5f ? std::clamp((127.0f - alpha) / (127.0f - kFrameGlass), 0.0f, 1.0f) : 0.0f;
+      light[i] = static_cast<float>(rgba[i] & 0xFF) * alpha / 127.0f;  // grey times coverage: it fades before the inner edge
+    }
+    const art::Shine shine = art::MakeShine(outline, light);
     for (std::uint32_t y = 0; y < out.h; ++y)
       for (std::uint32_t x = 0; x < out.w / 2; ++x) {  // the left half, written to both sides
         const float u = (static_cast<float>(x) + 0.5f) / kArtScale, v = (static_cast<float>(y) + 0.5f) / kArtScale;
-        const float sd = art::SdPoly(outline, u, v);
-        const float grey = sd > -0.5f && sd < kFrameWidth + 0.5f ? (art::FrameGrey(rgba, u, v) + art::FrameGrey(rgba, 128 - u, v)) * 0.5f : 0.0f;
-        const std::uint32_t px = (art::Field(sd, false) & 0xFFu) | (static_cast<std::uint32_t>(std::clamp(grey + 0.5f, 0.0f, 255.0f)) << 8) |
-                                 ((art::Field(sd - kFrameWidth, false) & 0xFFu) << 16) | 0xFF000000u;
+        const float texel = sd[(y / scale) * tw + x / scale];
+        const float outer = std::fabs(texel) > 3 ? texel : art::SdPoly(outline, u, v);  // (far from the edge any such value will do)
+        const float inner = art::SplineSd(glass, u, v);
+        const float grey = outer > -0.5f && inner < 0.5f ? shine.At(outline, u, v, outer) : 0.0f;
+        const std::uint32_t px = (art::Field(outer, false) & 0xFFu) | (static_cast<std::uint32_t>(std::clamp(grey + 0.5f, 0.0f, 255.0f)) << 8) |
+                                 ((art::Field(inner, false) & 0xFFu) << 16) | 0xFF000000u;
         out.px[static_cast<std::size_t>(y) * out.w + x] = px;
         out.px[static_cast<std::size_t>(y) * out.w + (out.w - 1 - x)] = px;
       }
