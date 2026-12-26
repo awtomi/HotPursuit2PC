@@ -6,6 +6,8 @@
 #include "minitest.h"
 #include "gs_scale.h"
 #include "screen_state.h"
+#include <cstring>
+#include <vector>
 
 namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
@@ -1157,6 +1159,86 @@ TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups
   CHECK(!groups(false, first));  // every primitive listed (the old rule): the list is full before the logo
   CHECK(gpuscale::UiGroupPiece(false, 0.4f, false));  // other menu screens: unchanged
   CHECK(!gpuscale::UiGroupPiece(true, 0.4f, true) && !gpuscale::UiGroupPiece(true, 1.f, false));
+}
+
+// Report 101: the screen name read out of guest RAM and handed to the renderer only when it changes.
+namespace screenname101 {
+void Put(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint32_t v) { std::memcpy(ram.data() + at, &v, 4); }
+}  // namespace screenname101
+
+TEST(the_screen_name_is_read_through_the_games_screen_list) {
+  using screenname101::Put;
+  std::vector<std::uint8_t> ram(0x340000, 0);
+  char name[screenstate::kNameSize] = "stale";
+  const auto size = static_cast<std::uint32_t>(ram.size());
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(name[0] == 0);  // no list yet
+  Put(ram, 0x3305A4, 0x80001000u);  // (kseg0 address: masked)
+  Put(ram, 0x1000 + 0x19C, 0x2000);
+  Put(ram, 0x2000 + 0x10, 0x3000);
+  Put(ram, 0x3000 + 8, 0x4000);
+  std::memcpy(ram.data() + 0x4000, "Select Track", 13);
+  const screenstate::Where w = screenstate::ReadName(ram.data(), size, name);
+  CHECK(std::strcmp(name, "Select Track") == 0 && w.list == 0x80001000u && w.cur == 0x2000);
+  Put(ram, 0x3000 + 8, size - 3);  // a name running into the end of RAM stops there
+  std::memcpy(ram.data() + size - 3, "abc", 3);
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(std::strcmp(name, "abc") == 0);
+  Put(ram, 0x2000 + 0x10, size - 2);  // a link outside RAM: no name
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(name[0] == 0);
+}
+
+TEST(the_screen_name_is_handed_on_only_when_it_changes) {
+  screenstate::LastName last;
+  CHECK(!last.Take("", false));
+  CHECK(last.Take("Select Car", false));
+  CHECK(!last.Take("Select Car", false));
+  CHECK(last.Take("Select Track", false));
+  CHECK(last.Take("", false));
+  const char longName[] = "0123456789012345678901234567890123456789012345678901234567890123456789";
+  CHECK(last.Take(longName, false) && !last.Take(longName, false) && std::strlen(last.name) == screenstate::kNameSize - 1);
+}
+
+TEST(only_select_car_to_select_track_is_handed_on_at_a_drawing_dma) {
+  screenstate::LastName last;
+  CHECK(!last.Take("Challenge", true));   // waits for the refresh
+  CHECK(last.Take("Challenge", false));
+  CHECK(!last.Take("Select Car", true));  // the old screen may be drawn once more
+  CHECK(last.Take("Select Car", false));
+  CHECK(!last.Take("Challenge", true));
+  CHECK(last.Take("Select Track", true));
+  CHECK(!last.Take("Select Track", false));
+  CHECK(!last.Take("Select Car", true));  // back: at the refresh
+}
+
+// Report 108, the logged sequence: pause entry. Frame 5141 (changed, no logo group yet) and 5142 draw the logo 64..170 x 28..72;
+// its group is learned from 5142, so 5142 itself showed it at its 4:3 place.
+TEST(frame_with_an_unplaced_corner_piece_is_not_shown) {
+  const gpuscale::HudBox boxes[] = {{64.f, 120.f, 28.f, 72.f}, {118.f, 170.f, 30.f, 70.f}};
+  const std::uint8_t unplaced[] = {1, 1}, moved[] = {0, 0};
+  const gpuscale::HudBox logo = {64.f, 170.f, 28.f, 72.f};
+  CHECK(gpuscale::UiGroupShowsUnplaced(logo, boxes, unplaced, 2));
+  CHECK(!gpuscale::UiGroupShowsUnplaced(logo, boxes, moved, 2));
+  const gpuscale::HudBox tiny = {64.f, 72.f, 28.f, 36.f}, junk = {-40.f, 170.f, 28.f, 72.f};
+  CHECK(!gpuscale::UiGroupShowsUnplaced(tiny, boxes, unplaced, 2));  // (too small to see)
+  CHECK(!gpuscale::UiGroupShowsUnplaced(junk, boxes, unplaced, 2));  // (off the band: 3D menu junk)
+  gpuscale::UiHold h;
+  h.Frame(false, true, 0);  // no screen change seen yet: nothing is held
+  CHECK(!h.Skip(0));
+  h.Frame(true, false, 0);  // 5141: the screen changes
+  CHECK(!h.Skip(0));
+  h.Frame(false, true, 0);  // 5142: the logo still at its 4:3 place
+  CHECK(!h.Skip(140));      // (the other buffer is on the display)
+  CHECK(h.Skip(0));         // its own picture is not shown, once
+  CHECK(!h.Skip(0));
+  h.Frame(false, true, 140);
+  h.Frame(false, true, 0);  // a third: over the limit, shown
+  CHECK(h.held == gpuscale::UiHold::kMax);
+  h.Frame(true, false, 0);
+  for (int i = 0; i < gpuscale::UiHold::kFrames; ++i) h.Frame(false, false, 0);
+  h.Frame(false, true, 0);  // long after the change: shown
+  for (int i = 0; i < gpuscale::UiHold::kPresents; ++i) CHECK(!h.Skip(0));
 }
 
 TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
