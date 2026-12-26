@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -38,7 +39,7 @@ float Run(float u, float v, float du, float dv, F inside) {
 }  // namespace
 
 TEST(art_is_found_by_exact_hash_and_size) {
-  CHECK_EQ(texup::kSharpArtCount, 27);
+  CHECK_EQ(texup::kSharpArtCount, 28);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Eull, 256, 256), 0);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Full, 256, 256), -1);
   CHECK_EQ(texup::SharpArtIndex(0x02EE007E692E298Eull, 128, 256), -1);
@@ -125,6 +126,81 @@ TEST(art_line_keeps_an_even_width_along_a_slanted_road) {
   }
   CHECK(lo[0] > 2.6f && hi[0] < 3.4f && hi[0] - lo[0] < 0.4f);  // 3 texels of road
   CHECK(lo[1] > 5.6f && hi[1] < 6.4f && hi[1] - lo[1] < 0.4f);  // 6 texels with the outline
+}
+
+// --- button icons (report 115): a synthetic atlas, no game texel ---
+namespace {
+constexpr std::uint32_t kGrey = 0x805A525Au, kRed = 0x805A5ABDu, kBlack = 0x80000000u, kDarkGrey = 0x80313131u;
+texup::ArtImage Icons() {
+  std::vector<std::uint32_t> px(128 * 256, 0);
+  const auto set = [&](int x, int y, std::uint32_t t) { px[static_cast<std::size_t>(y) * 128 + static_cast<std::size_t>(x)] = t; };
+  for (const texup::IconFace& f : texup::kIconFaces) {
+    for (int y = f.y0; y < f.y0 + 22; ++y)
+      for (int x = f.x0; x < f.x0 + 22; ++x)
+        if (std::hypot(static_cast<float>(x) + 0.5f - f.cx, static_cast<float>(y) + 0.5f - f.cy) <= 11.0f) set(x, y, kGrey);
+    set(f.x0 + 5, f.y0 + 10, kRed);  // the symbol's colour is read from the cell
+  }
+  for (int y = 60; y < 100; ++y) {
+    for (int x = 60; x < 100; ++x) set(x, y, (x + y) % 2 ? kGrey : kDarkGrey);  // a dithered body
+    for (int x = 104; x < 124; ++x) set(x, y, y == 80 || x == 104 ? kBlack : kGrey);  // lines of one texel
+  }
+  const int i = Find(0x9F7EA023C25F3F04ull);
+  texup::ArtImage img;
+  CHECK(texup::BuildArt(i, px, img));
+  return img;
+}
+int Red(std::uint32_t t) { return static_cast<int>(t & 0xFF); }
+int Alpha(std::uint32_t t) { return static_cast<int>(t >> 24); }
+}  // namespace
+
+TEST(icon_face_disc_is_round) {
+  const texup::ArtImage a = Icons();
+  for (int k = 0; k < 16; ++k) {  // radius 11 about the circle button's centre, in every direction
+    const float t = static_cast<float>(k) * 0.3927f;
+    float r = 8.0f;
+    while (r < 13 && Alpha(At(a, 39 + r * std::cos(t), 43 + r * std::sin(t))) > 63) r += 1.0f / 64;
+    CHECK(std::fabs(r - 11.0f) < 0.1f);
+  }
+}
+
+TEST(icon_ring_has_one_width_and_the_atlas_colour) {
+  const texup::ArtImage a = Icons();
+  for (int k = 0; k < 16; ++k) {
+    const float t = static_cast<float>(k) * 0.3927f;
+    float width = 0;
+    for (float r = 3; r < 9.5f; r += 1.0f / 64)
+      if (Red(At(a, 39.5f + r * std::cos(t), 42.5f + r * std::sin(t))) > 139) width += 1.0f / 64;  // halfway grey to red
+    CHECK(std::fabs(width - 2.0f) < 0.15f);  // bilinear at 4 helper texels per texel
+  }
+  CHECK_EQ(At(a, 33.05f, 42.5f), kRed);
+  CHECK_EQ(At(a, 39.5f, 42.5f) & 0xFFFFFFu, kGrey & 0xFFFFFFu);  // inside the ring: the body
+}
+
+TEST(icon_cross_fades_only_to_the_right) {
+  const texup::ArtImage a = Icons();
+  CHECK_EQ(At(a, 9.0f, 235.0f), kRed);                         // left arm: the atlas's colour
+  CHECK(std::abs(Red(At(a, 16.4f, 235.2f)) - 162) <= 3);      // right arm: 189 + (90 - 189) * 0.4 * 3.6 / 5.3
+}
+
+TEST(icon_dither_is_smoothed) {
+  const texup::ArtImage a = Icons();
+  // greys 90 and 49 texel by texel (swing 20.5 about 69.5): sigma 0.6 keeps 12 %, and half a grey level of rounding
+  for (float v = 70; v < 90; v += 0.23f)
+    for (float u = 70; u < 90; u += 0.19f) CHECK(std::fabs(static_cast<float>(Red(At(a, u, v))) - 69.5f) <= 3.5f);
+}
+
+TEST(icon_lines_stay_black_with_no_light_fringe) {
+  const texup::ArtImage a = Icons();
+  CHECK(Red(At(a, 114.0f, 80.5f)) <= 2);    // a black line of one texel inside the body
+  CHECK(Red(At(a, 114.0f, 85.0f)) >= 88);   // the body beside it
+  for (float u = 103.6f; u < 104.4f; u += 0.05f) CHECK(Red(At(a, u, 70.0f)) <= 6);  // across the black left edge
+  CHECK_EQ(Alpha(At(a, 103.0f, 70.0f)), 0);
+}
+
+TEST(icon_wheel_and_pedals_stay_as_today) {
+  const texup::ArtImage a = Icons();
+  CHECK_EQ(At(a, 65.0f, 180.0f), kToday);
+  CHECK_EQ(At(a, 65.0f, 220.0f), kToday);
 }
 
 MINITEST_MAIN()

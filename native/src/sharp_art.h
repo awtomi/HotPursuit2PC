@@ -3,6 +3,7 @@
 // name of its dump), so nothing else is touched. HP2_ART_SHARP=0 turns it off. Three kinds:
 //   Line  - the track maps (white road, black outline): a B-spline cut of coverage and fill of the original texels.
 //   Shape - the strips, the star and the X: flat shapes redrawn as polygons fitted to the original texels, one flat colour.
+//   Icon  - the button pictures (report 115, sharp_icons.h): rebuilt larger from their own texels, the dither smoothed away.
 //   Paint - the dial: only inside each number's box, the number redrawn with strokes of one width; everything else (ring, shadow,
 //           alpha) stays as it is drawn today.
 // Shape and Paint are kept as a signed distance field, kArtScale field texels per texture texel.
@@ -14,11 +15,12 @@
 #include <initializer_list>
 #include <vector>
 
+#include "sharp_icons.h"
 #include "upscale.h"
 
 namespace texup {
 
-enum class ArtKind : std::uint8_t { Line, Shape, Paint };
+enum class ArtKind : std::uint8_t { Line, Shape, Paint, Icon = 4 };  // (3: the mirror frame of wave/sharp-hud-art)
 
 struct SharpArt {
   std::uint64_t hash;
@@ -45,6 +47,8 @@ constexpr SharpArt kSharpArt[] = {
     {0x0D45F91E3B372F3Cull, 128, 128, ArtKind::Paint}, {0x3CAFACD222D62D64ull, 128, 128, ArtKind::Paint},
     {0x4C2EEF81A31D38F0ull, 128, 128, ArtKind::Paint}, {0x93D4A7B242ACC51Dull, 128, 128, ArtKind::Paint},
     {0xBF28B2D58067D2D1ull, 128, 128, ArtKind::Paint},
+    // the button icons atlas
+    {0x9F7EA023C25F3F04ull, 128, 256, ArtKind::Icon},
 };
 constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharpArt[0]);
 constexpr int kArtScale = 8;         // field texels per texture texel
@@ -65,6 +69,7 @@ inline int SharpArtIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
 
 // The helper texture. Line: the picture's size, r fill weight, g 255, a coverage (255 = the body's alpha). Shape / Paint: kArtScale
 // times the size, r = 128 + 64 x signed distance to the outline in texels (inside positive), g 255 where the field counts.
+// Icon: kIconScale times the size, the finished colour and in alpha the silhouette's distance, 0 = today's (sharp_icons.h).
 struct ArtImage {
   ArtKind kind = ArtKind::Line;
   std::uint32_t w = 0, h = 0;
@@ -288,6 +293,11 @@ inline bool BuildArt(int index, const std::vector<std::uint32_t>& rgba, ArtImage
   if (hist[body] == 0) return false;
   out.opaque = static_cast<float>(body);
 
+  if (a.kind == ArtKind::Icon) {
+    out.w = static_cast<std::uint32_t>(a.w) * kIconScale;
+    out.h = static_cast<std::uint32_t>(a.h) * kIconScale;
+    return BuildIcons(rgba, a.w, a.h, out.opaque, out.px);
+  }
   if (a.kind == ArtKind::Line) {
     const auto lum = [](std::uint32_t t) { return (299 * (t & 0xFF) + 587 * ((t >> 8) & 0xFF) + 114 * ((t >> 16) & 0xFF) + 500) / 1000; };
     std::uint32_t lo = 255, hi = 0;
@@ -351,6 +361,24 @@ inline std::uint32_t ArtSample(const ArtImage& a, float u, float v, std::uint32_
     y = std::clamp(y, 0, static_cast<int>(a.h) - 1);
     return a.px[static_cast<std::size_t>(y) * a.w + static_cast<std::size_t>(x)];
   };
+  if (a.kind == ArtKind::Icon) {  // the mean of four bilinear taps a quarter of a pixel's footprint off the centre
+    if ((at(static_cast<int>(std::floor(u * kIconScale)), static_cast<int>(std::floor(v * kIconScale))) >> 24) == 0) return today;
+    const float off = 0.25f * hw / 0.6f;
+    float sum[4] = {0, 0, 0, 0};
+    for (const float du : {-off, off})
+      for (const float dv : {-off, off}) {
+        const float fu = (u + du) * kIconScale - 0.5f, fv = (v + dv) * kIconScale - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
+        const int x = static_cast<int>(flx), y = static_cast<int>(fly);
+        for (int k = 0; k < 4; ++k) {
+          const auto c = [&](int i, int j) { return static_cast<float>((at(i, j) >> (8 * k)) & 0xFF); };
+          const float top = c(x, y) + (c(x + 1, y) - c(x, y)) * (fu - flx), bottom = c(x, y + 1) + (c(x + 1, y + 1) - c(x, y + 1)) * (fu - flx);
+          sum[k] += 0.25f * (top + (bottom - top) * (fv - fly));
+        }
+      }
+    std::uint32_t px = static_cast<std::uint32_t>(std::floor(art::Smooth(-hw, hw, (sum[3] - 128.0f) / 64.0f) * a.opaque + 0.5f)) << 24;
+    for (int k = 0; k < 3; ++k) px |= static_cast<std::uint32_t>(std::floor(sum[k] + 0.5f)) << (8 * k);
+    return px;
+  }
   float cov = 0, fill = 1;
   if (a.kind == ArtKind::Line) {
     const float fu = u - 0.5f, fv = v - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
