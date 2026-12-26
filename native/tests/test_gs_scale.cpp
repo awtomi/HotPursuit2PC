@@ -45,6 +45,21 @@ TEST(a_640_wide_target_fits_at_16x) {
   CHECK_EQ(gpuscale::Fit(16, 10, kH, kL), 16);
 }
 
+// Report 111: the BUSTED picture, 16:9, positions read off a 1911 x 1069 picture (columns = x * 512 / 1911, rows = y * 448 / 1069).
+TEST(arrest_texts_go_to_the_corners_and_busted_stays) {
+  const auto at = [](float x, float cy, float w, float h) { return gpuscale::ArrestTextShift({x, x + w, cy - h / 2.f, cy + h / 2.f}); };
+  // "September 28 2002", columns 86.5 .. 195, and a long month name, to column 320: one side, whole
+  for (float x = 86.5f; x + 10.f <= 320.f; x += 9.f) CHECK(at(x, 350.f, 10.f, 18.f) == -64.f);
+  // "18:24:1000", columns 369 .. 422.5: the other side, whole
+  for (float x = 369.f; x + 6.f <= 423.f; x += 5.f) CHECK(at(x, 350.f, 6.f, 18.f) == 64.f);
+  // the red dot and "REC", columns 374 .. 414
+  for (float x = 374.f; x + 9.f <= 415.f; x += 10.f) CHECK(at(x, 116.f, 9.f, 18.f) == 64.f);
+  CHECK(at(200.f, 224.f, 40.f, 80.f) == 0.f && at(360.f, 224.f, 40.f, 80.f) == 0.f);  // BUSTED: the middle, large
+  CHECK(at(360.f, 224.f, 10.f, 18.f) == 0.f);   // other rows
+  CHECK(at(250.f, 116.f, 10.f, 18.f) == 0.f);   // a centred piece on the top row
+  CHECK(at(64.f, 350.f, 384.f, 18.f) == 0.f);   // a full-width piece is no glyph
+}
+
 TEST(a_4096_wide_target_falls_to_4x) {
   CHECK_EQ(gpuscale::Fit(16, 64, kH, kL), 4);  // 65536 px at 16x
   CHECK_EQ(gpuscale::Fit(8, 64, kH, kL), 4);   // 32768 px at 8x

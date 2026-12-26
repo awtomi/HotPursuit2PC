@@ -4051,6 +4051,15 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
     return;
   }
+  // The arrest camera (known by its picture, a target shown through a palette): its date, time and "REC" go to the 16:9 corners.
+  if (g_hudEdges && RecodedFrame() && !g_screenPause && !g_screenAfterRace) {  // (not over Results and its tables)
+    if (const float d = gpuscale::ArrestTextShift({xa, xb, ya2, yb2}); d != 0.f) {
+      for (int i = 0; i < n; ++i) g[i].x += d;
+      const std::uint64_t x0 = st.scissor & 0x7FF, x1 = (st.scissor >> 16) & 0x7FF;
+      st.scissor = (st.scissor & ~0x07FF07FFull) | (x0 > 64 ? x0 - 64 : 0) | (std::min<std::uint64_t>(x1 + 64, 2047) << 16);
+    }
+    return;
+  }
   if (RecodedFrame() || UiFrameNow()) return;  // (a menu screen: UiAnchor places its elements, the race HUD rule does not apply)
   // The wrong-way sign (128 x 128, known by its texels) flies from the middle to its place left of the mirror: its shift comes from
   // where it is on that path, and no string or kept run decides for it (report 108). 16:9 only (g_hudEdges).
