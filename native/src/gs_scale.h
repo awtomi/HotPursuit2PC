@@ -1135,13 +1135,15 @@ inline bool UiGroupShowsUnplaced(const HudBox& group, const HudBox* boxes, const
   return false;
 }
 
-// Such a frame is not shown: the picture before it stays for that refresh. Only in the first kFrames drawn frames of a screen and
-// kMax times at most, so nothing can freeze the picture. The frame's page may be shown at this refresh or at a later one
-// (double buffer), so the order to skip it stays for kPresents refreshes.
+// Such a frame is not shown: the picture before it stays. Only in the first kFrames drawn frames of a screen and kMax times at most.
+// The frame's page may be shown at this refresh or at a later one (double buffer): the order waits kWait refreshes for it. Once
+// held it stays held at every refresh that shows the same page with the same content (`serial`: the target's draw / upload
+// count), so it cannot come one refresh late; kRepeats bounds it (a picture drawn once and then only shown still appears).
 struct UiHold {
-  static constexpr int kFrames = 8, kMax = 2, kPresents = 4;
-  int since = kFrames, held = 0, ttl = 0;
+  static constexpr int kFrames = 8, kMax = 2, kWait = 4, kRepeats = 60;
+  int since = kFrames, held = 0, wait = 0, repeats = 0;  // wait > 0: not shown yet; repeats > 0: held, this many more times at most
   std::uint32_t page = 0;
+  std::uint64_t serial = 0;
   void Frame(bool changed, bool unplaced, std::uint32_t drawnPage) {  // the end of a drawn frame
     if (changed) since = held = 0;
     if (since >= kFrames) return;
@@ -1149,14 +1151,25 @@ struct UiHold {
     if (unplaced && held < kMax) {
       ++held;
       page = drawnPage;
-      ttl = kPresents;
+      wait = kWait;
+      repeats = 0;
     }
   }
-  bool Skip(std::uint32_t shownPage) {  // a refresh about to show `shownPage`
-    if (ttl <= 0) return false;
-    --ttl;
-    if (shownPage != page) return false;
-    ttl = 0;
+  bool Skip(std::uint32_t shownPage, std::uint64_t shownSerial) {  // a refresh about to show `shownPage`
+    if (wait > 0) {
+      --wait;
+      if (shownPage != page) return false;
+      wait = 0;
+      serial = shownSerial;
+      repeats = kRepeats;
+      return true;
+    }
+    if (repeats <= 0 || shownPage != page) return false;
+    if (shownSerial != serial) {  // drawn again: another picture
+      repeats = 0;
+      return false;
+    }
+    --repeats;
     return true;
   }
 };

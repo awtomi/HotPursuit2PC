@@ -616,6 +616,7 @@ struct GpuTexture {
   bool glyphChecked = false;
   std::uint8_t sharpFont = 0;  // reports 93, 100: 1 + index into texup::kSharpFonts (by exact content hash), 0: not one of them
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
+  std::uint8_t sign = 0;  // report 108: 0 not looked at, 1 the wrong-way sign, 2 another texture
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
   ID3D11Texture2D* tex = nullptr;
@@ -3994,6 +3995,15 @@ void FlushStrips(const Texture& tex, const State& drawn) {
   g_strips.clear();
 }
 
+// The texels are hashed once per upload: the answer stays in the texture's entry (made by the first draw).
+bool IsWrongWaySign(const Texture& tex) {
+  const auto it = g_textures.find(tex.pix.get());
+  if (it != g_textures.end() && it->second.sign != 0) return it->second.sign == 1;
+  const bool sign = texpack::Hash(tex.pix.get(), tex.w, tex.h) == gpuscale::kSignHash;
+  if (it != g_textures.end()) it->second.sign = sign ? 1 : 2;
+  return sign;
+}
+
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
   if (!g_hudEdges && !sharp) return;
@@ -4058,7 +4068,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // The wrong-way sign (128 x 128, known by its texels) flies from the middle to its place left of the mirror: its shift comes from
   // where it is on that path, and no string or kept run decides for it (report 108). 16:9 only (g_hudEdges).
   if (g_hudEdges && tex.pix && tex.w == 128 && tex.h == 128 && (st.scissor & 0x7FF) <= 64 && ((st.scissor >> 16) & 0x7FF) >= 447 &&
-      texpack::Hash(tex.pix.get(), tex.w, tex.h) == gpuscale::kSignHash) {
+      IsWrongWaySign(tex)) {
     const float d = gpuscale::FlyInShift(0.5f * (xa + xb), gpuscale::kSignStartCol, gpuscale::kSignEdgeCol, -64.f);
     for (int i = 0; i < n; ++i) g[i].x += d;
     const std::uint64_t x0 = st.scissor & 0x7FF, x1 = (st.scissor >> 16) & 0x7FF;
@@ -4868,7 +4878,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
     return true;
   };
   if (hold) return unchanged();  // (the picture from before the change of scale; there may be no target yet)
-  if (g_uiHold.Skip(page) && g_newest >= 0) return unchanged();  // (a corner piece still at its 4:3 place: report 108)
+  if (g_newest >= 0 && g_uiHold.Skip(page, t->drawSerial)) return unchanged();  // (a corner piece still at its 4:3 place: report 108)
   const repeat::Shown now{t, t->drawSerial, g_targetEpoch, dispfb, x, y, w, h, g_scale};
   if (!everyRefresh && now == last && g_newest >= 0) return unchanged();
   Picture& p = g_pictures[g_next];
