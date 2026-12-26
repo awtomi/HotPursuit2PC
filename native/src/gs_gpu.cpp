@@ -2893,26 +2893,40 @@ struct KeyMemo {
   int scale = 0, aniso = 0;
   u64 targetEpoch = 0, texturesEpoch = 0, clock = 0;
   Key key;
+  u64 serial = 0;  // names the content of `key`: counted up at each store
 };
 KeyMemo g_keyMemo;
+// The serial of the memo's key that g_key was last proven equal to in every field SameKey reads, the taps apart (0: none).
+u64 g_keySerial = 0;
+primfast::Check g_keyCheck;  // HP2_PRIM_CHECK
+
+// HP2_PRIM_CHECK: the batch's key was kept; the full way (the memo's key copied, the taps set) must say the same.
+__declspec(noinline) void CheckKeptKey(const Key& memo, float taps) {
+  Key full = memo;
+  full.c.hd[2] = taps;
+  if (g_keyCheck.Count(SameKey(full, g_key)))
+    NoteForLog("prim-check: batch key " + std::to_string(g_keyCheck.checked) + " checked, " + std::to_string(g_keyCheck.mismatches) + " mismatches");
+}
 
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   static const bool noMemo = std::getenv("HP2_NO_DRAW_MEMO") != nullptr;
   static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;
-  Key k;
+  std::optional<Key> own;  // this primitive's key, made only when the batch's key cannot be kept (a Key is ~300 bytes to set up)
   KeyMemo& m = g_keyMemo;
   const bool hit = !noMemo && m.valid && std::memcmp(&m.st, &st, sizeof st) == 0 && m.pix == tex.pix.get() && m.palette == tex.palette && m.w == tex.w && m.h == tex.h &&
                    m.target == tex.target && m.scale == g_scale && m.aniso == g_aniso.load() && m.targetEpoch == g_targetEpoch &&
                    m.texturesEpoch == g_texturesEpoch && m.clock == g_clock;
+  bool memoHolds = hit;  // the memo's key is this primitive's (the taps apart)
   if (hit) {
-    k = m.key;
+    if (!primfast::g_on) own.emplace(m.key);  // (fast: copied below, and only when the batch's key is not it already)
     if (verify) {
       Key fresh;
       perf::Add(perf::g.verifyChecks, 1);
-      if (!MakeKey(st, tex, fresh) || !SameKey(fresh, k)) perf::Add(perf::g.verifyMismatches, 1);
+      if (!MakeKey(st, tex, fresh) || !SameKey(fresh, m.key)) perf::Add(perf::g.verifyMismatches, 1);
     }
   } else {
     m.valid = false;
+    Key& k = own.emplace();
     if (!MakeKey(st, tex, k)) return;
     if (!noMemo) {
       bool settled = true;
@@ -2934,27 +2948,48 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
         m.texturesEpoch = g_texturesEpoch;
         m.clock = g_clock;
         m.key = k;
+        ++m.serial;
+        memoHolds = true;
       }
     }
   }
   float maxY = 0;  // rows the primitive reaches (inside the scissor): the GS memory the target now stands for
   float maxZ = 0;
   for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y), maxZ = std::max(maxZ, v[i].z);
-  k.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, k.c.hd[2], maxZ);  // (by the vertices, so not part of the memoised key)
-  if (k.frontEnd) [[unlikely]] k.c.hd[2] = FrontEndTaps(k.c.hd[2], v, n);
-  const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
+  const Key& base = hit ? m.key : *own;  // (the taps are by the vertices, so not part of the memoised key)
+  float taps = gpuscale::HdTapsForDepth(g_hdFilter, base.c.hd[2], maxZ);
+  if (base.frontEnd) [[unlikely]] taps = FrontEndTaps(taps, v, n);
+  // Kept: the open batch's key is this primitive's already (prim_fast.h), so it is neither copied nor compared.
+  const bool kept = primfast::g_on && primfast::SameBatch(hit, !g_verts.empty(), m.serial, g_keySerial, taps, g_key.c.hd[2]);
+  if (!kept) {
+    if (hit && primfast::g_on) own.emplace(m.key);
+    own->c.hd[2] = taps;
+  } else if (primfast::Checking()) {
+    CheckKeptKey(m.key, taps);
+  }
+  const Key& use = kept ? g_key : *own;  // (equal in every field read below)
+  const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(use.scissor.bottom / g_scale));
   // (rows below the texture: a taller one first; GrowTarget / GrowDepth draw the pending batch before they swap textures)
-  if (rows > k.rt->rows) GrowTarget(k.rt, rows);
-  if (k.ds && k.ds->rows < std::min(k.rt->rows, k.ds->h)) GrowDepth(k.ds, k.rt->rows);
-  if (!g_verts.empty() && (!SameKey(k, g_key) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
-  if (g_verts.empty()) g_key = k;
-  if (const int used = std::min(rows, k.rt->h); used > k.rt->usedRows) {  // (CoversPages answers change with it)
-    k.rt->usedRows = used;
+  Target* const rt = use.rt;
+  Depth* const ds = use.ds;
+  if (rows > rt->rows) GrowTarget(rt, rows);
+  if (ds && ds->rows < std::min(rt->rows, ds->h)) GrowDepth(ds, rt->rows);
+  if (!g_verts.empty() && ((!kept && !SameKey(*own, g_key)) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
+  if (g_verts.empty()) {
+    if (kept) {  // (drawn just above: stored again, as the full way does)
+      own.emplace(m.key);
+      own->c.hd[2] = taps;
+    }
+    g_key = *own;
+  }
+  g_keySerial = memoHolds ? m.serial : 0;
+  if (const int used = std::min(rows, rt->h); used > rt->usedRows) {  // (CoversPages answers change with it)
+    rt->usedRows = used;
     ++g_targetEpoch;
   }
-  ++k.rt->drawSerial;
-  k.rt->lastDraw = g_drawSerial + 1;
-  k.rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
+  ++rt->drawSerial;
+  rt->lastDraw = g_drawSerial + 1;
+  rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
   ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
