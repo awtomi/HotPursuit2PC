@@ -87,7 +87,7 @@ paint; Lanczos for smoke/sky/soft alpha; wrap-padded input for tilers). Each mod
   a vegetation/asphalt/paint/sky/smoke classifier does NOT exist in the repo [C]; the per-category results exist only as session
   comparison data. A class needs a decision source: hash lists (the 3275 names are stable per disc: a static table keyed by hash is
   deterministic and testable) or heuristics. A hash table is the safer route.
-- Wrap padding for tilers: pad 16 px each side with wrapped content (as `tools/upscale_prep.cpp` does), upscale, crop 64 px at 4x.
+- Wrap padding for tilers: pad 16 px each side with wrapped content (as `tools/upscale_prep.cpp` did; removed from the repo; in git history before 4b0837a), upscale, crop 64 px at 4x.
   Cost in extra pixels = ((w+32)(h+32))/(wh): 128x128 +56%, 64x64 +125%, 256x256 +27%, 512x512 +13% [C arithmetic]. Apply only to a
   tiler list (asphalt, vegetation sheets, ...). Not derivable from the pixels alone [not determined how to detect tilers
   automatically; the game gives no flag. Crop keys / PadToFull in texture_pack.cpp:244, :371 are about runtime lookup, not tiling].
@@ -170,7 +170,7 @@ Phase 1 benchmark script (new, under `tools\`, scratch on `D:\Claude Files\WIP\H
 (the one of the session comparison) plus a second set of 200 small (<=128²) textures from `textures\disc`; model x4plus, `-t 0`, native GPU:
 1. per-file loop (24 processes) -> seconds, per-image seconds (this reproduces 2.4 s).
 2. one folder run `-j 4:4:6` -> seconds; repeat with `-j 2:2:2` and `-j 6:4:8`.
-3. one wrap-padded folder run (as upscale_prep `.pad.raw` inputs, 16 px) -> seconds, crop and compare to run 2.
+3. one wrap-padded folder run (as upscale_prep `.pad.raw` inputs, 16 px; tool removed from the repo; in git history before 4b0837a) -> seconds, crop and compare to run 2.
 4. one atlas: pack the same 24 (and then the 200) into one 2048x2048 sheet, 32 px gutters, wrap-padded, -t 0 -> seconds, split by manifest.
 Measure: wall seconds, input and output Mpx/s per run, per-image PSNR of 3 and 4 vs 2 (and vs 1), max abs diff, seam metric of
 section 3.5; during runs sample GPU utilization (`nvidia-smi -l 1`: a GPU/hardware query, needs Tomi's separate approval; the tool's

@@ -22,6 +22,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- Fixed: a grey band beside the Select Car picture in 16:9 with "Side bars: Matched edges".
+- Fixed: a letter of the "locked car" text on Select Car was drawn far to the right.
+- A failed window resize, and the half-size dust pass switching itself off, are now written to the log.
 - On-screen overlays of other programs (RivaTuner Statistics Server and similar) stay where they are set; they could jump to another place when F1 opened or closed, and while the controls card was up at the start.
 - Races at 6x and above with an HD texture pack no longer drop frames all along the road: the 3D scene is filtered by the graphics card instead of the game's own slower filter. The picture is practically the same; the in-race display and the menus' own art and text are unchanged (3D cars and scenery seen in menus are filtered like the race). `[graphics] hd_filter` in hp2native.ini still decides if you set it (0 the old filter, 1 the graphics card everywhere).
 - 16:9, after a finished event: the autosave screen's title is no longer pulled apart (it was treated as the race HUD and its ends moved to the screen edges).

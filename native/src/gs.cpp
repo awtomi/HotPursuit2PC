@@ -343,24 +343,9 @@ inline u32 SurfRead(const Surf& s, u32 x, u32 y) {
   memcpy(&h, &g_mem[a & ~1u], 2);
   return h;
 }
-// Primitive drawing writes through SurfWrite from several threads (rows split between them): the page versions of the
+// Primitive drawing writes from several threads (rows split between them): the page versions of the
 // texture cache are bumped once per primitive over its rectangle (BumpRect) instead of per pixel. Writes are whole 16/32-bit
 // units, so pixels of different rows never share a word.
-inline void SurfWrite(const Surf& s, u32 x, u32 y, u32 value, u32 mask) {
-  const u32 a = SurfAddr(s, x, y);
-  if (s.kind == Kind::C32 || s.kind == Kind::Z32) {
-    if (s.psm == CT24 || s.psm == Z24) mask &= 0x00FFFFFFu;
-    u32 old;
-    memcpy(&old, &g_mem[a & ~3u], 4);
-    old = (old & ~mask) | (value & mask);
-    memcpy(&g_mem[a & ~3u], &old, 4);
-  } else {
-    u16 old;
-    memcpy(&old, &g_mem[a & ~1u], 2);
-    old = static_cast<u16>((old & ~mask) | (value & mask));
-    memcpy(&g_mem[a & ~1u], &old, 2);
-  }
-}
 template <class Fn>
 void ForPages(const Surf& s, int x0, int x1, int y0, int y1, Fn&& fn) {  // every page of `s` that the rectangle touches
   if (x1 < x0 || y1 < y0) return;
@@ -907,6 +892,8 @@ void NoteDisplayEvent(const char* what, stall::Event event) {
   g_monitorsSeen = monitors;
 }
 
+stall::Burst g_deviceNotes;  // device messages can come by the dozen (window thread)
+
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_SYSCOMMAND:
@@ -934,9 +921,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       NoteDisplayEvent("display change: after", stall::Event::DisplayHandled);
       return DefWindowProcW(h, m, w, l);
     case WM_DEVICECHANGE:  // (top-level windows get the device tree broadcast without asking; only noted)
-      if (!stall::g_on) break;
-      NoteDisplayEvent("device change: before", stall::Event::DeviceChange);
+      if (!stall::g_on || !g_deviceNotes.Allow(stall::NowMs())) break;
       {
+        char before[64] = "device change: before";
+        if (const unsigned skipped = g_deviceNotes.TakeSkipped()) std::snprintf(before, sizeof before, "device change: before (%u earlier not noted)", skipped);
+        NoteDisplayEvent(before, stall::Event::DeviceChange);
         const LRESULT handled = DefWindowProcW(h, m, w, l);
         NoteDisplayEvent("device change: after", stall::Event::DeviceHandled);
         return handled;

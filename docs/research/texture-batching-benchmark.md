@@ -4,7 +4,7 @@ Date 2026-12-11. Scripts and raw logs (not committed): `.cache/scratch/batch-ben
 
 ## Method
 - Tool: `realesrgan-ncnn-vulkan` 20220424 build (portable folder), model `realesrgan-x4plus`, `-s 4 -g 0 -f png`, RTX 5070 Ti, `-t 0` unless stated. One unrecorded warm-up run first. Wall seconds include process start. No GPU-utilization sampling (a hardware query, not approved).
-- Inputs (all converted to opaque RGB PNG so folder and atlas see identical pixels): the 24 samples of `upscale-compare/samples.csv` (0.925 Mpx; the `upscale_prep` RGB inputs) + 200 random textures <=128x128 from `textures/disc` (Python `random.Random(12345)`, 2215 candidates; not in the 24). 224 images = 2.461 Mpx in, 39.37 Mpx out.
+- Inputs (all converted to opaque RGB PNG so folder and atlas see identical pixels): the 24 samples of `upscale-compare/samples.csv` (0.925 Mpx; the RGB inputs of `upscale_prep`, removed from the repo; in git history before 4b0837a) + 200 random textures <=128x128 from `textures/disc` (Python `random.Random(12345)`, 2215 candidates; not in the 24). 224 images = 2.461 Mpx in, 39.37 Mpx out.
 - Atlas: shelf packing, 16 px edge-replicated gutters, 2048-wide sheets -> 2 sheets (2048x1968 with 121 images, 2048x416 with 103 images); split by manifest (tile = x4 of the placed rect); compared with the folder-mode output (`-j 4:4:6`, clean run; this run is bit-identical to the per-file run, PSNR 99 dB, max abs diff 0, on the 24 samples).
 - Tiler variant: the 4 tilers (s21-s24) fed as the 16 px wrap-padded inputs (`inpad`), 64 px cropped from the output.
 - 3 repetitions of every variant (plus one earlier pass); the table lists the median of the clean runs.

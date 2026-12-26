@@ -820,7 +820,9 @@ inline bool SelectCarTopStrip(float x0, float x1, float y0, float y1, float fram
   return x0 <= frameW * 0.125f + 3.f * s && x1 >= frameW * 0.875f - 3.f * s && y0 <= 2.f * k && y1 - y0 >= 60.f * k && y1 - y0 <= 200.f * k;
 }
 // SelectCarColourSelector: the vertical colour column on the right (arrows and swatches: columns 414..427, rows 96..270 in the shot).
-inline bool SelectCarColourSelector(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+// Its pieces are untextured or small textures (16x16): a glyph in the same box (the "k" of "unlock") comes from a font sheet and stays.
+inline bool SelectCarColourSelector(float x0, float x1, float y0, float y1, bool tme, unsigned texW, unsigned texH, float frameW, float frameH) {
+  if (tme && (texW > 32 || texH > 32)) return false;
   const float s = frameW / 512.f, k = frameH / 448.f;
   return x0 >= 408.f * s && x1 <= 432.f * s && y0 >= 88.f * k && y1 <= 282.f * k;
 }

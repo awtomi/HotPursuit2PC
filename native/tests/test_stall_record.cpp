@@ -173,19 +173,36 @@ TEST(watch_line) {
         " | watcher late 1 ms | game in: refresh still queued at the GS; window in: idle wait");
 }
 
-TEST(a_hold_names_the_last_outside_event_near_it) {
+TEST(a_hold_lists_the_outside_events_near_it_in_time_order) {
   stall::Events e;
   CHECK(e.Near(10000, 10500).empty());
-  e.Note(stall::Event::AudioDefaultChanged, 7000);  // 3 s before: not near
+  e.Note(stall::Event::AudioDefaultChanged, 7000);  // 3000 ms before: not less than 3 s
   CHECK(e.Near(10000, 10500).empty());
   e.Note(stall::Event::DisplayChange, 9000);
-  CHECK(e.Near(10000, 10500) == " | near: display change, 1000 ms before it began");
+  CHECK(e.Near(10000, 10500) == " | near: display change 1000 ms before it began");
   e.Note(stall::Event::AudioLost, 10200);
-  CHECK(e.Near(10000, 10500) == " | near: audio output lost, during it");
-  e.Note(stall::Event::AudioOpenAgain, 12000);
-  CHECK(e.Near(10000, 10500) == " | near: audio output open again, 1500 ms after it ended");
-  e.Note(stall::Event::DeviceChange, 12500);  // 2000 ms after: not less than 2 s
-  CHECK(e.Near(10000, 10500) == " | near: audio output open again, 1500 ms after it ended");
+  e.Note(stall::Event::AudioOpenAgain, 12000);  // a follow-up does not hide the cause
+  e.Note(stall::Event::DeviceChange, 13500);    // 3000 ms after: not near
+  CHECK(e.Near(10000, 10500) ==
+        " | near: display change 1000 ms before it began; audio output lost during it; audio output open again 1500 ms after it ended");
+}
+
+TEST(outside_events_are_listed_by_their_time_also_once_the_slots_have_gone_round) {
+  stall::Events e;
+  for (int i = 0; i < 70; ++i) e.Note(stall::Event::DeviceChange, 100);  // old ones, overwritten or not near
+  e.Note(stall::Event::DisplayHandled, 10400);
+  e.Note(stall::Event::AudioDefaultChanged, 8000);  // noted later, happened earlier; 2000 ms: near with 3 s
+  CHECK(e.Near(10000, 10500) == " | near: audio default device change noticed 2000 ms before it began; display change handled during it");
+}
+
+TEST(a_burst_of_notes_is_cut_off_and_counted) {
+  stall::Burst b;
+  for (int i = 0; i < stall::Burst::kMost; ++i) CHECK(b.Allow(5000 + i));
+  CHECK(!b.Allow(5100));
+  CHECK(!b.Allow(5999));
+  CHECK_EQ(b.TakeSkipped(), 2u);
+  CHECK_EQ(b.TakeSkipped(), 0u);
+  CHECK(b.Allow(6000));  // a new second
   CHECK(stall::ClockText(9, 5, 3, 7) == " (at 09:05:03.007)");
   for (const char* n : stall::kEventNames) CHECK(n && *n);
 }

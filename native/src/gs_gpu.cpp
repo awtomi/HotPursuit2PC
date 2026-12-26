@@ -2054,6 +2054,7 @@ bool PrepareLowRes(int w, int h) {
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dev->CreateSamplerState(&sd, &g_low.linear);
     g_low.ok = g_low.vs && g_low.psDepth && g_low.psBg && g_low.psComposite && g_low.blend && g_low.linear;
+    if (!g_low.ok) DiagNote("low-resolution dust: off for this session (shader or state creation failed)");
   }
   if (!g_low.ok) return false;
   if (w <= g_low.w && h <= g_low.h) return true;
@@ -2071,6 +2072,7 @@ bool PrepareLowRes(int w, int h) {
       FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_low.depth)) || FAILED(g_dev->CreateDepthStencilView(g_low.depth, nullptr, &g_low.dsv))) {
     ReleaseLowRes();
     g_low.ok = false;  // (out of memory: not tried again)
+    DiagNote("low-resolution dust: off for this session (%dx%d images not created)", w, h);
     return false;
   }
   g_low.w = w;
@@ -4026,6 +4028,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
     if (tex.target || (gt != g_textures.end() && gt->second.fullHash == 0)) {
       ExtendToEdges(st, g, n);
+      if (ya <= 2.f && yb >= 446.f) g_gridSeen = g_frames + 1;  // (a full-height layer out to both edges, the blueprint grid among them: no side bars, ADR 0019)
       st.tex1 = (st.tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6);
       st.test &= ~1ull;
       return true;
@@ -4074,7 +4077,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
                static_cast<unsigned long long>(gt != g_textures.end() ? gt->second.fullHash : 0), static_cast<int>((st.prim >> 4) & 1), n);
     }
   }
-  if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
+  if (gpuscale::SelectCarColourSelector(xa, xb, ya, yb, ((st.prim >> 4) & 1) != 0, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
     const float dx = gpuscale::ShiftRightKeepMargin(448.f, 512.f);
     for (int i = 0; i < n; ++i) g[i].x += dx;
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
