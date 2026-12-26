@@ -61,6 +61,7 @@
 #include "controls.h"
 #include "dropdown.h"
 #include "adapter_pick.h"
+#include "auto_scale.h"
 #include "diagnostics.h"
 #include "disk_need.h"
 #include "reset_scope.h"
@@ -640,7 +641,14 @@ std::wstring ResolutionText(int scale) { return std::to_wstring(kBaseW * scale) 
 // "Maximum — 8x (5120×3584)". full adds what the size is known for: "· PS2 native" at 1x, "· 4K+" at the first size of 4K or more.
 // "Light" of the Appearance theme (light/dark). The plain row "Light" is the scanlines intensity (Suave, ...), so the theme has its own key.
 std::wstring ThemeLight() { return i18n::Get() == i18n::kEnglish ? std::wstring(L"Light") : std::wstring(T(L"Light (theme)")); }
+// The number "Automatic" stands for on this screen and PC, as "4x" (auto_scale.h).
+std::wstring AutomaticNumber() {
+  ui::Settings s = g.set;
+  s.resolution = autoscale::kIndex;
+  return std::to_wstring(ui::ResolutionScale(s)) + L"x";
+}
 std::wstring QualityLabel(int i, bool full) {
+  if (i == autoscale::kIndex) return F(L"Automatic ({0})", {AutomaticNumber()});
   i = std::clamp(i, 0, gpuscale::kScaleCount - 1);
   const int s = gpuscale::kScales[i];
   std::wstring note;
@@ -751,7 +759,7 @@ void WriteSpeedUnits() {
 // ---- Scale and memory (ADR 0025): the HD texture scale, the video memory the pack may take, the RAM caches ----
 // The same rules as the game (hw_budget.h) decide what this PC allows; an unknown GPU or RAM gates nothing.
 int MemoryInt(const wchar_t* key) { return IniInt(L"memory", key, 0); }
-int DrawScaleChosen() { return gpuscale::kScales[std::clamp(g.set.resolution, 0, gpuscale::kScaleCount - 1)]; }
+int DrawScaleChosen() { return ui::ResolutionScale(g.set); }
 bool IntegratedGpu() { return g.vramBytes < hw::kGiB; }
 std::uint64_t VramAuto() { return hw::ResolveHdBudget(0, g.vramBytes, g.vramShared, IntegratedGpu(), DrawScaleChosen()); }
 std::uint64_t VramMax() {
@@ -865,7 +873,8 @@ int CurrentPreset() {
   const int skip = TexturesInt(L"mip_skip", 0);
   for (int p = 0; p < hw::kPresetCount; ++p) {
     const hw::PresetValues v = hw::PresetFor(static_cast<hw::Preset>(p), g.screenH);
-    if (g.set.resolution == v.resolution && g.set.frameRate == v.frameRate && g.set.antialias == v.antialias && g.set.aniso == v.aniso &&
+    const bool sameResolution = g.set.resolution == v.resolution || (g.set.resolution == autoscale::kIndex && p == static_cast<int>(g.rec.preset));
+    if (sameResolution && g.set.frameRate == v.frameRate && g.set.antialias == v.antialias && g.set.aniso == v.aniso &&
         g.set.sharpen == v.sharpen && pack == v.pack && (!v.pack || skip == v.mipSkip) && MemoryInt(L"hd_vram_mb") == PresetVramMb(v) &&
         MemoryInt(L"ram_cache_mb") == PresetRamMb(v))
       return p;
@@ -892,11 +901,19 @@ void UpdateRecommendation() {
   g.rec = hw::Recommend(g.profile);
   g.recommended = hw::PresetFor(g.rec.preset, g.screenH).resolution;
 }
+// Automatic internal resolution is the default of a fresh install only (oobe::IsFreshInstall). Anybody else keeps what they have.
+bool FreshInstall() { return oobe::IsFreshInstall(g.firstSettings, g.cfg.oobe); }
+void DefaultToAutomatic() {
+  if (!FreshInstall()) return;
+  g.set.resolution = autoscale::kIndex;
+  ui::Save(g.set); IniDirty();
+}
 // A new installation or "Reset": the recommended picture quality. A PC whose screen alone sets the preset keeps the defaults
 // (only the resolution follows the screen, as before presets existed); a PC limited by its hardware gets the whole preset.
 void ApplyRecommended() {
   if (g.rec.limit != hw::Limit::Screen) {
     ApplyPreset(g.rec.preset);
+    DefaultToAutomatic();
     return;
   }
   g.set.resolution = g.recommended;
@@ -905,6 +922,7 @@ void ApplyRecommended() {
   IniPut(L"textures", L"mip_skip", L"0", g.ini.c_str());
   IniPut(L"memory", L"hd_vram_mb", L"0", g.ini.c_str());
   IniPut(L"memory", L"ram_cache_mb", L"0", g.ini.c_str());
+  DefaultToAutomatic();
 }
 
 // "Extreme (16x)" needs about 4 GiB of video memory for a race (ADR 0020): under 6 GiB it cannot be chosen here.
@@ -937,6 +955,7 @@ void ReadVideoMemory() {
   g.profile.physicalCores = static_cast<unsigned>(EnvInt(L"HP2_LAUNCHER_CORES", hw::PhysicalCores()));
   g.profile.ramBytes = static_cast<std::uint64_t>(EnvInt(L"HP2_LAUNCHER_RAM_MB", static_cast<long long>(hw::InstalledRam() >> 20))) << 20;
   if (const long long fl = EnvInt(L"HP2_LAUNCHER_FL", -1); fl >= 0) g.profile.featureLevel = static_cast<int>(fl);
+  ui::SetAutoHardware(g.profile);
   UpdateRecommendation();
 }
 
@@ -1309,6 +1328,7 @@ void OobeApplyProfile() {
   if (g.oobe120 && oobe::Allow120(g.refreshHz)) g.set.frameRate = 2;
   ui::Save(g.set);
   IniDirty();
+  if (c.id == oobe::Profile::Recommended) DefaultToAutomatic();  // (the other cards set their own resolution)
   g.oobeApplied = true;
 }
 // A controls card picked (or the default one confirmed): written as the keys the Controls page saves (same save path), applied at once.
@@ -4371,7 +4391,9 @@ void PaintWizard(Graphics& gr) {
         if (g.oobeCard == i) st::Mark(gr, r.GetRight() - 36, r.Y + 8, 20, true);
         const int level = oobe::EffectsLevel(c);
         const std::wstring values[6] = {
-            F(L"{0}: {1}", {T(L"Internal resolution"), std::to_wstring(gpuscale::kScales[std::clamp(c.resolution, 0, gpuscale::kScaleCount - 1)]) + L"x"}),
+            F(L"{0}: {1}", {T(L"Internal resolution"), FreshInstall() && c.id == oobe::Profile::Recommended
+                                                          ? F(L"Automatic ({0})", {AutomaticNumber()})
+                                                          : std::to_wstring(gpuscale::kScales[std::clamp(c.resolution, 0, gpuscale::kScaleCount - 1)]) + L"x"}),
             F(L"{0}: {1}", {L"FPS", framerate::FpsText(c.fps)}),
             F(L"{0}: {1}", {T(L"Aspect ratio"), T(ui::Setting(6).names[std::clamp(c.aspect, 0, 3)])}),
             F(L"{0}: {1}", {T(L"V-Sync"), T(c.vsync ? L"On" : L"Off")}),
@@ -5543,9 +5565,7 @@ feedback::Sys CollectSystem() {
     factory->Release();
   }
   for (int i = 0; i < ui::SettingCount(); ++i) {
-    const ui::SettingInfo& si = ui::Setting(i);
-    const int v = std::clamp(g.set.*si.field, 0, std::max(0, std::min(si.count, 7) - 1));
-    s.settings.emplace_back(si.label, si.names[v] ? si.names[v] : L"");
+    s.settings.emplace_back(ui::Setting(i).label, ui::ValueText(g.set, i));
   }
   const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
   s.settings.emplace_back(L"HD textures", pack ? std::to_wstring(pack) + L"x" : std::wstring(L"off"));
@@ -5936,7 +5956,7 @@ bool DropFill(int id, Drop& d) {
     if (setting == -3) {  // the five bundles; Custom is only shown (it is what the options in force match when no bundle does)
       for (int k = 0; k <= hw::kPresetCount; ++k) add(kPresetNames[k], k < hw::kPresetCount, L"", k == static_cast<int>(g.rec.preset));
     } else if (setting == 1) {
-      for (int k = 0; k < gpuscale::kScaleCount; ++k) {
+      for (int k = 0; k <= gpuscale::kScaleCount; ++k) {  // (the last: automatic)
         const bool lock = k == kExtreme && ExtremeLocked();
         add(QualityLabel(k, true), !lock, lock ? L"needs 6 GB video memory" : L"", k == g.recommended);
       }

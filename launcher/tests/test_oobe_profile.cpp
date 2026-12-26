@@ -1,4 +1,5 @@
 // OOBE part 1: quick-profile selection, ini state and migration, resume step, installer language seed (no GUI).
+#include "auto_scale.h"
 #include "i18n.h"
 #include "oobe_profile.h"
 #include "tasks.h"
@@ -325,6 +326,40 @@ TEST(skipping_without_a_disc_leaves_the_setup_to_be_finished) {
   CHECK(oobe::ResumeTarget(s, false) == oobe::kDisc);
   oobe::Finish(s, true);
   CHECK(!oobe::NeedsOobe(s, true, 0));
+}
+
+TEST(automatic_resolution_is_the_default_of_a_fresh_install_only) {
+  oobe::OobeState s;
+  CHECK(oobe::IsFreshInstall(true, s));
+  CHECK(oobe::IsFreshInstall(false, s));  // a setup under way, not finished
+  CHECK(oobe::MigrateExisting(s, true, -1));
+  CHECK(!oobe::IsFreshInstall(false, s));  // an existing install
+  CHECK(oobe::IsFreshInstall(true, s));    // no hp2native.ini at all
+}
+
+TEST(launcher_profiles_keep_automatic_resolution) {
+  const launcher::Paths p = TestPaths();
+  const std::wstring ini = (p.data / L"launcher.ini").wstring();
+  hw::HwProfile strong;
+  strong.vramDedicated = 8 * hw::kGiB;
+  strong.physicalCores = 8;
+  strong.ramBytes = 16 * hw::kGiB;
+  ui::SetAutoHardware(strong);
+  ui::SetOutputHeight(1440);  // table 3x / 4x / 6x: 4x, index 3
+  profiles::Values v;
+  v.set.resolution = autoscale::kIndex;
+  launcher::StoreProfile(p, profiles::Kind::Enhanced, v);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"profile_enhanced", L"resolution", -1, ini.c_str())), 3);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"profile_enhanced", L"resolution_automatic", -1, ini.c_str())), 4);
+  profiles::Values back;
+  REQUIRE(launcher::ReadStoredProfile(p, profiles::Kind::Enhanced, back));
+  CHECK_EQ(back.set.resolution, autoscale::kIndex);
+  v.set.resolution = 4;
+  launcher::StoreProfile(p, profiles::Kind::Enhanced, v);
+  REQUIRE(launcher::ReadStoredProfile(p, profiles::Kind::Enhanced, back));
+  CHECK_EQ(back.set.resolution, 4);
+  CHECK_EQ(static_cast<int>(GetPrivateProfileIntW(L"profile_enhanced", L"resolution_automatic", -1, ini.c_str())), -1);
+  ui::SetOutputHeight(0);
 }
 
 MINITEST_MAIN()

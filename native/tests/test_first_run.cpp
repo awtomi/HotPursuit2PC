@@ -31,6 +31,9 @@ TEST(weak_pc_first_run_gets_the_recommended_preset_not_the_heavy_defaults) {
   CHECK(p.preset <= hw::Preset::Low);
   CHECK_EQ(p.values.resolution, hw::PresetFor(p.preset, 768).resolution);
   CHECK(p.values.resolution < 3);  // below 4x
+  // What a first run writes is Automatic (values.resolution is only the preset's own number); on this PC that is 1x.
+  CHECK_EQ(p.resolution, autoscale::kIndex);
+  CHECK_EQ(autoscale::Scale(768, 110, autoscale::Hardware(Celeron())), 1);
   CHECK(p.values.aniso < 4);       // below 16x
 }
 
@@ -43,6 +46,8 @@ TEST(strong_pc_limited_only_by_the_screen_keeps_the_defaults_but_fits_the_resolu
   CHECK(p.apply);
   CHECK(!p.wholePreset);
   CHECK_EQ(p.values.resolution, hw::PresetFor(hw::Recommend(h).preset, 1080).resolution);
+  CHECK_EQ(p.resolution, autoscale::kIndex);  // (what is written; 3x on this screen, table 3x / 4x / 6x)
+  CHECK_EQ(autoscale::Scale(h.screenH, 0, autoscale::Hardware(h)), 3);
 }
 
 TEST(no_new_preset_is_introduced) { CHECK_EQ(hw::kPresetCount, 5); }

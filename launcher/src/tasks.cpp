@@ -1578,7 +1578,8 @@ bool ReadStoredProfile(const Paths& p, profiles::Kind kind, profiles::Values& ou
     const ui::SettingInfo& s = ui::Setting(i);
     if (!profiles::Controlled(s.field)) continue;
     const std::wstring v = ReadIni(p, sec, s.key);
-    if (!v.empty()) out.set.*s.field = std::clamp(_wtoi(v.c_str()), 0, s.count - 1);
+    if (s.field == &ui::Settings::resolution) out.set.resolution = ui::LoadResolution(sec, Ini(p), out.set.resolution);  // (auto_scale.h)
+    else if (!v.empty()) out.set.*s.field = std::clamp(_wtoi(v.c_str()), 0, s.count - 1);
   }
   const std::wstring hd = ReadIni(p, sec, L"hd_textures"), ts = ReadIni(p, sec, L"text_sharp");
   if (!hd.empty()) out.hdTextures = _wtoi(hd.c_str()) != 0 ? 1 : 0;
@@ -1590,7 +1591,8 @@ void StoreProfile(const Paths& p, profiles::Kind kind, const profiles::Values& v
   const wchar_t* sec = ProfileSection(kind);
   for (int i = 0; i < ui::SettingCount(); ++i) {
     const ui::SettingInfo& s = ui::Setting(i);
-    if (profiles::Controlled(s.field)) WriteIni(p, sec, s.key, std::to_wstring(v.set.*s.field));
+    if (s.field == &ui::Settings::resolution) ui::SaveResolution(v.set, sec, Ini(p));
+    else if (profiles::Controlled(s.field)) WriteIni(p, sec, s.key, std::to_wstring(v.set.*s.field));
   }
   WriteIni(p, sec, L"hd_textures", std::to_wstring(v.hdTextures));
   WriteIni(p, sec, L"text_sharp", std::to_wstring(v.textSharp));
@@ -1608,8 +1610,9 @@ bool WriteLiveValues(const profiles::Values& v) {
   if (ec) return false;
   for (int i = 0; i < ui::SettingCount(); ++i) {
     const ui::SettingInfo& s = ui::Setting(i);
-    WritePrivateProfileStringW(L"graphics", s.key, std::to_wstring(v.set.*s.field).c_str(), temp.c_str());
+    if (s.field != &ui::Settings::resolution) WritePrivateProfileStringW(L"graphics", s.key, std::to_wstring(v.set.*s.field).c_str(), temp.c_str());
   }
+  ui::SaveResolution(v.set, L"graphics", temp.wstring());
   WritePrivateProfileStringW(L"textures", L"replace", v.hdTextures ? L"1" : L"0", temp.c_str());
   WritePrivateProfileStringW(L"graphics", L"text_sharp", v.textSharp ? L"1" : L"0", temp.c_str());
   return userdata::ReplaceIfChanged(ini, temp);

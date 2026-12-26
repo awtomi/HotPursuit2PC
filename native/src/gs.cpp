@@ -17,6 +17,7 @@
 #include "monitor_enum.h"
 #include "mouse_nav.h"
 #include "overlay.h"
+#include "auto_scale.h"
 #include "overlay_ini.h"
 #include "input_gate.h"
 #include "pad_device.h"
@@ -688,8 +689,7 @@ std::atomic<bool> g_widePicture{false};  // the game draws for 16:9 (SetWidePict
 std::atomic<int> g_movie{0};             // the full-screen movie playing (SetFullScreenMovie), 0 none
 std::atomic<std::uint32_t> g_movieSector{0};  // the AVI's first sector of that movie (movie_fit.h)
 void PublishRendererSettings(const ui::Settings& s) {
-  static const int kScales[] = {1, 2, 3, 4, 6, 8, 16};  // the Internal resolution choices (gpuscale::kScales)
-  g_wantScale = kScales[std::clamp(s.resolution, 0, 6)];
+  g_wantScale = ui::ResolutionScale(s);  // (automatic: auto_scale.h)
   g_wantWide = s.aspect == 0 ? 1 : 0;
   g_want60 = s.frameRate >= 1 ? 1 : 0;  // (the multiples keep the game's 60 Hz simulation: only the presents repeat)
   g_wantMode = s.frameRate;
@@ -725,6 +725,22 @@ void ApplyHdTextures() {
   const bool factor = std::min(hdopt::ScaleOf(before, 4), 4) != std::min(hdopt::ScaleOf(now, 4), 4);
   if (offOn || (hdopt::Enabled(now) && factor)) gpu::ReloadHd();
 }
+// The screen the window is on decides the automatic internal resolution (auto_scale.h). A change takes the same live path as the
+// F1 menu's resolution row (gpu::SetScale, between frames).
+void NoteOutputHeight(HWND h) {
+  static int lines = 0;
+  if (!h || IsIconic(h)) return;  // (a minimised window is nowhere)
+  MONITORINFO mi = {sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
+  const int now = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  if (now == lines) return;
+  lines = now;
+  ui::SetOutputHeight(now);
+  if (g_settings.resolution != autoscale::kIndex) return;
+  PublishRendererSettings(g_settings);
+  present::Note(("display: automatic internal resolution " + std::to_string(ui::ResolutionScale(g_settings)) + "x for a " + std::to_string(now) + "-line screen").c_str());
+  g_overlayDirty = g_redraw = true;
+}
 void SettingsChanged(HWND h) {
   g_settingsDirty = true;
   audio::SetVolumes(g_settings.vol);
@@ -732,6 +748,7 @@ void SettingsChanged(HWND h) {
   ApplyHdTextures();
   if (g_settings.monitor != g_placedMonitor) PlaceOnChosenMonitor(h);  // Monitor row: the window moves at once, no restart
   ApplyDisplayMode(h);
+  NoteOutputHeight(h);
   g_overlayDirty = g_redraw = true;
 }
 void ResetMenuRepeaters(bool tabsToo);
@@ -894,6 +911,8 @@ void NoteDisplayEvent(const char* what, stall::Event event) {
 
 stall::Burst g_deviceNotes;  // device messages can come by the dozen (window thread)
 
+
+bool g_moving = false;  // inside the window's move / size loop (window thread)
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_SYSCOMMAND:
@@ -917,6 +936,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       ui::RefreshMonitors(g_settings);
       PlaceOnChosenMonitor(h);
       NoteMonitorState();
+      NoteOutputHeight(h);
       g_overlayDirty = g_redraw = true;
       NoteDisplayEvent("display change: after", stall::Event::DisplayHandled);
       return DefWindowProcW(h, m, w, l);
@@ -941,6 +961,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOVE:
       if (g_d3dActive) present::InvalidateRefreshHz();
+      if (!g_moving) NoteOutputHeight(h);  // (a drag over two screens: the resolution changes once, where it ends)
+      return 0;
+    case WM_ENTERSIZEMOVE: g_moving = true; return 0;
+    case WM_EXITSIZEMOVE:
+      g_moving = false;
+      NoteOutputHeight(h);
       return 0;
     case WM_SIZE:
       if (g_d3dActive) present::Resize();
@@ -1158,6 +1184,7 @@ void WindowThread() {
   g_d3dActive = !std::getenv("HP2_GDI") && present::Init(g_hwnd);
   if (!g_d3dActive && !std::getenv("HP2_GDI")) ReportNoDirect3D11();
   ApplyDisplayMode(g_hwnd);
+  NoteOutputHeight(g_hwnd);
   if (g_d3dActive && std::getenv("HP2_MENU")) ui::Toggle();  // development: start with the settings menu open
   const char* shotEnv = std::getenv("HP2_PRESENT_SHOT");     // development: back buffer to .cache/native/present.bmp after N frames
   std::uint64_t shotAt = shotEnv ? std::strtoull(shotEnv, nullptr, 10) : 0, drawn = 0;

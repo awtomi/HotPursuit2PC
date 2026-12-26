@@ -37,6 +37,9 @@ inline bool MigrateExisting(OobeState& s, bool hasValidDisc, int performanceSett
   if (s.completed == 0 && s.version == 0 && IsExistingInstall(hasValidDisc, performanceSetting)) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; return true; }
   return false;
 }
+// Automatic internal resolution is the default of a fresh install only: no hp2native.ini at start, or a first-run setup never
+// finished (existing installs are migrated to finished, MigrateExisting).
+inline bool IsFreshInstall(bool noIniAtStart, const OobeState& s) { return noIniAtStart || s.completed == 0; }
 inline void MarkCompleted(OobeState& s) { s.completed = kOobeVersion; s.version = kOobeVersion; s.step = 0; }
 inline void Restart(OobeState& s) { s.version = kOobeVersion; s.step = 0; }  // "run again" from Settings (completed stays)
 // Done or skipped. Without a disc the setup is not completed: it goes on at the disc step the next time.
