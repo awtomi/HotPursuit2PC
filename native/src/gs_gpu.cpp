@@ -3297,18 +3297,41 @@ void NavFrameEnd() {
 
 #ifdef HP2_AUTOPILOT
 int g_selcarMoved = 0;  // primitives SelectCarWide placed since the last drawn frame
+// HP2_SCREEN_FRAMES=1: the 2D quads of this frame and of the last one, by their place as the game drew them and their texture:
+// how many of a frame's quads the frame before also had tells an old screen drawn once more from a new screen's first frame
+std::set<std::uint64_t> g_shapesNow, g_shapesLast;
+int g_shapes = 0, g_shapesAgain = 0;
+void NoteShape(const Texture& tex, const GpuVertex* g, int n) {
+  static const bool on = std::getenv("HP2_SCREEN_FRAMES") != nullptr;
+  if (!on) return;
+  float xa = g[0].x, xb = xa, ya = g[0].y, yb = ya;
+  for (int i = 1; i < n; ++i) {
+    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+  }
+  std::uint64_t key = 14695981039346656037ull;
+  for (const std::uint64_t part : {static_cast<std::uint64_t>(static_cast<std::int64_t>(xa)), static_cast<std::uint64_t>(static_cast<std::int64_t>(xb)),
+                                   static_cast<std::uint64_t>(static_cast<std::int64_t>(ya)), static_cast<std::uint64_t>(static_cast<std::int64_t>(yb)),
+                                   static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tex.pix.get()))})
+    key = (key ^ part) * 1099511628211ull;
+  ++g_shapes;
+  g_shapesAgain += static_cast<int>(g_shapesLast.count(key));
+  g_shapesNow.insert(key);
+}
 // (autotest builds: the two drawn frames before a screen change, the first one of the new screen and the two after it: a frame
 // laid out under another screen's name shows in its counts - report 101)
 void NoteScreenPresent(bool changed, int boxes) {
-  struct Frame { std::uint64_t frame; std::uint32_t screen; int changed, boxes, selcar; };
+  struct Frame { std::uint64_t frame; std::uint32_t screen; int changed, boxes, selcar, shapes, again; };
   static Frame before[2] = {};
   static int after = 0, noted = 0;
-  const Frame now = {g_frames, g_screenHash.load(), changed ? 1 : 0, boxes, g_selcarMoved};
-  g_selcarMoved = 0;
+  const Frame now = {g_frames, g_screenHash.load(), changed ? 1 : 0, boxes, g_selcarMoved, g_shapes, g_shapesAgain};
+  g_selcarMoved = g_shapes = g_shapesAgain = 0;
+  g_shapesLast.swap(g_shapesNow);
+  g_shapesNow.clear();
   const auto note = [](const Frame& f) {
     if (noted >= 300) return;
     ++noted;
-    DiagNote("screen-present: frame %llu screen %08x changed %d boxes %d selcar %d", static_cast<unsigned long long>(f.frame), static_cast<unsigned>(f.screen), f.changed, f.boxes, f.selcar);
+    DiagNote("screen-present: frame %llu screen %08x changed %d boxes %d selcar %d shapes %d again %d", static_cast<unsigned long long>(f.frame), static_cast<unsigned>(f.screen), f.changed, f.boxes, f.selcar, f.shapes, f.again);
   };
   if (changed) {
     note(before[0]);
@@ -4293,6 +4316,9 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
   const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
                         gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f);
+#ifdef HP2_AUTOPILOT
+  if (HalfOfAxisQuad(g)) NoteShape(tex, g, 3);
+#endif
   if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
   else if ((HalfOfAxisQuad(g) || carArrow) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
 #ifdef HP2_AUTOPILOT
@@ -4330,6 +4356,9 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   Bounds(g, 6, gx0, gx1, gy0, gy1);
   if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
   const char* path = "hud";
+#ifdef HP2_AUTOPILOT
+  NoteShape(tex, g, 6);
+#endif
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
   else if (SelectCarWide(s2, tex, g, 6)) { path = "selcar";
 #ifdef HP2_AUTOPILOT

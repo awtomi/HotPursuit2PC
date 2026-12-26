@@ -4341,9 +4341,9 @@ void Present() {
   if (Gs().On()) Gs().PushPresent();
   else DoPresent();
 }
-bool ScreenName(const char* name) {
+bool ScreenName(const char* name, bool drawing) {
   static screenstate::LastName last;  // (game thread only)
-  if (!last.Take(name)) return false;
+  if (!last.Take(name, drawing)) return false;
   if (Gs().On()) Gs().PushImage(reinterpret_cast<const u8*>(last.name), sizeof last.name, GsThread::kScreen);
   else gpu::SetScreenName(last.name);
   return true;

@@ -1409,8 +1409,8 @@ void RunDma(std::uint32_t channel, std::uint32_t base, std::uint32_t chcr) {
     }
     return;
   }
-  // VIF1 / GIF: what this transfer draws is laid out under the screen the game is on now, not at the next refresh (the game
-  // changes screen and draws the new one's first frame before it: report 101)
+  // VIF1 / GIF: where the game draws a new screen's first frame before the refresh, its name goes ahead of the drawing
+  // (screenstate::DrawsAtOnce, report 101)
   if (channel == 1 || channel == 2) SendScreenName(channel);
   static std::vector<std::uint8_t> sharedData;
   static bool dataBusy = false;
@@ -3032,9 +3032,9 @@ screenstate::Where ReadScreenName(char (&name)[screenstate::kNameSize]) {
 void SendScreenName([[maybe_unused]] std::uint32_t channel) {
   char name[screenstate::kNameSize];
   ReadScreenName(name);
-  [[maybe_unused]] const bool changed = gs::ScreenName(name);
+  [[maybe_unused]] const bool changed = gs::ScreenName(name, channel != 0);
 #ifdef HP2_AUTOPILOT
-  // (autotest builds: whether a drawing DMA saw the change first (channel 1 / 2) or only the refresh did (0) - report 101)
+  // (autotest builds: where the name was handed on: a drawing DMA (channel 1 / 2) or the refresh (0) - report 101)
   if (static int noted = 0; changed && noted < 100) {
     ++noted;
     Log("screen-kick: vblank %llu channel %u \"%s\"", static_cast<unsigned long long>(g_vblanks), channel, name);
@@ -3384,7 +3384,7 @@ void PadPoll() {
   {  // the game's current screen name (screen_state.h); HP2_SCREEN_LOG=1 logs the changes
     char name[screenstate::kNameSize] = {};
     const auto [list, cur] = ReadScreenName(name);
-    SendScreenName(0);  // (a change no drawing DMA has carried to the renderer yet)
+    SendScreenName(0);  // (in order: what was drawn so far keeps the old name)
     memcpy(screenName, name, sizeof screenName);
     g_padScreenKind = !name[0] ? 0 : screenstate::IsPause(name) ? 2 : std::strcmp(name, "Select Car") == 0 ? 3 : 1;  // (CurrentPadContext)
     static const bool screenLog = [] { const char* e = getenv("HP2_SCREEN_LOG"); return !e || std::strcmp(e, "0") != 0; }();

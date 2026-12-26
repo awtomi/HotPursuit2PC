@@ -35,8 +35,9 @@ void SetInterruptCallback(void (*callback)());
 // Vertical blank: show the display buffer.
 void Present();
 // The game's current screen name, in order with the drawing commands: what is queued after it is laid out under `name`
-// (gpu::SetScreenName on the thread that draws). Game thread. True when the name changed.
-bool ScreenName(const char* name);
+// (gpu::SetScreenName on the thread that draws). `drawing`: a drawing DMA is about to be queued (else: the refresh).
+// Game thread. True when the name was handed on (screenstate::LastName).
+bool ScreenName(const char* name, bool drawing);
 bool WindowClosed();
 void Shutdown();
 // Diagnostic: the last GS event-register activity (F FINISH write, W CSR write, R CSR read, M IMR), oldest first.

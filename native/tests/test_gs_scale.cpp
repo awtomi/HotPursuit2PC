@@ -883,13 +883,25 @@ TEST(the_screen_name_is_read_through_the_games_screen_list) {
 
 TEST(the_screen_name_is_handed_on_only_when_it_changes) {
   screenstate::LastName last;
-  CHECK(!last.Take(""));
-  CHECK(last.Take("Select Car"));
-  CHECK(!last.Take("Select Car"));
-  CHECK(last.Take("Select Track"));
-  CHECK(last.Take(""));
+  CHECK(!last.Take("", false));
+  CHECK(last.Take("Select Car", false));
+  CHECK(!last.Take("Select Car", false));
+  CHECK(last.Take("Select Track", false));
+  CHECK(last.Take("", false));
   const char longName[] = "0123456789012345678901234567890123456789012345678901234567890123456789";
-  CHECK(last.Take(longName) && !last.Take(longName) && std::strlen(last.name) == screenstate::kNameSize - 1);
+  CHECK(last.Take(longName, false) && !last.Take(longName, false) && std::strlen(last.name) == screenstate::kNameSize - 1);
+}
+
+TEST(only_select_car_to_select_track_is_handed_on_at_a_drawing_dma) {
+  screenstate::LastName last;
+  CHECK(!last.Take("Challenge", true));   // waits for the refresh
+  CHECK(last.Take("Challenge", false));
+  CHECK(!last.Take("Select Car", true));  // the old screen may be drawn once more
+  CHECK(last.Take("Select Car", false));
+  CHECK(!last.Take("Challenge", true));
+  CHECK(last.Take("Select Track", true));
+  CHECK(!last.Take("Select Track", false));
+  CHECK(!last.Take("Select Car", true));  // back: at the refresh
 }
 
 MINITEST_MAIN()
