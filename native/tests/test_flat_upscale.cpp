@@ -767,4 +767,50 @@ TEST(sharp_font_reads_the_glyphs_own_outline_past_the_quads_sample_limits) {
   }
 }
 
+
+// A large italic atlas (report 106): lines of unequal pitch split by empty rows, outlines two texels wide, and four columns between
+// two glyphs' fills. The neighbour's outline stands left of the letter's own, above it: the dark line seen beside BUSTED's letters.
+TEST(cell_exact_sampling_keeps_a_neighbours_outline_out_of_a_quad_that_starts_early) {
+  constexpr std::uint32_t side = 128;
+  std::vector<std::uint32_t> atlas(side * side, 0);
+  const auto box = [&](int x0, int x1, int y0, int y1, std::uint32_t texel) {
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x) atlas[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] = texel;
+  };
+  box(20, 34, 11, 38, kFontFill);  // the left glyph
+  box(35, 36, 9, 14, kFontDark);   // its outline at the top right
+  box(38, 39, 9, 34, kFontDark);   // the letter's left outline
+  box(40, 62, 11, 38, kFontFill);
+  box(1, 1, 2, 41, kFontDark);    // the first line spans rows 2..41
+  box(40, 62, 44, 83, kFontFill);  // the second, rows 44..83
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(atlas, side, side, 0, opaque);
+  const auto cell = [&](int x, int y) { return static_cast<int>((cells[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] >> 8) & 0xFF); };
+  const int own = cell(50, 20);
+  CHECK(own != 0 && cell(30, 20) != 0 && own != cell(30, 20));
+  CHECK_EQ(cell(36, 10), cell(30, 20));  // columns 35 and 36 are the neighbour's
+  CHECK_EQ(cell(37, 10), own);
+  CHECK_EQ(cell(50, 42), own);  // the lines meet halfway through the empty rows
+  CHECK(cell(50, 43) != own && cell(50, 43) != 0);
+  CHECK(!texup::FontCellOwns(cells, side, side, 37.2f, 10.5f, own));  // a quarter texel from the boundary
+  CHECK(texup::FontCellOwns(cells, side, side, 37.3f, 10.5f, own));
+
+  const float lim[4] = {35.2f, 9.0f, 60.0f, 40.0f};
+  constexpr std::uint32_t kToday = 0x7F000000u;  // what the plain sampler reads there: the neighbour's black
+  const auto at = [&](float u, bool cut, bool cellExact) {
+    return texup::FontSharpPixel(cells, side, side, kToday, u, 10.5f, lim, 1.0f / 6.0f, 1.0f / 6.0f, static_cast<float>(opaque), 40.0f, cut, cellExact);
+  };
+  CHECK_EQ(at(35.5f, false, false), kToday);
+  CHECK_EQ(at(35.5f, false, true), 0u);
+  CHECK_EQ(at(36.5f, false, true), 0u);
+  CHECK_EQ(at(38.5f, false, true), kToday);  // the letter's own outline
+  CHECK_EQ(at(36.5f, true, true) >> 24, 0u);
+  CHECK_EQ(at(38.5f, true, true), 0x7F000000u);
+  CHECK_EQ(at(45.5f, true, true), 0x7FDEDEDEu);
+  // a quad wider than the atlas's limit is left alone
+  const float wide[4] = {20.0f, 9.0f, 70.0f, 40.0f};
+  CHECK_EQ(texup::FontSharpPixel(cells, side, side, kToday, 35.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 40.0f, true, true), kToday);
+  CHECK(texup::FontSharpPixel(cells, side, side, kToday, 45.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 64.0f, true, true) != kToday);
+}
+
 MINITEST_MAIN()

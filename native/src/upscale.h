@@ -114,10 +114,14 @@ inline bool IsScreenSpaceUi(const float* z, const float* q, int n, bool useQ) {
 
 // Sharp font (reports 93, 100): the game's two small outlined font atlases, cut sharp from their 1x texels at draw time. By the exact
 // content hash of the GS texture: nothing else is touched. HP2_FONT_SHARP=0 turns it off.
+constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph, unless an atlas says otherwise
 struct SharpFont {
   std::uint64_t hash;
   std::uint32_t w, h;
-  std::uint32_t row;  // texel rows per line of glyphs
+  std::uint32_t row;               // texel rows per line of glyphs; 0: the lines are split at the atlas's empty rows
+  float maxQuad = kFontMaxQuad;    // (large fonts have larger quads)
+  bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
+  bool keepMenus = false;          // left exactly as before on menu screens and the pause (the approved pause menu uses the atlas)
 };
 constexpr SharpFont kSharpFonts[] = {
     {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
@@ -127,7 +131,6 @@ constexpr int kSharpFontCount = 2;
 constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
 constexpr float kFontFillCut = 0.50f;  // fill / outline cut: keeps the fill's area (0.996 and 1.001 of the atlases' own)
 constexpr float kFontDarkLum = 0.0f, kFontFillLum = 222.0f;  // the atlases' outline (black) and fill greys
-constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph
 // Index into kSharpFonts, -1 for every other texture.
 inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
   for (int i = 0; i < kSharpFontCount; ++i)
@@ -137,7 +140,8 @@ inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) 
 
 // The atlas rewritten for the sampler: byte 0 luminance, byte 1 the glyph cell's number (0: none), byte 3 alpha with `opaque` (the
 // atlas's largest alpha, returned) scaled to 255. Cells are found in the texels: per line of glyphs, the runs of bright columns; a
-// boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs.
+// boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs; 0: a line is a run of
+// rows with any alpha, its cells reaching halfway into the empty rows above and below.
 std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque);
 
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
@@ -147,7 +151,11 @@ std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint
 
 // How much of the sharp sample replaces today's: 0 below 1.4 internal pixels per texel (the glyph cannot get sharper there), 1 from
 // 1.8. fwx / fwy: texels per internal pixel. 0 also when the sample range (limW x limH texels) is not one glyph's.
-float FontSharpWeight(float fwx, float fwy, float limW, float limH);
+float FontSharpWeight(float fwx, float fwy, float limW, float limH, float maxQuad = kFontMaxQuad);
+
+// Cell-exact sampling: true when (u, v) is at least a quarter texel inside the columns of `cell` (a 2x replacement's bilinear then
+// reads no other cell).
+bool FontCellOwns(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell);
 
 // Today's sample and the sharp one mixed by `w`, colour weighted by alpha.
 std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
@@ -157,6 +165,6 @@ std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
 // drawn wider than that has pixels past the limits: there the clamp repeats one column (a grey block without outline), so the sharp
 // sample reads the atlas at (u, v) itself, inside the glyph's cell only, and replaces today's entirely.
 std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
-                             float fwx, float fwy, float opaque);
+                             float fwx, float fwy, float opaque, float maxQuad = kFontMaxQuad, bool cut = true, bool cellExact = false);
 
 }  // namespace texup
