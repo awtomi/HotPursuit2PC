@@ -1,5 +1,7 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 #include "minitest.h"
 #include "gs_scale.h"
@@ -849,6 +851,45 @@ TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
   CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)
   CHECK(!screenstate::IsAfterRace("Pre Race Stats"));
   CHECK(!screenstate::IsAfterRace(nullptr));
+}
+
+// Report 101: the screen name read out of guest RAM and handed to the renderer only when it changes.
+namespace screenname101 {
+void Put(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint32_t v) { std::memcpy(ram.data() + at, &v, 4); }
+}  // namespace screenname101
+
+TEST(the_screen_name_is_read_through_the_games_screen_list) {
+  using screenname101::Put;
+  std::vector<std::uint8_t> ram(0x340000, 0);
+  char name[screenstate::kNameSize] = "stale";
+  const auto size = static_cast<std::uint32_t>(ram.size());
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(name[0] == 0);  // no list yet
+  Put(ram, 0x3305A4, 0x80001000u);  // (kseg0 address: masked)
+  Put(ram, 0x1000 + 0x19C, 0x2000);
+  Put(ram, 0x2000 + 0x10, 0x3000);
+  Put(ram, 0x3000 + 8, 0x4000);
+  std::memcpy(ram.data() + 0x4000, "Select Track", 13);
+  const screenstate::Where w = screenstate::ReadName(ram.data(), size, name);
+  CHECK(std::strcmp(name, "Select Track") == 0 && w.list == 0x80001000u && w.cur == 0x2000);
+  Put(ram, 0x3000 + 8, size - 3);  // a name running into the end of RAM stops there
+  std::memcpy(ram.data() + size - 3, "abc", 3);
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(std::strcmp(name, "abc") == 0);
+  Put(ram, 0x2000 + 0x10, size - 2);  // a link outside RAM: no name
+  screenstate::ReadName(ram.data(), size, name);
+  CHECK(name[0] == 0);
+}
+
+TEST(the_screen_name_is_handed_on_only_when_it_changes) {
+  screenstate::LastName last;
+  CHECK(!last.Take(""));
+  CHECK(last.Take("Select Car"));
+  CHECK(!last.Take("Select Car"));
+  CHECK(last.Take("Select Track"));
+  CHECK(last.Take(""));
+  const char longName[] = "0123456789012345678901234567890123456789012345678901234567890123456789";
+  CHECK(last.Take(longName) && !last.Take(longName) && std::strlen(last.name) == screenstate::kNameSize - 1);
 }
 
 MINITEST_MAIN()
