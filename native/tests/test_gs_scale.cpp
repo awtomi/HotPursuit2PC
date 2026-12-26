@@ -1,11 +1,11 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
 #include <cmath>
-#include <cstring>
-#include <vector>
 
 #include "minitest.h"
 #include "gs_scale.h"
 #include "screen_state.h"
+#include <cstring>
+#include <vector>
 
 namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
@@ -846,13 +846,6 @@ TEST(the_scene_behind_the_pause_does_not_crowd_the_logo_out_of_the_corner_groups
   CHECK(!gpuscale::UiGroupPiece(true, 0.4f, true) && !gpuscale::UiGroupPiece(true, 1.f, false));
 }
 
-TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
-  for (const char* name : {"Events Unlocked", "Reward menu", "Race Results", "Best Lap Times", "Best Total Times", "End Game Menu", "Autosave"}) CHECK(screenstate::IsAfterRace(name));
-  CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)
-  CHECK(!screenstate::IsAfterRace("Pre Race Stats"));
-  CHECK(!screenstate::IsAfterRace(nullptr));
-}
-
 // Report 101: the screen name read out of guest RAM and handed to the renderer only when it changes.
 namespace screenname101 {
 void Put(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint32_t v) { std::memcpy(ram.data() + at, &v, 4); }
@@ -902,6 +895,13 @@ TEST(only_select_car_to_select_track_is_handed_on_at_a_drawing_dma) {
   CHECK(last.Take("Select Track", true));
   CHECK(!last.Take("Select Track", false));
   CHECK(!last.Take("Select Car", true));  // back: at the refresh
+}
+
+TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
+  for (const char* name : {"Events Unlocked", "Reward menu", "Race Results", "Best Lap Times", "Best Total Times", "End Game Menu", "Autosave"}) CHECK(screenstate::IsAfterRace(name));
+  CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)
+  CHECK(!screenstate::IsAfterRace("Pre Race Stats"));
+  CHECK(!screenstate::IsAfterRace(nullptr));
 }
 
 MINITEST_MAIN()

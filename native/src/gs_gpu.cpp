@@ -3274,27 +3274,6 @@ void NavCapture(const State& st, const Texture& tex, const GpuVertex* g, int n) 
   g_navGlyphs.push_back({xa, xb, ya, yb, r * k, gr * k, b * k});
 }
 
-void NavFrameEnd() {
-  if (!mousenav::CaptureWanted()) {
-    g_navGlyphs.clear();
-    g_navFeCur = 0;
-    return;
-  }
-  if (g_navFeCur >= 10) g_navFeSeen = g_frames;
-  const bool menu = g_screenHash != 0 && (g_screenPause || g_navFeCur >= 10 || (g_navFeSeen != 0 && g_frames <= g_navFeSeen + 3));
-  mousenav::Layout layout;
-  // (the game draws some frames without any text, e.g. every other one at 30 fps: those leave the last layout standing; it goes
-  // stale by itself when the frames stop having text)
-  if (menu && !g_navGlyphs.empty()) {
-    mousenav::BuildLayout(g_navGlyphs.data(), static_cast<int>(g_navGlyphs.size()), layout);
-    mousenav::Publish(layout, g_frames, true);
-  } else if (!menu) {
-    mousenav::Publish(layout, g_frames, false);
-  }
-  g_navGlyphs.clear();
-  g_navFeCur = 0;
-}
-
 #ifdef HP2_AUTOPILOT
 int g_selcarMoved = 0;  // primitives SelectCarWide placed since the last drawn frame
 // HP2_SCREEN_FRAMES=1: the 2D quads of this frame and of the last one, by their place as the game drew them and their texture:
@@ -3346,6 +3325,27 @@ void NoteScreenPresent(bool changed, int boxes) {
   before[1] = now;
 }
 #endif
+
+void NavFrameEnd() {
+  if (!mousenav::CaptureWanted()) {
+    g_navGlyphs.clear();
+    g_navFeCur = 0;
+    return;
+  }
+  if (g_navFeCur >= 10) g_navFeSeen = g_frames;
+  const bool menu = g_screenHash != 0 && (g_screenPause || g_navFeCur >= 10 || (g_navFeSeen != 0 && g_frames <= g_navFeSeen + 3));
+  mousenav::Layout layout;
+  // (the game draws some frames without any text, e.g. every other one at 30 fps: those leave the last layout standing; it goes
+  // stale by itself when the frames stop having text)
+  if (menu && !g_navGlyphs.empty()) {
+    mousenav::BuildLayout(g_navGlyphs.data(), static_cast<int>(g_navGlyphs.size()), layout);
+    mousenav::Publish(layout, g_frames, true);
+  } else if (!menu) {
+    mousenav::Publish(layout, g_frames, false);
+  }
+  g_navGlyphs.clear();
+  g_navFeCur = 0;
+}
 
 void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
