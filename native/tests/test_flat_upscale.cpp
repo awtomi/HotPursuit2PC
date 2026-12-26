@@ -807,7 +807,7 @@ TEST(cell_exact_sampling_keeps_a_neighbours_outline_out_of_a_quad_that_starts_ea
   CHECK_EQ(at(38.5f, false, true), kToday);  // the letter's own outline
   CHECK_EQ(at(36.5f, true, true) >> 24, 0u);
   CHECK_EQ(at(38.5f, true, true), 0x7F000000u);
-  CHECK_EQ(at(45.5f, true, true), 0x7FDEDEDEu);
+  CHECK_EQ(texup::FontSharpPixel(cells, side, side, kToday, 45.5f, 20.5f, lim, 1.0f / 6.0f, 1.0f / 6.0f, static_cast<float>(opaque), 40.0f, true, true), 0x7FDEDEDEu);  // inside the fill (row 10 is above it)
   // a quad wider than the atlas's limit is left alone
   const float wide[4] = {20.0f, 9.0f, 70.0f, 40.0f};
   CHECK_EQ(texup::FontSharpPixel(cells, side, side, kToday, 35.5f, 10.5f, wide, 0.2f, 0.2f, 127.0f, 40.0f, true, true), kToday);
