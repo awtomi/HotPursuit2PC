@@ -3962,7 +3962,7 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     return;
   }
   // The arrest camera (known by its picture, a target shown through a palette): its date, time and "REC" go to the 16:9 corners.
-  if (g_hudEdges && RecodedFrame() && !g_screenPause) {
+  if (g_hudEdges && RecodedFrame() && !g_screenPause && !g_screenAfterRace) {  // (not over Results and its tables)
     if (const float d = gpuscale::ArrestTextShift({xa, xb, ya2, yb2}); d != 0.f) {
       for (int i = 0; i < n; ++i) g[i].x += d;
       const std::uint64_t x0 = st.scissor & 0x7FF, x1 = (st.scissor >> 16) & 0x7FF;
