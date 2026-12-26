@@ -128,15 +128,32 @@ TEST(art_line_keeps_an_even_width_along_a_slanted_road) {
   CHECK(lo[1] > 5.6f && hi[1] < 6.4f && hi[1] - lo[1] < 0.4f);  // 6 texels with the outline
 }
 
-TEST(art_mirror_frame_has_one_width_is_symmetric_and_keeps_the_glass) {
-  const texup::ArtImage a = Flat(0x7C224C38B7E05DE4ull, 0x20000000u);
+TEST(art_mirror_frame_keeps_the_line_width_is_symmetric_and_keeps_the_glass) {
+  const int i = Find(0x7C224C38B7E05DE4ull);
+  // A made-up frame: a line 3 texels wide under the outline, grey 200 in its middle, glass inside.
+  const texup::art::Poly outline = texup::art::MirrorOutline();
+  std::vector<std::uint32_t> texels(128 * 64);
+  for (int y = 0; y < 64; ++y)
+    for (int x = 0; x < 128; ++x) {
+      int line = 0, glass = 0, lit = 0;
+      for (int k = 0; k < 16; ++k) {
+        const float d = texup::art::SdPoly(outline, static_cast<float>(x) + (static_cast<float>(k % 4) + 0.5f) / 4,
+                                           static_cast<float>(y) + (static_cast<float>(k / 4) + 0.5f) / 4);
+        line += d > 0 && d <= 3, glass += d > 3, lit += d > 1 && d <= 2;
+      }
+      const auto alpha = static_cast<std::uint32_t>((line * 127 + glass * 32 + 8) / 16);
+      texels[static_cast<std::size_t>(y * 128 + x)] = (alpha << 24) | (lit > 8 ? 0x00C8C8C8u : 0u);
+    }
+  texup::ArtImage a;
+  CHECK(texup::BuildArt(i, texels, a));
   const auto line = [&](float u, float v) { return (At(a, u, v) >> 24) > 79; };  // halfway between the glass (32) and the line (127)
   CHECK_EQ(At(a, 64, 32) >> 24, 32u);
   CHECK_EQ(At(a, 64, 5) >> 24, 0u);
-  CHECK(std::fabs(Run(64, 11.5f, 0, 1, line) - texup::kFrameWidth) < 0.1f);   // top
-  CHECK(std::fabs(Run(64, 52.5f, 0, 1, line) - texup::kFrameWidth) < 0.1f);   // bottom
-  CHECK(std::fabs(Run(2.5f, 24.5f, 1, 0, line) - texup::kFrameWidth) < 0.1f);  // left (the side leans 3 degrees)
-  CHECK(std::fabs(Run(125.5f, 24.5f, 1, 0, line) - texup::kFrameWidth) < 0.1f);
+  CHECK(std::fabs(Run(64, 11.5f, 0, 1, line) - 3.0f) < 0.25f);    // top
+  CHECK(std::fabs(Run(64, 52.5f, 0, 1, line) - 3.0f) < 0.25f);    // bottom
+  CHECK(std::fabs(Run(2.5f, 24.5f, 1, 0, line) - 3.0f) < 0.25f);  // left (the side leans 5 degrees)
+  CHECK(std::fabs(Run(125.5f, 24.5f, 1, 0, line) - 3.0f) < 0.25f);
+  CHECK((At(a, 64, 11.5f) & 0xFF) > 100u);  // the shine is there
   for (float v = 9.3f; v < 55; v += 0.71f)
     for (float u = 0.2f; u < 20; u += 0.63f) CHECK(std::abs(static_cast<int>(At(a, u, v) >> 24) - static_cast<int>(At(a, 128 - u, v) >> 24)) <= 1);
 }
