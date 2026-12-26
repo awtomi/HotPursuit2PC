@@ -11,6 +11,33 @@ namespace {
 constexpr int kH = 1024, kL = gpuscale::kLimit11;
 }
 
+// Report 108: fly-in pieces, box centres of report 95's per-refresh tables (16:9), in frame order.
+TEST(a_fly_in_shift_glides_from_the_centre_to_the_corner) {
+  const auto star = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kStarsStartCol, gpuscale::kStarsEdgeCol, 64.f); };
+  CHECK(star(235.f) == 0.f && star(246.f) == 0.f && star(257.5f) == 0.f);  // the flights' first pictures: the game's place
+  CHECK(star(352.5f) == 64.f && star(393.5f) == 64.f && star(404.5f) == 64.f && star(416.f) == 64.f);  // at rest: the slot
+  const float stars[] = {246.f, 273.f, 283.5f, 295.f, 305.f, 315.5f, 326.f, 336.5f, 347.f, 358.f, 369.5f, 379.f, 389.5f, 402.f, 416.f};
+  float game = 0.f, shown = 0.f;
+  for (const float c : stars) {
+    const float x = c + star(c);
+    if (game != 0.f) CHECK(x > shown && x - shown <= 2.f * (c - game));  // forwards only, no step
+    game = c;
+    shown = x;
+  }
+  const auto sign = [](float c) { return gpuscale::FlyInShift(c, gpuscale::kSignStartCol, gpuscale::kSignEdgeCol, -64.f); };
+  // frames 11461, 11464 .. 11512
+  const float path[] = {229.f, 225.f, 219.f, 212.5f, 206.5f, 200.5f, 194.5f, 188.f, 182.5f, 176.5f, 170.5f, 166.5f, 166.5f, 166.5f};
+  CHECK(sign(path[0]) == 0.f);
+  CHECK(sign(166.5f) == -64.f);
+  game = shown = 0.f;
+  for (const float c : path) {
+    const float x = c + sign(c);
+    if (game != 0.f) CHECK(x <= shown && shown - x <= 2.1f * (game - c) + 0.01f);
+    game = c;
+    shown = x;
+  }
+}
+
 TEST(a_640_wide_target_fits_at_16x) {
   CHECK(gpuscale::Fits(10, kH, 16, kL));
   CHECK_EQ(gpuscale::Fit(16, 10, kH, kL), 16);
@@ -229,6 +256,33 @@ TEST(a_growing_number_keeps_one_shift) {  // "150", "200": three digits, 12 to 1
     CHECK(GrowsWhole(345.f, 12.f, 180.f, perFrame, 64.f));   // a string that belongs to the right side stays there
     CHECK(GrowsWhole(150.f, 12.f, 180.f, perFrame, -64.f));
   }
+}
+
+// Report 108, probe frames 11070..11849 (16:9): the stars panel is one group at the right; no icon is a glyph.
+TEST(stars_panel_pieces_are_one_group_and_icons_are_no_glyphs) {
+  struct Q { float x0, x1, y0, y1; std::uint32_t w, h; };
+  const Q panel[] = {{327.f, 389.f, 75.f, 90.f, 128, 16}, {378.f, 436.f, 75.f, 90.f, 128, 16},  // the two strips
+                     {349.f, 356.f, 75.f, 89.f, 16, 16},                                       // X mark
+                     {219.f, 276.f, 75.f, 134.f, 32, 16}, {301.f, 338.f, 75.f, 113.f, 32, 16},  // stars flying in
+                     {386.f, 401.f, 75.f, 90.f, 32, 16}, {397.f, 412.f, 75.f, 90.f, 32, 16}, {409.f, 423.f, 75.f, 90.f, 32, 16}};
+  for (const Q& q : panel) {
+    const gpuscale::HudBox b = {q.x0, q.x1, q.y0, q.y1};
+    CHECK(gpuscale::AwardRowPiece(b, q.w, q.h));
+    CHECK(!gpuscale::GlyphAtlasSize(q.w, q.h));
+  }
+  const Q other[] = {{295.f, 304.f, 84.f, 94.f, 16, 16},    // a cell under the mirror
+                     {330.f, 436.f, 57.f, 73.f, 16, 16},    // the row above
+                     {320.f, 337.f, 398.f, 424.f, 16, 16},  // the marker below the car
+                     {111.f, 126.f, 225.f, 237.f, 32, 32},  // map arrow
+                     {188.f, 221.f, 37.f, 70.f, 128, 128}};  // wrong-way sign
+  for (const Q& q : other) {
+    const gpuscale::HudBox b = {q.x0, q.x1, q.y0, q.y1};
+    CHECK(!gpuscale::AwardRowPiece(b, q.w, q.h));
+    CHECK(!gpuscale::GlyphAtlasSize(q.w, q.h));
+  }
+  CHECK(gpuscale::GlyphAtlasSize(128, 256));  // A483995F, the race HUD text
+  CHECK(gpuscale::GlyphAtlasSize(256, 256));
+  CHECK(gpuscale::GlyphAtlasSize(512, 512));  // the speed number and titles
 }
 
 TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {
