@@ -762,10 +762,10 @@ bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, s
   return true;
 }
 
-std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t& opaque) {
+std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque) {
   opaque = 0;
   const std::size_t n = static_cast<std::size_t>(w) * h;
-  if (n == 0 || rgba.size() < n) return {};
+  if (n == 0 || row == 0 || rgba.size() < n) return {};
   for (std::size_t i = 0; i < n; ++i) opaque = std::max<std::uint32_t>(opaque, rgba[i] >> 24);
   if (opaque == 0) return {};
   std::vector<std::uint32_t> out(n);
@@ -779,11 +779,12 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   }
   struct Run { int x0, x1, low; };  // bright columns x0..x1; low: the lowest bright row within the line
   std::uint32_t id = 0;
-  for (std::uint32_t y0 = 0; y0 + kSharpFontRow <= h; y0 += kSharpFontRow) {
+  const int half = static_cast<int>(row / 2);
+  for (std::uint32_t y0 = 0; y0 + row <= h; y0 += row) {
     std::vector<Run> runs;
     for (int x = 0; x < static_cast<int>(w); ++x) {
       int low = -1;
-      for (std::uint32_t y = 0; y < kSharpFontRow; ++y)
+      for (std::uint32_t y = 0; y < row; ++y)
         if (bright[static_cast<std::size_t>(y0 + y) * w + static_cast<std::size_t>(x)]) low = static_cast<int>(y);
       if (low < 0) continue;
       if (!runs.empty() && runs.back().x1 == x - 1) {
@@ -797,7 +798,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
     for (std::size_t i = 0; i + 1 < runs.size();) {
       Run& a = runs[i];
       const Run& b = runs[i + 1];
-      if (a.low < 12 && b.low < 12 && a.x1 - a.x0 < 3 && b.x1 - b.x0 < 3 && b.x0 - a.x1 <= 4) {
+      if (a.low < half && b.low < half && a.x1 - a.x0 < 3 && b.x1 - b.x0 < 3 && b.x0 - a.x1 <= 4) {
         a.x1 = b.x1;
         runs.erase(runs.begin() + static_cast<std::ptrdiff_t>(i + 1));
       } else {
@@ -808,7 +809,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
     for (std::size_t i = 0; i < runs.size() && id < 255; ++i) {
       const int right = i + 1 < runs.size() ? (runs[i].x1 + runs[i + 1].x0 + 1) / 2 : static_cast<int>(w);
       ++id;
-      for (std::uint32_t y = y0; y < y0 + kSharpFontRow; ++y)
+      for (std::uint32_t y = y0; y < y0 + row; ++y)
         for (int x = left; x < right; ++x) out[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] |= id << 8;
       left = right;
     }

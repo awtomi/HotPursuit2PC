@@ -112,21 +112,33 @@ inline bool IsScreenSpaceUi(const float* z, const float* q, int n, bool useQ) {
   return true;
 }
 
-// Sharp font (report 93): the game's small outlined font atlas, cut sharp from its 1x texels at draw time. One atlas, by the exact
-// content hash of its GS texture: nothing else is touched. HP2_FONT_SHARP=0 turns it off.
-constexpr std::uint64_t kSharpFontHash = 0xC45B333E1F415668ull;
-constexpr std::uint32_t kSharpFontSide = 256;  // the atlas is 256 x 256
-constexpr std::uint32_t kSharpFontRow = 24;    // texel rows per line of glyphs
-constexpr float kFontCovCut = 0.65f;   // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
-constexpr float kFontFillCut = 0.48f;  // fill / outline cut
-constexpr float kFontDarkLum = 28.0f, kFontFillLum = 222.0f;  // the atlas's outline and fill greys
+// Sharp font (reports 93, 100): the game's two small outlined font atlases, cut sharp from their 1x texels at draw time. By the exact
+// content hash of the GS texture: nothing else is touched. HP2_FONT_SHARP=0 turns it off.
+struct SharpFont {
+  std::uint64_t hash;
+  std::uint32_t w, h;
+  std::uint32_t row;  // texel rows per line of glyphs
+};
+constexpr SharpFont kSharpFonts[] = {
+    {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
+    {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
+};
+constexpr int kSharpFontCount = 2;
+constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
+constexpr float kFontFillCut = 0.50f;  // fill / outline cut: keeps the fill's area (0.996 and 1.001 of the atlases' own)
+constexpr float kFontDarkLum = 0.0f, kFontFillLum = 222.0f;  // the atlases' outline (black) and fill greys
 constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph
-inline bool IsSharpFont(std::uint64_t hash, std::uint32_t w, std::uint32_t h) { return hash == kSharpFontHash && w == kSharpFontSide && h == kSharpFontSide; }
+// Index into kSharpFonts, -1 for every other texture.
+inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
+  for (int i = 0; i < kSharpFontCount; ++i)
+    if (kSharpFonts[i].hash == hash && kSharpFonts[i].w == w && kSharpFonts[i].h == h) return i;
+  return -1;
+}
 
 // The atlas rewritten for the sampler: byte 0 luminance, byte 1 the glyph cell's number (0: none), byte 3 alpha with `opaque` (the
 // atlas's largest alpha, returned) scaled to 255. Cells are found in the texels: per line of glyphs, the runs of bright columns; a
-// boundary halfway between two runs (between the two glyphs' outlines).
-std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t& opaque);
+// boundary halfway between two runs (between the two glyphs' outlines). `row`: texel rows per line of glyphs.
+std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque);
 
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
 // transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.
