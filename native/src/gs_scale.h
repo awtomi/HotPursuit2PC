@@ -497,6 +497,38 @@ inline int UiCornerGroups(const HudBox* boxes, int n, HudBox* out, int* dir, int
   return count;
 }
 
+// The rows of `n` boxes (pieces as UiCornerGroups takes and joins them) that are wider than a corner element can be (UiCornerMode's
+// 170 columns). Written to `out` (at most `maxOut`); returns the count. A remembered corner group lying inside one is no corner
+// element: it was made from a frame that held only part of the row (report 87: the track / car strip's bar segment, frame and
+// arrow without the thumbnails between them), and moved the row's own pieces by the margin until it expired.
+inline int UiWideRows(const HudBox* boxes, int n, HudBox* out, int maxOut, float frameW) {
+  constexpr int kMax = 768;
+  if (n > kMax) n = kMax;
+  int parent[kMax];
+  bool in[kMax];
+  for (int i = 0; i < n; ++i) {
+    parent[i] = i;
+    in[i] = boxes[i].x1 - boxes[i].x0 <= 150.f && boxes[i].y1 - boxes[i].y0 <= 100.f;
+  }
+  auto find = [&](int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+  JoinRunsSwept(boxes, n, parent, [&](int i) { return in[i]; });
+  HudBox u[kMax];
+  for (int i = 0; i < n; ++i) u[i] = boxes[i];
+  for (int i = 0; i < n; ++i)
+    if (in[i]) u[find(i)] = RunUnion(u[find(i)], boxes[i]);
+  int count = 0;
+  for (int r = 0; r < n && count < maxOut; ++r)
+    if (in[r] && find(r) == r && u[r].x1 - u[r].x0 > 170.f * (frameW / 512.f)) out[count++] = u[r];
+  return count;
+}
+
+// Whether the whole of `b` lies in one of the `n` rows (half a column / row of slack).
+inline bool UiInsideRow(const HudBox& b, const HudBox* rows, int n) {
+  for (int i = 0; i < n; ++i)
+    if (b.x0 >= rows[i].x0 - 0.5f && b.x1 <= rows[i].x1 + 0.5f && b.y0 >= rows[i].y0 - 0.5f && b.y1 <= rows[i].y1 + 0.5f) return true;
+  return false;
+}
+
 // A corner picture too wide to be a group member (the main menu's NFS logo: ONE 177 x 74 quad of a 512x128 picture, resting
 // against the band's right edge at the bottom): it touches the band's left or right edge, lies wholly in a top/bottom corner
 // zone, 150..200 columns wide, at most 110 high. Moves out by the margin to that side like a corner group (its centre is too far
