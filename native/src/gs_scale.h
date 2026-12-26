@@ -274,11 +274,13 @@ inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t tex
          b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
 }
 
-// The coloured marker below the car (16x16, rows 398..425, 12..18 columns wide; report 113). It follows something in the 3D picture,
+// The coloured marker below the car (16x16, top row 398 always; it changes size: bottom 417..426 and width 12..18 logged; reports 113,
+// 112 M2). Its hash was never logged and its colour varies, so it is told by texture size, top row and quad size; no lower bound on
+// the height, the smallest sizes may not have been seen. It follows something in the 3D picture,
 // and the 16:9 patch narrows the camera and the HUD by the same 0.75 about the centre: the game's own column is already the right
 // one, at every x. No corner rule, no kept run and no string may move it (the per-piece rule stepped it 64 columns at 180 and 330).
 inline bool CarMarkerPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
-  return texW == 16 && texH == 16 && b.y0 >= 396.f && b.y0 <= 400.f && b.y1 >= 422.f && b.y1 <= 427.f && b.x1 - b.x0 <= 20.f;
+  return texW == 16 && texH == 16 && b.y0 >= 397.5f && b.y0 <= 398.5f && b.y1 > b.y0 && b.y1 <= 427.f && b.x1 - b.x0 <= 20.f;
 }
 
 // One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
