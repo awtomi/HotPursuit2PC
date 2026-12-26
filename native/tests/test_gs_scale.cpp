@@ -914,21 +914,6 @@ TEST(light_strip_cells_keep_uniform_spacing) {
   }
 }
 
-TEST(radar_cells_are_spaced_evenly_first_and_last_stay) {
-  using namespace gpuscale;
-  // The logged cell boxes: gaps of 1 column, but 2 after the 4th and the 9th.
-  const float seen[10] = {203.f, 213.f, 223.f, 233.f, 244.f, 254.f, 264.f, 274.f, 284.f, 295.f};
-  float left[10];
-  for (int i = 0; i < 10; ++i) left[i] = seen[i] + RadarCellEvenDx(HudBox{seen[i], seen[i] + 9.f, 84.f, 94.f}, 16, 16);
-  CHECK(std::fabs(left[0] - 203.f) < 0.01f);
-  CHECK(std::fabs(left[9] - 295.f) < 0.01f);
-  for (int i = 0; i < 9; ++i) CHECK(std::fabs((left[i + 1] - left[i] - 9.f) - 11.f / 9.f) < 0.01f);
-  // Nothing else moves: the panel behind, the taller flash quad, the marker below the car.
-  CHECK(RadarCellEvenDx(HudBox{196.f, 312.f, 82.f, 98.f}, 16, 16) == 0.f);
-  CHECK(RadarCellEvenDx(HudBox{284.f, 294.f, 84.f, 99.f}, 16, 16) == 0.f);
-  CHECK(RadarCellEvenDx(HudBox{244.f, 253.f, 398.f, 425.f}, 16, 16) == 0.f);
-}
-
 TEST(young_original_hold_is_select_car_only_and_bounded) {
   using gpuscale::HoldYoungOriginal;
   CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held
@@ -1370,6 +1355,21 @@ TEST(other_race_text_is_not_taken_for_the_popup) {
   CHECK_EQ(found(440.f, 3, {{420, 432, 380, 410}, {434, 446, 380, 410}}), 0);         // mostly beside it
   CHECK_EQ(found(440.f, 3, {{450, 460, 418, 448}, {462, 472, 418, 448}}), 0);         // mostly below it
   CHECK_EQ(found(230.f, 7, {{300, 310, 380, 410}, {312, 322, 380, 410}}), 0);          // starts left of the middle
+}
+
+TEST(radar_cells_are_spaced_evenly_first_and_last_stay) {
+  using namespace gpuscale;
+  // The logged cell boxes: gaps of 1 column, but 2 after the 4th and the 9th.
+  const float seen[10] = {203.f, 213.f, 223.f, 233.f, 244.f, 254.f, 264.f, 274.f, 284.f, 295.f};
+  float left[10];
+  for (int i = 0; i < 10; ++i) left[i] = seen[i] + RadarCellEvenDx(HudBox{seen[i], seen[i] + 9.f, 84.f, 94.f}, 16, 16);
+  CHECK(std::fabs(left[0] - 203.f) < 0.01f);
+  CHECK(std::fabs(left[9] - 295.f) < 0.01f);
+  for (int i = 0; i < 9; ++i) CHECK(std::fabs((left[i + 1] - left[i] - 9.f) - 11.f / 9.f) < 0.01f);
+  // Nothing else moves: the panel behind, the taller flash quad, the marker below the car.
+  CHECK(RadarCellEvenDx(HudBox{196.f, 312.f, 82.f, 98.f}, 16, 16) == 0.f);
+  CHECK(RadarCellEvenDx(HudBox{284.f, 294.f, 84.f, 99.f}, 16, 16) == 0.f);
+  CHECK(RadarCellEvenDx(HudBox{244.f, 253.f, 398.f, 425.f}, 16, 16) == 0.f);
 }
 
 MINITEST_MAIN()
