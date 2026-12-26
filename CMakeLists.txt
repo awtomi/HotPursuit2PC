@@ -26,6 +26,11 @@ option(HP2_DEV_HUD "Compile the dev-only FPS / smoothness HUD into the native ru
 if(HP2_DEV_HUD)
   add_compile_definitions(HP2_DEV_HUD)
 endif()
+# The shipped build (dist, no dev HUD) records at most a .pdb's file name in any program, never the build folder. Other builds
+# keep the full path: HP2_SAMPLE finds the symbols through it when the exe runs from a copy.
+if(MSVC AND NOT HP2_DEV_HUD)
+  add_link_options(/PDBALTPATH:%_PDB%)
+endif()
 
 # Test-only autopilot (ADR 0049): drives the game through the pad for tools/route-test.ps1. ON only in the "autotest" preset; a
 # release never has the code (checked by the test_autopilot_presence test and by tools/package-release.ps1).
