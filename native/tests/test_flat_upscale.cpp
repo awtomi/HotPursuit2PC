@@ -565,4 +565,135 @@ TEST(every_texture_class_reaches_the_chosen_scale_at_2x_4x_and_8x) {
   }
 }
 
+// ---- Sharp font (report 93). A synthetic atlas in GS units (alpha 127 opaque): in the first line of glyphs, three letters-like
+// stems that touch, each 1 texel outline + 2 texels fill + 1 texel outline: A in columns 10..13, B in 14..17, C in 18..21.
+namespace {
+constexpr std::uint32_t kFs = texup::kSharpFontSide;
+constexpr std::uint32_t kFontDark = 0x7F1C1C1Cu, kFontFill = 0x7FDEDEDEu;
+
+void Stem(std::vector<std::uint32_t>& t, int x0, int y0, int y1) {
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x < x0 + 4; ++x) {
+      const bool inside = x > x0 && x < x0 + 3 && y > y0 && y < y1;
+      t[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] = inside ? kFontFill : kFontDark;
+    }
+}
+std::vector<std::uint32_t> StemAtlas() {
+  std::vector<std::uint32_t> t(kFs * kFs, 0);
+  for (int x0 = 10; x0 <= 18; x0 += 4) Stem(t, x0, 4, 18);
+  return t;
+}
+int CellOf(const std::vector<std::uint32_t>& cells, int x, int y) { return static_cast<int>((cells[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] >> 8) & 0xFF); }
+
+// A scan along row 11 through stem B at m output pixels per texel, composited over a mid grey (90).
+std::vector<float> ScanSharp(const std::vector<std::uint32_t>& cells, float opaque, float m) {
+  std::vector<float> line;
+  const int cell = CellOf(cells, 15, 11);
+  for (float x = 12.0f * m; x < 20.0f * m; x += 1.0f) {
+    const std::uint32_t s = texup::FontSharpSample(cells, kFs, kFs, (x + 0.5f) / m, 11.3f, cell, opaque, 0.6f / m);
+    const float a = static_cast<float>(s >> 24) / opaque;
+    line.push_back(90.0f * (1.0f - a) + static_cast<float>(s & 0xFF) * a);
+  }
+  return line;
+}
+// The widest of the line's high-contrast transitions, as contrast / steepest step (pixels).
+float WorstEdge(const std::vector<float>& line) {
+  float worst = 0.0f;
+  std::size_t i = 0;
+  while (i + 1 < line.size()) {
+    const float dir = line[i + 1] > line[i] ? 1.0f : -1.0f;
+    std::size_t j = i;
+    float step = 0.0f;
+    while (j + 1 < line.size() && (line[j + 1] - line[j]) * dir > 3.0f) {
+      step = std::max(step, (line[j + 1] - line[j]) * dir);
+      ++j;
+    }
+    const float contrast = std::fabs(line[j] - line[i]);
+    if (j > i && contrast > 50.0f) worst = std::max(worst, contrast / step);
+    i = j > i ? j : i + 1;
+  }
+  return worst;
+}
+}  // namespace
+
+TEST(sharp_font_is_one_atlas_by_exact_hash) {
+  CHECK(texup::IsSharpFont(texup::kSharpFontHash, 256, 256));
+  CHECK(!texup::IsSharpFont(texup::kSharpFontHash + 1, 256, 256));
+  CHECK(!texup::IsSharpFont(texup::kSharpFontHash ^ 0x8000000000000000ull, 256, 256));
+  CHECK(!texup::IsSharpFont(0, 256, 256));
+  CHECK(!texup::IsSharpFont(texup::kSharpFontHash, 256, 512));
+  CHECK(!texup::IsSharpFont(texup::kSharpFontHash, 512, 256));
+}
+
+TEST(sharp_font_cells_split_touching_glyphs_between_their_outlines) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, opaque);
+  CHECK_EQ(opaque, 127u);
+  CHECK_EQ(cells.size(), static_cast<std::size_t>(kFs) * kFs);
+  const int a = CellOf(cells, 11, 11), b = CellOf(cells, 15, 11), c = CellOf(cells, 19, 11);
+  CHECK(a != 0 && b != 0 && c != 0 && a != b && b != c && a != c);
+  CHECK_EQ(CellOf(cells, 13, 11), a);  // A's right outline stays A's
+  CHECK_EQ(CellOf(cells, 14, 11), b);  // B's left outline is B's
+  CHECK_EQ(CellOf(cells, 17, 11), b);
+  CHECK_EQ(CellOf(cells, 18, 11), c);
+  CHECK_EQ(CellOf(cells, 15, 30), 0);  // a line with no glyphs has no cell
+}
+
+TEST(sharp_font_takes_nothing_from_a_neighbouring_glyph_and_keeps_its_own_outline) {
+  auto atlas = StemAtlas();
+  for (int y = 4; y <= 18; ++y)  // A alone, then its neighbour B
+    for (int x = 18; x < 22; ++x) atlas[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] = 0;
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(atlas, kFs, kFs, opaque);
+  const int a = CellOf(cells, 11, 11);
+  for (float u = 14.0f; u < 18.0f; u += 0.05f)  // the whole of B, sampled as part of A's quad
+    CHECK_EQ(texup::FontSharpSample(cells, kFs, kFs, u, 11.5f, a, 127.0f, 0.05f) >> 24, 0u);
+  CHECK(texup::FontSharpSample(cells, kFs, kFs, 13.3f, 11.5f, a, 127.0f, 0.05f) >> 24 == 127u);  // A's own right outline is there
+  CHECK(texup::FontSharpSample(cells, kFs, kFs, 10.7f, 11.5f, a, 127.0f, 0.05f) >> 24 == 127u);  // and its left one
+}
+
+TEST(sharp_font_edges_are_under_two_pixels_at_1_7_2_3_and_3_4) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, opaque);
+  for (const float m : {1.7f, 2.3f, 3.4f}) {
+    const float edge = WorstEdge(ScanSharp(cells, static_cast<float>(opaque), m));
+    CHECK(edge > 0.0f);
+    CHECK(edge <= 1.9f);
+  }
+}
+
+TEST(sharp_font_outline_is_no_thicker_than_the_originals) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, opaque);
+  const int cell = CellOf(cells, 15, 11);
+  float outline = 0.0f, fill = 0.0f;  // texels along row 11 through stem B; the original: 2 and 2
+  for (int i = 0; i < 800; ++i) {
+    const float u = 12.0f + static_cast<float>(i) * 0.01f;
+    const std::uint32_t s = texup::FontSharpSample(cells, kFs, kFs, u, 11.5f, cell, 127.0f, 0.006f);
+    const float a = static_cast<float>(s >> 24) / 127.0f;
+    const float f = (static_cast<float>(s & 0xFF) - texup::kFontDarkLum) / (texup::kFontFillLum - texup::kFontDarkLum);
+    if (a <= 0.0f) continue;
+    fill += a * std::clamp(f, 0.0f, 1.0f) * 0.01f;
+    outline += a * (1.0f - std::clamp(f, 0.0f, 1.0f)) * 0.01f;
+  }
+  CHECK(outline <= 2.0f);
+  CHECK(outline >= 1.5f);
+  CHECK(fill >= 1.9f);
+  CHECK(fill <= 2.3f);
+}
+
+TEST(sharp_font_leaves_today_at_small_sizes_and_for_large_quads) {
+  // internal pixels per texel of the HUD's small letters: about 0.45 x 0.70 per step of the render scale
+  CHECK_EQ(texup::FontSharpWeight(1.0f / 1.36f, 1.0f / 2.1f, 15.0f, 22.0f), 0.0f);  // 3x
+  CHECK_EQ(texup::FontSharpWeight(1.0f / 0.9f, 1.0f / 1.4f, 15.0f, 22.0f), 0.0f);   // 2x
+  CHECK(texup::FontSharpWeight(1.0f / 1.81f, 1.0f / 2.8f, 15.0f, 22.0f) >= 0.99f);  // 4x
+  CHECK(texup::FontSharpWeight(1.0f / 3.6f, 1.0f / 5.6f, 15.0f, 22.0f) >= 0.99f);   // 8x
+  CHECK_EQ(texup::FontSharpWeight(0.25f, 0.25f, 256.0f, 22.0f), 0.0f);
+  CHECK_EQ(texup::FontSharpWeight(0.25f, 0.25f, 2e9f, 2e9f), 0.0f);  // no sample limits on the quad
+  const std::uint32_t today = 0x40123456u, sharp = 0x7FDEDEDEu;
+  CHECK_EQ(texup::FontSharpBlend(today, sharp, 0.0f), today);
+  CHECK_EQ(texup::FontSharpBlend(today, sharp, 1.0f), sharp);
+  CHECK_EQ(texup::FontSharpBlend(0x00000000u, sharp, 0.5f) & 0x00FFFFFFu, 0x00DEDEDEu);  // no dark fringe from a transparent sample
+}
+
 MINITEST_MAIN()

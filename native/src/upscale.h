@@ -112,4 +112,32 @@ inline bool IsScreenSpaceUi(const float* z, const float* q, int n, bool useQ) {
   return true;
 }
 
+// Sharp font (report 93): the game's small outlined font atlas, cut sharp from its 1x texels at draw time. One atlas, by the exact
+// content hash of its GS texture: nothing else is touched. HP2_FONT_SHARP=0 turns it off.
+constexpr std::uint64_t kSharpFontHash = 0xC45B333E1F415668ull;
+constexpr std::uint32_t kSharpFontSide = 256;  // the atlas is 256 x 256
+constexpr std::uint32_t kSharpFontRow = 24;    // texel rows per line of glyphs
+constexpr float kFontCovCut = 0.65f;   // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
+constexpr float kFontFillCut = 0.48f;  // fill / outline cut
+constexpr float kFontDarkLum = 28.0f, kFontFillLum = 222.0f;  // the atlas's outline and fill greys
+constexpr float kFontMaxQuad = 40.0f;  // widest / tallest sample range (texels) taken for one glyph
+inline bool IsSharpFont(std::uint64_t hash, std::uint32_t w, std::uint32_t h) { return hash == kSharpFontHash && w == kSharpFontSide && h == kSharpFontSide; }
+
+// The atlas rewritten for the sampler: byte 0 luminance, byte 1 the glyph cell's number (0: none), byte 3 alpha with `opaque` (the
+// atlas's largest alpha, returned) scaled to 255. Cells are found in the texels: per line of glyphs, the runs of bright columns; a
+// boundary halfway between two runs (between the two glyphs' outlines).
+std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t& opaque);
+
+// One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
+// transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.
+// FontSharp in gs_gpu.cpp mirrors this line by line.
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw);
+
+// How much of the sharp sample replaces today's: 0 below 1.4 internal pixels per texel (the glyph cannot get sharper there), 1 from
+// 1.8. fwx / fwy: texels per internal pixel. 0 also when the sample range (limW x limH texels) is not one glyph's.
+float FontSharpWeight(float fwx, float fwy, float limW, float limH);
+
+// Today's sample and the sharp one mixed by `w`, colour weighted by alpha.
+std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
+
 }  // namespace texup
