@@ -22,6 +22,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- HD textures: the faint line at the left of the speedometer is gone; edges of cut-out art that ends at one side are no longer blended into the other.
 - Fixed: a grey band beside the Select Car picture in 16:9 with "Side bars: Matched edges".
 - Fixed: a letter of the "locked car" text on Select Car was drawn far to the right.
 - A failed window resize, and the half-size dust pass switching itself off, are now written to the log.
