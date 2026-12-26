@@ -141,9 +141,13 @@ texup::ArtImage Icons() {
     set(f.x0 + 5, f.y0 + 10, kRed);  // the symbol's colour is read from the cell
   }
   for (int y = 60; y < 100; ++y) {
-    for (int x = 60; x < 100; ++x) set(x, y, (x + y) % 2 ? kGrey : kDarkGrey);  // a dithered body
+    for (int x = 80; x < 100; ++x) set(x, y, (x + y) % 2 ? kGrey : kDarkGrey);  // a dithered body
     for (int x = 104; x < 124; ++x) set(x, y, y == 80 || x == 104 ? kBlack : kGrey);  // lines of one texel
   }
+  for (const texup::IconPad& p : texup::kIconPads)
+    for (int y = p.y0; y < p.y1; ++y)
+      for (int x = p.x0; x < p.x1; ++x)
+        if (std::hypot(static_cast<float>(x) + 0.5f - p.cx, static_cast<float>(y) + 0.5f - p.cy) <= 12.5f) set(x, y, kGrey);
   const int i = Find(0x9F7EA023C25F3F04ull);
   texup::ArtImage img;
   CHECK(texup::BuildArt(i, px, img));
@@ -186,7 +190,7 @@ TEST(icon_dither_is_smoothed) {
   const texup::ArtImage a = Icons();
   // greys 90 and 49 texel by texel (swing 20.5 about 69.5): sigma 0.6 keeps 12 %, and half a grey level of rounding
   for (float v = 70; v < 90; v += 0.23f)
-    for (float u = 70; u < 90; u += 0.19f) CHECK(std::fabs(static_cast<float>(Red(At(a, u, v))) - 69.5f) <= 3.5f);
+    for (float u = 82; u < 98; u += 0.19f) CHECK(std::fabs(static_cast<float>(Red(At(a, u, v))) - 69.5f) <= 3.5f);
 }
 
 TEST(icon_lines_stay_black_with_no_light_fringe) {
@@ -195,6 +199,43 @@ TEST(icon_lines_stay_black_with_no_light_fringe) {
   CHECK(Red(At(a, 114.0f, 85.0f)) >= 88);   // the body beside it
   for (float u = 103.6f; u < 104.4f; u += 0.05f) CHECK(Red(At(a, u, 70.0f)) <= 6);  // across the black left edge
   CHECK_EQ(Alpha(At(a, 103.0f, 70.0f)), 0);
+}
+
+TEST(icon_pads_are_round_with_an_even_rim) {
+  const texup::ArtImage a = Icons();
+  for (const texup::IconPad& p : texup::kIconPads)
+    for (int k = 0; k < 16; ++k) {  // radius 12.3, black for the outer 1.1 texels, in every direction
+      const float t = static_cast<float>(k) * 0.3927f;
+      float edge = 0, rim = 0;
+      for (float r = 9; r < 14; r += 1.0f / 64) {
+        const std::uint32_t s = At(a, p.cx + r * std::cos(t), p.cy + r * std::sin(t));
+        if (Alpha(s) <= 63) break;
+        edge = r;
+        if (Red(s) < 45) rim += 1.0f / 64;  // halfway grey to black
+      }
+      CHECK(std::fabs(edge - texup::kIconPadRadius) < 0.1f);
+      CHECK(std::fabs(rim - texup::kIconRim) < 0.2f);
+    }
+}
+
+TEST(icon_stick_ball_is_round_and_its_arrow_white) {
+  const texup::ArtImage a = Icons();
+  for (const float t : {3.1416f, 3.9270f, 4.1888f}) {  // left and up left of the right stick's ball (63.5, 15.5)
+    float r = 6;
+    while (r < 11 && Alpha(At(a, 63.5f + r * std::cos(t), 15.5f + r * std::sin(t))) > 63) r += 1.0f / 64;
+    CHECK(std::fabs(r - texup::kIconBallRadius) < 0.1f);
+  }
+  CHECK_EQ(At(a, 63.5f, 23.0f) & 0xFFFFFFu, 0xFFFFFFu);  // inside the down arrow
+  CHECK_EQ(At(a, 71.5f, 6.0f) & 0xFFFFFFu, 0xFFFFFFu);   // the letter's stem
+}
+
+TEST(icon_menu_arrow_edges_are_straight) {
+  const texup::ArtImage a = Icons();
+  for (float u = 6; u < 22; u += 0.37f) {  // the upper edge runs from (4.5, 6) to (24, 12.8)
+    float v = 4;
+    while (v < 20 && Alpha(At(a, u, v)) <= 63) v += 1.0f / 64;
+    CHECK(std::fabs(v - (6 + (u - 4.5f) * 6.8f / 19.5f)) < 0.12f);
+  }
 }
 
 TEST(icon_wheel_and_pedals_stay_as_today) {
