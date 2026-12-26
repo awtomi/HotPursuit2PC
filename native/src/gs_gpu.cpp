@@ -3280,6 +3280,9 @@ gpuscale::StringPieces g_popupBoxes;  // textured race HUD glyphs of this frame 
 gpuscale::PopupSet g_popups;          // the speed pop-up(s) of the last frames: kept inside the right edge
 gpuscale::KeptRunSet g_movedRuns[2];  // runs whose box moves: [0] left (-64), [1] right (+64); remembered 30 frames
 std::vector<gpuscale::HudBox> g_uiBoxes, g_uiGroupBoxes;  // menu elements of this frame; the corner groups found in the last one
+std::vector<std::uint8_t> g_uiUnplaced;  // one per g_uiBoxes: a depth-masked 2D piece no rule has moved (gpuscale::UiGroupShowsUnplaced)
+std::uint32_t g_uiPage = 0;              // the frame page those pieces were drawn to
+gpuscale::UiHold g_uiHold;               // a frame with a corner piece at its 4:3 place is not shown; HP2_UI_NOHOLD=1 turns it off
 std::vector<int> g_uiGroupDir;
 std::vector<std::uint64_t> g_uiGroupSeen;  // the drawn frame each corner group was last found in (kept 8 frames: the game draws some elements every other frame)
 // A corner panel lifted clear of the elements it covers (gpuscale::UiPanelLift: the main menu's now-playing banner over the Help
@@ -3484,7 +3487,20 @@ void HudFrameEnd() {
 #ifdef HP2_AUTOPILOT
     NoteScreenPresent(screenChanged, static_cast<int>(g_uiBoxes.size()));
 #endif
+    {
+      static const bool noHold = std::getenv("HP2_UI_NOHOLD") != nullptr;
+      bool unplaced = false;
+      for (int i = 0; i < k && !unplaced; ++i) unplaced = gpuscale::UiGroupShowsUnplaced(gb[i], g_uiBoxes.data(), g_uiUnplaced.data(), static_cast<int>(g_uiBoxes.size()));
+      g_uiHold.Frame(screenChanged, unplaced && !noHold, g_uiPage);
+#ifdef HP2_AUTOPILOT
+      if (static int noted = 0; unplaced && g_uiHold.since < gpuscale::UiHold::kFrames && noted < 100) {
+        ++noted;
+        DiagNote("ui-hold: frame %llu screen %08x since %d held %d page %u", static_cast<unsigned long long>(g_frames), static_cast<unsigned>(g_screenHash.load()), g_uiHold.since, g_uiHold.held, g_uiPage);
+      }
+#endif
+    }
     g_uiBoxes.clear();
+    g_uiUnplaced.clear();
   }
   g_fePrev = g_feCur;
   if (g_feCur >= 10) g_feSeen = g_frames;
@@ -3833,7 +3849,13 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     // took over the shift of the logo still drawn while the screen came in)
     static const std::uint32_t kAutosave = screenstate::Hash("Autosave");
     const bool piece = g_screenHash != kAutosave && gpuscale::UiGroupPiece(g_screenPause, zlo, ((st.zbuf >> 32) & 1) != 0);
-    if (piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f) g_uiBoxes.push_back(box);
+    const bool listed = piece && g_uiBoxes.size() < 768 && xb <= 456.f && xb - xa <= 150.f && yb - ya <= 100.f;
+    if (listed) {
+      g_uiBoxes.push_back(box);
+      g_uiUnplaced.push_back(((st.zbuf >> 32) & 1) != 0 && zlo >= 0.003f ? 1 : 0);
+      g_uiPage = static_cast<std::uint32_t>(st.frame & 0x1FF);
+    }
+    const auto placed = [&] { if (listed) g_uiUnplaced.back() = 0; };
     static const bool noGroups = std::getenv("HP2_UI_NOGROUPS") != nullptr;
     for (std::size_t k = 0; k < g_uiGroupBoxes.size() && piece && !noGroups && !holdShift; ++k) {
       const gpuscale::HudBox& gb = g_uiGroupBoxes[k];
@@ -3857,6 +3879,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
           }
         }
         for (int i = 0; i < n; ++i) { g[i].x += 64.f * static_cast<float>(g_uiGroupDir[k]); g[i].y -= dy; }
+        placed();
         st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
         return true;
       }
@@ -3871,6 +3894,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     if (!holdShift && !noPauseAnchor && panelScreen && !(zlo >= 0.99f && ((st.zbuf >> 32) & 1))) {
       if (const int dir = gpuscale::PanelScreenCornerShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dir != 0) {
         for (int i = 0; i < n; ++i) g[i].x += 64.f * static_cast<float>(dir);
+        placed();
         st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
         return true;
       }
@@ -3881,6 +3905,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
     if (pm == UiMode::ShiftLeft || pm == UiMode::ShiftRight) {
       if (std::FILE* lf = HudLogFile()) { std::fprintf(lf, "picture: clock %llu x %.1f..%.1f y %.1f..%.1f tex %ux%u dir %d\n", static_cast<unsigned long long>(g_clock), xa, xb, ya, yb, tex.w, tex.h, pm == UiMode::ShiftLeft ? -1 : 1); std::fflush(lf); }
       for (int i = 0; i < n; ++i) g[i].x += pm == UiMode::ShiftLeft ? -64.f : 64.f;
+      placed();
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       return true;
     }
@@ -4833,6 +4858,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
     return true;
   };
   if (hold) return unchanged();  // (the picture from before the change of scale; there may be no target yet)
+  if (g_uiHold.Skip(page) && g_newest >= 0) return unchanged();  // (a corner piece still at its 4:3 place: report 108)
   const repeat::Shown now{t, t->drawSerial, g_targetEpoch, dispfb, x, y, w, h, g_scale};
   if (!everyRefresh && now == last && g_newest >= 0) return unchanged();
   Picture& p = g_pictures[g_next];

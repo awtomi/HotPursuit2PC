@@ -1137,6 +1137,35 @@ TEST(only_select_car_to_select_track_is_handed_on_at_a_drawing_dma) {
   CHECK(!last.Take("Select Car", true));  // back: at the refresh
 }
 
+// Report 108, the logged sequence: pause entry. Frame 5141 (changed, no logo group yet) and 5142 draw the logo 64..170 x 28..72;
+// its group is learned from 5142, so 5142 itself showed it at its 4:3 place.
+TEST(frame_with_an_unplaced_corner_piece_is_not_shown) {
+  const gpuscale::HudBox boxes[] = {{64.f, 120.f, 28.f, 72.f}, {118.f, 170.f, 30.f, 70.f}};
+  const std::uint8_t unplaced[] = {1, 1}, moved[] = {0, 0};
+  const gpuscale::HudBox logo = {64.f, 170.f, 28.f, 72.f};
+  CHECK(gpuscale::UiGroupShowsUnplaced(logo, boxes, unplaced, 2));
+  CHECK(!gpuscale::UiGroupShowsUnplaced(logo, boxes, moved, 2));
+  const gpuscale::HudBox tiny = {64.f, 72.f, 28.f, 36.f}, junk = {-40.f, 170.f, 28.f, 72.f};
+  CHECK(!gpuscale::UiGroupShowsUnplaced(tiny, boxes, unplaced, 2));  // (too small to see)
+  CHECK(!gpuscale::UiGroupShowsUnplaced(junk, boxes, unplaced, 2));  // (off the band: 3D menu junk)
+  gpuscale::UiHold h;
+  h.Frame(false, true, 0);  // no screen change seen yet: nothing is held
+  CHECK(!h.Skip(0));
+  h.Frame(true, false, 0);  // 5141: the screen changes
+  CHECK(!h.Skip(0));
+  h.Frame(false, true, 0);  // 5142: the logo still at its 4:3 place
+  CHECK(!h.Skip(140));      // (the other buffer is on the display)
+  CHECK(h.Skip(0));         // its own picture is not shown, once
+  CHECK(!h.Skip(0));
+  h.Frame(false, true, 140);
+  h.Frame(false, true, 0);  // a third: over the limit, shown
+  CHECK(h.held == gpuscale::UiHold::kMax);
+  h.Frame(true, false, 0);
+  for (int i = 0; i < gpuscale::UiHold::kFrames; ++i) h.Frame(false, false, 0);
+  h.Frame(false, true, 0);  // long after the change: shown
+  for (int i = 0; i < gpuscale::UiHold::kPresents; ++i) CHECK(!h.Skip(0));
+}
+
 TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
   for (const char* name : {"Events Unlocked", "Reward menu", "Race Results", "Best Lap Times", "Best Total Times", "End Game Menu", "Autosave"}) CHECK(screenstate::IsAfterRace(name));
   CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)

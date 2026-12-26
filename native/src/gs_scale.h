@@ -1108,4 +1108,41 @@ inline float AsphaltLodBias(float kb) {
   return v < -3.0f ? -3.0f : (v > -0.75f ? -0.75f : v);
 }
 
+// Corner groups are learned from a finished frame and place the next one, so a piece's first frame has no group yet and shows it
+// at its 4:3 place (report 108). Whether this frame's `group` has such a piece: a member of `boxes` marked in `unplaced` (a depth-
+// masked 2D piece no rule moved) inside it. Only groups that can be seen: 16 x 16 at least, on the 512 x 448 picture's band (the
+// 3D menus form sub-pixel and off-picture groups all the time).
+inline bool UiGroupShowsUnplaced(const HudBox& group, const HudBox* boxes, const std::uint8_t* unplaced, int n) {
+  if (group.x1 - group.x0 < 16.f || group.y1 - group.y0 < 16.f || group.x0 < 56.f || group.x1 > 456.f || group.y0 < 0.f || group.y1 > 448.f) return false;
+  for (int i = 0; i < n; ++i)
+    if (unplaced[i] && boxes[i].x0 >= group.x0 - 0.5f && boxes[i].x1 <= group.x1 + 0.5f && boxes[i].y0 >= group.y0 - 0.5f && boxes[i].y1 <= group.y1 + 0.5f) return true;
+  return false;
+}
+
+// Such a frame is not shown: the picture before it stays for that refresh. Only in the first kFrames drawn frames of a screen and
+// kMax times at most, so nothing can freeze the picture. The frame's page may be shown at this refresh or at a later one
+// (double buffer), so the order to skip it stays for kPresents refreshes.
+struct UiHold {
+  static constexpr int kFrames = 8, kMax = 2, kPresents = 4;
+  int since = kFrames, held = 0, ttl = 0;
+  std::uint32_t page = 0;
+  void Frame(bool changed, bool unplaced, std::uint32_t drawnPage) {  // the end of a drawn frame
+    if (changed) since = held = 0;
+    if (since >= kFrames) return;
+    ++since;
+    if (unplaced && held < kMax) {
+      ++held;
+      page = drawnPage;
+      ttl = kPresents;
+    }
+  }
+  bool Skip(std::uint32_t shownPage) {  // a refresh about to show `shownPage`
+    if (ttl <= 0) return false;
+    --ttl;
+    if (shownPage != page) return false;
+    ttl = 0;
+    return true;
+  }
+};
+
 }  // namespace gpuscale
