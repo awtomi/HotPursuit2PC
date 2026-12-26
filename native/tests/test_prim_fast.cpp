@@ -7,6 +7,41 @@
 
 using primfast::SameBatch;
 
+namespace {
+struct Key {
+  int id = 0;
+  float taps = 0;
+};
+// Add's tail on toy keys: a batch of primitives, a limit of three, draws counted.
+struct Batch {
+  primfast::BatchSerial serial;
+  Key key;
+  int size = 0, draws = 0;
+  bool kept = false, rebuilt = false;
+
+  // One primitive with key `k`, memoised as `memoSerial` (0: not memoised). `grew`: a target grew and drew the batch first.
+  void Add(Key k, std::uint64_t memoSerial, bool memoHit, bool grew = false) {
+    std::optional<Key> own;
+    kept = serial.Keeps(memoHit, size != 0, memoSerial, k.taps, key.taps);
+    rebuilt = false;
+    if (!kept) own = k;
+    if (grew) Draw();
+    serial.Join(
+        key, own, kept, memoSerial != 0, memoSerial, [this] { return size != 0; },
+        [this](const Key& a) { return a.id != key.id || a.taps != key.taps; }, [this] { return size + 1 > 3; }, [this] { Draw(); },
+        [&] {
+          own = k;
+          rebuilt = true;
+        });
+    ++size;
+  }
+  void Draw() {
+    if (size != 0) ++draws;
+    size = 0;
+  }
+};
+}  // namespace
+
 TEST(batch_key_is_kept_only_when_everything_holds) {
   CHECK(SameBatch(true, true, 7, 7, 2.f, 2.f));
   CHECK(!SameBatch(false, true, 7, 7, 2.f, 2.f));  // the state, texture, scale or an epoch changed
@@ -37,6 +72,72 @@ TEST(a_check_logs_the_first_one_and_the_first_mismatches) {
   CHECK(logged == 20);
   CHECK(c.checked == 32);
   CHECK(c.mismatches == 30);
+}
+
+TEST(the_first_primitive_stores_its_key_and_the_next_one_of_the_memo_keeps_it) {
+  Batch b;
+  b.Add({1, 2.f}, 5, false);
+  CHECK(!b.kept);
+  CHECK(b.key.id == 1);
+  CHECK(b.serial.proven == 5);
+  b.Add({1, 2.f}, 5, true);
+  CHECK(b.kept);
+  CHECK(!b.rebuilt);
+  CHECK(b.draws == 0);
+  CHECK(b.size == 2);
+}
+
+TEST(a_kept_key_is_stored_again_when_the_batch_was_drawn_after_all) {
+  Batch b;
+  b.Add({1, 2.f}, 5, false);
+  b.Add({1, 2.f}, 5, true);
+  b.Add({1, 2.f}, 5, true);
+  b.key.id = 99;  // (only a store can put 1 back)
+  b.Add({1, 2.f}, 5, true);  // the fourth: over the limit of three
+  CHECK(b.kept);
+  CHECK(b.rebuilt);
+  CHECK(b.draws == 1);
+  CHECK(b.key.id == 1);
+  b.key.id = 99;
+  b.Add({1, 2.f}, 5, true, true);  // a target grew
+  CHECK(b.kept);
+  CHECK(b.rebuilt);
+  CHECK(b.draws == 2);
+  CHECK(b.key.id == 1);
+}
+
+TEST(after_a_draw_from_elsewhere_the_key_is_not_kept) {
+  Batch b;
+  b.Add({1, 2.f}, 5, false);
+  b.Draw();
+  b.key.id = 99;
+  b.Add({1, 2.f}, 5, true);
+  CHECK(!b.kept);
+  CHECK(b.key.id == 1);
+}
+
+TEST(a_serial_is_only_as_good_as_the_last_primitive) {
+  Batch b;
+  b.Add({1, 2.f}, 5, false);
+  b.Add({1, 2.f}, 0, false);  // not memoised, same key: joins, proves nothing
+  CHECK(b.serial.proven == 0);
+  b.Add({1, 2.f}, 5, true);
+  CHECK(!b.kept);
+  CHECK(b.serial.proven == 5);  // (equal to the batch's key: proven again without a draw)
+  CHECK(b.draws == 0);
+  b.Add({2, 2.f}, 6, false);  // the memo filled anew with another key
+  CHECK(b.draws == 1);
+  CHECK(b.key.id == 2);
+  CHECK(b.serial.proven == 6);
+}
+
+TEST(a_box_is_handed_on_only_while_the_vertices_stayed) {
+  primfast::HandOver h;
+  const int box = 1;
+  CHECK(h.Known(true, box) == &box);
+  CHECK(h.Known(false, box) == nullptr);
+  h.moved = true;
+  CHECK(h.Known(true, box) == nullptr);
 }
 
 MINITEST_MAIN()

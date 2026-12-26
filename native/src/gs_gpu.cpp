@@ -2896,8 +2896,7 @@ struct KeyMemo {
   u64 serial = 0;  // names the content of `key`: counted up at each store
 };
 KeyMemo g_keyMemo;
-// The serial of the memo's key that g_key was last proven equal to in every field SameKey reads, the taps apart (0: none).
-u64 g_keySerial = 0;
+primfast::BatchSerial g_batchSerial;  // what g_key is proven equal to (prim_fast.h)
 primfast::Check g_keyCheck;  // HP2_PRIM_CHECK
 
 // HP2_PRIM_CHECK: the batch's key was kept; the full way (the memo's key copied, the taps set) must say the same.
@@ -2960,7 +2959,7 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   float taps = gpuscale::HdTapsForDepth(g_hdFilter, base.c.hd[2], maxZ);
   if (base.frontEnd) [[unlikely]] taps = FrontEndTaps(taps, v, n);
   // Kept: the open batch's key is this primitive's already (prim_fast.h), so it is neither copied nor compared.
-  const bool kept = primfast::g_on && primfast::SameBatch(hit, !g_verts.empty(), m.serial, g_keySerial, taps, g_key.c.hd[2]);
+  const bool kept = primfast::g_on && g_batchSerial.Keeps(hit, !g_verts.empty(), m.serial, taps, g_key.c.hd[2]);
   if (!kept) {
     if (hit && primfast::g_on) own.emplace(m.key);
     own->c.hd[2] = taps;
@@ -2974,15 +2973,13 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   Depth* const ds = use.ds;
   if (rows > rt->rows) GrowTarget(rt, rows);
   if (ds && ds->rows < std::min(rt->rows, ds->h)) GrowDepth(ds, rt->rows);
-  if (!g_verts.empty() && ((!kept && !SameKey(*own, g_key)) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
-  if (g_verts.empty()) {
-    if (kept) {  // (drawn just above: stored again, as the full way does)
-      own.emplace(m.key);
-      own->c.hd[2] = taps;
-    }
-    g_key = *own;
-  }
-  g_keySerial = memoHolds ? m.serial : 0;
+  g_batchSerial.Join(
+      g_key, own, kept, memoHolds, m.serial, [] { return !g_verts.empty(); }, [](const Key& a) { return !SameKey(a, g_key); },
+      [n] { return g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices; }, [] { Flush(); },
+      [&] {  // (drawn just above: stored again, as the full way does)
+        own.emplace(m.key);
+        own->c.hd[2] = taps;
+      });
   if (const int used = std::min(rows, rt->h); used > rt->usedRows) {  // (CoversPages answers change with it)
     rt->usedRows = used;
     ++g_targetEpoch;
@@ -3837,12 +3834,12 @@ void FrontEndClip(State& st, const Texture& tex, float xa, float xb, float ya, f
 }
 
 // The box of a primitive as it came in (report 97): Triangle and Sprite work it out once and hand it to HudEdges as well, unless a
-// rule has moved the vertices since. g_movedInPlace: set where a rule writes them and can still leave the primitive to the rules
+// rule has moved the vertices since. g_handOver.moved: set where a rule writes them and can still leave the primitive to the rules
 // after it (SelectCarWide growing the podium); every other rule that writes them answers true, and HudEdges is not reached.
 struct Box {
   float x0, x1, y0, y1;
 };
-bool g_movedInPlace = false;
+primfast::HandOver g_handOver;
 
 void Bounds(const GpuVertex* g, int n, float& x0, float& x1, float& y0, float& y1) {  // (before anything moves it)
   x0 = x1 = g[0].x;
@@ -4046,7 +4043,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
         g[i].a = 0.f;  // (outer vertices fade to A = 0: no vertical cut against the black margins; no clamp, which smeared a dark edge texel)
         if (fst) g[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
         else g[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
-        g_movedInPlace = true;
+        g_handOver.moved = true;
       }
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     }
@@ -4301,7 +4298,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   float gx0, gx1, gy0, gy1;
   Bounds(g, 3, gx0, gx1, gy0, gy1);
   const Box box = {gx0, gx1, gy0, gy1};
-  g_movedInPlace = false;
+  g_handOver.moved = false;
   const char* path = "hud";
   // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
   const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
@@ -4311,7 +4308,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 3, primfast::g_on && !g_movedInPlace ? &box : nullptr);
+    HudEdges(s2, tex, g, 3, g_handOver.Known(primfast::g_on, box));
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
@@ -4339,7 +4336,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
   const Box box = {gx0, gx1, gy0, gy1};
-  g_movedInPlace = false;
+  g_handOver.moved = false;
   if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
   const char* path = "hud";
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
@@ -4347,7 +4344,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   } else if (FeGrid(s2, tex, g, 6)) { path = "fegrid";
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 6, primfast::g_on && !g_movedInPlace ? &box : nullptr);
+    HudEdges(s2, tex, g, 6, g_handOver.Known(primfast::g_on, box));
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);
