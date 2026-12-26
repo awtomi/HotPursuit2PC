@@ -277,16 +277,24 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
 // rows 104..126, the same atlas; its dot x 404..413, rows 108..123, a 16 x 16 texture (blinks). The date has room to column 330.
 constexpr float kArrestSplitCol = 330.f;
 inline float ArrestTextShift(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
-  // The stars panel (X marks, strips, stars: 16-row textures) is drawn on this screen too, 16 rows lower than in the race (rows
-  // 91..106, sharing two rows with "REC" as in 4:3): to the right with the rest, at any row it slides to in the upper part.
-  if (texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && b.x0 >= 200.f && b.y0 < 160.f && b.y1 - b.y0 <= 60.f && b.x1 - b.x0 <= 128.f)
-    return 64.f;
   if (b.x1 - b.x0 > 40.f) return 0.f;  // (no glyph or dot)
   const float cx = 0.5f * (b.x0 + b.x1);
   const bool glyph = texW == 256 && texH == 256, dot = texW == 16 && texH == 16;
   if ((glyph || dot) && b.y0 >= 102.5f && b.y1 <= 127.5f) return cx < kArrestSplitCol ? 0.f : 64.f;
   if (glyph && b.y0 >= 332.5f && b.y1 <= 357.5f) return cx < kArrestSplitCol ? -64.f : 64.f;
   return 0.f;
+}
+
+// The stars panel on the arrest picture is not drawn (report 118; Tomi: the race keeps it). Its pieces by their textures, all 16
+// rows high: the strips with the star slots and dim X marks (128 x 16, the texture changes), stars (32 x 16), and the lit X
+// (16 x 16, known by its texels, so that the REC dot, 16 x 16 too, never goes). Measured (report 95): rows 91..106 on that screen,
+// 75..90 in the race, columns 327..436 (4:3 spreads them to 512). Only inside the rows the arrest picture covers (picY0..picY1),
+// so a split screen half without that picture keeps its panel.
+constexpr std::uint64_t kPanelCrossHash = 0xC08F322C21826095ull;
+inline bool ArrestPanelPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH, std::uint64_t hash, float picY0, float picY1) {
+  const bool texture = texH == 16 && (texW == 32 || texW == 128 || texW == 256 || (texW == 16 && hash == kPanelCrossHash));
+  return texture && b.y0 >= 74.5f && b.y0 <= 91.5f && b.x0 >= 180.f && b.x1 <= 512.f && b.x1 - b.x0 <= 128.f && b.y0 >= picY0 - 1.f &&
+         b.y1 <= picY1 + 1.f;
 }
 
 // Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
