@@ -127,7 +127,7 @@ constexpr SharpFont kSharpFonts[] = {
     {0xC45B333E1F415668ull, 256, 256, 24},  // lists, Help, track facts, "Coastal Parklands"
     {0xA483995FEB1A5199ull, 128, 256, 20},  // race HUD: lap, lead / trail, record, current and their digits
     {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true},  // heavy condensed: menu text (report 119)
-    {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true},  // italic, 42-row lines: menu screens (report 119)
+    {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true},  // upright condensed, 42-row lines: menu screens (report 119)
 };
 constexpr int kSharpFontCount = 4;
 constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline

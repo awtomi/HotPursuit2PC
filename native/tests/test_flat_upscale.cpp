@@ -816,14 +816,14 @@ TEST(cell_exact_sampling_keeps_a_neighbours_outline_out_of_a_quad_that_starts_ea
 
 // The menu fonts (report 119). Both have the outline drawn in and lines split by empty rows, so row is 0.
 TEST(sharp_font_menu_atlases_are_cell_exact_everywhere) {
-  const int menu = texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 256), italic = texup::SharpFontIndex(0x16BD31EBF8755231ull, 256, 512);
-  CHECK(menu >= 0 && italic >= 0 && menu != italic);
-  if (menu < 0 || italic < 0) return;
-  for (const int i : {menu, italic}) {
+  const int menu = texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 256), tall = texup::SharpFontIndex(0x16BD31EBF8755231ull, 256, 512);
+  CHECK(menu >= 0 && tall >= 0 && menu != italic);
+  if (menu < 0 || tall < 0) return;
+  for (const int i : {menu, tall}) {
     CHECK_EQ(texup::kSharpFonts[i].row, 0u);
     CHECK(texup::kSharpFonts[i].cellExact && !texup::kSharpFonts[i].keepMenus);
   }
-  CHECK(texup::kSharpFonts[italic].maxQuad >= 44.0f);
+  CHECK(texup::kSharpFonts[tall].maxQuad >= 44.0f);
   CHECK_EQ(texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 512), -1);
   CHECK_EQ(texup::SharpFontIndex(0x888272A778F402A9ull, 512, 512), -1);  // title font: not proven by a log, fill 255
 }
