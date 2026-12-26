@@ -119,6 +119,20 @@ inline float HudEdgeShift(float x0, float x1, float frameW) {
   return 0.f;
 }
 
+// A piece that flies from the picture's centre to its place in a corner group (report 108): its 16:9 shift from where it is on the
+// path - 0 at `start`, `full` at `edge` and beyond, linear between, so there is no step and no memory of earlier frames.
+// `edge` may lie on either side of `start`; take it no farther than the resting centre, so that a resting piece has the full shift.
+// The limits, from report 95's per-refresh paths (whole columns; box centres). Stars: flights start at 235 .. 257.5 and rest at
+// 393.5 / 404.5 / 416 (X mark 352.5). Wrong-way sign: starts at 229 (box 199..259), rests at 166.5 (box 155..178).
+constexpr float kStarsStartCol = 258.f;
+constexpr float kStarsEdgeCol = 330.f;  // the right zone's edge (HudEdgeShift)
+constexpr float kSignStartCol = 229.f;
+constexpr float kSignEdgeCol = 168.f;
+inline float FlyInShift(float centre, float start, float edge, float full) {
+  const float t = (centre - start) / (edge - start);
+  return full * (t <= 0.f ? 0.f : t >= 1.f ? 1.f : t);
+}
+
 // Strings of centred text in a race (ADR 0021 addendum). A message such as "You took 7th place" is wider than the dead zone, so
 // the per-glyph rule above would send its outer glyphs to the edges and split it. The HUD primitives of a frame (pre-shift
 // boxes) are joined into runs (same row, small gaps); a run whose box as a whole stays put keeps all its glyphs where they are
@@ -244,6 +258,19 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   for (int i = 0; i < n; ++i)
     if (cx >= runs[i].x0 - 4.f && cx <= runs[i].x1 + 4.f && cy >= runs[i].y0 - 4.f && cy <= runs[i].y1 + 4.f) return true;
   return false;
+}
+
+// Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
+// 3A7980E1 256x256, the large HUD fonts 512x512 and up; report 93). The HUD's icons are not (stars 32x16, X mark 16x16, map marks
+// 8x8 / 32x32, wrong-way sign 128x128, the panel's strips 128x16): none of them may join a string (report 108).
+inline bool GlyphAtlasSize(std::uint32_t texW, std::uint32_t texH) { return texW >= 128 && texH >= 256; }
+
+// The stars panel at the top right: its strips, X marks and stars (landed, and flying in: they fly with their top on the row) are
+// drawn from 16-row textures with their top at row 75 (report 108, probe frames 11070..11849). One group at the right: neither a
+// string nor a kept run may decide for one of its pieces (a star in flight: FlyInShift).
+inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && std::fabs(b.y0 - 75.f) <= 0.5f && b.x0 >= 200.f &&
+         b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
 }
 
 // One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
