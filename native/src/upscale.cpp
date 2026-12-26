@@ -762,4 +762,118 @@ bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, s
   return true;
 }
 
+std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque) {
+  opaque = 0;
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  if (n == 0 || row == 0 || rgba.size() < n) return {};
+  for (std::size_t i = 0; i < n; ++i) opaque = std::max<std::uint32_t>(opaque, rgba[i] >> 24);
+  if (opaque == 0) return {};
+  std::vector<std::uint32_t> out(n);
+  std::vector<std::uint8_t> bright(n, 0);
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint32_t t = rgba[i];
+    const std::uint32_t lum = (299 * (t & 0xFF) + 587 * ((t >> 8) & 0xFF) + 114 * ((t >> 16) & 0xFF) + 500) / 1000;
+    const std::uint32_t a = ((t >> 24) * 255 + opaque / 2) / opaque;
+    out[i] = (a << 24) | lum;
+    bright[i] = static_cast<std::uint8_t>(a > 191 && lum > 100);
+  }
+  struct Run { int x0, x1, low; };  // bright columns x0..x1; low: the lowest bright row within the line
+  std::uint32_t id = 0;
+  const int half = static_cast<int>(row / 2);
+  for (std::uint32_t y0 = 0; y0 + row <= h; y0 += row) {
+    std::vector<Run> runs;
+    for (int x = 0; x < static_cast<int>(w); ++x) {
+      int low = -1;
+      for (std::uint32_t y = 0; y < row; ++y)
+        if (bright[static_cast<std::size_t>(y0 + y) * w + static_cast<std::size_t>(x)]) low = static_cast<int>(y);
+      if (low < 0) continue;
+      if (!runs.empty() && runs.back().x1 == x - 1) {
+        runs.back().x1 = x;
+        runs.back().low = std::max(runs.back().low, low);
+      } else {
+        runs.push_back({x, x, low});
+      }
+    }
+    // the two marks of a double quote are one glyph: both narrow, both in the upper half, close together
+    for (std::size_t i = 0; i + 1 < runs.size();) {
+      Run& a = runs[i];
+      const Run& b = runs[i + 1];
+      if (a.low < half && b.low < half && a.x1 - a.x0 < 3 && b.x1 - b.x0 < 3 && b.x0 - a.x1 <= 4) {
+        a.x1 = b.x1;
+        runs.erase(runs.begin() + static_cast<std::ptrdiff_t>(i + 1));
+      } else {
+        ++i;
+      }
+    }
+    int left = 0;
+    for (std::size_t i = 0; i < runs.size() && id < 255; ++i) {
+      const int right = i + 1 < runs.size() ? (runs[i].x1 + runs[i + 1].x0 + 1) / 2 : static_cast<int>(w);
+      ++id;
+      for (std::uint32_t y = y0; y < y0 + row; ++y)
+        for (int x = left; x < right; ++x) out[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] |= id << 8;
+      left = right;
+    }
+  }
+  return out;
+}
+
+std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw) {
+  if (w == 0 || h == 0 || cell == 0 || cells.size() < static_cast<std::size_t>(w) * h) return 0;
+  const float fu = u - 0.5f, fv = v - 0.5f;
+  const float flx = std::floor(fu), fly = std::floor(fv);
+  float wx[4], wy[4];
+  CatmullRom(fu - flx, wx);
+  CatmullRom(fv - fly, wy);
+  const int bx = static_cast<int>(flx) - 1, by = static_cast<int>(fly) - 1;
+  float A = 0, F = 0;
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 4; ++i) {
+      const int sx = bx + i, sy = by + j;
+      if (sx < 0 || sy < 0 || sx >= static_cast<int>(w) || sy >= static_cast<int>(h)) continue;
+      const std::uint32_t t = cells[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
+      if (static_cast<int>((t >> 8) & 0xFF) != cell) continue;
+      const float wa = wx[i] * wy[j] * (static_cast<float>(t >> 24) / 255.0f);
+      A += wa;
+      F += wa * std::clamp((static_cast<float>(t & 0xFF) - kFontDarkLum) / (kFontFillLum - kFontDarkLum), 0.0f, 1.0f);
+    }
+  const float cov = Smooth(kFontCovCut - hw, kFontCovCut + hw, A);
+  if (cov <= 0.0f) return 0;
+  const float fill = Smooth(kFontFillCut - hw, kFontFillCut + hw, std::clamp(F / std::max(A, 0.02f), 0.0f, 1.0f));
+  const std::uint32_t c = static_cast<std::uint32_t>(std::floor(kFontDarkLum + (kFontFillLum - kFontDarkLum) * fill + 0.5f));
+  const std::uint32_t a = static_cast<std::uint32_t>(std::floor(cov * opaque + 0.5f));
+  return (a << 24) | (c << 16) | (c << 8) | c;
+}
+
+float FontSharpWeight(float fwx, float fwy, float limW, float limH) {
+  if (!(limW <= kFontMaxQuad && limH <= kFontMaxQuad)) return 0.0f;
+  return Smooth(1.4f, 1.8f, 1.0f / std::max({fwx, fwy, 1e-4f}));
+}
+
+std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
+                             float fwx, float fwy, float opaque) {
+  const float weight = FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1]);
+  if (weight <= 0.0f) return today;
+  const auto mx = static_cast<std::uint32_t>(std::clamp((lim[0] + lim[2]) * 0.5f, 0.0f, 255.0f));
+  const auto my = static_cast<std::uint32_t>(std::clamp((lim[1] + lim[3]) * 0.5f, 0.0f, 255.0f));
+  if (mx >= w || my >= h || cells.size() < static_cast<std::size_t>(w) * h) return today;
+  const int cell = static_cast<int>((cells[static_cast<std::size_t>(my) * w + mx] >> 8) & 0xFF);
+  if (cell == 0) return today;
+  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f));
+  const bool past = u < lim[0] || u > lim[2] || v < lim[1] || v > lim[3];
+  return FontSharpBlend(today, sharp, past ? 1.0f : weight);
+}
+
+std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w) {
+  if (w <= 0.0f) return today;
+  const float a0 = static_cast<float>(today >> 24) * (1.0f - w), a1 = static_cast<float>(sharp >> 24) * w;
+  const float a = a0 + a1;
+  if (a <= 0.0f) return 0;
+  std::uint32_t out = static_cast<std::uint32_t>(std::floor(a + 0.5f)) << 24;
+  for (int k = 0; k < 3; ++k) {
+    const float c = (static_cast<float>((today >> (8 * k)) & 0xFF) * a0 + static_cast<float>((sharp >> (8 * k)) & 0xFF) * a1) / a;
+    out |= static_cast<std::uint32_t>(std::floor(c + 0.5f)) << (8 * k);
+  }
+  return out;
+}
+
 }  // namespace texup

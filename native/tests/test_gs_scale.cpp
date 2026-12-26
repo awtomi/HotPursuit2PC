@@ -1,5 +1,7 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
 #include <cmath>
+#include <initializer_list>
+#include <utility>
 
 #include "minitest.h"
 #include "gs_scale.h"
@@ -180,6 +182,244 @@ TEST(side_string_reaching_the_dead_zone_moves_whole) {
   for (int i = 0; i < 18; ++i) C[i] = {110.f + i * 15.f, 122.f + i * 15.f, 150.f, 175.f};  // a centred message: a kept run, never moved
   CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, -64.f) == 0);
   CHECK(gpuscale::MoveRuns(C, 18, out, 4, 512.f, 64.f) == 0);
+}
+
+// A number that grows about a fixed centre ("150"): three glyphs side by side, `w` columns wide and w / 0.6 rows high each.
+static void GrowingNumber(gpuscale::HudBox g[3], float centre, float w) {
+  for (int i = 0; i < 3; ++i) g[i] = {centre + (i - 1.5f) * w, centre + (i - 0.5f) * w, 200.f - w / 1.2f, 200.f + w / 1.2f};
+}
+
+// Why a growing number came apart: the per-glyph rule answers differently for its digits, each at a size of its own.
+TEST(the_per_glyph_rule_splits_a_growing_number) {
+  gpuscale::HudBox g[3];
+  const auto is = [&](float centre, float w, float a, float b, float c) {
+    GrowingNumber(g, centre, w);
+    return gpuscale::HudEdgeShift(g[0].x0, g[0].x1, 512.f) == a && gpuscale::HudEdgeShift(g[1].x0, g[1].x1, 512.f) == b &&
+           gpuscale::HudEdgeShift(g[2].x0, g[2].x1, 512.f) == c;
+  };
+  CHECK(is(256.f, 73.f, 0.f, 0.f, 0.f) && is(256.f, 77.f, -64.f, 0.f, 64.f) && is(256.f, 130.f, 0.f, 0.f, 0.f));  // centred
+  CHECK(is(300.f, 29.f, 0.f, 0.f, 0.f) && is(300.f, 31.f, 0.f, 0.f, 64.f) && is(300.f, 102.f, 0.f, 0.f, 0.f));     // right of it
+  CHECK(is(300.f, 121.f, -64.f, 0.f, 0.f));
+  // and the runs do not help: at 31 columns the glyphs are 52 rows high, past GlyphSized's 40
+  gpuscale::HudBox out[4];
+  GrowingNumber(g, 300.f, 31.f);
+  CHECK(gpuscale::KeepRuns(g, 3, out, 4, 512.f) == 0);
+}
+
+// Plays a growth frame by frame as HudEdges does (this frame's glyphs ask what the last frame remembered). True when, after the
+// first frame, every digit always got the shift `want`.
+static bool GrowsWhole(float centre, float from, float to, float perFrame, float want) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 1;
+  for (float w = from; w <= to; w *= perFrame, ++frame) {
+    gpuscale::HudBox g[3];
+    GrowingNumber(g, centre, w);
+    for (const gpuscale::HudBox& b : g) {
+      const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+      if (frame > 1 && (!r || r->shift != want)) return false;
+    }
+    gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  }
+  return frame > 20;
+}
+
+TEST(a_growing_number_keeps_one_shift) {  // "150", "200": three digits, 12 to 180 columns wide each
+  for (float perFrame : {1.02f, 1.05f, 1.1f}) {
+    CHECK(GrowsWhole(256.f, 12.f, 180.f, perFrame, 0.f));    // centred
+    CHECK(GrowsWhole(300.f, 12.f, 180.f, perFrame, 0.f));    // off centre: its last digit went first, at 30 columns
+    CHECK(GrowsWhole(212.f, 12.f, 180.f, perFrame, 0.f));    // the mirror case
+    CHECK(GrowsWhole(345.f, 12.f, 180.f, perFrame, 64.f));   // a string that belongs to the right side stays there
+    CHECK(GrowsWhole(150.f, 12.f, 180.f, perFrame, -64.f));
+  }
+}
+
+TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {
+  using gpuscale::HudBox;
+  gpuscale::StringRunSet s;
+  HudBox b[24];
+  int n = 0;
+  for (int i = 0; i < 6; ++i) b[n++] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};   // left standings row
+  for (int i = 0; i < 6; ++i) b[n++] = {345.f + i * 11.f, 355.f + i * 11.f, 30.f, 50.f};   // right lap text
+  for (int i = 0; i < 4; ++i) b[n++] = {301.f + i * 11.f, 311.f + i * 11.f, 176.f, 192.f};  // "+750" close under a title
+  for (int i = 0; i < 8; ++i) b[n++] = {176.f + i * 19.f, 194.f + i * 19.f, 150.f, 174.f};  // the title
+  gpuscale::StringRunsUpdate(s, b, n, 1, 512.f);
+  CHECK_EQ(s.n, 4);
+  const auto shift = [&](const HudBox& g) { const auto* r = gpuscale::FindString(g, s); return r ? r->shift : 999.f; };
+  for (int i = 0; i < 6; ++i) CHECK(shift(b[i]) == -64.f && shift(b[6 + i]) == 64.f);
+  for (int i = 12; i < n; ++i) CHECK(shift(b[i]) == 0.f);
+  CHECK(shift(HudBox{187.f, 325.f, 27.f, 70.f}) == 999.f);  // the mirror's frame is no glyph
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 9, 512.f);
+  CHECK_EQ(s.n, 4);                                          // (some elements are drawn every other frame)
+  gpuscale::StringRunsUpdate(s, nullptr, 0, 10, 512.f);
+  CHECK_EQ(s.n, 0);
+}
+
+TEST(a_new_small_string_does_not_inherit_a_grown_ones_shift) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  GrowingNumber(g, 310.f, 12.f);  // "200" right after, in the middle
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  const gpuscale::StringRun* r = gpuscale::FindString(g[1], s);
+  CHECK(r && r->shift == 0.f);
+}
+
+// The shift a piece gets from the remembered strings (999: none).
+static float StringShiftOf(const gpuscale::HudBox& b, const gpuscale::StringRunSet& s) {
+  const gpuscale::StringRun* r = gpuscale::FindString(b, s);
+  return r ? r->shift : 999.f;
+}
+
+TEST(a_growing_message_leaves_the_text_it_touches_alone) {
+  using gpuscale::HudBox;
+  {  // a number growing over a standings row (small text on the left)
+    gpuscale::StringRunSet s;
+    HudBox b[7];
+    for (int i = 0; i < 4; ++i) b[3 + i] = {76.f + i * 13.f, 84.f + i * 13.f, 160.f, 175.f};
+    float w = 12.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 80; ++frame) {  // (about 48 frames of growth, then 30 at the end size)
+      GrowingNumber(b, 256.f, w);
+      for (int i = 0; i < 7 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 3 ? 0.f : -64.f);
+      gpuscale::StringRunsUpdate(s, b, 7, frame, 512.f);
+      w = std::fmin(w * 1.05f, 120.f);
+    }
+    CHECK(whole);
+  }
+  {  // a title growing into text of nearly its own size on the right
+    gpuscale::StringRunSet s;
+    HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[8 + i] = {345.f + i * 11.f, 355.f + i * 11.f, 151.f, 173.f};
+    float k = 1.f;
+    bool whole = true;
+    for (std::uint64_t frame = 1; frame <= 60; ++frame) {
+      for (int i = 0; i < 8; ++i) b[i] = {256.f + (i * 19.f - 76.f) * k, 256.f + (i * 19.f - 58.f) * k, 162.f - 12.f * k, 162.f + 12.f * k};
+      for (int i = 0; i < 14 && frame > 1; ++i) whole = whole && StringShiftOf(b[i], s) == (i < 8 ? 0.f : 64.f);
+      gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+      if (frame >= 10) k = std::fmin(k * 1.01f, 1.2f);
+    }
+    CHECK(whole);
+  }
+}
+
+TEST(a_new_message_does_not_take_an_older_string_of_its_size) {
+  for (float at : {158.f, 176.f}) {  // the next picture reaches the row: all its glyphs recognised / its first one not (a bridge)
+    gpuscale::StringRunSet s;
+    gpuscale::HudBox b[14];
+    for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};  // a standings row, on the left
+    std::uint64_t frame = 1;
+    for (; frame <= 10; ++frame) gpuscale::StringRunsUpdate(s, b, 6, frame, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {at + i * 19.f, at + i * 19.f + 18.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame++, 512.f);
+    for (int i = 0; i < 8; ++i) b[6 + i] = {142.f + i * 19.f, 160.f + i * 19.f, 150.f, 170.f};
+    gpuscale::StringRunsUpdate(s, b, 14, frame, 512.f);
+    for (int i = 0; i < 6; ++i) CHECK(StringShiftOf(b[i], s) == -64.f);
+    for (int i = 7; i < 14; ++i) CHECK(StringShiftOf(b[i], s) == 0.f);
+  }
+}
+
+TEST(a_lone_glyph_at_a_strings_end_does_not_replace_its_box) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[6];
+  for (int i = 0; i < 6; ++i) b[i] = {70.f + i * 11.f, 80.f + i * 11.f, 150.f, 170.f};
+  gpuscale::StringRunsUpdate(s, b, 6, 1, 512.f);
+  const gpuscale::HudBox lone = {128.f, 156.f, 150.f, 170.f};  // half of it past the row's end
+  gpuscale::StringRunsUpdate(s, &lone, 1, 2, 512.f);
+  CHECK(s.n == 1 && s.run[0].box.x0 == 70.f && s.run[0].box.x1 == 156.f);
+}
+
+TEST(a_mark_in_growing_text_keeps_the_strings_shift) {  // "1.5" and "-5": digits 12 x 20, gaps 5, marks 3 high
+  for (bool dash : {false, true})
+    for (float centre : {256.f, 300.f, 320.f}) {
+      gpuscale::StringRunSet s;
+      std::uint64_t frame = 1;
+      bool whole = true;
+      for (float k = 1.f; k <= 5.f; k *= 1.05f, ++frame) {
+        const auto at = [&](float x0, float x1, float y0, float y1) {
+          return gpuscale::HudBox{centre + x0 * k, centre + x1 * k, 200.f + y0 * k, 200.f + y1 * k};
+        };
+        gpuscale::HudBox g[3];
+        int n = 0;
+        if (dash) {
+          g[n++] = at(-12.5f, -4.5f, -1.5f, 1.5f);
+          g[n++] = at(0.5f, 12.5f, -10.f, 10.f);
+        } else {
+          g[n++] = at(-18.5f, -6.5f, -10.f, 10.f);
+          g[n++] = at(-1.5f, 1.5f, 7.f, 10.f);
+          g[n++] = at(6.5f, 18.5f, -10.f, 10.f);
+        }
+        for (int i = 0; i < n && frame > 1; ++i) whole = whole && StringShiftOf(g[i], s) == 0.f;
+        gpuscale::StringRunsUpdate(s, g, n, frame, 512.f);
+      }
+      CHECK(whole && frame > 20);
+    }
+}
+
+// Growth at 5 % a picture; every third picture is cut by a refresh: "1" and "5" (with it), then "0" and its shadow.
+static bool GrowsWholeInHalves(float centre, float want, bool firstCut) {
+  gpuscale::StringRunSet s;
+  std::uint64_t frame = 0;
+  bool whole = true;
+  int picture = firstCut ? 2 : 0;
+  for (float w = 12.f; w <= 180.f; w *= 1.05f, ++picture) {
+    gpuscale::HudBox g[4];
+    GrowingNumber(g, centre, w);
+    g[3] = {g[2].x0 + 2.f, g[2].x1 + 2.f, g[2].y0 + 2.f, g[2].y1 + 2.f};
+    const bool cut = picture % 3 == 2;
+    for (int part = 0; part < (cut ? 2 : 1); ++part) {
+      const int from = part == 0 ? 0 : 2, to = cut && part == 0 ? 2 : 4;
+      for (int i = from; i < to && frame > 3; ++i) whole = whole && StringShiftOf(g[i], s) == want;
+      gpuscale::StringRunsUpdate(s, g + from, to - from, ++frame, 512.f);
+    }
+  }
+  return whole && frame > 60;
+}
+
+TEST(half_a_picture_does_not_break_a_string) {
+  for (bool firstCut : {false, true}) {
+    CHECK(GrowsWholeInHalves(256.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(300.f, 0.f, firstCut));
+    CHECK(GrowsWholeInHalves(320.f, 0.f, firstCut));  // (its last digit alone belongs to the right side from the start)
+    CHECK(GrowsWholeInHalves(345.f, 64.f, firstCut));
+  }
+}
+
+TEST(a_string_that_really_got_shorter_is_measured_again) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox b[12];
+  for (int i = 0; i < 12; ++i) b[i] = {100.f + i * 16.f, 114.f + i * 16.f, 150.f, 174.f};  // 100..290: in the middle
+  std::uint64_t frame = 1;
+  for (; frame <= 5; ++frame) gpuscale::StringRunsUpdate(s, b, 12, frame, 512.f);
+  CHECK(StringShiftOf(b[0], s) == 0.f);
+  for (; frame <= 20; ++frame) gpuscale::StringRunsUpdate(s, b, 3, frame, 512.f);  // 100..146: on the left
+  CHECK(StringShiftOf(b[0], s) == -64.f);
+}
+
+TEST(a_pause_does_not_forget_a_grown_string) {
+  gpuscale::StringRunSet s;
+  gpuscale::HudBox g[3];
+  std::uint64_t frame = 1;
+  for (float w = 12.f; w < 100.f; w *= 1.05f) GrowingNumber(g, 345.f, w), gpuscale::StringRunsUpdate(s, g, 3, frame++, 512.f);
+  for (int i = 0; i < 100; ++i) gpuscale::StringRunsHold(s, frame++);
+  for (int i = 0; i < 3; ++i) CHECK(StringShiftOf(g[i], s) == 64.f);
+  gpuscale::StringRunsUpdate(s, g, 3, frame, 512.f);
+  CHECK(s.n == 1 && s.run[0].shift == 64.f);
+}
+
+TEST(two_triangles_of_one_quad_are_one_glyph) {
+  gpuscale::StringPieces p;
+  const gpuscale::HudBox icon = {200.f, 220.f, 100.f, 120.f}, next = {221.f, 241.f, 100.f, 120.f};
+  p.Add(icon);
+  p.Add(icon);
+  CHECK_EQ(p.n, 1);
+  gpuscale::StringRunSet s;
+  gpuscale::StringRunsUpdate(s, p.box, p.n, 1, 512.f);
+  CHECK_EQ(s.n, 0);  // (a lone piece is no string)
+  p.Add(next);
+  p.Add(next);
+  p.Add({187.f, 325.f, 27.f, 70.f});  // the mirror's frame: no glyph
+  CHECK_EQ(p.n, 2);
 }
 
 TEST(band_panel_is_the_menu_signal) {
@@ -902,6 +1142,218 @@ TEST(screens_after_an_event_are_menus_and_the_race_is_not) {
   CHECK(!screenstate::IsAfterRace(""));  // (the race itself has no screen name)
   CHECK(!screenstate::IsAfterRace("Pre Race Stats"));
   CHECK(!screenstate::IsAfterRace(nullptr));
+}
+
+// The speed pop-up, from the quads of a real "150" (rows 4198..4238 of report 52c's log): game columns of the 16:9 layout.
+namespace popup {
+using gpuscale::HudBox;
+struct Key { float h, y0, x[3][2]; };
+constexpr Key kKeys[] = {{32.f, 385.f, {{391, 398}, {399, 409}, {410, 420}}},  // (assumed start: the readout's size)
+                         {49.f, 379.f, {{386, 401}, {400, 423}, {417, 439}}},
+                         {57.f, 377.f, {{384, 405}, {401, 432}, {420, 452}}},
+                         {67.f, 373.f, {{381, 409}, {401, 444}, {424, 467}}},
+                         {79.f, 369.f, {{377, 418}, {402, 464}, {429, 491}}}};
+// where a game column of the 16:9 layout is drawn: moved out by the margin in 16:9, unsqueezed in 4:3
+inline float Col(float x, bool wide) { return wide ? x + 64.f : 256.f + (x - 256.f) / 0.75f; }
+inline HudBox Digit(float h, int i, bool wide, float dy = 0.f) {
+  int k = 1;
+  while (k < 4 && h > kKeys[k].h) ++k;
+  const Key &a = kKeys[k - 1], &b = kKeys[k];
+  const float t = (h - a.h) / (b.h - a.h), y0 = a.y0 + t * (b.y0 - a.y0) + dy;
+  return {Col(a.x[i][0] + t * (b.x[i][0] - a.x[i][0]), wide), Col(a.x[i][1] + t * (b.x[i][1] - a.x[i][1]), wide), y0, y0 + h};
+}
+inline void Readout(gpuscale::StringPieces& p, bool wide, float dy = 0.f) {
+  for (const auto& x : {std::pair<float, float>{391.f, 398.f}, {399.f, 409.f}, {410.f, 420.f}}) p.Add({Col(x.first, wide), Col(x.second, wide), 385.f + dy, 417.f + dy});
+}
+}  // namespace popup
+
+namespace popup {
+// The same "150", every logged picture of it from 48 to 79 rows (game columns of its three quads). Heights repeat, as they do.
+struct Row { float h, x[3][2]; };
+constexpr Row kRows[] = {
+    {48,{{386,401},{400,422},{416,438}}},
+    {49,{{386,401},{400,423},{417,439}}},
+    {49,{{386,402},{400,424},{417,441}}},
+    {50,{{386,401},{400,424},{417,441}}},
+    {51,{{386,402},{400,425},{418,443}}},
+    {52,{{385,402},{400,426},{418,443}}},
+    {52,{{385,402},{400,427},{418,445}}},
+    {53,{{385,403},{401,428},{419,446}}},
+    {53,{{385,403},{400,428},{419,447}}},
+    {54,{{385,403},{401,430},{419,448}}},
+    {55,{{385,404},{401,431},{420,450}}},
+    {56,{{384,404},{401,431},{420,451}}},
+    {57,{{384,405},{401,432},{420,452}}},
+    {58,{{383,405},{401,433},{420,453}}},
+    {58,{{383,405},{401,434},{421,454}}},
+    {59,{{383,406},{401,435},{422,456}}},
+    {60,{{383,406},{401,436},{421,457}}},
+    {61,{{383,406},{401,437},{422,458}}},
+    {62,{{383,407},{401,438},{423,460}}},
+    {62,{{382,407},{401,439},{423,461}}},
+    {63,{{382,408},{401,440},{423,462}}},
+    {64,{{382,408},{401,441},{423,463}}},
+    {65,{{382,408},{401,442},{424,465}}},
+    {66,{{382,409},{401,444},{424,466}}},
+    {67,{{381,409},{401,444},{424,467}}},
+    {67,{{381,410},{401,446},{425,469}}},
+    {68,{{381,411},{402,447},{425,471}}},
+    {69,{{380,411},{401,448},{425,472}}},
+    {70,{{380,411},{402,449},{426,473}}},
+    {71,{{380,411},{401,450},{426,474}}},
+    {72,{{380,412},{402,451},{426,476}}},
+    {72,{{380,413},{402,453},{427,478}}},
+    {73,{{379,413},{402,454},{427,479}}},
+    {74,{{379,414},{402,455},{427,480}}},
+    {75,{{379,415},{402,456},{428,482}}},
+    {76,{{379,415},{402,457},{428,483}}},
+    {77,{{379,416},{402,459},{428,485}}},
+    {77,{{378,416},{402,460},{428,486}}},
+    {78,{{378,417},{402,461},{429,488}}},
+    {78,{{378,417},{402,463},{429,490}}},
+    {79,{{377,418},{402,464},{429,491}}},
+};
+inline HudBox Logged(const Row& r, int i, bool wide) {
+  const float y0 = Digit(r.h < 49.f ? 49.f : r.h, i, wide).y0;
+  return {Col(r.x[i][0], wide), Col(r.x[i][1], wide), y0, y0 + r.h};
+}
+}  // namespace popup
+
+TEST(the_popup_shift_is_zero_up_to_the_limit_and_one_column_per_column_past_it) {
+  CHECK_EQ(gpuscale::PopupFitShift(470.f, 512.f), 0.f);
+  CHECK_EQ(gpuscale::PopupFitShift(506.f, 512.f), 0.f);   // at the limit
+  CHECK_EQ(gpuscale::PopupFitShift(507.f, 512.f), -1.f);  // past it
+  CHECK_EQ(gpuscale::PopupFitShift(555.f, 512.f), -49.f);
+}
+
+TEST(a_growing_speed_popup_stays_whole_as_one_unit) {
+  for (const bool wide : {true, false})
+    for (const float step : {1.f, 2.f})  // rows of growth a picture: 60 and 30 FPS
+      for (const int digits : {2, 3}) {
+        gpuscale::PopupSet s;
+        std::uint64_t frame = 100;
+        float last = 0.f;
+        for (float h = 33.f; h <= 79.f; h += step, ++frame) {
+          gpuscale::StringPieces p;
+          popup::Readout(p, wide);
+          const float d = gpuscale::PopupShift(popup::Digit(h, 0, wide), s, 512.f);
+          for (int i = 0; i < digits; ++i) {
+            const gpuscale::HudBox b = popup::Digit(h, i, wide);
+            CHECK_EQ(gpuscale::PopupShift(b, s, 512.f), d);  // one offset: spacing and order kept
+            CHECK(b.x1 + d < 512.f);
+            CHECK(b.x0 + d >= 256.f);
+            p.Add(b);
+          }
+          if (h >= 36.f) CHECK_EQ(gpuscale::PopupShift(p.box[0], s, 512.f), 0.f);  // the readout stays
+          CHECK(d <= last);             // never back
+          CHECK(last - d <= 4.f * step);  // no jump
+          last = d;
+          gpuscale::PopupUpdate(s, p.box, p.n, frame, 512.f);
+        }
+        if (digits == 3) CHECK(last < (wide ? -44.f : -55.f));  // (one picture behind the full -49 / -63)
+      }
+}
+
+TEST(the_logged_popup_never_steps_back_and_stays_inside) {
+  constexpr int kN = static_cast<int>(sizeof popup::kRows / sizeof popup::kRows[0]);
+  for (const float factor : {0.f, 2.1f})
+    for (const bool wide : {true, false})
+      for (const int step : {1, 2})  // every logged picture (60 FPS), every other one (30 FPS, both phases)
+        for (int phase = 0; phase < step; ++phase) {
+          gpuscale::PopupSet s;
+          std::uint64_t frame = 100;
+          float last = 0.f;
+          for (int r = phase; r < kN; r += step, ++frame) {
+            gpuscale::StringPieces p;
+            popup::Readout(p, wide);
+            for (int i = 0; i < 3; ++i) p.Add(popup::Logged(popup::kRows[r], i, wide));
+            const int at = gpuscale::PopupFind(p.box[3], s);
+            const float d = gpuscale::PopupShift(p.box[3], s, 512.f);
+            for (int i = 3; i < 6; ++i) {
+              const gpuscale::PopupScaling k = at < 0 ? gpuscale::PopupScaling{} : gpuscale::PopupLimit(gpuscale::BoxH(p.box[i]), s.under[at], factor);
+              CHECK(k.X(p.box[i].x1) + d < 511.5f);
+            }
+            CHECK(d <= last);
+            last = d;
+            gpuscale::PopupUpdate(s, p.box, p.n, frame, 512.f, factor);
+          }
+          const float end = gpuscale::PopupShift(popup::Logged(popup::kRows[kN - 1], 0, wide), s, 512.f);
+          if (factor == 0.f) CHECK(wide ? (end <= -48.f && end >= -49.f) : end < -60.f);  // (a phase can end one picture short)
+          else CHECK(wide ? (end < -22.f && end > -30.f) : (end < -28.f && end > -37.f));
+        }
+}
+
+TEST(the_size_limit_scales_the_quads_back_to_the_games_own_smaller_picture) {
+  const gpuscale::HudBox readout = {391.f, 420.f, 385.f, 417.f};
+  const float factor = 67.f / 32.f;
+  const gpuscale::PopupScaling off = gpuscale::PopupLimit(79.f, readout, 0.f);
+  CHECK_EQ(off.X(491.f), 491.f);
+  CHECK_EQ(off.Y(448.f), 448.f);
+  CHECK_EQ(gpuscale::PopupLimit(60.f, readout, factor).X(452.f), 452.f);  // below the limit
+  const gpuscale::PopupScaling near = gpuscale::PopupLimit(67.01f, readout, factor);
+  CHECK(std::fabs(near.X(467.f) - 467.f) < 0.1f && std::fabs(near.Y(440.f) - 440.f) < 0.1f);  // no jump at it
+  const gpuscale::PopupScaling k = gpuscale::PopupLimit(79.f, readout, factor);
+  const float at79[3][2] = {{377, 418}, {402, 464}, {429, 491}}, at67[3][2] = {{381, 409}, {401, 444}, {424, 467}};
+  for (int i = 0; i < 3; ++i)
+    for (int e = 0; e < 2; ++e) CHECK(std::fabs(k.X(at79[i][e]) - at67[i][e]) <= 4.f);
+  CHECK(std::fabs(k.Y(369.f) - 373.f) <= 1.f);
+  CHECK(std::fabs(k.Y(448.f) - 440.f) <= 1.f);
+  CHECK(std::fabs((k.Y(448.f) - k.Y(369.f)) - 67.f) < 0.01f);
+}
+
+TEST(half_pictures_do_not_move_the_popup_back) {
+  gpuscale::PopupSet s;
+  gpuscale::StringPieces p;
+  popup::Readout(p, true);
+  for (int i = 0; i < 3; ++i) p.Add(popup::Digit(79.f, i, true));
+  gpuscale::PopupUpdate(s, p.box, p.n, 10, 512.f);
+  const float d = gpuscale::PopupShift(popup::Digit(79.f, 2, true), s, 512.f);
+  CHECK_EQ(d, -49.f);
+  p.n = 0;
+  popup::Readout(p, true);
+  for (int i = 0; i < 2; ++i) p.Add(popup::Digit(79.f, i, true));
+  gpuscale::PopupUpdate(s, p.box, p.n, 11, 512.f);
+  CHECK_EQ(gpuscale::PopupShift(popup::Digit(79.f, 2, true), s, 512.f), d);
+  const gpuscale::HudBox alone = popup::Digit(79.f, 2, true);
+  gpuscale::PopupUpdate(s, &alone, 1, 12, 512.f);
+  CHECK_EQ(gpuscale::PopupShift(popup::Digit(79.f, 0, true), s, 512.f), d);
+  gpuscale::PopupUpdate(s, nullptr, 0, 40, 512.f);  // gone: forgotten
+  CHECK_EQ(s.n, 0);
+}
+
+TEST(each_split_half_has_its_own_popup) {
+  gpuscale::PopupSet s;
+  gpuscale::StringPieces p;
+  popup::Readout(p, true, -224.f);
+  popup::Readout(p, true);
+  for (int i = 0; i < 3; ++i) p.Add(popup::Digit(79.f, i, true, -224.f)), p.Add(popup::Digit(57.f, i, true));
+  gpuscale::PopupUpdate(s, p.box, p.n, 1, 512.f);
+  CHECK_EQ(s.n, 2);
+  CHECK_EQ(gpuscale::PopupShift(popup::Digit(79.f, 0, true, -224.f), s, 512.f), -49.f);
+  CHECK_EQ(gpuscale::PopupShift(popup::Digit(57.f, 0, true), s, 512.f), -10.f);
+}
+
+TEST(other_race_text_is_not_taken_for_the_popup) {
+  using gpuscale::HudBox;
+  // the pop-ups found among a row of `tall` glyphs from x0 (30 x 60, rows 360..420) and `under` smaller ones
+  const auto found = [](float x0, int tall, std::initializer_list<HudBox> under) {
+    HudBox b[12];
+    int n = 0;
+    for (int i = 0; i < tall; ++i) b[n++] = {x0 + 30.f * i, x0 + 30.f * i + 30.f, 360.f, 420.f};
+    for (const HudBox& u : under) b[n++] = u;
+    gpuscale::PopupSet s;
+    gpuscale::PopupUpdate(s, b, n, 1, 512.f);
+    return s.n ? 1 + (gpuscale::PopupShift(b[0], s, 512.f) < 0.f ? 1 : 0) : 0;  // 0 none, 1 found and not moved, 2 moved
+  };
+  const HudBox a = {450, 460, 380, 410}, c = {462, 472, 380, 410};
+  CHECK_EQ(found(410.f, 3, {a, c}), 1);  // control: matched, ends at 500
+  CHECK_EQ(found(440.f, 3, {a, c}), 2);  // control: matched, ends at 530
+  CHECK_EQ(found(440.f, 3, {a}), 0);                                                  // one small glyph under it
+  CHECK_EQ(found(440.f, 1, {a, c}), 0);                                               // one tall glyph
+  CHECK_EQ(found(440.f, 3, {{450, 460, 362, 418}, {462, 472, 362, 418}}), 0);         // nearly as tall
+  CHECK_EQ(found(440.f, 3, {{420, 432, 380, 410}, {434, 446, 380, 410}}), 0);         // mostly beside it
+  CHECK_EQ(found(440.f, 3, {{450, 460, 418, 448}, {462, 472, 418, 448}}), 0);         // mostly below it
+  CHECK_EQ(found(230.f, 7, {{300, 310, 380, 410}, {312, 322, 380, 410}}), 0);          // starts left of the middle
 }
 
 MINITEST_MAIN()

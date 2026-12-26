@@ -565,4 +565,206 @@ TEST(every_texture_class_reaches_the_chosen_scale_at_2x_4x_and_8x) {
   }
 }
 
+// ---- Sharp font (report 93). A synthetic atlas in GS units (alpha 127 opaque): in the first line of glyphs, three letters-like
+// stems that touch, each 1 texel outline + 2 texels fill + 1 texel outline: A in columns 10..13, B in 14..17, C in 18..21.
+namespace {
+constexpr std::uint32_t kFs = 256;
+constexpr std::uint32_t kFontDark = 0x7F000000u, kFontFill = 0x7FDEDEDEu;
+
+void Stem(std::vector<std::uint32_t>& t, int x0, int y0, int y1) {
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x < x0 + 4; ++x) {
+      const bool inside = x > x0 && x < x0 + 3 && y > y0 && y < y1;
+      t[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] = inside ? kFontFill : kFontDark;
+    }
+}
+std::vector<std::uint32_t> StemAtlas() {
+  std::vector<std::uint32_t> t(kFs * kFs, 0);
+  for (int x0 = 10; x0 <= 18; x0 += 4) Stem(t, x0, 4, 18);
+  return t;
+}
+int CellOf(const std::vector<std::uint32_t>& cells, int x, int y) { return static_cast<int>((cells[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] >> 8) & 0xFF); }
+
+// A scan along row 11 through stem B at m output pixels per texel, composited over a mid grey (90).
+std::vector<float> ScanSharp(const std::vector<std::uint32_t>& cells, float opaque, float m) {
+  std::vector<float> line;
+  const int cell = CellOf(cells, 15, 11);
+  for (float x = 12.0f * m; x < 20.0f * m; x += 1.0f) {
+    const std::uint32_t s = texup::FontSharpSample(cells, kFs, kFs, (x + 0.5f) / m, 11.3f, cell, opaque, 0.6f / m);
+    const float a = static_cast<float>(s >> 24) / opaque;
+    line.push_back(90.0f * (1.0f - a) + static_cast<float>(s & 0xFF) * a);
+  }
+  return line;
+}
+// The widest of the line's high-contrast transitions, as contrast / steepest step (pixels).
+float WorstEdge(const std::vector<float>& line) {
+  float worst = 0.0f;
+  std::size_t i = 0;
+  while (i + 1 < line.size()) {
+    const float dir = line[i + 1] > line[i] ? 1.0f : -1.0f;
+    std::size_t j = i;
+    float step = 0.0f;
+    while (j + 1 < line.size() && (line[j + 1] - line[j]) * dir > 3.0f) {
+      step = std::max(step, (line[j + 1] - line[j]) * dir);
+      ++j;
+    }
+    const float contrast = std::fabs(line[j] - line[i]);
+    if (j > i && contrast > 50.0f) worst = std::max(worst, contrast / step);
+    i = j > i ? j : i + 1;
+  }
+  return worst;
+}
+}  // namespace
+
+TEST(sharp_font_is_two_atlases_by_exact_hash_and_size) {
+  CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415668ull, 256, 256), 0);
+  CHECK_EQ(texup::SharpFontIndex(0xA483995FEB1A5199ull, 128, 256), 1);
+  CHECK_EQ(texup::kSharpFonts[0].row, 24u);
+  CHECK_EQ(texup::kSharpFonts[1].row, 20u);
+  CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415669ull, 256, 256), -1);
+  CHECK_EQ(texup::SharpFontIndex(0x2483995FEB1A5199ull, 128, 256), -1);
+  CHECK_EQ(texup::SharpFontIndex(0, 256, 256), -1);
+  CHECK_EQ(texup::SharpFontIndex(0xC45B333E1F415668ull, 128, 256), -1);
+  CHECK_EQ(texup::SharpFontIndex(0xA483995FEB1A5199ull, 256, 256), -1);
+}
+
+// The race HUD atlas is 128 wide with 20 rows a line, and its closest glyphs have two columns between their fills: each side keeps one
+// column of outline.
+TEST(sharp_font_cells_follow_the_row_pitch_of_a_narrow_atlas) {
+  constexpr std::uint32_t w = 128, h = 256;
+  std::vector<std::uint32_t> atlas(w * h, 0);
+  const auto glyph = [&](int x0, int y0) {  // 4 x 12: one texel of outline round a 2-texel fill
+    for (int y = y0; y < y0 + 12; ++y)
+      for (int x = x0; x < x0 + 4; ++x)
+        atlas[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = x > x0 && x < x0 + 3 && y > y0 && y < y0 + 11 ? kFontFill : kFontDark;
+  };
+  glyph(10, 4);
+  glyph(14, 4);
+  glyph(10, 24);  // the second line of glyphs starts at row 20
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(atlas, w, h, 20, opaque);
+  CHECK_EQ(cells.size(), static_cast<std::size_t>(w) * h);
+  const auto cell = [&](int x, int y) { return static_cast<int>((cells[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] >> 8) & 0xFF); };
+  CHECK(cell(11, 19) != 0 && cell(11, 20) != 0 && cell(11, 19) != cell(11, 20));
+  CHECK_EQ(cell(13, 8), cell(11, 8));  // the left glyph keeps its right outline
+  CHECK_EQ(cell(14, 8), cell(15, 8));  // the right glyph keeps its left one
+  CHECK(cell(13, 8) != cell(14, 8));
+  CHECK_EQ(cell(11, 250), 0);  // rows 240..255: no line of glyphs
+}
+
+TEST(sharp_font_cells_split_touching_glyphs_between_their_outlines) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, 24, opaque);
+  CHECK_EQ(opaque, 127u);
+  CHECK_EQ(cells.size(), static_cast<std::size_t>(kFs) * kFs);
+  const int a = CellOf(cells, 11, 11), b = CellOf(cells, 15, 11), c = CellOf(cells, 19, 11);
+  CHECK(a != 0 && b != 0 && c != 0 && a != b && b != c && a != c);
+  CHECK_EQ(CellOf(cells, 13, 11), a);  // A's right outline stays A's
+  CHECK_EQ(CellOf(cells, 14, 11), b);  // B's left outline is B's
+  CHECK_EQ(CellOf(cells, 17, 11), b);
+  CHECK_EQ(CellOf(cells, 18, 11), c);
+  CHECK_EQ(CellOf(cells, 15, 30), 0);  // a line with no glyphs has no cell
+}
+
+TEST(sharp_font_takes_nothing_from_a_neighbouring_glyph_and_keeps_its_own_outline) {
+  auto atlas = StemAtlas();
+  for (int y = 4; y <= 18; ++y)  // A alone, then its neighbour B
+    for (int x = 18; x < 22; ++x) atlas[static_cast<std::size_t>(y) * kFs + static_cast<std::size_t>(x)] = 0;
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(atlas, kFs, kFs, 24, opaque);
+  const int a = CellOf(cells, 11, 11);
+  for (float u = 14.0f; u < 18.0f; u += 0.05f)  // the whole of B, sampled as part of A's quad
+    CHECK_EQ(texup::FontSharpSample(cells, kFs, kFs, u, 11.5f, a, 127.0f, 0.05f) >> 24, 0u);
+  CHECK(texup::FontSharpSample(cells, kFs, kFs, 13.3f, 11.5f, a, 127.0f, 0.05f) >> 24 == 127u);  // A's own right outline is there
+  CHECK(texup::FontSharpSample(cells, kFs, kFs, 10.7f, 11.5f, a, 127.0f, 0.05f) >> 24 == 127u);  // and its left one
+}
+
+TEST(sharp_font_edges_are_under_two_pixels_at_1_7_2_3_and_3_4) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, 24, opaque);
+  for (const float m : {1.7f, 2.3f, 3.4f}) {
+    const float edge = WorstEdge(ScanSharp(cells, static_cast<float>(opaque), m));
+    CHECK(edge > 0.0f);
+    CHECK(edge < 2.0f);  // computed: 1.76 at 1.7x, 1.90 at 2.3x, 1.22 at 3.4x (C# mirror that gives the first build's 1.91 / 1.90 / 1.14)
+  }
+}
+
+TEST(sharp_font_outline_is_no_thicker_than_the_originals) {
+  std::uint32_t opaque = 0;
+  const auto cells = texup::BuildFontCells(StemAtlas(), kFs, kFs, 24, opaque);
+  const int cell = CellOf(cells, 15, 11);
+  float outline = 0.0f, fill = 0.0f;  // texels along row 11 through stem B; the original 2 and 2; computed: 1.81 and 1.95
+  for (int i = 0; i < 800; ++i) {
+    const float u = 12.0f + static_cast<float>(i) * 0.01f;
+    const std::uint32_t s = texup::FontSharpSample(cells, kFs, kFs, u, 11.5f, cell, 127.0f, 0.006f);
+    const float a = static_cast<float>(s >> 24) / 127.0f;
+    const float f = (static_cast<float>(s & 0xFF) - texup::kFontDarkLum) / (texup::kFontFillLum - texup::kFontDarkLum);
+    if (a <= 0.0f) continue;
+    fill += a * std::clamp(f, 0.0f, 1.0f) * 0.01f;
+    outline += a * (1.0f - std::clamp(f, 0.0f, 1.0f)) * 0.01f;
+  }
+  CHECK(outline <= 2.0f);
+  CHECK(outline >= 1.5f);
+  CHECK(fill >= 1.9f);
+  CHECK(fill <= 2.3f);
+}
+
+TEST(sharp_font_leaves_today_at_small_sizes_and_for_large_quads) {
+  // internal pixels per texel of the race HUD's letters in 16:9: about 0.75 x 0.95 per step of the render scale
+  CHECK_EQ(texup::FontSharpWeight(1.0f / 0.75f, 1.0f / 0.95f, 8.0f, 20.0f), 0.0f);  // 1x
+  const float two = texup::FontSharpWeight(1.0f / 1.5f, 1.0f / 1.9f, 8.0f, 20.0f);  // 2x: t = 0.25, smoothstep 0.156
+  CHECK(two > 0.15f && two < 0.17f);
+  CHECK(texup::FontSharpWeight(1.0f / 2.25f, 1.0f / 2.85f, 8.0f, 20.0f) >= 0.99f);  // 3x
+  CHECK(texup::FontSharpWeight(1.0f / 6.0f, 1.0f / 7.6f, 8.0f, 20.0f) >= 0.99f);    // 8x
+  CHECK_EQ(texup::FontSharpWeight(0.25f, 0.25f, 256.0f, 22.0f), 0.0f);
+  CHECK_EQ(texup::FontSharpWeight(0.25f, 0.25f, 2e9f, 2e9f), 0.0f);  // no sample limits on the quad
+  const std::uint32_t today = 0x40123456u, sharp = 0x7FDEDEDEu;
+  CHECK_EQ(texup::FontSharpBlend(today, sharp, 0.0f), today);
+  CHECK_EQ(texup::FontSharpBlend(today, sharp, 1.0f), sharp);
+  CHECK_EQ(texup::FontSharpBlend(0x00000000u, sharp, 0.5f) & 0x00FFFFFFu, 0x00DEDEDEu);  // no dark fringe from a transparent sample
+}
+
+// The five glyphs that failed in the game (report 100): the columns of their fill and the sample limits the game's quads had on atlas
+// A483995F (logged in a race), around stems of the atlas's shape (one column of black outline, fill, one column of black outline;
+// neighbours two columns of gap away). The quads reach about a texel and a half past the upper limit.
+TEST(sharp_font_reads_the_glyphs_own_outline_past_the_quads_sample_limits) {
+  struct Case {
+    int first, last;  // fill columns
+    float lo, hi;     // the quad's u limits
+  };
+  const Case cases[] = {{70, 76, 68.67f, 77.00f},   // "0"
+                        {70, 76, 68.67f, 77.00f},   // "a"
+                        {60, 66, 58.67f, 67.00f},   // "p"
+                        {27, 34, 25.64f, 35.93f},   // "T"
+                        {90, 93, 90.30f, 95.10f}};  // "r"
+  constexpr std::uint32_t w = 128, h = 256;
+  constexpr std::uint32_t kGrey = 0x7F6F6F6Fu;  // what the clamp gave: half fill, half outline
+  for (const Case& c : cases) {
+    std::vector<std::uint32_t> atlas(w * h, 0);
+    const auto glyph = [&](int first, int last) {  // rows 143..155 of line 7, outline rows 143 and 155
+      for (int y = 143; y <= 155; ++y)
+        for (int x = first - 1; x <= last + 1; ++x)
+          atlas[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = x >= first && x <= last && y > 143 && y < 155 ? kFontFill : kFontDark;
+    };
+    glyph(c.first - 8, c.first - 4);
+    glyph(c.first, c.last);
+    glyph(c.last + 4, c.last + 8);
+    std::uint32_t opaque = 0;
+    const auto cells = texup::BuildFontCells(atlas, w, h, 20, opaque);
+    const float lim[4] = {c.lo, 141.06f, c.hi, 159.94f};
+    const auto at = [&](float u) { return texup::FontSharpPixel(cells, w, h, kGrey, u, 149.5f, lim, 1.0f / 6.0f, 1.0f / 7.6f, static_cast<float>(opaque)); };
+    const float out = static_cast<float>(c.last) + 1.5f;  // the right outline column's centre
+    CHECK_EQ(at(static_cast<float>(c.last) + 0.5f), 0x7FDEDEDEu);  // the fill's last column
+    CHECK_EQ(at(out), 0x7F000000u);                                // black outline, not the repeated grey
+    // Past it, Catmull-Rom coverage is t^3 - 1.5 t^2 - 0.5 t + 1: 0.848 at t = 0.2 (opaque), 0.376 at t = 0.6 (nothing), with
+    // the cut 0.65 +- 0.1 of 6 internal pixels per texel.
+    CHECK_EQ(at(out + 0.2f) >> 24, 127u);
+    CHECK_EQ(at(out + 0.6f) >> 24, 0u);
+    CHECK_EQ(at(static_cast<float>(c.first) - 0.5f), 0x7F000000u);  // the left outline
+    for (float u = static_cast<float>(c.last) + 2.5f; u < static_cast<float>(c.last) + 5.0f; u += 0.1f) CHECK_EQ(at(u) >> 24, 0u);  // no neighbour
+    // 1x (0.75 internal pixels per texel): today's sample, untouched
+    CHECK_EQ(texup::FontSharpPixel(cells, w, h, kGrey, out, 149.5f, lim, 1.0f / 0.75f, 1.0f / 0.95f, static_cast<float>(opaque)), kGrey);
+  }
+}
+
 MINITEST_MAIN()
