@@ -37,11 +37,12 @@ struct BatchSerial {
   }
   // Once the target holds the rows: draws the open batch when the primitive cannot join it, stores the primitive's key in an empty
   // batch, and notes what the batch's key is now proven equal to. `own` is the primitive's key; it is empty while `kept`, and
-  // `rebuild` fills it when the batch was drawn after all (by the vertex limit, or while a target grew).
+  // `rebuild` fills it when the batch was drawn after all (by the vertex limit, or while a target grew). `flush` gets the key of the
+  // primitive that is about to be drawn, readable on either path.
   template <class Key, class Open, class Differs, class Full, class Flush, class Rebuild>
   void Join(Key& batch, const std::optional<Key>& own, bool kept, bool memoHolds, std::uint64_t memoSerial, Open open, Differs differs,
             Full full, Flush flush, Rebuild rebuild) {
-    if (open() && ((!kept && differs(*own)) || full())) flush();
+    if (open() && ((!kept && differs(*own)) || full())) flush(kept ? batch : *own);  // (the next key; `own` is empty while kept)
     if (!open()) {
       if (kept) rebuild();
       batch = *own;

@@ -2982,7 +2982,8 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   if (ds && ds->rows < std::min(rt->rows, ds->h)) GrowDepth(ds, rt->rows);
   g_batchSerial.Join(
       g_key, own, kept, memoHolds, m.serial, [] { return !g_verts.empty(); }, [](const Key& a) { return !SameKey(a, g_key); },
-      [n] { return g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices; }, [] { Flush(); },
+      [n] { return g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices; },
+      [](const Key&) { Flush(); },  // (the argument: the primitive's key, for a Flush that takes the next one; never &*own, empty while kept)
       [&] {  // (drawn just above: stored again, as the full way does)
         own.emplace(m.key);
         own->c.hd[2] = taps;

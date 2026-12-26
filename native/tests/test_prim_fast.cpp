@@ -16,7 +16,7 @@ struct Key {
 struct Batch {
   primfast::BatchSerial serial;
   Key key;
-  int size = 0, draws = 0;
+  int size = 0, draws = 0, next = 0;  // next: the id of the key the last draw was told is coming
   bool kept = false, rebuilt = false;
 
   // One primitive with key `k`, memoised as `memoSerial` (0: not memoised). `grew`: a target grew and drew the batch first.
@@ -28,7 +28,11 @@ struct Batch {
     if (grew) Draw();
     serial.Join(
         key, own, kept, memoSerial != 0, memoSerial, [this] { return size != 0; },
-        [this](const Key& a) { return a.id != key.id || a.taps != key.taps; }, [this] { return size + 1 > 3; }, [this] { Draw(); },
+        [this](const Key& a) { return a.id != key.id || a.taps != key.taps; }, [this] { return size + 1 > 3; },
+        [this](const Key& a) {
+          next = a.id;
+          Draw();
+        },
         [&] {
           own = k;
           rebuilt = true;
@@ -97,6 +101,7 @@ TEST(a_kept_key_is_stored_again_when_the_batch_was_drawn_after_all) {
   CHECK(b.kept);
   CHECK(b.rebuilt);
   CHECK(b.draws == 1);
+  CHECK(b.next == 99);  // (kept: the flush is given the batch's own key, the empty `own` is not read)
   CHECK(b.key.id == 1);
   b.key.id = 99;
   b.Add({1, 2.f}, 5, true, true);  // a target grew
