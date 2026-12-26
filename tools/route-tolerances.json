@@ -20,7 +20,8 @@
       "p99": 3.38,
       "over20": 15.0,
       "over33": 10.0,
-      "vramMB": 182.0
+      "vramMB": 182.0,
+      "vramMedianMB": 182.0
     },
     "race": {
       "median": 0.3,
