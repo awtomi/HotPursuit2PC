@@ -144,11 +144,11 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
     } else if (!IsPow2(ow) || !IsPow2(oh)) {  // (a crop picture: the game pads it to its GS texture)
       std::size_t edge = m.data.size();
       for (u32 l = 0; l < img.levels; ++l) m.data.resize(m.data.size() + EdgeWords(iw, ih, l));
-      std::size_t src = 0;
+      std::size_t from = 0;
       for (u32 l = 0; l < img.levels; ++l) {
         const u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
-        bc7::EncodeEdges(img.texels.data() + src, lw, lh, reinterpret_cast<std::uint8_t*>(m.data.data() + edge));
-        src += static_cast<std::size_t>(lw) * lh;
+        bc7::EncodeEdges(img.texels.data() + from, lw, lh, reinterpret_cast<std::uint8_t*>(m.data.data() + edge));
+        from += static_cast<std::size_t>(lw) * lh;
         edge += EdgeWords(iw, ih, l);
       }
       m.e.flags |= kEdgeBlocks;
