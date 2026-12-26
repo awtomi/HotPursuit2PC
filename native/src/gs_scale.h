@@ -267,6 +267,10 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
 // rows 104..126, the same atlas; its dot x 404..413, rows 108..123, a 16 x 16 texture (blinks). The date has room to column 330.
 constexpr float kArrestSplitCol = 330.f;
 inline float ArrestTextShift(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  // The stars panel (X marks, strips, stars: 16-row textures) is drawn on this screen too, 16 rows lower than in the race (rows
+  // 91..106, sharing two rows with "REC" as in 4:3): to the right with the rest, at any row it slides to in the upper part.
+  if (texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && b.x0 >= 200.f && b.y0 < 160.f && b.y1 - b.y0 <= 60.f && b.x1 - b.x0 <= 128.f)
+    return 64.f;
   if (b.x1 - b.x0 > 40.f) return 0.f;  // (no glyph or dot)
   const float cx = 0.5f * (b.x0 + b.x1);
   const bool glyph = texW == 256 && texH == 256, dot = texW == 16 && texH == 16;
