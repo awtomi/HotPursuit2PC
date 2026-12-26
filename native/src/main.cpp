@@ -72,6 +72,7 @@
 #include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
+#include "prim_fast.h"
 #include "present.h"
 #include "stall_record.h"
 #include "tex_cache.h"
@@ -736,7 +737,8 @@ void StutterTick() {
     secondStart = g_vblanks;
     second = now;
     lastFlipVblank = g_vblanks;
-    fprintf(g_stutter, "nfshp2 " HP2_VERSION " stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms\n");
+    fprintf(g_stutter, "nfshp2 " HP2_VERSION " stutter log: one line per second (times per refresh), STALL = >=25 ms real without a new frame; LONGSTALL = >=250 ms; GS set-up timed per %s\n",
+            primfast::g_on ? "vertex packet (register decode included)" : "vertex");
     hw::ThreadCpuReport();  // (the baseline of the per-thread CPU time)
   }
   const Snap& prev = ring[(g_vblanks + 15) % 16];

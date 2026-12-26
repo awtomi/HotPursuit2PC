@@ -106,6 +106,9 @@ struct Ticks {
   Ticks(const Ticks&) = delete;
   Ticks& operator=(const Ticks&) = delete;
 };
+// GS set-up (report 97): timed once per vertex packet (DoGifPacket, GS thread), not twice per vertex; the clock reads in Kick were
+// ~2 per vertex. A vertex written outside a packet (GIF paths 2 and 3) is still timed on its own. HP2_PRIM_FAST=0: per vertex.
+bool g_timedPacket = false;  // the running packet is timed, Kick is inside it
 
 u64 g_pageVersion[512] = {};  // bumped on every write into an 8 KB page of local memory (texture cache)
 u64 g_memEpoch = 1;           // bumped wherever a page version is (any write into local memory): the per-primitive texture memo (GpuTexture)
@@ -3210,7 +3213,8 @@ Vertex MakeVertex(u64 xyz, bool hasF) {
 
 // draw=false (XYZ3/XYZF3): the vertex is queued but no primitive is emitted (the vertex-kick is only XYZ2/XYZF2).
 void Kick(bool hasF, u64 xyz, bool draw) {
-  Ticks timer(g_stats.drawTicks);
+  std::optional<Ticks> timer;
+  if (!g_timedPacket) timer.emplace(g_stats.drawTicks);
   const u32 type = static_cast<u32>(g_prim & 7);
   const bool flat = ((g_prim >> 3) & 1) == 0;
   Vertex v = MakeVertex(xyz, hasF);
@@ -4025,6 +4029,11 @@ void DoRgbaPacked(u32 rgba) {
 }
 
 void DoGifPacket(const u8* d, std::size_t bytes) {
+  std::optional<Ticks> packetTimer;  // register decode and every primitive of the packet (a path-1 packet carries no image data)
+  if (primfast::g_on) {
+    packetTimer.emplace(g_stats.drawTicks);
+    g_timedPacket = true;
+  }
   u32 nloop = 0, nreg = 0, flg = 0, index = 0;
   u64 regs = 0, imageLeft = 0;
   for (std::size_t pos = 0; pos + 16 <= bytes; pos += 16) {
@@ -4075,6 +4084,7 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
       }
     }
   }
+  g_timedPacket = false;
 }
 
 #pragma warning(push)
