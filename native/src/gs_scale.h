@@ -120,6 +120,17 @@ inline float HudEdgeShift(float x0, float x1, float frameW) {
   return 0.f;
 }
 
+// A piece that flies from the picture's centre to its place in a corner group (report 108): its 16:9 shift from where it is on the
+// path - 0 at `start`, `full` at `edge` and beyond, linear between, so there is no step and no memory of earlier frames.
+// `edge` may lie on either side of `start`; take it no farther than the resting centre, so that a resting piece has the full shift.
+constexpr float kPictureCentreCol = 256.f;
+constexpr float kStarsEdgeCol = 330.f;  // stars panel: the right zone's edge (HudEdgeShift); every slot measured is beyond (>= 352.5)
+constexpr float kSignEdgeCol = 170.f;   // wrong-way sign: rest centre read as 166 from one picture - TO BE CONFIRMED by its path
+inline float FlyInShift(float centre, float start, float edge, float full) {
+  const float t = (centre - start) / (edge - start);
+  return full * (t <= 0.f ? 0.f : t >= 1.f ? 1.f : t);
+}
+
 // Strings of centred text in a race (ADR 0021 addendum). A message such as "You took 7th place" is wider than the dead zone, so
 // the per-glyph rule above would send its outer glyphs to the edges and split it. The HUD primitives of a frame (pre-shift
 // boxes) are joined into runs (same row, small gaps); a run whose box as a whole stays put keeps all its glyphs where they are
