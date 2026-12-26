@@ -3953,6 +3953,16 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   // sharp filter off everywhere. The only place this variable is read.)
   static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
+  // The stars panel over the arrest picture (BUSTED) is not wanted: its quads are emptied (report 118; HP2_ARREST_PANEL=1 keeps it).
+  if (RecodedFrame() && !g_screenPause && !g_screenAfterRace) {
+    static const bool keepPanel = [] { const char* e = std::getenv("HP2_ARREST_PANEL"); return e && std::atoi(e) != 0; }();
+    float top = g[0].y, bottom = g[0].y;
+    for (int i = 1; i < n; ++i) { top = std::min(top, g[i].y); bottom = std::max(bottom, g[i].y); }
+    if (!keepPanel && tex.pix && gpuscale::ArrestPanelPiece({xa, xb, top, bottom}, tex.w, tex.h)) {
+      for (int i = 0; i < n; ++i) g[i].x = xa;  // (no area: nothing is drawn)
+      return;
+    }
+  }
   if (!g_hudEdges) return;
   float ya2 = g[0].y, yb2 = g[0].y;
   for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }

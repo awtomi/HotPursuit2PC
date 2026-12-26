@@ -274,6 +274,14 @@ inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t tex
          b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
 }
 
+// The same panel over the arrest picture, where it is not to be drawn (report 118). Wider than AwardRowPiece: the rows seen there are
+// lower (about 92..107, read off a picture) than in the race (75..90), and 4:3 spreads the columns out to 512. The arrest texts are
+// font atlases (256 rows and up), and "REC" and its dot begin below row 100.
+inline bool ArrestPanelPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && b.y0 >= 68.f && b.y0 <= 100.f && b.x0 >= 180.f &&
+         b.x1 <= 512.f && b.x1 - b.x0 <= 128.f;
+}
+
 // One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
 // one digit at a time (column 180, column 330, then the band's edges), each digit jumping 64 columns by itself; it is also too
 // big for the runs above (kGlyphMax) long before that. Here the glyphs of a frame are joined whatever their size (gap by glyph
