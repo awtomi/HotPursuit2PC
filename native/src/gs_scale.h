@@ -126,6 +126,7 @@ inline float HudEdgeShift(float x0, float x1, float frameW) {
 constexpr float kPictureCentreCol = 256.f;
 constexpr float kStarsEdgeCol = 330.f;  // stars panel: the right zone's edge (HudEdgeShift); every slot measured is beyond (>= 352.5)
 constexpr float kSignEdgeCol = 170.f;   // wrong-way sign: rest centre read as 166 from one picture - TO BE CONFIRMED by its path
+constexpr std::uint64_t kSignHash = 0x747EF52BFCB500DEull;  // the wrong-way sign's texels (the texture dump's name)
 inline float FlyInShift(float centre, float start, float edge, float full) {
   const float t = (centre - start) / (edge - start);
   return full * (t <= 0.f ? 0.f : t >= 1.f ? 1.f : t);
