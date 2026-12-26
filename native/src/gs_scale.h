@@ -131,6 +131,17 @@ constexpr float kRunGap = 10.f;      // GS columns between neighbouring glyphs/w
 constexpr float kGlyphMax = 40.f;    // largest glyph-sized primitive side
 inline bool GlyphSized(const HudBox& b) { return b.x1 - b.x0 <= kGlyphMax && b.y1 - b.y0 <= kGlyphMax; }
 
+// The radar bar under the mirror: ten 16x16-textured cells, rows 84..94, 9 columns wide, drawn by the game at lefts 203 + 10 per cell
+// with one column more after the 4th and the 9th (logged boxes, report 109). Returns the x offset that spaces the ten evenly between
+// the first and the last (both stay); 0 for every quad that is not one of these cells.
+inline float RadarCellEvenDx(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  constexpr float kLeft[10] = {203.f, 213.f, 223.f, 233.f, 244.f, 254.f, 264.f, 274.f, 284.f, 295.f};
+  if (texW != 16 || texH != 16 || std::fabs(b.y0 - 84.f) > 0.5f || std::fabs(b.y1 - 94.f) > 0.5f || std::fabs(b.x1 - b.x0 - 9.f) > 0.25f) return 0.f;
+  for (int i = 0; i < 10; ++i)
+    if (std::fabs(b.x0 - kLeft[i]) <= 0.25f) return kLeft[0] + static_cast<float>(i) * ((kLeft[9] - kLeft[0]) / 9.f) - kLeft[i];
+  return 0.f;
+}
+
 inline bool RunsJoin(const HudBox& a, const HudBox& b) {
   if (b.x0 - a.x1 > kRunGap || a.x0 - b.x1 > kRunGap) return false;
   const float ha = a.y1 - a.y0 > 1.f ? a.y1 - a.y0 : 1.f, hb = b.y1 - b.y0 > 1.f ? b.y1 - b.y0 : 1.f;
@@ -923,21 +934,6 @@ inline RadarSpan RadarGroupSpan(const RadarSpan* prev, int np, const RadarSpan* 
 inline float LightStripMapX(float x, float c, float k, float d) { return c + d + (x - c) * k; }
 // The shared shift of a strip: the decision of its whole box (HudEdgeShift), not of each cell.
 inline float LightStripShift(float stripX0, float stripX1, float frameW) { return HudEdgeShift(stripX0, stripX1, frameW); }
-
-// The radar bar under the mirror: the game lays its ten cells out on whole 4:3 columns, lefts 203 + 10 per cell plus one column more
-// after the 4th and the 9th, width 9 (inferred from two 16:9 pictures, report 109). As the 16:9 patch hands them over (before
-// LightStripMapX), in 1/16 columns: the table below, width 108. Returns the offset in the same columns that spaces the ten evenly
-// between the first and the last (both stay); 0 for every quad that is not one of these cells.
-inline float LightCellEvenDx(float x0, float x1) {
-  constexpr int kLeft16[10] = {3460, 3580, 3700, 3820, 3952, 4072, 4192, 4312, 4432, 4564};
-  constexpr float kWidth16 = 108.f, kSlack16 = 4.f;  // (cells are 120 apart: no two can be confused)
-  if (std::fabs((x1 - x0) * 16.f - kWidth16) > kSlack16) return 0.f;
-  const float pitch16 = static_cast<float>(kLeft16[9] - kLeft16[0]) / 9.f;
-  for (int i = 0; i < 10; ++i)
-    if (std::fabs(x0 * 16.f - static_cast<float>(kLeft16[i])) <= kSlack16)
-      return (static_cast<float>(kLeft16[0]) + static_cast<float>(i) * pitch16 - static_cast<float>(kLeft16[i])) / 16.f;
-  return 0.f;
-}
 
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
