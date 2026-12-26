@@ -304,21 +304,27 @@ TEST(stars_panel_pieces_are_one_group_and_icons_are_no_glyphs) {
   CHECK(gpuscale::GlyphAtlasSize(512, 512));  // the speed number and titles
 }
 
-// Report 118: the panel over the arrest picture. Race boxes from the probe (frames 11070..11849), the arrest rows from a picture.
+// Report 118 / 95: the panel on the arrest picture, the measured boxes; REC, its dot, the date and time stay.
 TEST(the_stars_panel_is_known_on_the_arrest_picture_and_the_arrest_texts_are_not) {
-  struct Q { float x0, x1, y0, y1; std::uint32_t w, h; };
-  const Q panel[] = {{327.f, 389.f, 75.f, 90.f, 128, 16}, {378.f, 436.f, 75.f, 90.f, 128, 16}, {349.f, 356.f, 75.f, 89.f, 16, 16},
-                     {386.f, 401.f, 75.f, 90.f, 32, 16},  {409.f, 423.f, 75.f, 90.f, 32, 16},  {219.f, 276.f, 75.f, 134.f, 32, 16},
-                     {349.f, 356.f, 92.f, 106.f, 16, 16}, {394.f, 429.f, 92.f, 107.f, 128, 16},          // on the arrest picture
-                     {350.7f, 433.4f, 75.f, 90.f, 128, 16}, {460.f, 480.f, 75.f, 90.f, 32, 16}};          // 4:3 columns
-  for (const Q& q : panel) CHECK(gpuscale::ArrestPanelPiece({q.x0, q.x1, q.y0, q.y1}, q.w, q.h));
-  const Q other[] = {{374.f, 383.f, 107.f, 125.f, 16, 16},    // the REC dot's place
-                     {384.f, 394.f, 107.f, 125.f, 256, 256},  // a letter of REC
-                     {369.f, 375.f, 341.f, 359.f, 256, 256},  // the time
-                     {374.f, 391.f, 398.f, 425.f, 16, 16},    // the marker below the car
-                     {0.f, 512.f, 70.f, 86.f, 16, 16},        // a band across the picture
-                     {111.f, 126.f, 80.f, 96.f, 16, 16}};     // top left
-  for (const Q& q : other) CHECK(!gpuscale::ArrestPanelPiece({q.x0, q.x1, q.y0, q.y1}, q.w, q.h));
+  constexpr std::uint64_t cross = gpuscale::kPanelCrossHash, dot = 0xADB4B77C6B74CF55ull;  // (the REC dot's)
+  struct Q { float x0, x1, y0, y1; std::uint32_t w, h; std::uint64_t hash; };
+  const auto hidden = [](const Q& q, float picY1) { return gpuscale::ArrestPanelPiece({q.x0, q.x1, q.y0, q.y1}, q.w, q.h, q.hash, 0.f, picY1); };
+  const Q panel[] = {{327.f, 389.f, 91.f, 106.f, 128, 16, 0}, {378.f, 436.f, 91.f, 106.f, 128, 16, 0},  // the two strips
+                     {349.f, 356.f, 91.f, 105.f, 16, 16, cross},                                        // the lit X
+                     {386.f, 401.f, 91.f, 106.f, 32, 16, 0},                                            // a star
+                     {327.f, 389.f, 75.f, 90.f, 128, 16, 0},                                            // still on the race's rows
+                     {380.f, 389.3f, 91.f, 105.f, 16, 16, cross}, {418.f, 496.f, 91.f, 106.f, 128, 16, 0}};  // 4:3 columns
+  for (const Q& q : panel) CHECK(hidden(q, 448.f));
+  const Q other[] = {{404.f, 413.f, 108.f, 123.f, 16, 16, dot},    // the REC dot
+                     {404.f, 413.f, 91.f, 105.f, 16, 16, dot},     // (not by its rows alone)
+                     {373.f, 382.f, 104.f, 126.f, 256, 256, 0},    // "R"
+                     {389.f, 398.f, 104.f, 126.f, 256, 256, 0},    // "C"
+                     {87.f, 96.f, 334.f, 356.f, 256, 256, 0},      // the date
+                     {368.f, 377.f, 334.f, 356.f, 256, 256, 0},    // the time
+                     {165.f, 196.f, 162.f, 242.f, 512, 512, 0},    // BUSTED!
+                     {374.f, 391.f, 398.f, 425.f, 16, 16, 0}};     // the marker below the car
+  for (const Q& q : other) CHECK(!hidden(q, 448.f));
+  CHECK(!hidden(panel[0], 64.f));  // an arrest picture that does not reach the panel's rows: it stays
 }
 
 TEST(strings_decide_like_the_glyphs_where_the_glyphs_agree) {

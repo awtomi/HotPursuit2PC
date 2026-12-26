@@ -3298,6 +3298,8 @@ std::atomic<bool> g_gridShown{false};
 // the band, but it is neither the race HUD nor a menu: the layer fills the frame, the text keeps the game's places (placed glyph by
 // glyph, "S" went to the left edge, away from "eptember").
 u64 g_recodedClock = 0;  // g_clock + 1 of the last such picture
+u64 g_recodedPage = 0;                        // the buffer it was drawn into
+float g_recodedY0 = 0.f, g_recodedY1 = 0.f;  // and the rows it covers
 bool RecodedFrame() { return g_recodedClock != 0 && g_clock + 1 - g_recodedClock <= 1; }  // (one refresh may start between the picture and its text)
 bool UiFrameNow() {  // a menu screen: a band panel was drawn in the last presents (pause, its pages, Starting Grid), or a front-end screen is up
   return g_screenPause || g_screenAfterRace || (!RecodedFrame() && ((g_menuPanelClock != 0 && g_frames <= g_menuPanelClock + 3) || FeActive()));  // (the game's own pause screen is authoritative)
@@ -3903,7 +3905,7 @@ void FlushStrips(const Texture& tex, const State& drawn) {
 
 void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
-  if (!g_hudEdges && !sharp) return;
+  if (!g_hudEdges && !sharp && !RecodedFrame()) return;  // (the arrest picture: the panel is hidden whatever the settings)
   float xa = g[0].x, xb = g[0].x;
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x);
@@ -3954,11 +3956,12 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
   // The stars panel over the arrest picture (BUSTED) is not wanted: its quads are emptied (report 118; HP2_ARREST_PANEL=1 keeps it).
-  if (RecodedFrame() && !g_screenPause && !g_screenAfterRace) {
+  if (RecodedFrame() && (st.frame & 0x1FF) == g_recodedPage && !g_screenPause && !g_screenAfterRace) {  // (that picture's own buffer: not the next frame)
     static const bool keepPanel = [] { const char* e = std::getenv("HP2_ARREST_PANEL"); return e && std::atoi(e) != 0; }();
     float top = g[0].y, bottom = g[0].y;
     for (int i = 1; i < n; ++i) { top = std::min(top, g[i].y); bottom = std::max(bottom, g[i].y); }
-    if (!keepPanel && tex.pix && gpuscale::ArrestPanelPiece({xa, xb, top, bottom}, tex.w, tex.h)) {
+    const std::uint64_t hash = tex.pix && tex.w == 16 && tex.h == 16 ? texpack::Hash(tex.pix.get(), 16, 16) : 0;  // (the lit X or the REC dot)
+    if (!keepPanel && tex.pix && gpuscale::ArrestPanelPiece({xa, xb, top, bottom}, tex.w, tex.h, hash, g_recodedY0, g_recodedY1)) {
       for (int i = 0; i < n; ++i) g[i].x = xa;  // (no area: nothing is drawn)
       return;
     }
@@ -4462,7 +4465,12 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
-  if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
+  if (tex.palette && gx1 - gx0 >= 512.f) {
+    g_recodedClock = g_clock + 1;
+    g_recodedPage = st.frame & 0x1FF;
+    g_recodedY0 = gy0;
+    g_recodedY1 = gy1;
+  }
   const char* path = "hud";
   if (Letterbox(st, tex, g, 6)) { ExtendToEdges(s2, g, 6); path = "letterbox"; }
   else if (SelectCarWide(s2, tex, g, 6)) { path = "selcar";

@@ -275,6 +275,18 @@ inline float ArrestTextShift(const HudBox& b, std::uint32_t texW, std::uint32_t 
   return 0.f;
 }
 
+// The stars panel on the arrest picture is not drawn (report 118; Tomi: the race keeps it). Its pieces by their textures, all 16
+// rows high: the strips with the star slots and dim X marks (128 x 16, the texture changes), stars (32 x 16), and the lit X
+// (16 x 16, known by its texels, so that the REC dot, 16 x 16 too, never goes). Measured (report 95): rows 91..106 on that screen,
+// 75..90 in the race, columns 327..436 (4:3 spreads them to 512). Only inside the rows the arrest picture covers (picY0..picY1),
+// so a split screen half without that picture keeps its panel.
+constexpr std::uint64_t kPanelCrossHash = 0xC08F322C21826095ull;
+inline bool ArrestPanelPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH, std::uint64_t hash, float picY0, float picY1) {
+  const bool texture = texH == 16 && (texW == 32 || texW == 128 || texW == 256 || (texW == 16 && hash == kPanelCrossHash));
+  return texture && b.y0 >= 74.5f && b.y0 <= 91.5f && b.x0 >= 180.f && b.x1 <= 512.f && b.x1 - b.x0 <= 128.f && b.y0 >= picY0 - 1.f &&
+         b.y1 <= picY1 + 1.f;
+}
+
 // Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
 // 3A7980E1 256x256, the large HUD fonts 512x512 and up; report 93). The HUD's icons are not (stars 32x16, X mark 16x16, map marks
 // 8x8 / 32x32, wrong-way sign 128x128, the panel's strips 128x16): none of them may join a string (report 108).
@@ -286,14 +298,6 @@ inline bool GlyphAtlasSize(std::uint32_t texW, std::uint32_t texH) { return texW
 inline bool AwardRowPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
   return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && std::fabs(b.y0 - 75.f) <= 0.5f && b.x0 >= 200.f &&
          b.x1 <= 450.f && b.x1 - b.x0 <= 128.f;
-}
-
-// The same panel over the arrest picture, where it is not to be drawn (report 118). Wider than AwardRowPiece: the rows seen there are
-// lower (about 92..107, read off a picture) than in the race (75..90), and 4:3 spreads the columns out to 512. The arrest texts are
-// font atlases (256 rows and up), and "REC" and its dot begin below row 100.
-inline bool ArrestPanelPiece(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
-  return texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && b.y0 >= 68.f && b.y0 <= 100.f && b.x0 >= 180.f &&
-         b.x1 <= 512.f && b.x1 - b.x0 <= 128.f;
 }
 
 // One decision per string of the race HUD, at any size. A message that grows as it leaves ("150") passes the per-glyph rule's limits
