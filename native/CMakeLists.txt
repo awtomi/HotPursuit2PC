@@ -131,6 +131,8 @@ if(BUILD_TESTING)
   target_include_directories(test_rumble PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_quarantine_file SOURCES tests/test_quarantine_file.cpp)  # quarantine.txt writer/parser (header only)
   target_include_directories(test_quarantine_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_rtc_clock SOURCES tests/test_rtc_clock.cpp)  # sceCdReadClock reply: BCD, Japan time, midnight, leap day (header only)
+  target_include_directories(test_rtc_clock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_startup_card SOURCES tests/test_startup_card.cpp LIBS user32)  # controls card: timing / animation state, trigger, placement, [overlay] settings
   target_include_directories(test_startup_card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_monitor_pick SOURCES tests/test_monitor_pick.cpp)  # monitor choice by identity (id, device + size, primary), labels, [display] ini text (header only)

@@ -72,6 +72,7 @@
 #include "mouse_nav.h"
 #include "perf.h"
 #include "perf_guard.h"
+#include "rtc_clock.h"
 #include "present.h"
 #include "stall_record.h"
 #include "tex_cache.h"
@@ -2242,6 +2243,14 @@ void Syscall(NativeState& s) {
       Log("kernel: game system call %d installed at %08X", num, A(s, 1));
       return;
     }
+    case 0x6F: {  // GetOsdConfigParam2(out, bytes, offset): all zero (no daylight saving, so the clock above holds)
+      for (std::uint32_t k = 0, at = A(s, 0); k < A(s, 1) && k < 8; ++k, ++at) {  // (usually on the stack: maybe the scratchpad)
+        if ((at >> 28) == 7) g_spr[at & 0x3FFF] = 0;
+        else if (InRam(at, 1)) g_ram[Phys(at)] = 0;
+      }
+      Ret(s, 0);
+      return;
+    }
     case 0x4A: case 0x4B: {  // SetOsdConfigParam(in) / GetOsdConfigParam(out): the console's settings word
       // bits: 0 SPDIF, 1-2 screen type, 3 video output, 4 "Japanese language" flag (1 = not Japanese), 5-12 PS1 driver,
       // 13-15 version, 16-20 language (0 ja, 1 en, 2 fr, 3 es, 4 de, 5 it, 6 nl, 7 pt), 21-31 time zone.
@@ -3651,6 +3660,19 @@ void Hook(NativeState& s) {
       if (fn == 3) Wr<std::uint32_t>(recv, 0x14);          // sceCdGetDiskType: PS2 DVD
       else if (fn == 4) Wr<std::uint32_t>(recv, 0);        // sceCdGetError: none
       else if (fn == 34) Wr<std::uint32_t>(recv, 1);       // (unidentified command: success)
+      else if (fn == 1 && rsize >= rtc::kReplyBytes && InRam(recv, rsize)) {  // sceCdReadClock: the arrest picture's date and time
+        rtc::Time now = rtc::Fixed(g_vblanks);             // (recording and replay: never the PC's clock)
+        if (!g_lockstep) {
+          SYSTEMTIME st;
+          GetLocalTime(&st);
+          now = {st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond};
+        }
+        rtc::WriteReply(g_ram + Phys(recv), now);
+        // USA edition: "September 28 2026" in place of "Sept 28 2026" (HP2_LONG_DATE=0: the game's own). Every other edition keeps
+        // its format. Written here, just before the game formats the date it has asked for.
+        static const bool longDate = [] { const char* v = std::getenv("HP2_LONG_DATE"); return !v || strcmp(v, "0") != 0; }();
+        if (g_knownElf && longDate) rtc::WriteLongDateFormat(g_ram + rtc::kUsDateFormat, now.month, now.year);
+      }
     }
     if (server == 0x80000597 && fn == 0 && A(s, 3) && InRam(A(s, 3), 300) && recv && InRam(recv, 4)) {  // sceCdSearchFile
       const std::uint32_t buffer = A(s, 3);
