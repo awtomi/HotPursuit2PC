@@ -36,6 +36,11 @@ constexpr SharpArt kSharpArt[] = {
     {0xC821AFA191921E1Bull, 256, 256, ArtKind::Line}, {0xC91684BADC8FF883ull, 256, 256, ArtKind::Line},
     {0xC9406596E303299Bull, 256, 256, ArtKind::Line}, {0xD697E36417B3E9EDull, 256, 256, ArtKind::Line},
     {0xFA9B63935DDD73AFull, 256, 256, ArtKind::Line},
+    // the panel of stars and X marks
+    {0x1C7EDDB5473499E0ull, 96, 16, ArtKind::Shape}, {0x023D43F3E9C39225ull, 104, 16, ArtKind::Shape},
+    {0xA3A1A6AD3A1CA86Dull, 176, 16, ArtKind::Shape}, {0xC80B39751C694E24ull, 176, 16, ArtKind::Shape},
+    {0x1D9D27CF110AD71Aull, 176, 16, ArtKind::Shape}, {0xEBC1E80E4A87D609ull, 24, 16, ArtKind::Shape},
+    {0xC08F322C21826095ull, 16, 16, ArtKind::Shape},
 };
 constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharpArt[0]);
 constexpr int kArtScale = 8;         // field texels per texture texel
