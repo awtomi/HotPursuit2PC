@@ -1,0 +1,385 @@
+// Sharp HUD art (report 107): the track maps, the star / X strips and the dial's numbers, drawn sharp on the same path as the sharp
+// fonts (report 93): a helper texture at t2 and a branch of the pixel shader. By the exact content hash of the game's picture (the
+// name of its dump), so nothing else is touched. HP2_ART_SHARP=0 turns it off. Three kinds:
+//   Line  - the track maps (white road, black outline): a B-spline cut of coverage and fill of the original texels.
+//   Shape - the strips, the star and the X: flat shapes redrawn as polygons fitted to the original texels, one flat colour.
+//   Paint - the dial: only inside each number's box, the number redrawn with strokes of one width; everything else (ring, shadow,
+//           alpha) stays as it is drawn today.
+// Shape and Paint are kept as a signed distance field, kArtScale field texels per texture texel.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <vector>
+
+#include "upscale.h"
+
+namespace texup {
+
+enum class ArtKind : std::uint8_t { Line, Shape, Paint };
+
+struct SharpArt {
+  std::uint64_t hash;
+  std::uint16_t w, h;  // the picture's own size (the GS texture is the next powers of two)
+  ArtKind kind;
+};
+
+constexpr SharpArt kSharpArt[] = {
+    // track maps (every 256x256 outline picture of the disc's dump)
+    {0x02EE007E692E298Eull, 256, 256, ArtKind::Line}, {0x14C348AF1BBA7DDAull, 256, 256, ArtKind::Line},
+    {0x158F05BA2AFB2443ull, 256, 256, ArtKind::Line}, {0x237C8BEC30B6F06Aull, 256, 256, ArtKind::Line},
+    {0x403E5FD385FF730Eull, 256, 256, ArtKind::Line}, {0x50D5CB139EE2BE30ull, 256, 256, ArtKind::Line},
+    {0x5A213DC875226EF2ull, 256, 256, ArtKind::Line}, {0x604FE830BCFAD2A7ull, 256, 256, ArtKind::Line},
+    {0x7B13625193F30608ull, 256, 256, ArtKind::Line}, {0xB18CBB29054034FDull, 256, 256, ArtKind::Line},
+    {0xC821AFA191921E1Bull, 256, 256, ArtKind::Line}, {0xC91684BADC8FF883ull, 256, 256, ArtKind::Line},
+    {0xC9406596E303299Bull, 256, 256, ArtKind::Line}, {0xD697E36417B3E9EDull, 256, 256, ArtKind::Line},
+    {0xFA9B63935DDD73AFull, 256, 256, ArtKind::Line},
+};
+constexpr int kSharpArtCount = static_cast<int>(sizeof kSharpArt / sizeof kSharpArt[0]);
+constexpr int kArtScale = 8;         // field texels per texture texel
+constexpr float kArtStrokeHalf = 0.8f;  // half the width of every stroke of the dial's numbers, in texels
+
+inline std::uint32_t ArtPow2(std::uint32_t v) {
+  std::uint32_t p = 1;
+  while (p < v) p *= 2;
+  return p;
+}
+// Index into kSharpArt of the picture with this hash and size, -1 for every other one.
+inline int SharpArtIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) {
+  for (int i = 0; i < kSharpArtCount; ++i)
+    if (kSharpArt[i].hash == hash && kSharpArt[i].w == w && kSharpArt[i].h == h) return i;
+  return -1;
+}
+
+// The helper texture. Line: the picture's size, r fill weight, g 255, a coverage (255 = the body's alpha). Shape / Paint: kArtScale
+// times the size, r = 128 + 64 x signed distance to the outline in texels (inside positive), g 255 where the field counts.
+struct ArtImage {
+  ArtKind kind = ArtKind::Line;
+  std::uint32_t w = 0, h = 0;
+  std::vector<std::uint32_t> px;
+  float opaque = 128.0f;                                        // GS alpha of the body
+  float dark[3] = {0, 0, 0}, light[3] = {255, 255, 255};        // Line: outline and fill; Shape: light = its colour; Paint: ring and number
+};
+
+namespace art {
+
+struct Pt { float x, y; };
+using Poly = std::vector<Pt>;
+
+// Signed distance to a polygon, inside positive.
+inline float SdPoly(const Poly& p, float x, float y) {
+  bool in = false;
+  float m = 1e18f;
+  for (std::size_t k = 0, n = p.size(); k < n; ++k) {
+    const Pt a = p[k], b = p[(k + 1) % n];
+    const float ex = b.x - a.x, ey = b.y - a.y, wx = x - a.x, wy = y - a.y;
+    const float t = std::clamp((wx * ex + wy * ey) / std::max(ex * ex + ey * ey, 1e-12f), 0.0f, 1.0f);
+    const float dx = wx - ex * t, dy = wy - ey * t;
+    m = std::min(m, dx * dx + dy * dy);
+    if ((a.y <= y) != (b.y <= y) && x < a.x + (y - a.y) * ex / ey) in = !in;
+  }
+  return in ? std::sqrt(m) : -std::sqrt(m);
+}
+
+struct Shapes {
+  std::vector<Poly> fill, holes;  // inside = in any of fill and in none of holes
+  float Sd(float x, float y) const {
+    float d = -1e9f;
+    for (const Poly& p : fill) d = std::max(d, SdPoly(p, x, y));
+    for (const Poly& p : holes) d = std::min(d, -SdPoly(p, x, y));
+    return d;
+  }
+};
+
+inline Poly Star(float cx, float cy, float outer, float inner) {
+  Poly p;
+  for (int k = 0; k < 10; ++k) {
+    const float t = (-90.0f + 36.0f * static_cast<float>(k)) * 3.14159265f / 180.0f, r = (k & 1) ? inner : outer;
+    p.push_back({cx + r * std::cos(t), cy + r * std::sin(t)});
+  }
+  return p;
+}
+// The two bars of an X: centre cx, ends cx -/+ a at rows y0 and y1, each `w` to either side (measured along the row).
+inline void Cross(std::vector<Poly>& out, float cx, float a, float w, float y0, float y1) {
+  for (const float s : {a, -a}) out.push_back({{cx - s - w, y0}, {cx - s + w, y0}, {cx + s + w, y1}, {cx + s - w, y1}});
+}
+inline Poly Rect(float x0, float y0, float x1, float y1) { return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; }
+
+// The panel pictures, in their own texels (fitted to the dumps, report 107). Edges that lie on the picture's border are drawn far
+// outside it, so two pieces side by side leave no seam.
+inline Shapes PanelShapes(std::uint64_t hash) {
+  Shapes s;
+  if (hash == 0x1C7EDDB5473499E0ull) {  // slanted left edge and four stars cut out
+    s.fill.push_back({{29.08f, -12}, {140, -12}, {140, 28}, {-10.18f, 28}});
+    for (const float cx : {25.7f, 43.7f, 62.7f, 81.7f}) s.holes.push_back(Star(cx, 7.8f, 8.8f, 3.1f));
+  } else if (hash == 0x023D43F3E9C39225ull) {  // three X cut out and slanted right edge
+    s.fill.push_back({{4, -12}, {111.4f, -12}, {71.7f, 28}, {4, 28}});
+    for (const float cx : {43.3f, 58.4f, 74.3f}) Cross(s.holes, cx, 4.0f, 1.07f, 2.1f, 13.6f);
+  } else if (hash == 0xA3A1A6AD3A1CA86Dull || hash == 0xC80B39751C694E24ull || hash == 0x1D9D27CF110AD71Aull) {
+    s.fill.push_back(Rect(-12, -12, 188, 28));
+    const bool full = hash != 0x1D9D27CF110AD71Aull;
+    const float xa = full ? 96.1f : 95.9f, xb = full ? 84.9f : 85.0f, k = (xa - xb) / 16.0f;
+    s.holes.push_back({{xa + 12 * k - 0.8f, -12}, {xa + 12 * k + 0.8f, -12}, {xb - 12 * k + 0.8f, 28}, {xb - 12 * k - 0.8f, 28}});
+    if (full) {
+      for (const float x : {4.0f, 20.0f, 36.0f, 52.0f, 68.0f}) s.holes.push_back(Rect(x, 3, x + 11, 14));
+      for (const float cx : {127.0f, 145.0f, 163.0f}) Cross(s.holes, cx, 5.7f, 1.2f, 2.3f, 13.9f);
+      if (hash == 0xC80B39751C694E24ull) Cross(s.holes, 109.0f, 5.7f, 1.2f, 2.3f, 13.9f);
+    }
+  } else if (hash == 0xEBC1E80E4A87D609ull) {
+    s.fill.push_back(Star(11.8f, 7.9f, 8.6f, 3.4f));
+  } else if (hash == 0xC08F322C21826095ull) {
+    Cross(s.fill, 8.4f, 5.4f, 2.6f, 1.2f, 16.0f);
+  }
+  return s;
+}
+
+// --- the dial's numbers ---------------------------------------------------------------------------------------------------------
+// Each number is redrawn inside the box of the original pixel number (6 x 10 or 6 x 9 texels, the "1" 4 wide) from the strokes below,
+// in a 6 x 10 frame. Curved strokes go smoothly through their points.
+struct Stroke {
+  bool curved;
+  Poly pts;
+};
+inline std::vector<Stroke> Glyph(int digit) {
+  switch (digit) {
+    case 0: return {{true, {{1, 3}, {1, 7}, {1.4f, 8.2f}, {3, 9}, {4.6f, 8.2f}, {5, 7}, {5, 3}, {4.6f, 1.8f}, {3, 1}, {1.4f, 1.8f}, {1, 3}}}};
+    case 1: return {{false, {{3, 0}, {3, 10}}}, {false, {{3, 1}, {0.9f, 3.1f}}}};
+    case 2: return {{true, {{1, 3}, {1.4f, 1.7f}, {3, 1}, {4.6f, 1.7f}, {5, 3}, {4.6f, 4.3f}, {3.8f, 5.4f}}}, {false, {{3.8f, 5.4f}, {1, 9}}},
+                    {false, {{0, 9}, {6, 9}}}};
+    case 3: return {{true, {{1, 2.7f}, {1.6f, 1.5f}, {3, 1}, {4.4f, 1.5f}, {4.9f, 2.9f}, {4.2f, 4.3f}, {2.6f, 4.8f}}},
+                    {true, {{2.6f, 4.8f}, {4.3f, 5.4f}, {5, 7}, {4.5f, 8.4f}, {3, 9}, {1.7f, 8.6f}, {1, 7.4f}}}};
+    case 4: return {{false, {{4, 0}, {4, 10}}}, {false, {{3.9f, 0.9f}, {0.9f, 7.3f}}}, {false, {{0, 7.3f}, {6, 7.3f}}}};
+    case 5: return {{false, {{6, 1}, {2.1f, 1}, {1.2f, 4.8f}}},
+                    {true, {{1.2f, 4.8f}, {3, 4.1f}, {4.5f, 4.8f}, {5, 6.5f}, {4.5f, 8.3f}, {3, 9}, {1.7f, 8.6f}, {1, 7.4f}}}};
+    case 6:
+    case 9: {
+      std::vector<Stroke> g = {
+          {true, {{4.9f, 2.6f}, {4.3f, 1.4f}, {3, 1}, {1.8f, 2}, {1.1f, 4}, {1, 7}, {1.5f, 8.4f}, {3, 9}, {4.5f, 8.4f}, {5, 7}, {4.5f, 5.6f}, {3, 5}, {1.9f, 5.2f}, {1.2f, 5.9f}}}}};
+      if (digit == 9)  // the 6 turned upside down
+        for (Stroke& s : g)
+          for (Pt& p : s.pts) p = {6 - p.x, 10 - p.y};
+      return g;
+    }
+    case 7: return {{false, {{0, 1}, {6, 1}}}, {true, {{5, 1.1f}, {3.7f, 3.8f}, {2.6f, 6.6f}, {2, 10}}}};
+    case 8: return {{true, {{3, 1}, {4.4f, 1.5f}, {4.9f, 2.9f}, {4.4f, 4.3f}, {3, 4.85f}, {1.6f, 4.3f}, {1.1f, 2.9f}, {1.6f, 1.5f}, {3, 1}}},
+                    {true, {{3, 4.85f}, {4.5f, 5.5f}, {5, 6.95f}, {4.5f, 8.4f}, {3, 9}, {1.5f, 8.4f}, {1, 6.95f}, {1.5f, 5.5f}, {3, 4.85f}}}};
+    default: return {};
+  }
+}
+
+struct DialNumber { std::uint8_t x, y, h, digit; };  // the original number's box
+inline std::vector<DialNumber> DialNumbers(std::uint64_t hash) {
+  switch (hash) {
+    case 0x0D45F91E3B372F3Cull:
+      return {{29, 104, 10, 0}, {17, 86, 10, 1}, {12, 62, 10, 2}, {17, 38, 10, 3}, {30, 19, 10, 4}, {49, 9, 9, 5}, {67, 4, 10, 6}, {87, 6, 10, 7}, {103, 13, 10, 8}};
+    case 0x3CAFACD222D62D64ull:
+      return {{29, 104, 10, 0}, {16, 81, 10, 1}, {13, 53, 10, 2}, {22, 29, 10, 3}, {38, 13, 10, 4}, {61, 5, 9, 5}, {83, 5, 10, 6}, {104, 14, 10, 7}};
+    case 0x4C2EEF81A31D38F0ull:
+      return {{29, 104, 10, 0}, {20, 90, 10, 1}, {14, 74, 10, 2}, {12, 55, 10, 3}, {18, 39, 9, 4}, {28, 25, 9, 5},
+              {40, 13, 10, 6},  {54, 7, 10, 7},  {69, 4, 10, 8},  {85, 5, 10, 9},  {100, 14, 9, 1}, {106, 14, 10, 0}};
+    case 0x93D4A7B242ACC51Dull:
+      return {{29, 104, 10, 0}, {18, 88, 10, 1}, {12, 67, 10, 2}, {14, 45, 10, 3}, {24, 27, 9, 4}, {38, 15, 9, 5}, {53, 6, 10, 6}, {71, 4, 10, 7}, {87, 6, 10, 8}, {103, 13, 10, 9}};
+    case 0xBF28B2D58067D2D1ull:
+      return {{29, 104, 10, 0}, {16, 81, 10, 1}, {13, 48, 10, 2}, {27, 23, 10, 3}, {49, 8, 10, 4}, {78, 5, 9, 5}, {103, 13, 10, 6}};
+    default: return {};
+  }
+}
+
+struct Segment { Pt a, b; };
+struct Number {
+  float x0, y0, x1, y1;  // the box the number may repaint: the original's, 1.5 texels wider on every side
+  std::vector<Segment> segs;
+  std::vector<Pt> joints;
+  float Sd(float x, float y) const {
+    float d = -1e9f;
+    for (const Segment& s : segs) {  // a bar with flat ends, kArtStrokeHalf to each side
+      const float ex = s.b.x - s.a.x, ey = s.b.y - s.a.y, len = std::max(std::sqrt(ex * ex + ey * ey), 1e-6f);
+      const float along = ((x - s.a.x) * ex + (y - s.a.y) * ey) / len, across = std::fabs((x - s.a.x) * ey - (y - s.a.y) * ex) / len;
+      const float qx = std::fabs(along - len * 0.5f) - len * 0.5f, qy = across - kArtStrokeHalf;
+      const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+      d = std::max(d, -(std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f)));
+    }
+    for (const Pt& j : joints) d = std::max(d, kArtStrokeHalf - std::sqrt((x - j.x) * (x - j.x) + (y - j.y) * (y - j.y)));
+    return d;
+  }
+};
+
+inline Number MakeNumber(const DialNumber& n) {
+  const float w = n.digit == 1 ? 4.0f : 6.0f, h = static_cast<float>(n.h), ox = static_cast<float>(n.x), oy = static_cast<float>(n.y);
+  Number out{ox - 1.5f, oy - 1.5f, ox + w + 1.5f, oy + h + 1.5f, {}, {}};
+  const std::vector<Stroke> glyph = Glyph(n.digit);
+  // a 9-row number: the rows between the top and bottom strokes move together, the stroke width stays
+  const auto place = [&](Pt p) {
+    const float y = p.y <= 1 ? p.y : p.y >= 9 ? h - 10 + p.y : 1 + (p.y - 1) * (h - 2) / 8;
+    return Pt{ox + p.x, oy + y};
+  };
+  std::vector<Pt> ends;
+  for (const Stroke& s : glyph) {
+    Poly line;
+    const int c = static_cast<int>(s.pts.size());
+    const bool closed = c > 2 && s.pts.front().x == s.pts.back().x && s.pts.front().y == s.pts.back().y;
+    for (int i = 0; i + 1 < c; ++i) {
+      const Pt p1 = s.pts[static_cast<std::size_t>(i)], p2 = s.pts[static_cast<std::size_t>(i + 1)];
+      if (!s.curved) {
+        line.push_back(place(p1));
+        continue;
+      }
+      const Pt p0 = i > 0 ? s.pts[static_cast<std::size_t>(i - 1)] : closed ? s.pts[static_cast<std::size_t>(c - 2)] : p1;
+      const Pt p3 = i + 2 < c ? s.pts[static_cast<std::size_t>(i + 2)] : closed ? s.pts[1] : p2;
+      for (int k = 0; k < 4; ++k) {  // Catmull-Rom through p1 and p2
+        const float t = static_cast<float>(k) / 4.0f, t2 = t * t, t3 = t2 * t;
+        const auto cr = [&](float a, float b, float cc, float d) {
+          return 0.5f * (2 * b + (cc - a) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (3 * b - a - 3 * cc + d) * t3);
+        };
+        line.push_back(place({cr(p0.x, p1.x, p2.x, p3.x), cr(p0.y, p1.y, p2.y, p3.y)}));
+      }
+    }
+    line.push_back(place(s.pts.back()));
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) out.segs.push_back({line[i], line[i + 1]});
+    for (std::size_t i = 1; i + 1 < line.size(); ++i) out.joints.push_back(line[i]);
+    if (closed) out.joints.push_back(line.front());
+    else ends.insert(ends.end(), {line.front(), line.back()});
+  }
+  for (std::size_t i = 0; i < ends.size(); ++i)  // two strokes meeting end to end: a round joint
+    for (std::size_t j = i + 1; j < ends.size(); ++j)
+      if (ends[i].x == ends[j].x && ends[i].y == ends[j].y) out.joints.push_back(ends[i]);
+  return out;
+}
+
+inline std::uint32_t Field(float sd, bool counts) {
+  const auto r = static_cast<std::uint32_t>(std::clamp(std::floor(128.0f + 64.0f * sd + 0.5f), 0.0f, 255.0f));
+  return r | (counts ? 0xFF00u : 0u) | 0xFF000000u;
+}
+inline float Smooth(float a, float b, float v) {
+  const float t = std::clamp((v - a) / (b - a), 0.0f, 1.0f);
+  return t * t * (3 - 2 * t);
+}
+
+}  // namespace art
+
+// The helper texture of kSharpArt[index] from the picture's own texels (GS texel layout: r low byte, alpha 128 = opaque).
+inline bool BuildArt(int index, const std::vector<std::uint32_t>& rgba, ArtImage& out) {
+  if (index < 0 || index >= kSharpArtCount) return false;
+  const SharpArt& a = kSharpArt[index];
+  const std::size_t n = static_cast<std::size_t>(a.w) * a.h;
+  if (rgba.size() < n) return false;
+  out = ArtImage{};
+  out.kind = a.kind;
+  std::uint32_t hist[256] = {};
+  for (std::size_t i = 0; i < n; ++i) ++hist[rgba[i] >> 24];
+  std::uint32_t body = 1;
+  for (std::uint32_t v = 2; v < 256; ++v)
+    if (hist[v] > hist[body]) body = v;
+  if (hist[body] == 0) return false;
+  out.opaque = static_cast<float>(body);
+
+  if (a.kind == ArtKind::Line) {
+    const auto lum = [](std::uint32_t t) { return (299 * (t & 0xFF) + 587 * ((t >> 8) & 0xFF) + 114 * ((t >> 16) & 0xFF) + 500) / 1000; };
+    std::uint32_t lo = 255, hi = 0;
+    for (std::size_t i = 0; i < n; ++i)
+      if ((rgba[i] >> 24) * 10 >= body * 9) lo = std::min(lo, lum(rgba[i])), hi = std::max(hi, lum(rgba[i]));
+    if (hi <= lo) return false;
+    for (int k = 0; k < 3; ++k) out.dark[k] = static_cast<float>(lo), out.light[k] = static_cast<float>(hi);
+    out.w = a.w;
+    out.h = a.h;
+    out.px.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::uint32_t cov = std::min<std::uint32_t>(255, ((rgba[i] >> 24) * 255 + body / 2) / body);
+      const std::uint32_t l = std::clamp(lum(rgba[i]), lo, hi);
+      out.px[i] = (cov << 24) | 0xFF00u | (((l - lo) * 255 + (hi - lo) / 2) / (hi - lo));
+    }
+    return true;
+  }
+
+  out.w = static_cast<std::uint32_t>(a.w) * kArtScale;
+  out.h = static_cast<std::uint32_t>(a.h) * kArtScale;
+  const auto centre = [](std::uint32_t i) { return (static_cast<float>(i) + 0.5f) / static_cast<float>(kArtScale); };
+  if (a.kind == ArtKind::Shape) {
+    const art::Shapes s = art::PanelShapes(a.hash);
+    if (s.fill.empty()) return false;
+    for (std::size_t i = 0; i < n; ++i)
+      if ((rgba[i] >> 24) == body) {  // the flat colour: the first body texel's
+        for (int k = 0; k < 3; ++k) out.light[k] = static_cast<float>((rgba[i] >> (8 * k)) & 0xFF);
+        break;
+      }
+    out.px.resize(static_cast<std::size_t>(out.w) * out.h);
+    for (std::uint32_t y = 0; y < out.h; ++y)
+      for (std::uint32_t x = 0; x < out.w; ++x) out.px[static_cast<std::size_t>(y) * out.w + x] = art::Field(s.Sd(centre(x), centre(y)), true);
+    return true;
+  }
+
+  const std::vector<art::DialNumber> list = art::DialNumbers(a.hash);
+  if (list.empty()) return false;
+  out.px.assign(static_cast<std::size_t>(out.w) * out.h, art::Field(-2.0f, false));
+  std::vector<art::Number> numbers;
+  for (const art::DialNumber& d : list) numbers.push_back(art::MakeNumber(d));
+  for (const art::Number& b : numbers) {
+    const auto x0 = static_cast<std::uint32_t>(std::max(0.0f, b.x0 * kArtScale)), y0 = static_cast<std::uint32_t>(std::max(0.0f, b.y0 * kArtScale));
+    const auto x1 = std::min(out.w, static_cast<std::uint32_t>(b.x1 * kArtScale)), y1 = std::min(out.h, static_cast<std::uint32_t>(b.y1 * kArtScale));
+    for (std::uint32_t y = y0; y < y1; ++y)
+      for (std::uint32_t x = x0; x < x1; ++x) {
+        float sd = -2.0f;  // boxes overlap (the "10"): the nearest of every number that reaches here
+        for (const art::Number& m : numbers)
+          if (centre(x) >= m.x0 && centre(x) < m.x1 && centre(y) >= m.y0 && centre(y) < m.y1) sd = std::max(sd, m.Sd(centre(x), centre(y)));
+        out.px[static_cast<std::size_t>(y) * out.w + x] = art::Field(sd, true);
+      }
+  }
+  return true;
+}
+
+// The shader's ArtSharp, line by line: the sharp picture at (u, v) texels of the picture, `today` being what is drawn there now.
+// hw: half width of the cuts (about 0.6 x texels per internal pixel). GS units, straight alpha.
+inline std::uint32_t ArtSample(const ArtImage& a, float u, float v, std::uint32_t today, float hw) {
+  if (a.px.empty()) return today;
+  const auto at = [&](int x, int y) {
+    x = std::clamp(x, 0, static_cast<int>(a.w) - 1);
+    y = std::clamp(y, 0, static_cast<int>(a.h) - 1);
+    return a.px[static_cast<std::size_t>(y) * a.w + static_cast<std::size_t>(x)];
+  };
+  float cov = 0, fill = 1;
+  if (a.kind == ArtKind::Line) {
+    const float fu = u - 0.5f, fv = v - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
+    const auto spline = [](float t, float* w) {
+      const float t2 = t * t, t3 = t2 * t;
+      w[0] = (1 - t) * (1 - t) * (1 - t) / 6, w[1] = (3 * t3 - 6 * t2 + 4) / 6, w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, w[3] = t3 / 6;
+    };
+    float wx[4], wy[4];
+    spline(fu - flx, wx);
+    spline(fv - fly, wy);
+    float A = 0, F = 0;
+    for (int j = 0; j < 4; ++j)
+      for (int i = 0; i < 4; ++i) {
+        const std::uint32_t t = at(static_cast<int>(flx) - 1 + i, static_cast<int>(fly) - 1 + j);
+        const float wa = wx[i] * wy[j] * (static_cast<float>(t >> 24) / 255.0f);
+        A += wa;
+        F += wa * (static_cast<float>(t & 0xFF) / 255.0f);
+      }
+    cov = art::Smooth(0.5f - hw, 0.5f + hw, A);
+    fill = art::Smooth(0.5f - hw, 0.5f + hw, std::clamp(F / std::max(A, 0.02f), 0.0f, 1.0f));
+  } else {
+    if (a.kind == ArtKind::Paint && ((at(static_cast<int>(std::floor(u * kArtScale)), static_cast<int>(std::floor(v * kArtScale))) >> 8) & 0xFF) < 128) return today;
+    const float fu = u * kArtScale - 0.5f, fv = v * kArtScale - 0.5f, flx = std::floor(fu), fly = std::floor(fv);
+    const int x = static_cast<int>(flx), y = static_cast<int>(fly);
+    const auto r = [&](int i, int j) { return static_cast<float>(at(i, j) & 0xFF); };
+    const float top = r(x, y) + (r(x + 1, y) - r(x, y)) * (fu - flx), bottom = r(x, y + 1) + (r(x + 1, y + 1) - r(x, y + 1)) * (fu - flx);
+    cov = art::Smooth(-hw, hw, (top + (bottom - top) * (fv - fly) - 128.0f) / 64.0f);
+  }
+  if (a.kind == ArtKind::Shape) fill = 1;
+  const float mix = a.kind == ArtKind::Paint ? cov : fill;
+  std::uint32_t out = 0;
+  for (int k = 0; k < 3; ++k)
+    out |= static_cast<std::uint32_t>(std::floor(a.dark[k] + (a.light[k] - a.dark[k]) * mix + 0.5f)) << (8 * k);
+  if (a.kind == ArtKind::Paint) return out | (today & 0xFF000000u);
+  return out | (static_cast<std::uint32_t>(std::floor(cov * a.opaque + 0.5f)) << 24);
+}
+
+// How much of the sharp picture replaces today's: the fonts' rule (0 below 1.4 internal pixels per texel, 1 from 1.8).
+inline std::uint32_t ArtPixel(const ArtImage& a, float u, float v, std::uint32_t today, float fwx, float fwy) {
+  const float weight = FontSharpWeight(fwx, fwy, 1.0f, 1.0f);
+  if (weight <= 0.0f) return today;
+  return FontSharpBlend(today, ArtSample(a, u, v, today, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f)), weight);
+}
+
+}  // namespace texup
