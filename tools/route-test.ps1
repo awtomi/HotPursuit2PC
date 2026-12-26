@@ -324,6 +324,8 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
       if ($ms.Count) { $r.result = 'pass'; $r.reason = '' } else { $r.reason = 'no frame times' }
     }
     elseif ($line -match '^autopilot: FAIL step (\S+?): (.*)') { $failed[$Matches[1]] = $Matches[2] }
+    # the road line's build (route_job.h): the refresh and the time, shown with the run
+    if ($line -match '^autopilot: route (build|check): ') { $notes.Add("${script}: $line") }
     # the PC's sound output going away is the machine's doing and the runtime reopens it: noted, not a failure
     if ($line -match '^Audio: output closed, the device was lost') { $notes.Add("${script}: $line") }
     elseif ($line -match $errorPattern) { if ($open) { $results[$open].errors += $line } else { $loose += $line } }
