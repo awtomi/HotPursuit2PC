@@ -44,6 +44,43 @@ step is timed over its last 8 s (the camera and what follows); the time the poli
 works out an earlier run again from its logs.
 Exit code 1 on any alarm or failed step.
 
+### Video memory
+The stutter log's figure is a sawtooth (climbs about 20 MB a second, drops 300 to 400 MB), so the highest sample depends on
+when the drop comes. `tools/route/vram.ps1` works from the stored logs of both runs (old accepted runs stay valid):
+- **median of the steady part** (steps of 20 samples or more: dust, race, finish, chase; the first 5 left out): limit
+  `vramMedianMB` of the step, else 100 MB, never above the step's `vramMB`;
+- **peak**: for those steps the limit is at least 300 MB; for short steps it stays `vramMB`, unchanged;
+- **steady growth**: in a step of 120 steady samples or more (in practice `finish`), the medians of its thirds rise one after
+  the other by more than 100 MB in all. Needs no baseline. A leak that only shows over longer play is not seen.
+
+### Select Track thumbnail strip
+`1-race.txt` and `2-police.txt` take three pictures just after entering Select Track and one once it has settled; their waits
+take the same 120 refreshes as before, so the timeline is unchanged. `tools/route/strips.ps1` compares the strip of each
+early picture with the settled one **of the same start** (more than 3 % of the box differing is a fault), because the accepted
+run has the fault too. A check named in `tools/route/known-faults.json` is printed as `KNOWN FAULT ... not a pass` and counted
+in the last line, without an alarm; take the entry out when the fix is in. Missing pictures are an alarm in a live run, and
+`NOT CHECKED` for older runs and for replays of recordings that hold none.
+
+Self-test of both checks, no game: `pwsh tests/tools/test-route-tools.ps1`.
+
+## Two-player split screen (separate, optional)
+```
+pwsh tools/split-test.ps1 [-NoBuild]
+```
+Its own start and data folder (`tools/route/split.txt`): two players on the car screen, track, race with both cars at full
+throttle, pause, resume, end of the game. Pictures of the car screen and of both halves in `.cache\split\<date time>\`;
+nothing judges them and no frame time is compared. About 3 to 4 minutes (estimate, not yet run).
+
+A test run ignores real controllers and the keyboard, and the autopilot and `HP2_PRESS` are one pad. Both ports get it, so
+today the run **cannot** pause from one side and then the other, choose different cars or steer the cars apart. It also does
+not finish or quit the race through the menus (the pause menu's layout in split screen is not recorded).
+
+Missing hook (autotest builds only; needs the per-player input of `native/src/seats.h`, not in older branches): a second
+input stream. For one pad plus keyboard it has to (1) report a neutral controller as player 1's, present and used, so that
+`seats::Assign` gives port 1 to the pad and port 2 to the keyboard in a two-player game, (2) add script commands for the
+keyboard side (for example `press2 <buttons>`, `hold2 ...`) that fill port 2's frame, and (3) keep the pad-side commands on
+port 1. Recordings hold one port and would need the second too, or refuse such a run.
+
 ## Recordings (ADR 0050)
 ```
 pwsh tools/route-test.ps1 -Record .cache\route\rec1     # a normal live run that also records its three starts

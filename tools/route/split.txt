@@ -1,0 +1,44 @@
+# Two-player split screen (tools/split-test.ps1), not part of the route. Menu path as in a stored run's log
+# (.cache\native\test\2026-12-23 231117): "Challenge" -> Right -> "Select Car2P" -> "Select Track" -> "Pre Race Stats".
+# Both pad ports get the same input here (a test run has no controllers), so every press is both players' at once.
+wait until screen "New Main Menu" timeout 120
+wait until time 2
+press cross until screen "Cops Off Mode Select"
+wait until time 2
+press down
+wait until time 1
+press cross until screen "Challenge"
+wait until time 2
+press right
+wait until time 1
+press cross until screen "Select Car2P"
+wait until time 3
+shot split_cars
+press cross until screen "Select Track" timeout 60
+wait until time 2
+press cross until screen "Pre Race Stats" timeout 60
+wait until time 2
+press cross until race on timeout 90
+
+# throttle for both cars: the autopilot's driver reads one car only, so it does not steer here
+begin splitrace
+hold cross until time 10
+shot split_race
+hold cross until time 2
+end splitrace
+
+# The pause screen's name in split screen is not recorded, so the race flag is the condition. ASSUMPTION: as in one-player
+# the preset item of the pause menu resumes; if not, the step "splitpause" times out.
+begin splitpause
+press start until race off timeout 20
+wait until time 3
+shot split_pause
+press cross until race on timeout 20
+end splitpause
+
+begin splitresumed
+hold cross until time 6
+shot split_resumed
+end splitresumed
+wait until time 1
+quit
