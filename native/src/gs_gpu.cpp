@@ -3983,7 +3983,11 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
     static const std::pair<float, float> ly = [] { float a = 60.f, b = 135.f; if (const char* e = std::getenv("HP2_LIGHTSTRIP_Y")) std::sscanf(e, "%f,%f", &a, &b); return std::make_pair(a, b); }();
     if (ya2 >= ly.first && yb2 <= ly.second) {
       const float k = gs::Widescreen() ? 1.3333f : 1.f;
-      if (k != 1.f) for (int i = 0; i < n; ++i) g[i].x = gpuscale::LightStripMapX(g[i].x, 256.f, k, gpuscale::LightStripShift(150.f, 362.f, 512.f));
+      if (k != 1.f) {
+        const float even = gpuscale::LightCellEvenDx(xa, xb);  // (the radar row only: evenly spaced, report 109)
+        if (std::FILE* f = HudLogFile(); f && std::getenv("HP2_HUD_LOG_ALL")) std::fprintf(f, "cell: frame %llu x %.4f..%.4f y %.4f..%.4f dx %.4f\n", static_cast<unsigned long long>(g_frames + 1), xa, xb, ya2, yb2, even);
+        for (int i = 0; i < n; ++i) g[i].x = gpuscale::LightStripMapX(g[i].x + even, 256.f, k, gpuscale::LightStripShift(150.f, 362.f, 512.f));
+      }
       return;
     }
   }

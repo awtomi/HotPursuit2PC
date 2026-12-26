@@ -860,6 +860,27 @@ TEST(light_strip_cells_keep_uniform_spacing) {
   }
 }
 
+TEST(radar_cells_are_spaced_evenly_first_and_last_stay) {
+  using namespace gpuscale;
+  // Drawn 16:9 lefts seen in the game (columns, width 9): gaps of 1, but 2 after the 4th and the 9th cell.
+  const float seen[10] = {203.f, 213.f, 223.f, 233.f, 244.f, 254.f, 264.f, 274.f, 284.f, 295.f};
+  float left[10], right[10];
+  for (int i = 0; i < 10; ++i) {
+    const float x0 = 256.f + (seen[i] - 256.f) * 0.75f, x1 = x0 + 6.75f;  // as the game hands the cell over
+    const float dx = LightCellEvenDx(x0, x1);
+    left[i] = LightStripMapX(x0 + dx, 256.f, 1.3333f, 0.f);
+    right[i] = LightStripMapX(x1 + dx, 256.f, 1.3333f, 0.f);
+  }
+  CHECK(std::fabs(left[0] - 203.f) < 0.01f);
+  CHECK(std::fabs(left[9] - 295.f) < 0.01f);
+  for (int i = 0; i < 10; ++i) CHECK(std::fabs((right[i] - left[i]) - 9.f) < 0.01f);
+  for (int i = 0; i < 9; ++i) CHECK(std::fabs((left[i + 1] - right[i]) - 11.f / 9.f) < 0.01f);
+  // Nothing else moves: the red flash (twice as wide), a cell-sized quad off the row, the panel behind.
+  CHECK(LightCellEvenDx(273.f, 286.5f) == 0.f);
+  CHECK(LightCellEvenDx(235.f, 241.75f) == 0.f);
+  CHECK(LightCellEvenDx(196.f, 312.f) == 0.f);
+}
+
 TEST(young_original_hold_is_select_car_only_and_bounded) {
   using gpuscale::HoldYoungOriginal;
   CHECK(HoldYoungOriginal(true, false, false, 512, 512, 100, 0, 8));     // first draw: held

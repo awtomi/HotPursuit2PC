@@ -924,6 +924,21 @@ inline float LightStripMapX(float x, float c, float k, float d) { return c + d +
 // The shared shift of a strip: the decision of its whole box (HudEdgeShift), not of each cell.
 inline float LightStripShift(float stripX0, float stripX1, float frameW) { return HudEdgeShift(stripX0, stripX1, frameW); }
 
+// The radar bar under the mirror: the game lays its ten cells out on whole 4:3 columns, lefts 203 + 10 per cell plus one column more
+// after the 4th and the 9th, width 9 (inferred from two 16:9 pictures, report 109). As the 16:9 patch hands them over (before
+// LightStripMapX), in 1/16 columns: the table below, width 108. Returns the offset in the same columns that spaces the ten evenly
+// between the first and the last (both stay); 0 for every quad that is not one of these cells.
+inline float LightCellEvenDx(float x0, float x1) {
+  constexpr int kLeft16[10] = {3460, 3580, 3700, 3820, 3952, 4072, 4192, 4312, 4432, 4564};
+  constexpr float kWidth16 = 108.f, kSlack16 = 4.f;  // (cells are 120 apart: no two can be confused)
+  if (std::fabs((x1 - x0) * 16.f - kWidth16) > kSlack16) return 0.f;
+  const float pitch16 = static_cast<float>(kLeft16[9] - kLeft16[0]) / 9.f;
+  for (int i = 0; i < 10; ++i)
+    if (std::fabs(x0 * 16.f - static_cast<float>(kLeft16[i])) <= kSlack16)
+      return (static_cast<float>(kLeft16[0]) + static_cast<float>(i) * pitch16 - static_cast<float>(kLeft16[i])) / 16.f;
+  return 0.f;
+}
+
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
