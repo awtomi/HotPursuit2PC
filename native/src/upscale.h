@@ -152,4 +152,11 @@ float FontSharpWeight(float fwx, float fwy, float limW, float limH);
 // Today's sample and the sharp one mixed by `w`, colour weighted by alpha.
 std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w);
 
+// The shader's whole sharp-font step for one pixel. (u, v): the pixel's own texture coordinate; lim: the quad's sample limits
+// (u min, v min, u max, v max), the first and last positions the 1x GS samples; today: the sample at (u, v) clamped to them. A quad
+// drawn wider than that has pixels past the limits: there the clamp repeats one column (a grey block without outline), so the sharp
+// sample reads the atlas at (u, v) itself, inside the glyph's cell only, and replaces today's entirely.
+std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
+                             float fwx, float fwy, float opaque);
+
 }  // namespace texup

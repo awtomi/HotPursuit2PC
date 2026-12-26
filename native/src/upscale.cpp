@@ -849,6 +849,20 @@ float FontSharpWeight(float fwx, float fwy, float limW, float limH) {
   return Smooth(1.4f, 1.8f, 1.0f / std::max({fwx, fwy, 1e-4f}));
 }
 
+std::uint32_t FontSharpPixel(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, std::uint32_t today, float u, float v, const float lim[4],
+                             float fwx, float fwy, float opaque) {
+  const float weight = FontSharpWeight(fwx, fwy, lim[2] - lim[0], lim[3] - lim[1]);
+  if (weight <= 0.0f) return today;
+  const auto mx = static_cast<std::uint32_t>(std::clamp((lim[0] + lim[2]) * 0.5f, 0.0f, 255.0f));
+  const auto my = static_cast<std::uint32_t>(std::clamp((lim[1] + lim[3]) * 0.5f, 0.0f, 255.0f));
+  if (mx >= w || my >= h || cells.size() < static_cast<std::size_t>(w) * h) return today;
+  const int cell = static_cast<int>((cells[static_cast<std::size_t>(my) * w + mx] >> 8) & 0xFF);
+  if (cell == 0) return today;
+  const std::uint32_t sharp = FontSharpSample(cells, w, h, u, v, cell, opaque, std::clamp(0.6f * std::max(fwx, fwy), 0.02f, 0.45f));
+  const bool past = u < lim[0] || u > lim[2] || v < lim[1] || v > lim[3];
+  return FontSharpBlend(today, sharp, past ? 1.0f : weight);
+}
+
 std::uint32_t FontSharpBlend(std::uint32_t today, std::uint32_t sharp, float w) {
   if (w <= 0.0f) return today;
   const float a0 = static_cast<float>(today >> 24) * (1.0f - w), a1 = static_cast<float>(sharp >> 24) * w;

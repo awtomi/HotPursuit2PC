@@ -409,6 +409,7 @@ POut PS(VOut i) {
   if (texi.x != 0) {
     float2 st = texi.y != 0 ? i.uv : (i.stq.z != 0 ? i.stq.xy / i.stq.z * texs.xy : float2(0, 0));
     const float2 dx = ddx(st), dy = ddy(st);  // (before any branch on the pixel)
+    const float2 own = st;  // (the pixel's coordinate before the clamp: the sharp font reads it)
     st = clamp(st, i.lim.xy, i.lim.zw);  // (flat 2D quads: no sample beyond where the 1x GS's edge pixels sample)
     if (dither.w != 0) {
       const float hd0 = length(st / texs.xy - float2(0.5, 0.5)) * 2.0;
@@ -463,8 +464,10 @@ POut PS(VOut i) {
         const int2 mid = int2(clamp((i.lim.xy + i.lim.zw) * 0.5, 0.0, 255.0));  // (past a narrower atlas: Load gives cell 0)
         const int cell = int(floor(F.Load(int3(mid, 0)).g * 255.0 + 0.5));
         if (cell != 0) {
-          const float4 s = FontSharp(st, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
-          const float a0 = t.a * (1 - fw), a1 = s.a * fw, a = a0 + a1;
+          // texup::FontSharpPixel: past the quad's 1x sample positions the glyph's own texels are read, not its last column repeated
+          const float4 s = FontSharp(own, cell, clamp(0.6 * max(ffw.x, ffw.y), 0.02, 0.45));
+          const float sw = any(own != st) ? 1.0 : fw;
+          const float a0 = t.a * (1 - sw), a1 = s.a * sw, a = a0 + a1;
           t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
         }
       }

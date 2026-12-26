@@ -724,4 +724,47 @@ TEST(sharp_font_leaves_today_at_small_sizes_and_for_large_quads) {
   CHECK_EQ(texup::FontSharpBlend(0x00000000u, sharp, 0.5f) & 0x00FFFFFFu, 0x00DEDEDEu);  // no dark fringe from a transparent sample
 }
 
+// The five glyphs that failed in the game (report 100): the columns of their fill and the sample limits the game's quads had on atlas
+// A483995F (logged in a race), around stems of the atlas's shape (one column of black outline, fill, one column of black outline;
+// neighbours two columns of gap away). The quads reach about a texel and a half past the upper limit.
+TEST(sharp_font_reads_the_glyphs_own_outline_past_the_quads_sample_limits) {
+  struct Case {
+    int first, last;  // fill columns
+    float lo, hi;     // the quad's u limits
+  };
+  const Case cases[] = {{70, 76, 68.67f, 77.00f},   // "0"
+                        {70, 76, 68.67f, 77.00f},   // "a"
+                        {60, 66, 58.67f, 67.00f},   // "p"
+                        {27, 34, 25.64f, 35.93f},   // "T"
+                        {90, 93, 90.30f, 95.10f}};  // "r"
+  constexpr std::uint32_t w = 128, h = 256;
+  constexpr std::uint32_t kGrey = 0x7F6F6F6Fu;  // what the clamp gave: half fill, half outline
+  for (const Case& c : cases) {
+    std::vector<std::uint32_t> atlas(w * h, 0);
+    const auto glyph = [&](int first, int last) {  // rows 143..155 of line 7, outline rows 143 and 155
+      for (int y = 143; y <= 155; ++y)
+        for (int x = first - 1; x <= last + 1; ++x)
+          atlas[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = x >= first && x <= last && y > 143 && y < 155 ? kFontFill : kFontDark;
+    };
+    glyph(c.first - 8, c.first - 4);
+    glyph(c.first, c.last);
+    glyph(c.last + 4, c.last + 8);
+    std::uint32_t opaque = 0;
+    const auto cells = texup::BuildFontCells(atlas, w, h, 20, opaque);
+    const float lim[4] = {c.lo, 141.06f, c.hi, 159.94f};
+    const auto at = [&](float u) { return texup::FontSharpPixel(cells, w, h, kGrey, u, 149.5f, lim, 1.0f / 6.0f, 1.0f / 7.6f, static_cast<float>(opaque)); };
+    const float out = static_cast<float>(c.last) + 1.5f;  // the right outline column's centre
+    CHECK_EQ(at(static_cast<float>(c.last) + 0.5f), 0x7FDEDEDEu);  // the fill's last column
+    CHECK_EQ(at(out), 0x7F000000u);                                // black outline, not the repeated grey
+    // Past it, Catmull-Rom coverage is t^3 - 1.5 t^2 - 0.5 t + 1: 0.848 at t = 0.2 (opaque), 0.376 at t = 0.6 (nothing), with
+    // the cut 0.65 +- 0.1 of 6 internal pixels per texel.
+    CHECK_EQ(at(out + 0.2f) >> 24, 127u);
+    CHECK_EQ(at(out + 0.6f) >> 24, 0u);
+    CHECK_EQ(at(static_cast<float>(c.first) - 0.5f), 0x7F000000u);  // the left outline
+    for (float u = static_cast<float>(c.last) + 2.5f; u < static_cast<float>(c.last) + 5.0f; u += 0.1f) CHECK_EQ(at(u) >> 24, 0u);  // no neighbour
+    // 1x (0.75 internal pixels per texel): today's sample, untouched
+    CHECK_EQ(texup::FontSharpPixel(cells, w, h, kGrey, out, 149.5f, lim, 1.0f / 0.75f, 1.0f / 0.95f, static_cast<float>(opaque)), kGrey);
+  }
+}
+
 MINITEST_MAIN()
