@@ -261,6 +261,24 @@ inline bool InMovedRun(const HudBox& b, const HudBox* runs, int n) {
   return false;
 }
 
+// The arrest camera's BUSTED picture (16:9, reports 111 and 95): the date (bottom left), the time (bottom right) and "REC" with its
+// dot (top right) keep their distance to the picture's edges; BUSTED! and everything else stay. Per quad from what it is, so no
+// first-frame jump. Logged boxes: date x 87..196 and time x 368..422, rows 334..356, glyphs of a 256 x 256 atlas; "REC" x 373..398,
+// rows 104..126, the same atlas; its dot x 404..413, rows 108..123, a 16 x 16 texture (blinks). The date has room to column 330.
+constexpr float kArrestSplitCol = 330.f;
+inline float ArrestTextShift(const HudBox& b, std::uint32_t texW, std::uint32_t texH) {
+  // The stars panel (X marks, strips, stars: 16-row textures) is drawn on this screen too, 16 rows lower than in the race (rows
+  // 91..106, sharing two rows with "REC" as in 4:3): to the right with the rest, at any row it slides to in the upper part.
+  if (texH == 16 && (texW == 16 || texW == 32 || texW == 128 || texW == 256) && b.x0 >= 200.f && b.y0 < 160.f && b.y1 - b.y0 <= 60.f && b.x1 - b.x0 <= 128.f)
+    return 64.f;
+  if (b.x1 - b.x0 > 40.f) return 0.f;  // (no glyph or dot)
+  const float cx = 0.5f * (b.x0 + b.x1);
+  const bool glyph = texW == 256 && texH == 256, dot = texW == 16 && texH == 16;
+  if ((glyph || dot) && b.y0 >= 102.5f && b.y1 <= 127.5f) return cx < kArrestSplitCol ? 0.f : 64.f;
+  if (glyph && b.y0 >= 332.5f && b.y1 <= 357.5f) return cx < kArrestSplitCol ? -64.f : 64.f;
+  return 0.f;
+}
+
 // Strings are made of glyphs only, and every font atlas of the game is at least 128 x 256 texels (A483995F 128x256, C45B333E and
 // 3A7980E1 256x256, the large HUD fonts 512x512 and up; report 93). The HUD's icons are not (stars 32x16, X mark 16x16, map marks
 // 8x8 / 32x32, wrong-way sign 128x128, the panel's strips 128x16): none of them may join a string (report 108).
