@@ -55,6 +55,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - A lost graphics device ends the game with the reason and a message.
 - HD textures work in a source install (hp2-texup.exe is copied).
 - The disc copy checks the free space and keeps what an earlier attempt already copied.
+- A disc or game program other than the supported North American one is refused with a message that says why, in the launcher and in the game. The launcher checks the files before it copies them.
 - Launcher and game choose and rate the same graphics card, also on a first start without the launcher. The message for a card without Direct3D 11 shows once; the Play page says it afterwards.
 - Job and artwork error messages that appeared in English are translated.
 - Texts corrected: what is downloaded and sent, which F1 tab holds frame rate, controls card and animations, and the free space needed.
