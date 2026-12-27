@@ -825,6 +825,9 @@ TEST(sharp_font_menu_atlases_are_cell_exact_everywhere) {
     CHECK(texup::kSharpFonts[i].cellExact && !texup::kSharpFonts[i].keepMenus);
   }
   CHECK(texup::kSharpFonts[tall].maxQuad >= 44.0f);
+  const int title = texup::SharpFontIndex(0x9D21E8CF7A0C144Eull, 512, 1024);  // the screen titles: quads up to 61 texel rows
+  CHECK(title >= 0 && texup::kSharpFonts[title].row == 0u && texup::kSharpFonts[title].maxQuad >= 61.0f);
+  if (title >= 0) CHECK(texup::kSharpFonts[title].cellExact && !texup::kSharpFonts[title].keepMenus);
   CHECK_EQ(texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 512), -1);
   CHECK_EQ(texup::SharpFontIndex(0x888272A778F402A9ull, 512, 512), -1);  // title font: not proven by a log, fill 255
 }
@@ -923,7 +926,7 @@ TEST(sharp_font_plain_cells_are_drawn_without_the_smooth_kernel) {
   a.box(18, 27, 6, 25);
   a.build();
   const int left = a.cellAt(8, 12), right = a.cellAt(22, 12);
-  const std::uint8_t plain[8] = {static_cast<std::uint8_t>(right)};
+  const std::uint8_t plain[12] = {static_cast<std::uint8_t>(right)};
   auto marked = a.cells;
   texup::MarkPlainCells(marked, plain);
   CHECK_EQ((marked[12 * 32 + 8] >> 16) & 0xFF, 0u);

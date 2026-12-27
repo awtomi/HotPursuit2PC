@@ -838,7 +838,7 @@ std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba
   return out;
 }
 
-void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]) {
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[12]) {
   for (std::uint32_t& t : cells)
     for (const std::uint8_t id : plain)
       if (id != 0 && ((t >> 8) & 0xFF) == id) t |= 0xFF0000u;
