@@ -2747,12 +2747,12 @@ const gpu::Texture& GpuTexture(bool fresh = false) {  // a GPU target when TEX0 
       static std::map<u32, std::pair<u64, u64>> stored;  // target (page, width, 16-bit) -> (generation, page-version sum after its store)
       const auto key = [](const gpu::ColorRead& r) { return r.page | (r.fbw << 16) | (r.is16 ? 1u << 31 : 0u); };
       const u64 sumNow = PageVersionSum(tcp->pageList);
-      bool fresh = false;
+      bool unstored = false;
       for (const gpu::ColorRead& r : reads) {
         const auto it = stored.find(key(r));
-        if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) fresh = true;
+        if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) unstored = true;
       }
-      if (fresh) {
+      if (unstored) {
         const auto t0 = std::chrono::steady_clock::now();
         DrawBarrier();
         for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
