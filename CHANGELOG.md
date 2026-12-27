@@ -9,7 +9,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Changed
-- Race display labels and times (Lap, Lead, Trail, Record, Current) and small menu text are drawn with sharper edges and the same black outline. Seen at 3x and 8x; at 1x the letters are unchanged.
+- Text is drawn with sharper edges and the same black outline: race display labels and times (Lap, Lead, Trail, Record, Current), menus, the pause menu, the BUSTED picture and split screen. Seen at 3x and 8x; at 1x the letters are unchanged. Some titles are still soft.
+- Redrawn sharp: the mini-map, the rear-view mirror frame, the X and stars panel, the dial numbers and the button icons. They are prepared in the background, so the first moments of a race can still show the old art.
+- Arrest picture (BUSTED): it shows the PC's date and time, with the month in full.
 - When the memory card holds no save yet, the game's autosave is turned on (not under the PlayStation 2 Native Edition profile). An existing save keeps its own choice. Progress is kept only with autosave on or after a save by hand. Saving a career from start to finish has not been tested.
 - Autosave overwrites the save without asking; the save before it is kept. Saving by hand (Options > Save/Load) still asks, and the PlayStation 2 Native Edition profile asks before every autosave, as the console did.
 - The setup no longer starts HD textures by itself: its last screen asks, with the space they need. Every generation checks the free space first.
@@ -23,6 +25,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- 16:9 race display: the stars fly into their holes and the lit X stays with its strip, the wrong-way icon glides into place without a jump, and the radar squares under the mirror are evenly spaced.
+- 16:9, arrest picture: the REC mark, date, time and stars panel stand at the screen edges.
+- 16:9 menus: on several screen changes the first picture of the new screen is no longer laid out as the old one (a gap in the Select Track thumbnail strip, the corner logo at its 4:3 place).
 - HD textures: the faint line at the left of the speedometer is gone; edges of cut-out art that ends at one side are no longer blended into the other.
 - Fixed: a grey band beside the Select Car picture in 16:9 with "Side bars: Matched edges".
 - Fixed: a letter of the "locked car" text on Select Car was drawn far to the right.
