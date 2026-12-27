@@ -13,8 +13,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <utility>
 #include <initializer_list>
 #include <vector>
 
@@ -488,8 +494,15 @@ inline bool BuildArt(int index, const std::vector<std::uint32_t>& rgba, ArtImage
         break;
       }
     out.px.resize(static_cast<std::size_t>(out.w) * out.h);
+    // Far from every edge one distance per texel will do (the field stops at +-2, the distance changes no faster than the place does).
+    const std::size_t tw = static_cast<std::size_t>(a.w), scale = static_cast<std::size_t>(kArtScale);
+    std::vector<float> coarse(n);
+    for (std::size_t i = 0; i < n; ++i) coarse[i] = s.Sd(static_cast<float>(i % tw) + 0.5f, static_cast<float>(i / tw) + 0.5f);
     for (std::uint32_t y = 0; y < out.h; ++y)
-      for (std::uint32_t x = 0; x < out.w; ++x) out.px[static_cast<std::size_t>(y) * out.w + x] = art::Field(s.Sd(centre(x), centre(y)), true);
+      for (std::uint32_t x = 0; x < out.w; ++x) {
+        const float c = coarse[(y / scale) * tw + x / scale];
+        out.px[static_cast<std::size_t>(y) * out.w + x] = art::Field(std::fabs(c) > 2.75f ? c : s.Sd(centre(x), centre(y)), true);
+      }
     return true;
   }
 
@@ -589,6 +602,130 @@ inline std::uint32_t ArtSample(const ArtImage& a, float u, float v, std::uint32_
   if (a.kind == ArtKind::Paint) return out | (today & 0xFF000000u);
   return out | (static_cast<std::uint32_t>(std::floor(cov * a.opaque + 0.5f)) << 24);
 }
+
+// A helper texture ready for upload: only the bytes the shader reads (Shape: r; Paint: r, g; everything else all four).
+struct Helper {
+  std::vector<std::uint8_t> bytes;
+  std::uint32_t w = 0, h = 0, bpp = 4;
+  float mode = 0, opaque = 0, dark = 0, light = 0;  // fontc, as the shader takes them
+};
+
+inline bool MakeArtHelper(int index, const std::vector<std::uint32_t>& crop, Helper& out) {
+  ArtImage img;
+  if (!BuildArt(index, crop, img)) return false;
+  out.w = img.w;
+  out.h = img.h;
+  out.bpp = img.kind == ArtKind::Shape ? 1u : img.kind == ArtKind::Paint ? 2u : 4u;
+  out.mode = 8.f + static_cast<float>(static_cast<int>(img.kind));
+  out.opaque = img.opaque;
+  out.dark = img.dark[0] + 256.f * img.dark[1] + 65536.f * img.dark[2];
+  out.light = img.light[0] + 256.f * img.light[1] + 65536.f * img.light[2];
+  out.bytes.resize(img.px.size() * out.bpp);
+  for (std::size_t i = 0; i < img.px.size(); ++i)
+    for (std::uint32_t k = 0; k < out.bpp; ++k) out.bytes[i * out.bpp + k] = static_cast<std::uint8_t>((img.px[i] >> (8 * k)) & 0xFF);
+  return true;
+}
+
+// Builds helpers on one thread of its own, so that no frame pays for one (report 107: tens of ms for the larger ones). A job holds
+// what it reads (copies or shared pointers), never a texture entry: releasing or reloading a texture cannot touch it. No D3D here;
+// the GS thread takes a finished helper and uploads it. (Not the texture pack's loader thread: that one only runs with a pack, and
+// a 50 ms job in its queue would hold back the race start's replacements.)
+class HelperBuilder {
+ public:
+  enum class State : std::uint8_t { None, Building, Ready, Taken, Failed };
+  using Make = std::function<bool(Helper&)>;
+  explicit HelperBuilder(int slots, std::function<void()> onThread = {}) : slots_(static_cast<std::size_t>(slots)), onThread_(std::move(onThread)) {}
+  HelperBuilder(const HelperBuilder&) = delete;
+  HelperBuilder& operator=(const HelperBuilder&) = delete;
+  ~HelperBuilder() {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable()) thread_.join();
+  }
+  State Get(int i) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return At(i).state;
+  }
+  // Asked once: nothing happens unless the slot is empty.
+  void Request(int i, Make make) {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (At(i).state != State::None) return;
+      At(i).state = State::Building;
+      jobs_.push_back({i, At(i).generation, std::move(make)});
+      if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+    }
+    wake_.notify_one();
+  }
+  // True once, when the helper is there. wait: a helper being built is waited for (replays and captures: the same picture each run).
+  bool Take(int i, Helper& out, bool wait) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (wait) done_.wait(lock, [&] { return At(i).state != State::Building; });
+    if (At(i).state != State::Ready) return false;
+    out = std::move(At(i).helper);
+    At(i).helper = Helper{};
+    At(i).state = State::Taken;
+    return true;
+  }
+  void Fail(int i) {  // the upload failed: not tried again
+    const std::lock_guard<std::mutex> lock(mutex_);
+    At(i).state = State::Failed;
+  }
+  // The uploaded copy is gone (or the request no longer holds): asked for again, it is built again; a build under way is dropped.
+  void Release(int i) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    ++At(i).generation;
+    At(i).state = State::None;
+    At(i).helper = Helper{};
+  }
+
+ private:
+  struct Slot {
+    State state = State::None;
+    std::uint32_t generation = 0;
+    Helper helper;
+  };
+  struct Job {
+    int slot;
+    std::uint32_t generation;
+    Make make;
+  };
+  Slot& At(int i) { return slots_[static_cast<std::size_t>(i)]; }
+  void Run() {
+    if (onThread_) onThread_();
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+      wake_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+      if (stop_) return;
+      Job job = std::move(jobs_.front());
+      jobs_.pop_front();
+      lock.unlock();
+      Helper made;
+      bool ok = false;
+      try {
+        ok = job.make(made);
+      } catch (...) {  // (out of memory: the picture stays as before)
+      }
+      lock.lock();
+      Slot& s = At(job.slot);
+      if (s.generation == job.generation) {
+        s.state = ok ? State::Ready : State::Failed;
+        if (ok) s.helper = std::move(made);
+      }
+      done_.notify_all();
+    }
+  }
+  std::vector<Slot> slots_;
+  std::function<void()> onThread_;
+  std::deque<Job> jobs_;
+  std::mutex mutex_;
+  std::condition_variable wake_, done_;
+  bool stop_ = false;
+  std::thread thread_;
+};
 
 // Texels per internal pixel along u and along v, from the screen derivatives: the whole gradient of each, so turning the quad does
 // not change it (|d/dx| + |d/dy| grows by 1.41 at 45 degrees: the map's sharpness came and went as it turned).

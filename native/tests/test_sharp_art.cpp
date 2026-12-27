@@ -3,6 +3,7 @@
 #include "sharp_art.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -299,6 +300,77 @@ TEST(art_is_looked_for_only_in_textures_of_its_sizes) {
   CHECK(texup::IsSharpArtSize(128, 64));   // mirror frame
   CHECK(texup::IsSharpArtSize(128, 16));   // a 96 x 16 strip in its GS texture
   CHECK(!texup::IsSharpArtSize(8, 8));
+}
+
+TEST(art_helper_keeps_only_the_bytes_the_shader_reads) {
+  const auto make = [](std::uint64_t hash, texup::Helper& out) {
+    const int i = Find(hash);
+    const std::vector<std::uint32_t> px(static_cast<std::size_t>(texup::kSharpArt[i].w) * texup::kSharpArt[i].h, 0x7F000000u);
+    return texup::MakeArtHelper(i, px, out);
+  };
+  texup::Helper star, dial;
+  CHECK(make(0xEBC1E80E4A87D609ull, star));
+  CHECK(make(0x4C2EEF81A31D38F0ull, dial));
+  CHECK_EQ(star.bpp, 1u);
+  CHECK_EQ(dial.bpp, 2u);
+  CHECK_EQ(star.bytes.size(), static_cast<std::size_t>(star.w) * star.h);
+  CHECK_EQ(dial.bytes.size(), static_cast<std::size_t>(dial.w) * dial.h * 2);
+  const texup::ArtImage whole = Flat(0xEBC1E80E4A87D609ull, 0x7F000000u);
+  for (std::size_t i = 0; i < whole.px.size(); ++i) CHECK_EQ(static_cast<std::uint32_t>(star.bytes[i]), whole.px[i] & 0xFFu);
+}
+
+TEST(art_helper_is_not_ready_until_built_and_is_taken_once) {
+  std::atomic<bool> go{false};
+  texup::HelperBuilder builder(2);
+  builder.Request(1, [&](texup::Helper& out) {
+    while (!go) std::this_thread::yield();
+    out.w = 7;
+    return true;
+  });
+  texup::Helper got;
+  CHECK(builder.Get(1) == texup::HelperBuilder::State::Building);
+  CHECK(!builder.Take(1, got, false));  // the draw stays as before
+  CHECK(builder.Get(0) == texup::HelperBuilder::State::None);
+  go = true;
+  CHECK(builder.Take(1, got, true));  // a replay waits
+  CHECK_EQ(got.w, 7u);
+  CHECK(!builder.Take(1, got, true));
+  builder.Request(1, [](texup::Helper&) { return true; });  // asked once only
+  CHECK(builder.Get(1) == texup::HelperBuilder::State::Taken);
+}
+
+TEST(art_helper_released_is_built_again_and_an_old_build_is_dropped) {
+  std::atomic<bool> go{false};
+  texup::HelperBuilder builder(1);
+  const auto width = [&](std::uint32_t w) {
+    return [&go, w](texup::Helper& out) {
+      while (!go) std::this_thread::yield();
+      out.w = w;
+      return true;
+    };
+  };
+  builder.Request(0, width(1));
+  builder.Release(0);  // while it is being built
+  CHECK(builder.Get(0) == texup::HelperBuilder::State::None);
+  builder.Request(0, width(2));
+  go = true;
+  texup::Helper got;
+  CHECK(builder.Take(0, got, true));
+  CHECK_EQ(got.w, 2u);
+  builder.Release(0);  // the uploaded copy is gone
+  builder.Request(0, width(3));
+  CHECK(builder.Take(0, got, true));
+  CHECK_EQ(got.w, 3u);
+}
+
+TEST(art_helper_that_cannot_be_built_is_not_tried_again) {
+  texup::HelperBuilder builder(1);
+  builder.Request(0, [](texup::Helper&) { return false; });
+  texup::Helper got;
+  CHECK(!builder.Take(0, got, true));
+  CHECK(builder.Get(0) == texup::HelperBuilder::State::Failed);
+  builder.Request(0, [](texup::Helper&) { return true; });
+  CHECK(!builder.Take(0, got, true));
 }
 
 MINITEST_MAIN()
