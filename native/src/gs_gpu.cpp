@@ -1141,7 +1141,10 @@ texup::HelperBuilder& Helpers() {  // (never destroyed: the process's exit ends 
 bool HelperWait() {
   static const bool wait = [] {
     if (const char* v = std::getenv("HP2_HELPER_WAIT")) return std::atoi(v) != 0;
-    return std::getenv("HP2_REPLAY") != nullptr || std::getenv("HP2_DUMP_EVERY") != nullptr || std::getenv("HP2_TEX_SYNC") != nullptr;
+#ifdef HP2_AUTOPILOT
+    if (std::getenv("HP2_REPLAY") != nullptr) return true;  // (replay is a test-build feature: the name stays out of the shipped program)
+#endif
+    return std::getenv("HP2_DUMP_EVERY") != nullptr || std::getenv("HP2_TEX_SYNC") != nullptr;
   }();
   return wait;
 }
