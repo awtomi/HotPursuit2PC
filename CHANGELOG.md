@@ -36,11 +36,11 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Races at 6x and above with an HD texture pack no longer drop frames all along the road: the 3D scene is filtered by the graphics card instead of the game's own slower filter. The picture is practically the same; the in-race display and the menus' own art and text are unchanged (3D cars and scenery seen in menus are filtered like the race). `[graphics] hd_filter` in hp2native.ini still decides if you set it (0 the old filter, 1 the graphics card everywhere).
 - 16:9, after a finished event: the autosave screen's title is no longer pulled apart (it was treated as the race HUD and its ends moved to the screen edges).
 - A second copy of the game on the same data folder says that the game is already running and closes before it writes anything, so two copies can no longer overwrite each other's saves and settings. Copies on different data folders still run side by side.
--- The HD filter's hardware setting now applies to roads, dust and other 3D surfaces too (it only changed flat pictures before). The default setting looks as before.
+- The HD filter's hardware setting now applies to roads, dust and other 3D surfaces too (it only changed flat pictures before). The default setting looks as before.
 - Pause in 16:9: the logo no longer lands at its 4:3 place in some pauses, and pieces of the scenery behind the menu are no longer shifted along with it.
 - Select Car in 16:9: the selected brand's logo and its neighbours are back, on both sides of the white box as in 4:3.
 - Heavy dust with HD textures no longer stutters: the dust texture is now always the game's own (an HD copy added no detail and cost several times as much), and lighter dust clouds are reduced too. Light dust has slightly softer edges.
- More kinds of crash leave their line in the game's log (abort, std::terminate, pure virtual call, invalid parameter, stack overflow), with the thread that failed.
+- More kinds of crash leave their line in the game's log (abort, std::terminate, pure virtual call, invalid parameter, stack overflow), with the thread that failed.
 - Sound comes back by itself after the output device is lost or when one is plugged in later, and follows a change of the default device. Tested with a simulated loss only, not by unplugging a device.
 - A second controller with a stuck or drifting input no longer takes over from the one in use; it takes a new press or a clear movement. Not tried with real controllers.
 - Bringing saves and settings from an older copy: when it fails, this copy's settings stay as they were, and a second time no longer replaces the settings kept from the first.
