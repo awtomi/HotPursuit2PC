@@ -13,7 +13,17 @@ wait until time 2
 press cross until screen "Select Car"
 wait until time 3
 press cross until screen "Select Track"
-wait until time 2
+# the thumbnail strip right after entry and once settled (tools/route/strips.ps1). The five waits are 6 + 6 + 9 + 69 + 30
+# refreshes = the 120 of the one "wait until time 2" they replace: the timeline is unchanged.
+wait until time 0.1
+shot track_a
+wait until time 0.1
+shot track_b
+wait until time 0.15
+shot track_c
+wait until time 1.15
+shot track_set
+wait until time 0.5
 press cross until screen "Pre Race Stats" timeout 30
 wait until time 2
 press cross until race on timeout 40

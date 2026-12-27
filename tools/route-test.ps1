@@ -48,6 +48,9 @@ $metrics = @('median', 'p99', 'max', 'over20', 'over33', 'vramMB')
 # smallest difference that counts, whatever the measured range
 $floors = @{ median = 0.3; p99 = 1.5; max = 20.0; over20 = 5; over33 = 3; vramMB = 100 }
 New-Item -ItemType Directory -Force -Path $routeRoot | Out-Null
+. (Join-Path $PSScriptRoot 'route\vram.ps1')
+. (Join-Path $PSScriptRoot 'route\strips.ps1')
+$knownFile = Join-Path $PSScriptRoot 'route\known-faults.json'
 
 function Resolve-RunDir([string]$name) {
   $p = if (Test-Path -LiteralPath $name) { $name } else { Join-Path $routeRoot $name }
@@ -83,6 +86,12 @@ if ($Calibrate.Count) {
     if ($r.Metric -eq 'max') { continue }
     $tol[$r.Step][$r.Metric] = [math]::Round([math]::Max($floors[$r.Metric], 1.5 * $r.Range), 2)
   }
+  foreach ($s in $steps) {
+    $m = @($dirs | ForEach-Object { (Get-StepVram $_ $s).median } | Where-Object { $null -ne $_ })
+    if ($m.Count -ne $dirs.Count -or -not $tol.Contains($s) -or -not $tol[$s].Contains('vramMB')) { continue }
+    $x = $m | Measure-Object -Minimum -Maximum
+    $tol[$s]['vramMedianMB'] = [math]::Min([math]::Max($VramMedianFloor, 1.5 * ($x.Maximum - $x.Minimum)), $tol[$s]['vramMB'])
+  }
   [ordered]@{ fromBuild = $sums[0].commit; fromRuns = $names; tolerances = $tol } | ConvertTo-Json -Depth 5 | Set-Content $tolFile -Encoding utf8
   $ranges | Format-Table -AutoSize | Out-String -Width 120
   "tolerances: $tolFile"
@@ -98,12 +107,31 @@ function Compare-Runs([string]$dir, [string]$baseDir) {
   "baseline:  $(if ($base) { "$(Split-Path -Leaf $baseDir)  (commit $($base.commit))" } else { 'none accepted yet (-Accept)' })"
   if (-not $tol) { 'no tolerances yet (-Calibrate): differences are shown, none is judged' }
   "value (difference to the baseline); '!' = worse by more than the tolerance; times in ms; max is not judged"
-  '{0,-7} {1,-5} {2,13} {3,15} {4,17} {5,11} {6,11} {7,12}' -f 'step', 'ok', 'median', 'p99', 'max', '>20 ms', '>33 ms', 'video MB'
+  "video MB: median of the steady part / peak; '-' = step too short for a median"
+  '{0,-7} {1,-5} {2,13} {3,15} {4,17} {5,11} {6,11} {7,24}' -f 'step', 'ok', 'median', 'p99', 'max', '>20 ms', '>33 ms', 'video MB med/peak'
   $alarms = 0
+  $growing = @()
   foreach ($s in $steps) {
     $a = $now.steps[$s]
     $cells = foreach ($m in $metrics) {
       $v = $a[$m]
+      if ($m -eq 'vramMB') {
+        $vn = Get-StepVram $dir $s
+        $vb = if ($base) { Get-StepVram $baseDir $s } else { $null }
+        if ($vn -and $null -ne $vn.growth -and $vn.growth -gt $VramGrowthLimit) { $growing += "video memory grows through step ${s}: +$([int]$vn.growth) MB from its first third to its last"; $alarms++ }
+        if ($vn -and (-not $base -or $vb)) {
+          $j = Test-Vram $vn $vb $(if ($tol) { $tol[$s] })
+          $cell = foreach ($k in 'median', 'peak') {
+            if ($null -eq $vn[$k]) { '-'; continue }
+            $text = "$([int]$vn[$k])"
+            if ($vb -and $null -ne $vb[$k]) { $text += ' ({0:+0;-0;0})' -f ($vn[$k] - $vb[$k]) }
+            if ($j[$k]) { $text += '!'; $alarms++ }
+            $text
+          }
+          $cell -join '/'; continue
+        }
+        # no logs for one side: the peak as stored, judged as before
+      }
       if ($null -eq $v) { '-'; continue }
       $text = if ($m -in 'over20', 'over33', 'vramMB') { "$([int]$v)" } else { '{0:0.0}' -f $v }
       $b = if ($base) { $base.steps[$s][$m] } else { $null }
@@ -114,11 +142,27 @@ function Compare-Runs([string]$dir, [string]$baseDir) {
       }
       $text
     }
-    '{0,-7} {1,-5} {2,13} {3,15} {4,17} {5,11} {6,11} {7,12}' -f (@($s, $(if ($a.result -eq 'pass') { 'pass' } else { 'FAIL' })) + $cells)
+    '{0,-7} {1,-5} {2,13} {3,15} {4,17} {5,11} {6,11} {7,24}' -f (@($s, $(if ($a.result -eq 'pass') { 'pass' } else { 'FAIL' })) + $cells)
   }
   foreach ($n in $now.notes) { "note: $n" }
+  $growing
+  # Select Track strips: inside this run, so the baseline plays no part
+  $known = if (Test-Path $knownFile) { Get-Content $knownFile -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+  $knownSeen = 0
+  foreach ($r in Get-StripResults $dir) {
+    $id = 'select-track-strip'
+    if ($r.Status -eq 'missing') {
+      if ($now.stripShots) { "FAIL $id ($($r.Tag)): $($r.Detail)"; $alarms++ } else { "$id ($($r.Tag)): NOT CHECKED, $($r.Detail)" }
+    } elseif ($r.Status -eq 'fault') {
+      if ($known[$id]) { "KNOWN FAULT $id ($($r.Tag)), not a pass: $($r.Detail); $($known[$id])"; $knownSeen++ }
+      else { "FAIL $id ($($r.Tag)): $($r.Detail)"; $alarms++ }
+    } else {
+      "$id ($($r.Tag)): ok, $($r.Detail)$(if ($known[$id]) { '; listed as a known fault but not seen here: once the fix is merged, remove it from tools\route\known-faults.json' })"
+    }
+  }
   foreach ($s in $steps) { if ($now.steps[$s].result -ne 'pass') { "FAIL $s`: $($now.steps[$s].reason)"; $alarms++ } }
-  if ($alarms) { "RESULT: $alarms alarm(s)" } else { 'RESULT: no alarm' }
+  $also = if ($knownSeen) { "; $knownSeen KNOWN FAULT(S) still failing" } else { '' }
+  if ($alarms) { "RESULT: $alarms alarm(s)$also" } else { "RESULT: no alarm$also" }
   $script:alarms = $alarms
 }
 
@@ -186,6 +230,9 @@ if (-not $Reparse) {
   $data = Join-Path $repo ".cache\test-data\$dataName"
 }
 
+# must the Select Track captures be there? A live run of this script's own input takes them; a replay only has the
+# captures its recording holds, and -Reparse keeps what the run said.
+$stripShots = if ($Reparse) { [bool]$earlier.stripShots } else { -not $Replay }
 $notes = [Collections.Generic.List[string]]::new()  # worth reading, not a failure
 $script:replayExit = 0  # the first replay verdict that did not pass
 $results = [ordered]@{}
@@ -277,6 +324,8 @@ function Invoke-Session([string]$script, [string[]]$names, [double]$until) {
       if ($ms.Count) { $r.result = 'pass'; $r.reason = '' } else { $r.reason = 'no frame times' }
     }
     elseif ($line -match '^autopilot: FAIL step (\S+?): (.*)') { $failed[$Matches[1]] = $Matches[2] }
+    # the road line's build (route_job.h): the refresh and the time, shown with the run
+    if ($line -match '^autopilot: route (build|check): ') { $notes.Add("${script}: $line") }
     # the PC's sound output going away is the machine's doing and the runtime reopens it: noted, not a failure
     if ($line -match '^Audio: output closed, the device was lost') { $notes.Add("${script}: $line") }
     elseif ($line -match $errorPattern) { if ($open) { $results[$open].errors += $line } else { $loose += $line } }
@@ -332,7 +381,7 @@ else {
 
 $passed = -not ($results.Values | Where-Object { $_.result -ne 'pass' })
 foreach ($s in $steps) { $results[$s] | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $dir "$s.json") -Encoding utf8 }
-[ordered]@{ commit = $commit; date = $stamp; passed = $passed; data = $data; notes = @($notes); steps = $results } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'summary.json') -Encoding utf8
+[ordered]@{ commit = $commit; date = $stamp; passed = $passed; data = $data; stripShots = $stripShots; notes = @($notes); steps = $results } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'summary.json') -Encoding utf8
 Compare-Runs $dir (Get-Baseline $dir)
 "results: $dir"
 if ($script:replayExit) {

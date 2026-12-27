@@ -9,6 +9,7 @@
 
 #include "drive.h"
 #include "road.h"
+#include "route_job.h"
 #include "script.h"
 #include "session.h"
 
@@ -22,6 +23,8 @@ struct State {
   Script script;
   Driver driver;
   Line line;
+  LineJob job;           // the road line, built on a worker from the race's first refresh (route_job.h)
+  bool wanted = false;   // `route` was given and the worker's line is not yet due
   std::FILE* inputs = nullptr;  // one row per change of what is pressed: enough to replay a run later
   std::uint16_t lastButtons = 0;
   std::uint8_t lastStick = 0x7F;
@@ -82,17 +85,51 @@ bool ReadCar(const Ram& ram, CarState& car) {
   return true;
 }
 
-void BuildRoute(const Host& host, State& s, const Ram& ram) {
-  std::string report;
-  s.driver.Reset();
-  s.stucks = s.spins = s.offRoads = s.laps = 0;
-  if (BuildLine(ram, s.line, report)) {
-    Say(host, "route: %s", report.c_str());
+// The line is in use from this refresh on.
+void Use(const Host& host, State& s, BuiltLine&& built) {
+  if (built.ok) {
+    s.line = std::move(built.line);
+    Say(host, "route: %s", built.report.c_str());
   } else {
     s.line = Line{};
-    Say(host, "FAIL step %s: route: %s", s.script.Step().empty() ? "route" : s.script.Step().c_str(), report.c_str());
+    Say(host, "FAIL step %s: route: %s", s.script.Step().empty() ? "route" : s.script.Step().c_str(), built.report.c_str());
     s.finished = true;
   }
+  s.wanted = false;
+}
+
+// The worker's line, if the game had it at the race's first refresh; else built here and now, as before.
+void Adopt(const Host& host, State& s, const Ram& ram, std::uint64_t vblank) {
+  BuiltLine built = s.job.Take();
+  const bool fromWorker = built.ok;
+  if (fromWorker)
+    Say(host, "route build: refresh %llu, copy %.1f ms, built in %.1f ms off the game thread, in use from refresh %llu",
+        static_cast<unsigned long long>(s.job.From()), s.job.CopyMs(), built.ms, static_cast<unsigned long long>(vblank));
+  else {
+    built = BuildTimed(ram);
+    Say(host, "route build: refresh %llu, %.1f ms on the game thread (the worker had no line)", static_cast<unsigned long long>(vblank), built.ms);
+  }
+  // HP2_ROUTE_CHECK=1: also build from this refresh, as before, and say whether the line is the same (one long refresh).
+  if (const char* check = std::getenv("HP2_ROUTE_CHECK"); fromWorker && check && *check == '1') {
+    const BuiltLine now = BuildTimed(ram);
+    Say(host, "route check: %s as a build at refresh %llu (%zu and %zu points)", SameLine(built.line, now.line) ? "same" : "NOT THE SAME",
+        static_cast<unsigned long long>(vblank), built.line.p.size(), now.line.p.size());
+  }
+  Use(host, s, std::move(built));
+}
+
+void BuildRoute(const Host& host, State& s, const Ram& ram, std::uint64_t vblank) {
+  s.driver.Reset();
+  s.stucks = s.spins = s.offRoads = s.laps = 0;
+  if (s.job.Waiting()) {
+    s.line = Line{};
+    s.wanted = true;
+    if (s.job.Due(vblank)) Adopt(host, s, ram, vblank);
+    return;
+  }
+  BuiltLine built = BuildTimed(ram);
+  Say(host, "route build: refresh %llu, %.1f ms on the game thread", static_cast<unsigned long long>(vblank), built.ms);
+  Use(host, s, std::move(built));
 }
 
 void Event(const Host& host, State& s, const Frame& frame, const Ram& ram, const Command& c) {
@@ -106,7 +143,7 @@ void Event(const Host& host, State& s, const Frame& frame, const Ram& ram, const
       host.shot((host.data / ("shot_" + c.name + ".bmp")).string());
       replay::Mark("S " + c.name);
       break;
-    case Verb::Route: BuildRoute(host, s, ram); break;
+    case Verb::Route: BuildRoute(host, s, ram, frame.vblank); break;
     case Verb::Log: Say(host, "%s (vblank %llu)", c.name.c_str(), vblank); break;
     case Verb::Dump: {
       std::filesystem::path path(c.name);
@@ -135,19 +172,22 @@ void Apply(const Host& host, const Frame& frame, std::uint16_t& pressed, std::ui
   }
   if (!g_state || g_state->finished) return;
   State& s = *g_state;
+  if (!s.job.Started()) s.job.Reserve(frame.ramSize);
   const Ram ram{frame.ram, frame.ramSize};
+  if (frame.racing && !s.job.Started()) s.job.Start(ram, frame.vblank);  // (before the script: `route` may come in this refresh)
   const double t = static_cast<double>(frame.vblank) * 1001.0 / 60000.0;
   const ScriptOut want = s.script.Tick(t, frame.screen, frame.racing, [&](const Command& c) { Event(host, s, frame, ram, c); });
   if (s.script.Failed()) Say(host, "FAIL step %s: %s", s.script.Step().empty() ? "start" : s.script.Step().c_str(), s.script.Failure().c_str());
   if (s.script.Done()) s.finished = true;
 
+  if (s.wanted && !s.finished && s.job.Due(frame.vblank)) Adopt(host, s, ram, frame.vblank);
   std::uint16_t buttons = want.buttons;
   std::uint8_t stick = 0x7F;
   bool steering = false;
   CarState car;
   Controls c;
   if (want.who != Who::Script && frame.racing && !s.finished && ReadCar(ram, car)) {
-    if (s.line.p.empty()) BuildRoute(host, s, ram);
+    if (s.line.p.empty() && !s.wanted) BuildRoute(host, s, ram, frame.vblank);
     if (!s.line.p.empty()) {
       steering = true;
       if (want.who == Who::Driver) {
@@ -171,6 +211,8 @@ void Apply(const Host& host, const Frame& frame, std::uint16_t& pressed, std::ui
         if (forward < -1.5f) buttons |= 0x4000;
         s.driver.Rest();
       }
+    } else if (s.wanted && want.who == Who::Driver) {
+      buttons |= 0x4000;  // (the line is not due yet: throttle, as on the grid)
     }
   } else {
     s.driver.Rest();
