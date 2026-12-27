@@ -34,6 +34,8 @@
 > [!IMPORTANT]
 > **Nenhum arquivo do jogo vem incluso, e nenhum é baixado.** Você precisa do **seu próprio disco** de *Need for Speed:
 > Hot Pursuit 2* para PlayStation 2 (América do Norte, `SLUS-20362`).
+> Só essa edição norte-americana (`SLUS-20362`, versão 1.00) é compatível. As outras edições (Europa, Japão, Coreia, Ásia,
+> discos de demonstração) ainda não são compatíveis e não foram testadas; o launcher avisa você e não as importa.
 
 > [!NOTE]
 > Feito com muita ajuda de IA (Claude Code). Curiosidade ou desconfiança? Aqui está [o que eu penso sobre isso](#uma-palavra-sobre-ia).
@@ -258,7 +260,7 @@ KOFI-END -->
 ## Metas Futuras
 
 - **v0.6.0 — Pesquisa de Ray Tracing / Path Tracing:** Estudo de viabilidade e implementação experimental de iluminação e reflexos acelerados por hardware interceptando geometria e matrizes pré-VU1 (`hp2code.dll`) em GPUs compatíveis.
-- **v0.7.0 — Suporte Multi-Região e Discos Demo:** Compatibilidade total com todas as versões comerciais do jogo (**EUA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Ásia/Japão/Coreia**) e **discos Demo de PS2** (individuais, revistas/OPM e quiosque) via detecção de executável pelo `SYSTEM.CNF` e tabelas de patches por assinatura.
+- **v0.7.0 — Suporte Multi-Região e Discos Demo (uma meta, ainda não disponível):** Compatibilidade com todas as versões comerciais do jogo (**EUA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Ásia/Japão/Coreia**) e **discos Demo de PS2** (individuais, revistas/OPM e quiosque) via detecção de executável pelo `SYSTEM.CNF` e tabelas de patches por assinatura.
 
 ## Suporte de longo prazo
 
