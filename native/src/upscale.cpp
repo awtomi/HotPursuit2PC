@@ -844,6 +844,108 @@ void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plai
       if (id != 0 && ((t >> 8) & 0xFF) == id) t |= 0xFF0000u;
 }
 
+void TrimFontSpecks(std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h) {
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  if (n == 0 || cells.size() < n) return;
+  constexpr int kS = 6;                             // samples per texel and axis
+  constexpr std::size_t kSpeck = 2 * kS * kS;       // 2 texels of area (the dots are under 1, a letter's smallest hole over 5)
+  enum : std::uint8_t { kClear, kDark, kOpen };     // kOpen: by the glyph's edge, where its outline is
+  const int sw = static_cast<int>(w) * kS, sh = static_cast<int>(h) * kS;
+  const auto texel = [&](int x, int y) { return cells[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)]; };
+  std::vector<std::uint8_t> mask(static_cast<std::size_t>(sw) * static_cast<std::size_t>(sh));
+  std::vector<int> stack, part;
+  std::vector<std::uint8_t> flat(n, 1);  // texels with nothing but fill within two texels: no sample of theirs is dark or by an edge
+  for (int y = 0; y < static_cast<int>(h); ++y)
+    for (int x = 0; x < static_cast<int>(w); ++x) {
+      const std::uint32_t c = texel(x, y);
+      for (int b = y - 2; b <= y + 2 && flat[static_cast<std::size_t>(y) * w + x]; ++b)
+        for (int a = x - 2; a <= x + 2; ++a) {
+          const std::uint32_t t = a >= 0 && b >= 0 && a < static_cast<int>(w) && b < static_cast<int>(h) ? texel(a, b) : 0;
+          if ((t >> 24) < 128 || static_cast<float>(t & 0xFF) < kFontFillLum || ((t ^ c) & 0xFF00) != 0) flat[static_cast<std::size_t>(y) * w + x] = 0;
+        }
+    }
+  for (int pass = 0; pass < 8; ++pass) {  // (lifting one texel can leave a smaller dot behind)
+    for (int j = 0; j < sh; ++j)
+      for (int i = 0; i < sw; ++i) {
+        const float u = (static_cast<float>(i) + 0.5f) / kS, v = (static_cast<float>(j) + 0.5f) / kS;
+        const std::uint32_t here = texel(i / kS, j / kS);
+        const int cell = static_cast<int>((here >> 8) & 0xFF);
+        const int bx = static_cast<int>(std::floor(u - 0.5f)) - 1, by = static_cast<int>(std::floor(v - 0.5f)) - 1;
+        std::uint8_t m = kClear;
+        if (flat[static_cast<std::size_t>(j / kS) * w + i / kS]) {
+          mask[static_cast<std::size_t>(j) * sw + i] = m;
+          continue;
+        }
+        bool edge = false, shade = false;
+        for (int y = by; y < by + 4; ++y)
+          for (int x = bx; x < bx + 4; ++x) {
+            const bool in = x >= 0 && y >= 0 && x < static_cast<int>(w) && y < static_cast<int>(h);
+            const std::uint32_t t = in ? texel(x, y) : 0;
+            edge = edge || (t >> 24) < 128 || static_cast<int>((t >> 8) & 0xFF) != cell;
+            shade = shade || static_cast<float>(t & 0xFF) < kFontFillLum;
+          }
+        if (cell != 0 && edge) {
+          m = kOpen;
+        } else if (cell != 0 && shade) {
+          const bool smooth = ((here >> 16) & 0xFF) == 0;
+          const std::uint32_t s = FontSharpSample(cells, w, h, u, v, cell, 255.0f, 0.02f, smooth);
+          if ((s >> 24) >= 128 && static_cast<float>(s & 0xFF) < kFontFillLum * 0.5f) m = kDark;
+        }
+        mask[static_cast<std::size_t>(j) * sw + i] = m;
+      }
+    constexpr int kNeck = 1;  // the dark eroded by one sample first: a bead behind a neck thinner than that is a dot too
+    {
+      const auto full = mask;
+      for (int p = 0; p < sw * sh; ++p) {
+        if (full[p] != kDark) continue;
+        const int x = p % sw, y = p / sw;
+        for (int dy = -kNeck; dy <= kNeck; ++dy)
+          for (int dx = -kNeck; dx <= kNeck; ++dx)
+            if (std::abs(dx) + std::abs(dy) <= kNeck && x + dx >= 0 && y + dy >= 0 && x + dx < sw && y + dy < sh && full[(y + dy) * sw + x + dx] == kClear) mask[p] = kClear;
+      }
+    }
+    bool lifted = false;
+    for (int start = 0; start < sw * sh; ++start) {
+      if (mask[start] != kDark) continue;
+      stack.assign(1, start);
+      part.clear();
+      mask[start] = kClear;
+      bool open = false;
+      while (!stack.empty()) {
+        const int p = stack.back();
+        stack.pop_back();
+        part.push_back(p);
+        const int x = p % sw, y = p / sw;
+        for (const int q : {x > 0 ? p - 1 : -1, x + 1 < sw ? p + 1 : -1, y > 0 ? p - sw : -1, y + 1 < sh ? p + sw : -1}) {
+          if (q < 0 || mask[q] == kOpen) {
+            open = true;
+          } else if (mask[q] == kDark) {
+            mask[q] = kClear;
+            stack.push_back(q);
+          }
+        }
+      }
+      if (open || part.size() > kSpeck) continue;
+      for (const int p : part) {  // lift the darkest of the four texels round each sample of the dot
+        const float u = (static_cast<float>(p % sw) + 0.5f) / kS - 0.5f, v = (static_cast<float>(p / sw) + 0.5f) / kS - 0.5f;
+        const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+        int bx = std::clamp(x0 + (u - x0 >= 0.5f ? 1 : 0), 0, static_cast<int>(w) - 1), by = std::clamp(y0 + (v - y0 >= 0.5f ? 1 : 0), 0, static_cast<int>(h) - 1);
+        if (static_cast<float>(texel(bx, by) & 0xFF) >= kFontFillLum) {
+          for (int y = std::max(y0, 0); y <= std::min(y0 + 1, static_cast<int>(h) - 1); ++y)
+            for (int x = std::max(x0, 0); x <= std::min(x0 + 1, static_cast<int>(w) - 1); ++x)
+              if ((texel(x, y) & 0xFF) < (texel(bx, by) & 0xFF)) bx = x, by = y;
+        }
+        std::uint32_t& t = cells[static_cast<std::size_t>(by) * w + static_cast<std::size_t>(bx)];
+        if (static_cast<float>(t & 0xFF) < kFontFillLum) {
+          t = (t & ~0xFFu) | static_cast<std::uint32_t>(kFontFillLum);
+          lifted = true;
+        }
+      }
+    }
+    if (!lifted) break;
+  }
+}
+
 std::uint32_t FontSharpSample(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, float u, float v, int cell, float opaque, float hw, bool smooth) {
   if (w == 0 || h == 0 || cell == 0 || cells.size() < static_cast<std::size_t>(w) * h) return 0;
   const float fu = u - 0.5f, fv = v - 0.5f;
