@@ -62,4 +62,10 @@ TEST(patch_table_is_consistent) {
   CHECK_EQ(p::kKnownElfSha256Hex.size(), 64u);
 }
 
+TEST(only_the_known_executable_is_translated) {
+  CHECK(hp2::patches::IsSupportedElf(hp2::patches::kKnownElfSha256Hex));
+  CHECK(!hp2::patches::IsSupportedElf(""));
+  CHECK(!hp2::patches::IsSupportedElf("0000000000000000000000000000000000000000000000000000000000000000"));
+}
+
 MINITEST_MAIN()

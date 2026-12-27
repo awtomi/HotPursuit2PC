@@ -58,6 +58,7 @@
 #include "menu_repeat.h"
 #include "overlay.h"
 #include "adapter_pick.h"
+#include "disc_message.h"
 #include "first_run.h"
 #include "game_paths.h"
 #include "hp2_version.h"
@@ -3895,6 +3896,16 @@ int CheckPackage(const fs::path& rom, const fs::path& dll) {
   return ok ? 0 : 6;
 }
 
+// The disc folder cannot be used: say so in a window (disc_message.h), with the folder and the check's own reason.
+void TellDiscProblem(const fs::path& rom, const char* reason, double seconds) {
+  if (!discmessage::Show(std::getenv("HP2_NO_MESSAGEBOX"), std::getenv("HP2_NO_ACTIVATE"), seconds, g_untilVblank)) return;
+  ui::Load();  // (read only: the player's language)
+  std::wstring why = hp2::from_utf8(reason).wstring();
+  if (why.size() > 600) why = why.substr(0, 600) + L"...";
+  const std::wstring text = std::wstring(i18n::T(discmessage::kText)) + L"\n\n" + rom.wstring() + L"\n\n" + why;
+  MessageBoxW(nullptr, text.c_str(), L"Need for Speed Hot Pursuit 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -4034,7 +4045,13 @@ int wmain(int argc, wchar_t** argv) {
         static_cast<unsigned long long>(hw::RamCacheBudgets(hw::InstalledRam()).content >> 20));
 
     // ---- the game's executable, from the user's ROM folder ----
-    const Bytes file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
+    Bytes file;
+    try {
+      file = read_whole_file(rom / L"SLUS_203.62", 64ull << 20);
+    } catch (const std::exception& e) {
+      TellDiscProblem(rom, e.what(), seconds);
+      throw;
+    }
     const ElfImage elf = ElfImage::parse(file);
     g_ram = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kNativeRamSize + 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     g_spr = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
@@ -4055,7 +4072,11 @@ int wmain(int argc, wchar_t** argv) {
       std::string error;
       gs::SetInterruptCallback(&RaiseGsInterrupt);
       g_disc = hp2::VirtualDisc::Open(rom.wstring(), error);
-      if (!g_disc) fail("cannot open the disc from the ROM folder: {}", error);
+      if (!g_disc) {
+        Log("error: cannot open the disc: %s", error.c_str());  // (before the window: the log has it while it is open)
+        TellDiscProblem(rom, error.c_str(), seconds);
+        fail("cannot open the disc from the ROM folder: {}", error);
+      }
       Log("Disc: %s", g_disc->Description().c_str());
       IndexDiscNames();
       {  // memory card: <data root>\saves\mc0 (userdata.h; the executable's folder when portable)

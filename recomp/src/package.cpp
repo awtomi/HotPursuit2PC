@@ -6,6 +6,7 @@
 
 #include "hp2/discover.h"
 #include "hp2/game_patches.h"
+#include "hp2/patch_guard.h"
 #include "hp2/lift.h"
 #include "hp2/vu.h"
 #include "hp2/vulift.h"
@@ -203,6 +204,10 @@ CodePackageResult build_code_package(ByteView elf_bytes, const Hp2CodeLayout& la
     h.update(elf_bytes);
     sha = h.finish();
   }
+  // before anything is translated: the hooks and patch points are fixed addresses of one executable
+  if (!patches::IsSupportedElf(Sha256::hex(sha)))
+    fail("this is not the supported program: only SLUS_203.62 of the North American release (SLUS-20362, version 1.00) can be "
+         "translated (SHA-256 {})", Sha256::hex(sha));
   const Discovery d = discover(elf);
   StateLayout state = state_layout(layout);
   state.yield_in_idle_loops = options.native;

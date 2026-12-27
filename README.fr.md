@@ -34,6 +34,8 @@
 > [!IMPORTANT]
 > **Aucun fichier du jeu n'est inclus ni téléchargé.** Il vous faut **votre propre disque** de *Need for Speed: Hot
 > Pursuit 2* pour PlayStation 2 (Amérique du Nord, `SLUS-20362`).
+> Seule cette édition nord-américaine (`SLUS-20362`, version 1.00) est prise en charge. Les autres éditions (Europe, Japon,
+> Corée, Asie, disques de démo) ne le sont pas encore et n'ont pas été testées ; le lanceur vous le dit et ne les importe pas.
 
 > [!NOTE]
 > Réalisé avec beaucoup d'aide de l'IA (Claude Code). Curiosité ou scepticisme ? Voici [ce que j'en pense](#un-mot-sur-lia).
@@ -260,7 +262,7 @@ KOFI-END -->
 ## Feuille de Route
 
 - **v0.6.0 — Recherche Ray Tracing / Path Tracing :** Étude de faisabilité et implémentation expérimentale d'éclairage et de reflets accélérés par le matériel via l'interception de la géométrie et des matrices pré-VU1 (`hp2code.dll`) sur les GPU compatibles.
-- **v0.7.0 — Support Multi-Régions et Disques Démo :** Compatibilité complète avec toutes les éditions commerciales (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asie/Japon/Corée**) et les **disques Démo PS2** (démos autonomes, magazines/OPM et bornes) grâce à la détection d'exécutable via `SYSTEM.CNF` et aux tables de correctifs par signature.
+- **v0.7.0 — Support Multi-Régions et Disques Démo (un objectif, pas encore disponible) :** Compatibilité avec toutes les éditions commerciales (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asie/Japon/Corée**) et les **disques Démo PS2** (démos autonomes, magazines/OPM et bornes) grâce à la détection d'exécutable via `SYSTEM.CNF` et aux tables de correctifs par signature.
 
 ## Support à long terme
 

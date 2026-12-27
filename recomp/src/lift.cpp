@@ -736,7 +736,7 @@ class FunctionLifter : public VectorCode {
   void emit(const Insn& in, std::uint32_t pc, bool in_delay_slot) {
     emit_base(in, pc, in_delay_slot);
     for (const patches::Word32& w : patches::kSpeedUnitWords)
-      if (w.address == pc) {
+      if (w.address == pc && in.raw == w.original) {  // (only the instruction the word was written for)
         llvm::Value* word = read(b_.getInt32(pc), 4);
         llvm::Value* imm = b_.CreateSExt(b_.CreateTrunc(word, b_.getInt16Ty()), i64_);
         const unsigned reg = patches::WordRegister(w);

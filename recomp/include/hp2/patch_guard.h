@@ -14,6 +14,9 @@ namespace hp2::patches {
 inline constexpr std::uint32_t kKnownElfSize = 2321608u;
 inline constexpr std::string_view kKnownElfSha256Hex = "7335b8ed479481082c648958f4b5be4da65b74d042d0ab2f5237df801eafacc2";
 
+// The translation itself holds fixed addresses of that executable (game_patches.h, native_state.h), so no other is translated.
+constexpr bool IsSupportedElf(std::string_view sha256Hex) { return sha256Hex == kKnownElfSha256Hex; }
+
 // True when the current word is the original or the already-patched value (so a repeated write is idempotent).
 template <class T>
 constexpr bool CanApply(T current, T expected, T patched) {
