@@ -3668,7 +3668,9 @@ void PaintSetup(Graphics& gr) {
   row(L"Recompiler", g.paths.recomp.empty() ? L"hp2recomp.exe not found" : g.paths.recomp.filename().wstring(), g.paths.recomp.empty() ? 0 : 1);
   const bool busy = g.job.running && g.job.job != Job::CheckPackage;
   const bool versionsOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kVersions);
-  const float grown = y - (154.0f + 6 * 39);  // what a wrapped row added: everything below moves down by it
+  // What a wrapped row added: everything below moves down by it, less the spare space above the buttons (down to kGapXS), so that the
+  // closed page still fits without scrolling and its last line is not cut.
+  const float grown = std::max(0.0f, y - (154.0f + 6 * 39) - (400.0f - (154.0f + 6 * 39 - 3) - hp2layout::kGapXS));
   float noteY = 598.0f + grown;
   if (busy) {
     PaintJob(gr, kIn0, 412 + grown, 640);
