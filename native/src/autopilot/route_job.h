@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include <xmmintrin.h>
+
 #include "road.h"
 
 namespace autopilot {
@@ -20,10 +22,12 @@ struct BuiltLine {
   std::string report;
   bool ok = false;
   double ms = 0;  // the build's own time
+  unsigned csr = 0;  // the float mode it was built in (MXCSR control bits)
 };
 inline BuiltLine BuildTimed(const Ram& ram) {
   BuiltLine b;
   const auto from = std::chrono::steady_clock::now();
+  b.csr = _mm_getcsr() & ~0x3Fu;  // (without the sticky exception flags)
   b.ok = BuildLine(ram, b.line, b.report);
   b.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
   return b;
@@ -43,7 +47,15 @@ class LineJob {
     copy_.assign(ram.data, ram.data + ram.size);
     copyMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
     from_ = vblank;
-    result_ = std::async(std::launch::async, [this] { return BuildTimed(Ram{copy_.data(), copy_.size()}); });
+    // The worker builds in the caller's float mode: the game's thread rounds toward zero with FTZ / DAZ (SetGuestFpMode), a new
+    // thread does not, and the line differed in its last bits (report 103, check 3). Put back after: the thread may be a pool's.
+    result_ = std::async(std::launch::async, [this, csr = _mm_getcsr()] {
+      const unsigned own = _mm_getcsr();
+      _mm_setcsr(csr);
+      BuiltLine b = BuildTimed(Ram{copy_.data(), copy_.size()});
+      _mm_setcsr(own);
+      return b;
+    });
     started_ = true;
   }
   bool Started() const { return started_; }

@@ -372,6 +372,17 @@ TEST(the_workers_line_is_the_line_of_the_copied_refresh) {
   CHECK(!SameLine(other, now));
 }
 
+TEST(the_worker_builds_in_the_callers_float_mode) {
+  const std::vector<std::uint8_t> ram(4 << 20);
+  const unsigned own = _mm_getcsr();
+  _mm_setcsr(own | 0x6000u | 0x8040u);  // the game's thread: toward zero, FTZ, DAZ
+  LineJob job;
+  job.Start(Ram{ram.data(), ram.size()}, 1);
+  const BuiltLine built = job.Take();
+  _mm_setcsr(own);
+  CHECK((built.csr & 0xE040u) == 0xE040u);
+}
+
 TEST(a_job_without_a_route_says_so) {
   const std::vector<std::uint8_t> ram(4 << 20);
   LineJob job;
