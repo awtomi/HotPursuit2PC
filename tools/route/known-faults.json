@@ -1,0 +1,3 @@
+{
+  "select-track-strip": "report .cache\\compare-nfshp2\\87-thumbnails-cause.md; remove this entry when the fix (branch wave/thumbnail-group) is merged"
+}

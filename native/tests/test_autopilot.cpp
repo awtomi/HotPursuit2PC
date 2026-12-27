@@ -1,5 +1,6 @@
 // The test-only autopilot's pure parts (ADR 0049): steering (drive.h), the script (script.h) and the road from a made-up
 // memory image (road.h).
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -7,6 +8,7 @@
 
 #include "autopilot/drive.h"
 #include "autopilot/road.h"
+#include "autopilot/route_job.h"
 #include "autopilot/script.h"
 #include "minitest.h"
 
@@ -275,11 +277,13 @@ TEST(menu_means_a_screen_that_is_not_the_pause_menu) {
 
 // A memory image as the game has it: a ring road in slice arrays, the race's route over it (with a dead-end branch beside it)
 // and the player's car pointing into the route.
-TEST(the_line_comes_from_the_games_route_and_road) {
+constexpr float kRing = 300;
+constexpr std::uint32_t kRingPoints = 24, kRingCar = 0x00281000;
+std::vector<std::uint8_t> RingImage() {
   std::vector<std::uint8_t> ram(4 << 20);
   const auto word = [&](std::uint32_t a, std::uint32_t v) { std::memcpy(&ram[a], &v, 4); };
   const auto real = [&](std::uint32_t a, float v) { std::memcpy(&ram[a], &v, 4); };
-  constexpr float r = 300, pi = 3.14159265f;
+  constexpr float r = kRing, pi = 3.14159265f;
   std::uint32_t at = 0x00200000;
   const auto slice = [&](float x, float y, float s) {
     real(at, x);
@@ -296,7 +300,7 @@ TEST(the_line_comes_from_the_games_route_and_road) {
     at += 0x1000;
   }
   for (int i = 0; i < 30; ++i) slice(r + static_cast<float>(i) * 10, 0, static_cast<float>(i) * 10);  // the branch
-  constexpr std::uint32_t chunk = 0x00300000, count = 24, world = 0x00280000, car = 0x00281000;
+  constexpr std::uint32_t chunk = 0x00300000, count = kRingPoints, world = 0x00280000, car = kRingCar;
   word(chunk, 0x00034149);
   word(chunk + 4, count * 20);
   for (std::uint32_t i = 0; i < count; ++i) {
@@ -311,6 +315,13 @@ TEST(the_line_comes_from_the_games_route_and_road) {
   real(car + 96, r);
   real(kPosition, r);
   word(car + 2024, chunk + 8 + 3 * 20);
+  return ram;
+}
+
+TEST(the_line_comes_from_the_games_route_and_road) {
+  const std::vector<std::uint8_t> ram = RingImage();
+  constexpr float r = kRing, pi = 3.14159265f;
+  constexpr std::uint32_t count = kRingPoints, car = kRingCar;
   const Ram view{ram.data(), ram.size()};
   CHECK_EQ(PlayerCar(view), car);
   CHECK_EQ(RoadArrays(view).size(), 3u);
@@ -335,6 +346,39 @@ TEST(no_route_is_reported) {
   CHECK(!report.empty());
   const Ram view{ram.data(), ram.size()};
   CHECK_EQ(view.Read<std::uint32_t>(0x01FFFFFF), 0u);
+}
+
+// route_job.h: the line a worker built from a copy is the line a build on the spot gives, whatever the RAM does afterwards,
+// and it is handed over a fixed number of refreshes after the copy.
+TEST(the_workers_line_is_the_line_of_the_copied_refresh) {
+  std::vector<std::uint8_t> ram = RingImage();
+  Line now;
+  std::string report;
+  CHECK(BuildLine(Ram{ram.data(), ram.size()}, now, report));
+  LineJob job;
+  CHECK(!job.Started() && !job.Waiting() && !job.Due(1000));
+  job.Reserve(ram.size());
+  job.Start(Ram{ram.data(), ram.size()}, 100);
+  std::fill(ram.begin(), ram.end(), std::uint8_t{0});  // the game goes on writing
+  CHECK(job.Started() && job.Waiting());
+  CHECK(!job.Due(100 + LineJob::kReadyAfter - 1));
+  CHECK(job.Due(100 + LineJob::kReadyAfter));
+  const BuiltLine built = job.Take();
+  CHECK(built.ok);
+  CHECK(SameLine(built.line, now));
+  CHECK(!job.Waiting() && job.Started() && !job.Due(1000));
+  Line other = now;
+  other.p.back().x += 1;
+  CHECK(!SameLine(other, now));
+}
+
+TEST(a_job_without_a_route_says_so) {
+  const std::vector<std::uint8_t> ram(4 << 20);
+  LineJob job;
+  job.Start(Ram{ram.data(), ram.size()}, 1);
+  const BuiltLine built = job.Take();
+  CHECK(!built.ok);
+  CHECK(!built.report.empty());
 }
 
 MINITEST_MAIN()
