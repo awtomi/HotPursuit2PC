@@ -3636,16 +3636,19 @@ void PaintSetup(Graphics& gr) {
   // Scrolls only when the Versions / Storage groups are open (closed, everything fits the panel as before).
   const GraphicsState view = BeginView(gr, RectF(kPanelX, kPanelY + 4, kPanelR - kPanelX, kPanelB - 2 - (kPanelY + 4)));
   float y = 154;
-  auto row = [&](const std::wstring& label, const std::wstring& value, int ok) {  // ok: 1 tick, 0 cross, -1 none
-    st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, 36), false);
+  // ok: 1 tick, 0 cross, -1 none. wrap: a value longer than the row is shown whole and the row grows (a refusal of the disc).
+  auto row = [&](const std::wstring& label, const std::wstring& value, int ok, bool wrap = false) {
+    const float valueW = kIn1 - kIn0 - 260;
+    const float h = wrap ? std::max(36.0f, st::PlainHeight(gr, value, valueW, 16) + 8) : 36.0f;
+    st::Cell(gr, RectF(kIn0, y, kIn1 - kIn0, h), false);
     st::Item(gr, label, RectF(kIn0 + 14, y, 200, 36), 19, false);
     if (ok >= 0) st::Mark(gr, kIn0 + 214, y + 8, 20, ok == 1);
-    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, kIn1 - kIn0 - 260, 36), 16, pal.text);
-    y += 39;
+    st::Plain(gr, value, RectF(kIn0 + (ok >= 0 ? 244 : 214), y, valueW, h), 16, pal.text, st::Align::Left, h > 36.0f);
+    y += h + 3;
   };
   const DiscCheck& dc = g.disc;
   row(L"Disc Folder", g.cfg.disc.empty() ? L"(none)" : g.cfg.disc, dc.state == DiscState::Ok ? 1 : 0);
-  row(L"Edition", dc.state == DiscState::Ok ? L"North America, SLUS-20362 (supported)" : dc.detail, dc.state == DiscState::Ok ? 1 : 0);
+  row(L"Edition", dc.state == DiscState::Ok ? L"North America, SLUS-20362 (supported)" : dc.detail, dc.state == DiscState::Ok ? 1 : 0, true);
   row(L"Disc Files", g.cfg.verified ? F(L"All files match the original disc (checked {0})", {FormatAgo(g.cfg.verified)})
                                     : L"Not checked file by file yet", g.cfg.verified ? 1 : -1);
   std::error_code ec;
@@ -3665,13 +3668,14 @@ void PaintSetup(Graphics& gr) {
   row(L"Recompiler", g.paths.recomp.empty() ? L"hp2recomp.exe not found" : g.paths.recomp.filename().wstring(), g.paths.recomp.empty() ? 0 : 1);
   const bool busy = g.job.running && g.job.job != Job::CheckPackage;
   const bool versionsOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kVersions);
-  float noteY = 598.0f;
+  const float grown = y - (154.0f + 6 * 39);  // what a wrapped row added: everything below moves down by it
+  float noteY = 598.0f + grown;
   if (busy) {
-    PaintJob(gr, kIn0, 412, 640);
-    Button(gr, kJobCancel, RectF(kIn0 + 680, 404, 180, 40), L"Cancel", 0, 0, 21);
+    PaintJob(gr, kIn0, 412 + grown, 640);
+    Button(gr, kJobCancel, RectF(kIn0 + 680, 404 + grown, 180, 40), L"Cancel", 0, 0, 21);
   } else {
     // 4 x 2 grid (kGapM between columns, kGapS between rows); under it the collapsible Versions group (closed by default)
-    const float gridY = 400, gridH = 2 * 42 + hp2layout::kGapS;
+    const float gridY = 400 + grown, gridH = 2 * 42 + hp2layout::kGapS;
     const auto cells = hp2layout::Grid({kIn0, gridY, 910, gridH}, 4, 2, static_cast<float>(hp2layout::kGapM), static_cast<float>(hp2layout::kGapS));
     auto at = [&](int i) { return ToRectF(cells[static_cast<std::size_t>(i)]); };
     Button(gr, kSetupCheck, at(0), L"Check All Files", 0, 0, 21, dc.state == DiscState::Ok, Align::Center, Weight::Primary);
@@ -3693,7 +3697,7 @@ void PaintSetup(Graphics& gr) {
       Button(gr, kSetupOlder, ToRectF(vc[1]), L"Older Versions", 3, 1, 21);
     }
     // the collapsible Storage group (Open Data Folder, Refresh, what the data folder holds and the deletes; closed by default)
-    const float storY = versionsOpen ? 608.0f : 554.0f;
+    const float storY = (versionsOpen ? 608.0f : 554.0f) + grown;
     const bool storOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kStorage);
     const int storNav = versionsOpen ? 4 : 3;
     const RectF sh(kIn0, storY, 910, static_cast<float>(hp2layout::kRowH));
@@ -7905,6 +7909,9 @@ int DrawScreens(const fs::path* outDir) {
       g.promptKind = 2;
     }
     if (screenName == L"home-nodisc" || screenName == L"setup-nodisc") g.disc.state = DiscState::Missing;
+    const std::wstring detail0 = g.disc.detail;
+    if (screenName == L"setup-nodisc")  // (a long refusal of the disc: the clip audit checks it is shown whole)
+      g.disc.detail = i18n::F(L"{0} is not as on the North American disc (SLUS-20362): another release, or an incomplete or damaged copy.", {L"NFSHP2/IRX243/LGDEV.IRX"});
     if (screenName == L"oobe-summary-hd" || screenName == L"oobe-summary-nospace") {  // the HD textures question / no room for them
       g.cfg.disc = L"D:\\disc";
       g.paths.texup = L"hp2-texup.exe";
@@ -8022,6 +8029,7 @@ int DrawScreens(const fs::path* outDir) {
       g.promptKind = 0;
     }
     g.disc.state = disc0;
+    g.disc.detail = detail0;
     g.cfg.disc = cfgDisc0;
     g.paths.texup = texup0;
     g.hdFree = hdFree0;
