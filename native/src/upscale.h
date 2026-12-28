@@ -123,7 +123,8 @@ struct SharpFont {
   bool cellExact = false;          // today's sample too is nothing outside the glyph's cell (HP2_FONT_CELL=0: off), with or without the cut
   bool keepMenus = false;          // left as before on menu screens other than the pause and its pages
   bool smooth = true;              // the cut's kernel: B-spline along straight edges (no dents at the texel rows), Catmull-Rom at corners
-  std::uint8_t plain[8] = {};      // glyph cells (BuildFontCells' numbers, 0 ends) drawn without `smooth`: it would change a hole of theirs
+  std::uint8_t plain[12] = {};     // glyph cells (BuildFontCells' numbers, 0 ends) drawn without `smooth`: it would change a hole of theirs
+  bool trim = false;               // detached outline dots inside the fill are taken out of the cells (TrimFontSpecks)
 };
 constexpr SharpFont kSharpFonts[] = {
     {0xC45B333E1F415668ull, 256, 256, 24, 40.0f, false, false, true, {}},  // lists, Help, track facts, "Coastal Parklands"
@@ -131,8 +132,9 @@ constexpr SharpFont kSharpFonts[] = {
     {0x1B3F064459C26901ull, 512, 512, 0, 48.0f, true, false, true, {26, 83, 108, 119}},  // wide italic: BUSTED, the pause, front-end menus, results (report 106)
     {0x51EA93415B866E0Dull, 256, 256, 0, 40.0f, true, false, true, {32, 73, 88, 102}},  // heavy condensed: menu text (report 119)
     {0x16BD31EBF8755231ull, 256, 512, 0, 48.0f, true, false, true, {20, 32, 44, 56, 63, 71, 114, 125}},  // upright condensed, 42-row lines: menu screens (report 119)
+    {0x9D21E8CF7A0C144Eull, 512, 1024, 0, 64.0f, true, false, true, {2, 9, 31, 36, 44, 54, 63, 70, 75}, true},  // large italic: the screen titles ("World Racing", "Main Menu")
 };
-constexpr int kSharpFontCount = 5;
+constexpr int kSharpFontCount = 6;
 constexpr float kFontCovCut = 0.65f;  // silhouette cut: above 0.5 so the faint fringe does not turn into solid outline
 constexpr float kFontFillCut = 0.50f;  // fill / outline cut: keeps the fill's area (0.996 and 1.001 of the atlases' own)
 constexpr float kFontDarkLum = 0.0f, kFontFillLum = 222.0f;  // the atlases' outline (black) and fill greys
@@ -150,7 +152,11 @@ inline int SharpFontIndex(std::uint64_t hash, std::uint32_t w, std::uint32_t h) 
 std::vector<std::uint32_t> BuildFontCells(const std::vector<std::uint32_t>& rgba, std::uint32_t w, std::uint32_t h, std::uint32_t row, std::uint32_t& opaque);
 
 // Sets byte 2 of every texel of the `plain` cells: FontSharpPixel and the shader draw those without the smooth kernel.
-void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[8]);
+void MarkPlainCells(std::vector<std::uint32_t>& cells, const std::uint8_t (&plain)[12]);
+
+// The thin slits of an italic font fade out over two texels a row: the cut breaks their ends into separate dark dots. Takes out every
+// dark dot under 2 texels of area that is surrounded by fill (raises the luminance of the texels behind it); a slit then ends once.
+void TrimFontSpecks(std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h);
 
 // One sample at (u, v) texels of the glyph in `cell`: 4 x 4 Catmull-Rom of coverage and fill, texels of any other cell count as
 // transparent. `hw`: half width of the cuts (about 0.6 x texels per internal pixel). Returns grey RGBA, alpha up to `opaque`.

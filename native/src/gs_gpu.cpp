@@ -4512,6 +4512,7 @@ bool MakeFontCells(const Texture& tex, int font) {
     std::vector<std::uint32_t> cells = texup::BuildFontCells(std::vector<std::uint32_t>(pix.get(), pix.get() + n), w, h, texup::kSharpFonts[font].row, opaque);
     if (cells.empty()) return false;
     texup::MarkPlainCells(cells, texup::kSharpFonts[font].plain);
+    if (texup::kSharpFonts[font].trim) texup::TrimFontSpecks(cells, w, h);
     out.w = w;
     out.h = h;
     out.opaque = static_cast<float>(opaque);

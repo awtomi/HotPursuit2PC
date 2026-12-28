@@ -825,6 +825,10 @@ TEST(sharp_font_menu_atlases_are_cell_exact_everywhere) {
     CHECK(texup::kSharpFonts[i].cellExact && !texup::kSharpFonts[i].keepMenus);
   }
   CHECK(texup::kSharpFonts[tall].maxQuad >= 44.0f);
+  const int title = texup::SharpFontIndex(0x9D21E8CF7A0C144Eull, 512, 1024);  // the screen titles: quads up to 61 texel rows
+  CHECK(title >= 0 && texup::kSharpFonts[title].row == 0u && texup::kSharpFonts[title].maxQuad >= 61.0f);
+  if (title >= 0) CHECK(texup::kSharpFonts[title].cellExact && !texup::kSharpFonts[title].keepMenus && texup::kSharpFonts[title].trim);
+  for (int i = 0; i < texup::kSharpFontCount; ++i) CHECK(i == title || !texup::kSharpFonts[i].trim);
   CHECK_EQ(texup::SharpFontIndex(0x51EA93415B866E0Dull, 256, 512), -1);
   CHECK_EQ(texup::SharpFontIndex(0x888272A778F402A9ull, 512, 512), -1);  // title font: not proven by a log, fill 255
 }
@@ -923,7 +927,7 @@ TEST(sharp_font_plain_cells_are_drawn_without_the_smooth_kernel) {
   a.box(18, 27, 6, 25);
   a.build();
   const int left = a.cellAt(8, 12), right = a.cellAt(22, 12);
-  const std::uint8_t plain[8] = {static_cast<std::uint8_t>(right)};
+  const std::uint8_t plain[12] = {static_cast<std::uint8_t>(right)};
   auto marked = a.cells;
   texup::MarkPlainCells(marked, plain);
   CHECK_EQ((marked[12 * 32 + 8] >> 16) & 0xFF, 0u);
@@ -941,4 +945,73 @@ TEST(sharp_font_plain_cells_are_drawn_without_the_smooth_kernel) {
   }
 }
 
+
+// The screen-title font (9D21E8CF): a thin slit that fades over two texels a row broke, after the cut, into separate dark dots at its
+// end. TrimFontSpecks leaves the slit and takes the dots; a letter's real hole stays.
+namespace {
+// Dark parts of the filtered glyph (6 samples a texel, 4-connected) that do not reach its edge: their areas in samples.
+std::vector<int> FreeDarkParts(const std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h, int cell) {
+  constexpr int kS = 6;
+  const int sw = static_cast<int>(w) * kS, sh = static_cast<int>(h) * kS;
+  std::vector<int> m(static_cast<std::size_t>(sw) * static_cast<std::size_t>(sh), 0), sizes;  // 0 clear, 1 dark, 2 fill
+  for (int j = 0; j < sh; ++j)
+    for (int i = 0; i < sw; ++i) {
+      const std::uint32_t s = texup::FontSharpSample(cells, w, h, (static_cast<float>(i) + 0.5f) / kS, (static_cast<float>(j) + 0.5f) / kS, cell, 255.0f, 0.075f, true);
+      m[static_cast<std::size_t>(j * sw + i)] = (s >> 24) < 128 ? 0 : ((s & 0xFF) < 111 ? 1 : 2);
+    }
+  for (int start = 0; start < sw * sh; ++start) {
+    if (m[static_cast<std::size_t>(start)] != 1) continue;
+    std::vector<int> stack{start};
+    m[static_cast<std::size_t>(start)] = 3;
+    int size = 0;
+    bool edge = false;
+    while (!stack.empty()) {
+      const int p = stack.back();
+      stack.pop_back();
+      ++size;
+      for (const int q : {p - 1, p + 1, p - sw, p + sw}) {
+        if (q < 0 || q >= sw * sh || m[static_cast<std::size_t>(q)] == 0) edge = true;
+        else if (m[static_cast<std::size_t>(q)] == 1) m[static_cast<std::size_t>(q)] = 3, stack.push_back(q);
+      }
+    }
+    if (!edge) sizes.push_back(size);
+  }
+  return sizes;
+}
+}  // namespace
+
+TEST(sharp_font_title_slit_ends_in_one_tip_without_loose_dots) {
+  FontAtlas a(32, 32);
+  const auto set = [&](int x, int y, std::uint32_t lum) { a.texels[static_cast<std::size_t>(y) * 32 + static_cast<std::size_t>(x)] = 0x7F000000u | (lum << 16) | (lum << 8) | lum; };
+  for (int y = 3; y <= 28; ++y)  // one letter: a block of fill in a ring of outline
+    for (int x = 3; x <= 28; ++x) set(x, y, x == 3 || x == 28 || y == 3 || y == 28 ? 0 : 222);
+  // the slit, from the top outline down and to the left: a texel a row, its darkness then split between two, fading out
+  const int rows[][3] = {{20, 0, 0}, {19, 49, 0}, {19, 0, 123}, {18, 49, 82}, {18, 0, 164}, {17, 123, 49}, {17, 82, 197}, {16, 123, 123}, {15, 197, 82}, {14, 164, 123}, {14, 82, 222}, {13, 123, 164}};
+  int y = 4;
+  for (const auto& r : rows) {
+    set(r[0], y, static_cast<std::uint32_t>(r[1]));
+    set(r[0] + 1, y, static_cast<std::uint32_t>(r[2]));
+    ++y;
+  }
+  for (int hy = 20; hy <= 23; ++hy)  // a real hole: a 4 x 4 counter drawn in outline
+    for (int hx = 20; hx <= 23; ++hx) set(hx, hy, 0);
+  a.build();
+  const int cell = a.cellAt(10, 10);
+  const auto holes = [](const std::vector<int>& s) { return std::count_if(s.begin(), s.end(), [](int n) { return n > 2 * 36; }); };
+  const auto dots = [](const std::vector<int>& s) { return std::count_if(s.begin(), s.end(), [](int n) { return n <= 2 * 36; }); };
+  const auto before = FreeDarkParts(a.cells, a.w, a.h, cell);
+  CHECK(dots(before) > 0);  // the fault is there
+  CHECK_EQ(holes(before), 1);
+  auto trimmed = a.cells;
+  texup::TrimFontSpecks(trimmed, a.w, a.h);
+  const auto after = FreeDarkParts(trimmed, a.w, a.h, cell);
+  CHECK_EQ(dots(after), 0);
+  CHECK_EQ(holes(after), 1);
+  CHECK_EQ(trimmed[5 * 32 + 19], a.cells[5 * 32 + 19]);  // the slit itself stays
+  CHECK_EQ(trimmed[6 * 32 + 19], a.cells[6 * 32 + 19]);
+  CHECK_EQ(trimmed[4 * 32 + 20], a.cells[4 * 32 + 20]);
+  for (std::size_t i = 0; i < trimmed.size(); ++i) CHECK_EQ(trimmed[i] & 0xFFFFFF00u, a.cells[i] & 0xFFFFFF00u);  // only greys move
+  for (int hy = 20; hy <= 23; ++hy)
+    for (int hx = 20; hx <= 23; ++hx) CHECK_EQ(trimmed[static_cast<std::size_t>(hy * 32 + hx)], a.cells[static_cast<std::size_t>(hy * 32 + hx)]);
+}
 MINITEST_MAIN()
