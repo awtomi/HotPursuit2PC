@@ -209,8 +209,8 @@ https://github.com/Tencent/ncnn/blob/master/LICENSE.txt.
 
 ### 4xNomos8kSC (optional upscale model, imported by the user: NOT included)
 
-- 4xNomos8kSC by Helaman (Philip Hofmann), https://openmodeldb.info/models/4x-Nomos8kSC
-- Licence: CC BY 4.0 (attribution required), as listed by OpenModelDB (page read 2026-12-24; the author's own text on GitHub
-  was not read).
+- 4xNomos8kSC by Philip Hofmann (Helaman), released 10.05.2023: https://github.com/Phhofm/models/releases/tag/4xNomos8kSC
+- OpenModelDB page: https://openmodeldb.info/models/4x-Nomos8kSC
+- Licence: CC BY 4.0 (attribution required), as stated by the author's own release page above; OpenModelDB agrees.
 - Not part of this repository, the zip or the installer. The user imports a converted ncnn pair with "Add upscale model..."; the launcher
   accepts it only if its SHA-256 matches the allowlist (`launcher/src/upscale_models.h`). Credit line: "4xNomos8kSC by Helaman, CC BY 4.0".
