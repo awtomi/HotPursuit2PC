@@ -69,7 +69,7 @@ endif()
 # The prepared texture cache (ADR 0024): `hp2-texup --prebuild` (and the game's --prebuild-textures) makes it from the pack.
 set(HP2_TEXPACK_SOURCES src/userdata.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp src/upscale_class.cpp)
 add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES})
-target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs)
+target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs gdi32)  # gdi32: the logos' redrawn small print (logo_art.h)
 if(BUILD_TESTING)
   hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)
   target_include_directories(test_texture_pack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -79,6 +79,8 @@ if(BUILD_TESTING)
   target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_sharp_art SOURCES tests/test_sharp_art.cpp src/upscale.cpp)  # sharp HUD art (report 107): tables, widths, borders
   target_include_directories(test_sharp_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_logo_art SOURCES tests/test_logo_art.cpp src/upscale.cpp LIBS gdi32)  # the five logos: names, TM and copyright redraw, record rule (made-up pixels)
+  target_include_directories(test_logo_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_class SOURCES tests/test_upscale_class.cpp src/upscale_class.cpp src/upscale.cpp)  # model classifier cascade, stats, override table parser
   target_include_directories(test_upscale_class PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_method SOURCES tests/test_upscale_method.cpp)  # --method / --models-dir parsing, model resolution, grouping per model

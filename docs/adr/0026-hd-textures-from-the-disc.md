@@ -96,3 +96,15 @@ around a smaller picture). The disc holds every texture in its texture packs, an
   on a worker thread (Refresh re-measures). "Delete all cache" and "Delete all HD textures (keep base game)" press-again buttons
   name the size and the Recycle Bin, then send `hp2storage::CollectTargets(root, category)` to the Recycle Bin (only Cache and
   HdTextures are deletable; saves, screenshots, disc copy, base game and settings are never targets).
+
+## Addendum: the five logos (logo_art.h)
+- The EN/FR loading logos, the title and the EN/FR menu-corner logos are picked by file name (hash and size). With `--filter
+  auto|esrgan` and the tool present they skip the glyph, few-colour and classifier paths, go to `realesrgan-x4plus` (or `--model`)
+  and are written at **4x whatever the pack's scale** (the loader takes mixed scales). A built-in choice (`--filter
+  lanczos|nearest|flat`, `--method lanczos`, a `builtin` UI slot) or `--only-category world` leaves them on the normal path.
+- Before writing, the small print the model breaks is drawn again: "TM" (loading logos, title; polygons, in the old mark's tones) and
+  the title's copyright line (Arial through GDI, fitted to the original's two halves). The menu logos' "TM" is unreadable in the
+  original too and stays. The code holds names, boxes and words, never pictures.
+- Quality record class `logo1`. A recorded file of another class is made again on the next generation (the old one moves to
+  `textures\_to_delete\<k>x`); a file without a record is left to the usual rules. A `logo1` record at 4x counts as complete for
+  an 8x pack.

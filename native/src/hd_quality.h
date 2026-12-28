@@ -4,7 +4,7 @@
 //   <HASH>-<W>x<H> <TAB> scale <TAB> class <TAB> result <TAB> device <TAB> encoderVersion
 // key     the original's file name without ".png" (hash and original size)
 // scale   the scale of the file that was written (2, 4, 8)
-// class   glyph | fewcolour | flat | photo | cpu-tiny (what the texture is, how it was made)
+// class   glyph | fewcolour | flat | photo | cpu-tiny | logo1 (what the texture is, how it was made; logo1: logo_art.h)
 // result  esrgan (a model result was used), ok (a CPU class made it as intended: glyph, few-colour, flat), lanczos-fallback (a model
 //         was wanted, Lanczos was used), rejected (a model result failed the brightness check, Lanczos used), missing (no model
 //         result, Lanczos used), low (Lanczos by choice: --filter lanczos/nearest/flat on photos, or a texture too small for the tool)
@@ -152,12 +152,15 @@ inline const Entry* Find(const Map& m, const std::string& key) {
   return it == m.end() ? nullptr : &it->second;
 }
 
+// The scale a record is measured against: the logos (class logo1, logo_art.h) are written at 4x at most, whatever the pack's.
+inline std::uint32_t TargetFor(const Entry& e, std::uint32_t targetScale) { return e.cls.rfind("logo", 0) == 0 && targetScale > 4 ? 4 : targetScale; }
+
 // Should this texture be made again? `e` is its record (nullptr: none). Under --retry-low-quality "no record" retries (true here
 // too; without the flag the caller never asks). A lower scale, a Lanczos fallback, a rejected or missing model result retry; "low"
 // (Lanczos by choice) retries unless the texture is a tiny CPU one (a side under 16 px: the tool cannot take it).
 inline bool ShouldRetry(const Entry* e, std::uint32_t targetScale, std::uint32_t origW, std::uint32_t origH) {
   if (!e) return true;
-  if (e->scale < targetScale) return true;
+  if (e->scale < TargetFor(*e, targetScale)) return true;
   if (e->result == "lanczos-fallback" || e->result == "rejected" || e->result == "missing") return true;
   if (e->result == "low") return !(e->cls == "cpu-tiny" && (origW < 16 || origH < 16));
   return false;
@@ -215,7 +218,7 @@ inline Summary CountLowQuality(const std::filesystem::path& originalsDir, const 
     if (ShouldRetry(e, targetScale, w, h)) ++s.retryable;
     if (e->result == "lanczos-fallback" || e->result == "missing") ++s.fallback;
     if (e->result == "rejected") ++s.rejected;
-    if (e->scale < targetScale) ++s.lowerScale;
+    if (e->scale < TargetFor(*e, targetScale)) ++s.lowerScale;
   }
   return s;
 }

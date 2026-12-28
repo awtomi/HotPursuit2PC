@@ -42,6 +42,7 @@
 #include "hd_progress.h"
 #include "hd_quality.h"
 #include "hwinfo.h"
+#include "logo_art.h"
 #include "tex_cache.h"
 #include "texup_health.h"
 #include "texture_pack.h"
@@ -311,6 +312,7 @@ struct Job {
   std::uint32_t w = 0, h = 0;
   std::vector<std::uint32_t> bgra;
   texup::Model model = texup::Model::Std;  // which model's group runs it (--method balanced/nomos; Std otherwise)
+  const texup::LogoArt* logo = nullptr;    // one of the five logos (logo_art.h): 4x, small print redrawn
 };
 
 // --upgrade: the scale of an existing replacement (its PNG header against the size in its name), 0 when it cannot be told.
@@ -676,6 +678,10 @@ int wmain(int argc, wchar_t** argv) {
     if (hdquality::ReadWholeFile(up / L"hp2-upscale-classes.txt", raw) || (up.has_parent_path() && hdquality::ReadWholeFile(up.parent_path() / L"hp2-upscale-classes.txt", raw)))
       overrides = texup::Overrides::Parse(raw);
   }
+  // The five logos (logo_art.h) go to the x4plus model at 4x with their small print redrawn, unless the built-in filter was chosen
+  // (--filter lanczos/nearest/flat, --method lanczos, a builtin UI slot), there is no tool, or only the world textures are wanted.
+  const bool logosOn = ml && !classify && upSlots.ui != texup::kSlotBuiltin && fs::is_regular_file(tool, ec) && mo.onlyCategory != texup::Category::World;
+  const auto logoOf = [](const std::wstring& name) { return texup::FindLogo(hdquality::KeyOf(name)); };
   // Hardware usage (hd_gen_usage.h): threads of the parallel stages, the process priority (the upscaler inherits it)
   // An unknown key is an error (exit 2), never a silent Balanced; no --usage at all is Balanced and says so in the log.
   hw::GenUsage usageKind = hw::kDefaultGenUsage;
@@ -771,12 +777,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!hdquality::SaveFileIfChanged(out / L".quality", quality)) note(L"cannot write .quality");
   };
   const auto finish = [&](const std::wstring& name, std::vector<std::uint32_t> big, std::uint32_t bw, std::uint32_t bh, const char* cls, const char* result,
-                          const std::string& device) {
-    if (mark) texup::Mark(big, bw, bh, scale * 2);
+                          const std::string& device, std::uint32_t fileScale = 0) {
+    const std::uint32_t outScale = fileScale ? fileScale : scale;
+    if (mark) texup::Mark(big, bw, bh, outScale * 2);
     if (texpack::WritePng((out / name).wstring(), bw, bh, big)) {
       hdquality::Entry e;
       e.key = hdquality::KeyOf(name);
-      e.scale = scale;
+      e.scale = outScale;
       e.cls = cls;
       e.result = result;
       e.device = device;
@@ -816,7 +823,9 @@ int wmain(int argc, wchar_t** argv) {
     const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
     std::uint32_t w = 0, h = 0;
     std::vector<std::uint32_t> px;
-    if (e && e->cls == "photo" && texpack::ReadPng((in / name).wstring(), w, h, px))
+    if (e && e->cls == texup::kLogoClass)
+      changed = upSlots.ui == texup::kSlotBuiltin;
+    else if (e && e->cls == "photo" && texpack::ReadPng((in / name).wstring(), w, h, px))
       changed = texup::ModelChanged(e->cls, e->result, pickModel(name, px, w, h));
     changedMemo[name] = changed;
     return changed;
@@ -825,10 +834,20 @@ int wmain(int argc, wchar_t** argv) {
   // --retry-model-change: made by another model than --method wants now)? `oldScale` gets its scale (for the _to_delete folder).
   const auto needsWork = [&](const std::wstring& name, std::uint32_t& oldScale) {
     oldScale = 0;
+    const bool logo = logosOn && logoOf(name);
+    if (logo) {  // a recorded file from before the logo pass is made again (one without a record may be the player's: kept)
+      const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
+      if (e && e->cls != texup::kLogoClass) {
+        oldScale = FileScale(out / name, name);
+        if (!oldScale) oldScale = e->scale;
+        return true;
+      }
+    }
+    const std::uint32_t target = logo ? texup::kLogoScale : scale;  // (a logo is 4x at every pack scale: never made again for 8x)
     if (!upgrade && !retryLow && !(mo.retryModelChange && ml)) return false;
     const std::uint32_t had = FileScale(out / name, name);
     oldScale = had;
-    if (upgrade && had && had < scale) return true;
+    if (upgrade && had && had < target) return true;
     if (mo.retryModelChange && ml && modelChanged(name)) {
       if (!oldScale) {
         const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
@@ -842,7 +861,7 @@ int wmain(int argc, wchar_t** argv) {
     hdquality::KeySize(key, w, h);
     const hdquality::Entry* e = hdquality::Find(quality, key);  // (single-threaded here: before the pool starts)
     if (!oldScale && e) oldScale = e->scale;
-    return (had && had < scale) || hdquality::ShouldRetry(e, scale, w, h);
+    return (had && had < target) || hdquality::ShouldRetry(e, target, w, h);
   };
   // --progress: the textures that need work (the rest are kept), counted first
   std::size_t total = 0, done = 0, shown = static_cast<std::size_t>(-1);
@@ -961,6 +980,15 @@ int wmain(int argc, wchar_t** argv) {
                                   texup::IsGlyph(job.bgra, job.w, job.h) ? L"glyph" : L"-");
       if (n > 0) slots[i].text.assign(line, static_cast<std::size_t>(n));
       return;
+    }
+    if (logosOn) {
+      if (const texup::LogoArt* logo = logoOf(name)) {  // (not the glyph, flat or classifier paths)
+        job.logo = logo;
+        job.model = texup::Model::Std;
+        slots[i].toTool = true;
+        slots[i].job = std::move(job);
+        return;
+      }
     }
     if (mo.onlyCategory) {  // --only-category: the other category's textures are left as they are (ADR 0037)
       const texup::Choice oc = texup::PickModel(job.bgra, job.w, job.h);
@@ -1313,14 +1341,18 @@ int wmain(int argc, wchar_t** argv) {
         rgb = plainOf(k);
       }
       std::vector<std::uint32_t> big;
-      if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
+      if (j.logo) {  // always 4x, then the small print again
+        big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
+        texup::RepairLogo(*j.logo, big, j.bgra, j.w, j.h);
+      } else if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
         big = texup::WithAlpha(texup::Upscale(rgb, rw, rh, 2, texup::Filter::Lanczos), texup::Upscale(j.bgra, j.w, j.h, 8, texup::Filter::Bilinear));
       else {
         big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
         if (scale == 2) big = texup::Half(big, rw, rh);
       }
       const std::string device = st[k].viaRetry || (gpu >= 0 && gpu == safeGpu) ? "safe-d3d12" : gpu >= 0 ? "native-" + std::to_string(gpu) : "tool-default";
-      if (finish(j.name, std::move(big), j.w * scale, j.h * scale, "photo", v == hw::Verdict::Ok ? texup::ResultWord(j.model) : v == hw::Verdict::Rejected ? "rejected" : "missing", device)) bump(made);
+      const std::uint32_t fileScale = j.logo ? texup::kLogoScale : scale;
+      if (finish(j.name, std::move(big), j.w * fileScale, j.h * fileScale, j.logo ? texup::kLogoClass : "photo", v == hw::Verdict::Ok ? texup::ResultWord(j.model) : v == hw::Verdict::Rejected ? "rejected" : "missing", device, fileScale)) bump(made);
       else bump(failed);
       std::vector<std::uint32_t>().swap(st[k].rgb);  // (what this texture held is freed now)
       std::vector<std::uint32_t>().swap(st[k].plain);
@@ -1400,7 +1432,7 @@ int wmain(int argc, wchar_t** argv) {
       std::vector<std::uint32_t> px;
       if (!texpack::ReadPng(f.path().wstring(), gw, gh, px)) continue;
       const bool isGlyph = texup::IsGlyph(px, gw, gh);
-      if (isGlyph) list.push_back(hash);
+      if (isGlyph && !(logosOn && logoOf(name))) list.push_back(hash);
       if (pairMode && (isGlyph || texup::CategoryOf(texup::PickModel(px, gw, gh), false) == texup::Category::UI)) uiList.push_back(hash);
     }
     // written (temporary file + MoveFileExW) only when the content changed; false when it could not be written
