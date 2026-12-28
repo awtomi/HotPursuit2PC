@@ -105,6 +105,17 @@ around a smaller picture). The disc holds every texture in its texture packs, an
 - Before writing, the small print the model breaks is drawn again: "TM" (loading logos, title; polygons, in the old mark's tones) and
   the title's copyright line (Arial through GDI, fitted to the original's two halves). The menu logos' "TM" is unreadable in the
   original too and stays. The code holds names, boxes and words, never pictures.
-- Quality record class `logo1`. A recorded file of another class is made again on the next generation (the old one moves to
-  `textures\_to_delete\<k>x`); a file without a record is left to the usual rules. A `logo1` record at 4x counts as complete for
+- **Logo letters (logo_geom.h, 2026-12-28).** The model bends the edges of the lettering, so after the small print the letters are
+  straightened: contours of the "metal" in the disc's own picture (curved letters: in the model's), straight runs fitted to the
+  strongest edge, one slant per row, shared heights, equal stroke widths for the copies of a letter, smooth curves in between; then the
+  letters are painted again with the model's colours moved to the new edges. Everything is measured on the player's PC; the code
+  holds the words, search boxes, tuning numbers and general letter rules, no outlines. When a letter is not found as expected the
+  picture stays as the model made it, and the run's notes say so.
+- The menu-corner logos are too small for this: their letters and banner come from the straightened loading logo of the same disc and
+  language, whose place in the menu logo is measured (least squares). So a menu logo is written after its loading logo, and a loading
+  logo is made again whenever its menu logo is. Left out by `--only`, or rejected from the model: the menu logo is written as `logo1`
+  and both are made again next time.
+- Quality record class `logo2` (`logo1`: before the letters were straightened). A recorded file of
+  another class is made again on the next generation (the old one moves to
+  `textures\_to_delete\<k>x`); a file without a record is left to the usual rules. A logo record at 4x counts as complete for
   an 8x pack.

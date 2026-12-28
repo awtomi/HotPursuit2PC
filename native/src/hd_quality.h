@@ -4,7 +4,7 @@
 //   <HASH>-<W>x<H> <TAB> scale <TAB> class <TAB> result <TAB> device <TAB> encoderVersion
 // key     the original's file name without ".png" (hash and original size)
 // scale   the scale of the file that was written (2, 4, 8)
-// class   glyph | fewcolour | flat | photo | cpu-tiny | logo1 (what the texture is, how it was made; logo1: logo_art.h)
+// class   glyph | fewcolour | flat | photo | cpu-tiny | logo2 (what the texture is, how it was made; logo2: logo_art.h; logo1 before 2026-12-28)
 // result  esrgan (a model result was used), ok (a CPU class made it as intended: glyph, few-colour, flat), lanczos-fallback (a model
 //         was wanted, Lanczos was used), rejected (a model result failed the brightness check, Lanczos used), missing (no model
 //         result, Lanczos used), low (Lanczos by choice: --filter lanczos/nearest/flat on photos, or a texture too small for the tool)
@@ -152,7 +152,7 @@ inline const Entry* Find(const Map& m, const std::string& key) {
   return it == m.end() ? nullptr : &it->second;
 }
 
-// The scale a record is measured against: the logos (class logo1, logo_art.h) are written at 4x at most, whatever the pack's.
+// The scale a record is measured against: the logos (class logo1 or logo2, logo_art.h) are written at 4x at most, whatever the pack's.
 inline std::uint32_t TargetFor(const Entry& e, std::uint32_t targetScale) { return e.cls.rfind("logo", 0) == 0 && targetScale > 4 ? 4 : targetScale; }
 
 // Should this texture be made again? `e` is its record (nullptr: none). Under --retry-low-quality "no record" retries (true here
