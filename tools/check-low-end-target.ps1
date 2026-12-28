@@ -2,7 +2,7 @@
 .SYNOPSIS
   Warn-only checks for the low-end target (see docs/LOW_END_TARGET_CHECKLIST.md). Never fails.
 .DESCRIPTION
-  Greps the sources for known blockers of the Celeron B820 target and prints warnings. Exit code is always 0.
+  Greps the sources for known blockers of the low-end PC target and prints warnings. Exit code is always 0.
   In GitHub Actions the warnings are emitted as ::warning annotations.
 .EXAMPLE
   pwsh tools/check-low-end-target.ps1

@@ -7,7 +7,7 @@ not on this branch yet; 0045 is used here so the numbers stay unique when the br
 The native renderer is D3D11.1 with a DXGI flip model (ADR 0013). ADR 0013 already left D3D12 "later, if profiling shows draw
 submission is the limit" (lines 22 and 82). `docs/research/d3d12-and-temporal-upscalers-evaluation.md` (2026-12-12) estimated a
 full D3D12 backend at 35-60 person-days and found its only real benefit to be unlocking D3D12-only SDKs (FSR4 needs DX12/Vulkan).
-The low-end target (Celeron B820, Intel HD Graphics Sandy Bridge: DirectX 10.1, no Vulkan, no D3D12) gets nothing from any of this.
+The low-end target (low-end PC, integrated GPU: DirectX 10.1, no Vulkan, no D3D12) gets nothing from any of this.
 
 ## Decision
 Record a "modern API track", all items **opt-in, off by default, improved gradually** as the need appears:
@@ -19,7 +19,7 @@ Record a "modern API track", all items **opt-in, off by default, improved gradua
    UNVERIFIED (hook detector, ALLOW_TEARING behaviour). Nothing is downloaded or bundled by this ADR.
 
 Rules:
-- None of these replaces the D3D11 / software / FL10.1 path; they never run on the B820.
+- None of these replaces the D3D11 / software / FL10.1 path; they never run on the low-end PC.
 - No backend code in waves 2-6 unless the owner says so. No downloads.
 - Clean-room: design from public documentation only; no code, shaders or patches from the projects barred in the Phase 2 brief.
 - Each item needs its own plan, scope check and owner OK, plus the effort/benefit numbers refreshed from the evaluation above.

@@ -20,7 +20,7 @@ static Features V3() {
 
 TEST(nothing_is_baseline) { CHECK(std::strcmp(level_from_features(Features{}), "x86-64") == 0); }
 
-TEST(sandy_bridge_class_is_v2) {  // B820 / i5-3380M: SSE4.2, POPCNT, AVX at most, no AVX2/BMI/FMA
+TEST(low_end_pc_class_is_v2) {  // low-end PC: SSE4.2, POPCNT, AVX at most, no AVX2/BMI/FMA
   CHECK(std::strcmp(level_from_features(V2()), "x86-64-v2") == 0);
   Features ivy = V2();
   ivy.osxsave = ivy.avx = ivy.f16c = true;

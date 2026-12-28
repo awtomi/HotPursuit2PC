@@ -8,7 +8,7 @@
 
 #include "minitest.h"
 
-static hw::HwProfile Celeron() {  // 2 cores, 4 GB, integrated GPU, 768p screen
+static hw::HwProfile LowEndPc() {  // 2 cores, 4 GB, integrated GPU, 768p screen
   hw::HwProfile h;
   h.screenH = 768;
   h.vramDedicated = 256ull << 20;
@@ -19,15 +19,15 @@ static hw::HwProfile Celeron() {  // 2 cores, 4 GB, integrated GPU, 768p screen
 }
 
 TEST(existing_settings_are_left_alone) {
-  CHECK(!firstrun::Decide(true, Celeron()).apply);
+  CHECK(!firstrun::Decide(true, LowEndPc()).apply);
   CHECK(!firstrun::Decide(true, hw::HwProfile{}).apply);
 }
 
 TEST(weak_pc_first_run_gets_the_recommended_preset_not_the_heavy_defaults) {
-  const firstrun::Plan p = firstrun::Decide(false, Celeron());
+  const firstrun::Plan p = firstrun::Decide(false, LowEndPc());
   CHECK(p.apply);
   CHECK(p.wholePreset);
-  CHECK(p.preset == hw::Recommend(Celeron()).preset);
+  CHECK(p.preset == hw::Recommend(LowEndPc()).preset);
   CHECK(p.preset <= hw::Preset::Low);
   CHECK_EQ(p.values.resolution, hw::PresetFor(p.preset, 768).resolution);
   CHECK(p.values.resolution < 3);  // below 4x
