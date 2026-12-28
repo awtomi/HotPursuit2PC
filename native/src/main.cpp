@@ -3999,6 +3999,11 @@ int wmain(int argc, wchar_t** argv) {
       Log("Disc folder: %s (%s)", to_utf8(rom).c_str(), kDiscFrom[static_cast<int>(discChoice.source)]);
       Log("Code package: %s (%s)", to_utf8(dll).c_str(), kCodeFrom[static_cast<int>(codeChoice.source)]);
     }
+    {  // before anything writes hp2native.ini (the first-run block below): a file that exists is never taken over later
+      std::string migration;
+      userdata::MigrateFirstRun(migration);  // an installed build copies the old folder's saves and settings once (never moves them)
+      for (std::size_t from = 0, to; (to = migration.find(char(10), from)) != std::string::npos; from = to + 1) Log("%s", migration.substr(from, to - from).c_str());
+    }
     {  // first run without a launcher (no settings in hp2native.ini): the hardware's recommended preset, not the heavy defaults (first_run.h)
       const std::wstring ini = userdata::IniPath().wstring();
       wchar_t keys[64] = {};
@@ -4081,9 +4086,6 @@ int wmain(int argc, wchar_t** argv) {
       IndexDiscNames();
       {  // memory card: <data root>\saves\mc0 (userdata.h; the executable's folder when portable)
         Log("Data root: %s%s", to_utf8(userdata::Root()).c_str(), userdata::Root() == userdata::ExeDir() ? " (portable)" : "");
-        std::string migration;
-        userdata::MigrateFirstRun(migration);  // an installed build copies the old folder's saves once (never moves them)
-        for (std::size_t from = 0, to; (to = migration.find(char(10), from)) != std::string::npos; from = to + 1) Log("%s", migration.substr(from, to - from).c_str());
         const std::filesystem::path saves = userdata::Saves();
         mc::SetRoot(saves);
         Log("Memory card: %s", to_utf8(saves / L"mc0").c_str());
