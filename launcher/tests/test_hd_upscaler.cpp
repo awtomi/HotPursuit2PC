@@ -69,4 +69,26 @@ TEST(estimate_factors_follow_the_tool_share) {
   CHECK(Seconds(Method::Lanczos, 100.0, 48.0, 0) > 0.0);  // (no threads known: one)
 }
 
+TEST(redo_offer_only_when_the_upscaler_can_improve_the_pack) {
+  const RetryState yes{true, false, false, false, true, true, 5};
+  CHECK(OfferRetry(yes));
+  RetryState s = yes;
+  s.builtinMade = 0;  // none low, or only the ones that stay Lanczos by design
+  CHECK(!OfferRetry(s));
+  s = yes, s.builtinMade = 1;  // partly low
+  CHECK(OfferRetry(s));
+  s = yes, s.haveTool = false;  // upscaler absent
+  CHECK(!OfferRetry(s));
+  s = yes, s.usesTool = false;  // the player chose the built-in filter
+  CHECK(!OfferRetry(s));
+  s = yes, s.scaleChanged = true;  // Generate Again at Nx makes everything
+  CHECK(!OfferRetry(s));
+  s = yes, s.generated = false;
+  CHECK(!OfferRetry(s));
+  s = yes, s.realTime = true;
+  CHECK(!OfferRetry(s));
+  s = yes, s.original = true;
+  CHECK(!OfferRetry(s));
+}
+
 MINITEST_MAIN()

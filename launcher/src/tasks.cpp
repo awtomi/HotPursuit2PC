@@ -1278,8 +1278,9 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
                              IniValue(replace / L"generated.ini", "scale") == std::to_string(sc);
     if ((upgrade || modelChange) && !force) args += L" --upgrade";
     if (modelChange) args += hdup::kRetryModelChange;
-    if (modelChange && changedMask == 1) args += L" --only-category ui";  // (only one slot changed: only that category is made again)
-    else if (modelChange && changedMask == 2) args += L" --only-category world";
+    // (never with a retry: it moves the old files first, and the other category would then be left without one)
+    if (modelChange && !retryLow && changedMask == 1) args += L" --only-category ui";  // (only one slot changed: only that category is made again)
+    else if (modelChange && !retryLow && changedMask == 2) args += L" --only-category world";
     if (retryLow && !esrgan.empty()) args += L" --retry-low-quality";
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();

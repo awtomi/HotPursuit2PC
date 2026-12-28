@@ -371,6 +371,7 @@ struct HdEst {
 struct HdRetry {
   bool valid = false, hasRecord = false;
   std::uint32_t retryable = 0;
+  std::uint32_t total = 0, builtinMade = 0;  // replacements found; of them, made without the upscaler
   std::uint32_t quarantined = 0;  // entries in <data root>\quarantine.txt (replacements the game could not use)
 } hdRetry;
 
@@ -1122,6 +1123,8 @@ void Launch() {
   }).detach();
 }
 
+bool HdRetryOffered();  // (defined with the HD Textures page)
+
 // Generate HD Textures (ADR 0026): the button, and automatically after the game is prepared.
 // `retryLow`: only the textures the quality record marks as weak (hp2-texup --retry-low-quality). A scale increase uses --upgrade
 // (the lower-scale files move to _to_delete\<k>x and are made again); a decrease keeps --force (the folder is made again at the new scale).
@@ -1130,9 +1133,12 @@ void StartGenerate(bool retryLow = false) {
   g.prepResult.clear();
   g.makeScale = HdScaleSetting();
   const bool bigger = g.hd.generated && g.makeScale > g.hd.scale;
-  if (!retryLow) {  // the whole pack (less what a stopped run already made at this scale) must fit
-    const std::uint64_t present = ScaleChanged() ? 0 : diskneed::BytesIn(g.paths.textures / L"replace");
-    const std::uint64_t need = diskneed::HdStillNeeded(g.makeScale, present);
+  const bool offered = retryLow && HdRetryOffered();
+  if (!retryLow || offered) {  // the whole pack (less what a stopped run already made at this scale) must fit
+    const std::uint64_t present = ScaleChanged() || offered ? 0 : diskneed::BytesIn(g.paths.textures / L"replace");
+    std::uint64_t need = diskneed::HdStillNeeded(g.makeScale, present);
+    // (the redone textures are written beside the old ones, which move to _to_delete: their share of a pack)
+    if (offered && hdRetry.total) need = need * hdRetry.builtinMade / hdRetry.total;
     g.hdFree = FreeForHd();
     if (!diskneed::Fits(g.hdFree, need)) {
       g.playAfterHd = false;
@@ -3263,8 +3269,26 @@ void RefreshRetry() {
     if (userdata::ReadWholeFile(userdata::Root() / quarantinefile::kFileName, q))
       hdRetry.quarantined = static_cast<std::uint32_t>(quarantinefile::Count(std::string(q.begin(), q.end())));
   }
-  if (hdRetry.hasRecord)
-    hdRetry.retryable = hdquality::CountLowQuality(g.paths.textures / L"disc", replace, static_cast<std::uint32_t>(g.hd.scale)).retryable;
+  if (hdRetry.hasRecord) {
+    const hdquality::Summary s = hdquality::CountLowQuality(g.paths.textures / L"disc", replace, static_cast<std::uint32_t>(g.hd.scale));
+    hdRetry.retryable = s.retryable;
+    hdRetry.total = s.total;
+    hdRetry.builtinMade = s.builtinOnly;
+  }
+}
+// The pack holds textures the built-in filter made and the upscaler is there now (hd_upscaler.h): the main button redoes those.
+bool HdRetryOffered() {
+  hdup::RetryState s;
+  s.generated = g.hd.generated;
+  s.realTime = g.hd.method == 1;
+  s.original = HdOriginal();
+  s.scaleChanged = ScaleChanged();
+  s.haveTool = !g.esrgan.empty();
+  s.usesTool = upscalers::UsesTool(UpscalerEffective());
+  if (!s.generated || !s.haveTool) return false;
+  RefreshRetry();  // (cached: a directory scan only after the page opens or a job ends)
+  s.builtinMade = hdRetry.builtinMade;
+  return hdup::OfferRetry(s);
 }
 
 void PaintTextures(Graphics& gr) {
@@ -3391,9 +3415,18 @@ void PaintTextures(Graphics& gr) {
     Button(gr, kJobCancel, RectF(wrapCancel ? x : x + 680, y0 - 8 + (wrapCancel ? 82.0f : 0.0f), 180, 40), L"Cancel", 8 + rg, 0, 21);
     flowEnd = y0 + (wrapCancel ? 82.0f + 32.0f : 78.0f);
   } else {
+    const bool redo = HdRetryOffered();
     Button(gr, kTexGenerate, RectF(x, y0, 290, 42),
            ScaleChanged() ? F(L"Generate Again at {0}x", {std::to_wstring(HdScaleSetting())})
-                          : MethodChanged() ? std::wstring(T(L"Generate Again")) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
+                          : redo || MethodChanged() ? std::wstring(T(L"Generate Again")) : std::wstring(T(L"Generate HD Textures")), 8 + rg, 0, 21, canGenerate);
+    if (redo) {  // (under the button, outside Advanced)
+      const std::wstring why = i18n::Plural(hdRetry.builtinMade, L"1 texture was made with the built-in filter. Generate Again redoes only the low-quality ones with Real-ESRGAN.",
+                                            L"{0} textures were made with the built-in filter. Generate Again redoes only the low-quality ones with Real-ESRGAN.",
+                                            {std::to_wstring(hdRetry.builtinMade)});
+      const float whyW = std::min(900.0f, availW), whyH = st::PlainHeight(gr, why, whyW, 15) + 4.0f;
+      Body(gr, why, RectF(x, y0 + 50.0f, whyW, whyH), pal.orangeHi, 15);
+      flowEnd = y0 + 50.0f + whyH;
+    }
   }
   const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear || g.armed == kTexImport;  // (an armed Clear or Import stays in sight)
   const RectF advHead(x, flowEnd + hp2layout::kGapM, std::min(w, 600.0f), static_cast<float>(hp2layout::kRowH));
@@ -6532,7 +6565,7 @@ void Activate(int id) {
     }
     case kTexGenerate:
       if (g.hd.method == 1 || g.cfg.disc.empty() || HdOriginal()) return;
-      return StartGenerate();
+      return StartGenerate(HdRetryOffered());
     case kTexQuarantine:  // the full Generate (no per-file filter); the notice is cleared once the job started
       if (g.hd.method == 1 || g.cfg.disc.empty() || HdOriginal() || g.job.running) return;
       StartGenerate();
@@ -7847,6 +7880,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures-guide", false, Step::Welcome, Page::Textures, 6},        // the Real-ESRGAN guide open
       {L"textures-memory", false, Step::Welcome, Page::Textures, 1, 8},  // (the Video Memory row focused)
       {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 1, 2},  // (8x and 4 GB greyed out)
+      {L"textures-retry", false, Step::Welcome, Page::Textures, 12},       // made with the built-in filter, Real-ESRGAN added since
       // the upscaler manager (ADR 0037), Advanced group open: 7 Custom (UI + World), 8 All, 9 UI only, 10 World only, 11 Off; the last with the tool present
       {L"textures-upscaler-custom", false, Step::Welcome, Page::Textures, 7},  {L"textures-upscaler-all", false, Step::Welcome, Page::Textures, 8},
       {L"textures-upscaler-ui", false, Step::Welcome, Page::Textures, 9},      {L"textures-upscaler-world", false, Step::Welcome, Page::Textures, 10},
@@ -7941,7 +7975,8 @@ int DrawScreens(const fs::path* outDir) {
     if (std::wstring(s.name) == L"setup-storage") g.cfg.groupsOpen |= 1u << hp2groups::kStorage;  // (the Storage group of Setup open)
     const int savedTarget = g.cfg.upscaleTarget;
     const std::string savedUp[3] = {g.cfg.upscalerAll, g.cfg.upscalerUi, g.cfg.upscalerWorld};
-    if (s.tex >= 7) {  // the upscaler manager: the Advanced group open, the target of the screen, the two slots on different upscalers
+    if (s.tex == 12) g.cfg.upscaleTarget = 1;  // (All: the offer needs a run that uses the tool)
+    if (s.tex >= 7 && s.tex <= 11) {  // the upscaler manager: the Advanced group open, the target of the screen, the two slots on different upscalers
       g.cfg.groupsOpen |= 1u << hp2groups::kAdvanced;
       g.cfg.upscaleTarget = s.tex == 7 ? 4 : s.tex == 8 ? 1 : s.tex == 9 ? 2 : s.tex == 10 ? 3 : 0;
       g.cfg.upscalerAll = upscalers::kX4plus;
@@ -7967,11 +8002,17 @@ int DrawScreens(const fs::path* outDir) {
     // 4 both (generated at 4x), 5 the Clear button asked for its confirmation
     g.hd = HdState{};
     g.hd.method = s.tex == 3 ? 1 : s.tex == 4 ? 2 : 0;
-    g.hd.extracted = s.tex == 1 || s.tex == 4 || s.tex == 5;
+    g.hd.extracted = s.tex == 1 || s.tex == 4 || s.tex == 5 || s.tex == 12;
     g.hd.generated = g.hd.extracted;
     g.hd.scale = g.hd.generated ? 4 : 0;
     g.hd.count = g.hd.generated ? 3274 : 0;
-    g.esrgan = s.tex == 2 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
+    g.esrgan = s.tex == 2 || s.tex == 12 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
+    hdRetry = {};
+    if (s.tex == 12) {  // (no record is read: the counts of a pack made before the upscaler was added)
+      hdRetry.valid = hdRetry.hasRecord = true;
+      hdRetry.retryable = hdRetry.builtinMade = 2870;
+      hdRetry.total = 3274;
+    }
     g.texResult.clear();
     g.prepResult.clear();
     g.armed = s.tex == 5 ? kTexClear : -1;
@@ -8019,6 +8060,7 @@ int DrawScreens(const fs::path* outDir) {
       PaintAll(gr);
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
+    hdRetry = {};
     g.guide = false;
     g.oobeOn = false;
     g.oobe120 = false;

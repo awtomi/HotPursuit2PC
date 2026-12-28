@@ -9,6 +9,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ## [Unreleased]
 
 ### Changed
+- HD textures made without Real-ESRGAN and Real-ESRGAN added afterwards: the HD Textures page now says so under the main button, and Generate Again redoes only the low-quality ones (nothing starts by itself).
 - The five game logos (loading page and title, English and French; menu corner) are made at 4x with the Real-ESRGAN photo model, their letters get straight, even edges, and the "TM" and the title's copyright line are drawn again. These sharper logos need Real-ESRGAN, which you add yourself; without it, or with the built-in filter, they are as before. A pack made earlier gets them the next time its HD textures are generated (old files go to textures\_to_delete).
 - Text is drawn with sharper edges and the same black outline: race display labels and times (Lap, Lead, Trail, Record, Current), menus, the pause menu, the BUSTED picture and split screen. Seen at 3x and 8x; at 1x the letters are unchanged.
 - The screen titles ("Main Menu", "World Racing" and the others in that large italic letter) are drawn just as sharp.
