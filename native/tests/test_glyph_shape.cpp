@@ -258,6 +258,15 @@ TEST(clock_separators_get_narrower_slots) {
   CHECK(!number.segments[0].clock);
 }
 
+TEST(a_point_between_digits_stands_in_the_middle) {
+  glyphs::FontData f = BlockFont();
+  Gap(f, '3', ':') = .6f;
+  Gap(f, ':', '4') = 2.6f;
+  const std::vector<double> p = glyphs::EvenPens(f, {ShapeOf(f, '3'), ShapeOf(f, ':'), ShapeOf(f, '4')});
+  CHECK(std::abs(p[1] - 9) < 1e-6);  // 8, and half of the difference
+  CHECK(std::abs(p[2] - 12) < 1e-6);
+}
+
 TEST(kerned_text_is_read_as_one_line) {  // the results table's times
   glyphs::FontData f = BlockFont();
   f.shapes[static_cast<std::size_t>(ShapeOf(f, '7'))].t.kern = {{'.', -4.0f}, {'3', 1.0f}};

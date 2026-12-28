@@ -60,17 +60,24 @@ inline std::vector<double> EvenPens(const FontData& f, const std::vector<int>& t
   const auto code = [&](int s) { return s < 0 ? 32u : static_cast<unsigned>(f.shapes[static_cast<std::size_t>(s)].t.code); };
   const auto added = [&](std::size_t i) { return i < kern.size() ? kern[i] : 0.0; };
   double sum = 0, room = 0;
+  std::vector<double> gap(n, 1e9);  // the white after each character, 1e9: a blank, or none to speak of
   for (std::size_t i = 0; i + 1 < n; ++i) {
     const int a = text[i], b = text[i + 1];
-    if (code(a) == 32 || code(b) == 32) {
-      slack[i] = .5 * spec.median;
-    } else {
-      const double gap = static_cast<double>(f.gap[static_cast<std::size_t>(a) * shapes + static_cast<std::size_t>(b)]) + added(i);
-      if (gap < 1e8) {
-        if (IsAlnum(code(a)) && IsAlnum(code(b))) step[i] = PairCorrection(gap, spec.median, spec.capHeight);
-        slack[i] = std::max(0.0, step[i] + gap - spec.outline - .12 * spec.median);
-      }
-    }
+    if (code(a) == 32 || code(b) == 32) continue;
+    gap[i] = static_cast<double>(f.gap[static_cast<std::size_t>(a) * shapes + static_cast<std::size_t>(b)]) + added(i);
+    if (gap[i] < 1e8 && IsAlnum(code(a)) && IsAlnum(code(b))) step[i] = PairCorrection(gap[i], spec.median, spec.capHeight);
+  }
+  // A point or colon between two digits stands in the middle ("3: 04. 30").
+  const auto digit = [&](std::size_t i) { return code(text[i]) >= '0' && code(text[i]) <= '9'; };
+  for (std::size_t i = 1; i + 1 < n; ++i) {
+    if ((code(text[i]) != '.' && code(text[i]) != ':') || !digit(i - 1) || !digit(i + 1) || gap[i - 1] > 1e8 || gap[i] > 1e8) continue;
+    const double most = .1 * spec.capHeight, left = std::clamp((gap[i] - gap[i - 1]) / 2, -most, most);
+    step[i - 1] += left;
+    step[i] -= left;
+  }
+  for (std::size_t i = 0; i + 1 < n; ++i) {
+    if (code(text[i]) == 32 || code(text[i + 1]) == 32) slack[i] = .5 * spec.median;
+    else if (gap[i] < 1e8) slack[i] = std::max(0.0, step[i] + gap[i] - spec.outline - .12 * spec.median);
     sum += step[i];
     room += slack[i];
   }
