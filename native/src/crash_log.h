@@ -37,10 +37,11 @@ constexpr std::size_t kLogLimit = 32u << 20;
 
 // Past the limit only the lines that say how the run ended are still written.
 struct LogLimit {
-  std::size_t limit = kLogLimit, written = 0;
+  std::size_t limit = kLogLimit;       // set once, before other threads log
+  std::atomic<std::size_t> written{0};  // the audio threads log too
   bool Allow(std::string_view line) {
-    if (written >= limit) return line.starts_with("Stopped") || line.starts_with("error:") || line.starts_with("crash:");
-    written += line.size() + 1;
+    if (written.load(std::memory_order_relaxed) >= limit) return line.starts_with("Stopped") || line.starts_with("error:") || line.starts_with("crash:");
+    written.fetch_add(line.size() + 1, std::memory_order_relaxed);
     return true;
   }
 };
