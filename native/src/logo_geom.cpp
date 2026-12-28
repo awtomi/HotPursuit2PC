@@ -160,7 +160,8 @@ Field LevelledField(const Floats& m, int w, int h, const RowSpec& r) {
           const float v = m[std::clamp(y + j, 0, h - 1) * w + std::clamp(x + i, 0, w - 1)];
           a = std::min(a, v), b = std::max(b, v);
         }
-      t[y * w + x] = m[y * w + x] - std::clamp(a + (b - a) * r.levelShare, r.levelLo, r.levelHi);
+      // (a whole number, half to even: the approved letters were measured this way, and a fraction moves the thinnest counters)
+      t[y * w + x] = m[y * w + x] - std::clamp(std::nearbyint(a + (b - a) * r.levelShare), r.levelLo, r.levelHi);
     }
   return {Up4(t, w, h), 4 * w, 4 * h};
 }
