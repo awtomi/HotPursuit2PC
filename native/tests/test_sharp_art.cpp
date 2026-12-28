@@ -7,6 +7,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <memory>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -371,6 +375,23 @@ TEST(art_helper_that_cannot_be_built_is_not_tried_again) {
   CHECK(builder.Get(0) == texup::HelperBuilder::State::Failed);
   builder.Request(0, [](texup::Helper&) { return true; });
   CHECK(!builder.Take(0, got, true));
+}
+
+TEST(art_helper_thread_that_cannot_start_fails_the_slot_and_drops_the_job) {
+  bool refuse = true;
+  texup::HelperBuilder builder(2, {}, [&](std::function<void()> run) {
+    if (refuse) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    return std::thread(std::move(run));
+  });
+  const auto held = std::make_shared<int>(0);
+  builder.Request(0, [held](texup::Helper&) { return true; });
+  CHECK(builder.Get(0) == texup::HelperBuilder::State::Failed);
+  CHECK_EQ(held.use_count(), 1L);  // the job is not kept
+  texup::Helper got;
+  CHECK(!builder.Take(0, got, true));  // does not wait for a build that will not come
+  refuse = false;
+  builder.Request(1, [](texup::Helper&) { return true; });  // another picture, later: built as usual
+  CHECK(builder.Take(1, got, true));
 }
 
 MINITEST_MAIN()

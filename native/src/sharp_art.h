@@ -634,7 +634,9 @@ class HelperBuilder {
  public:
   enum class State : std::uint8_t { None, Building, Ready, Taken, Failed };
   using Make = std::function<bool(Helper&)>;
-  explicit HelperBuilder(int slots, std::function<void()> onThread = {}) : slots_(static_cast<std::size_t>(slots)), onThread_(std::move(onThread)) {}
+  using Start = std::function<std::thread(std::function<void()>)>;  // how the thread is started (tests: a start that fails)
+  explicit HelperBuilder(int slots, std::function<void()> onThread = {}, Start start = {})
+      : slots_(static_cast<std::size_t>(slots)), onThread_(std::move(onThread)), start_(std::move(start)) {}
   HelperBuilder(const HelperBuilder&) = delete;
   HelperBuilder& operator=(const HelperBuilder&) = delete;
   ~HelperBuilder() {
@@ -656,7 +658,15 @@ class HelperBuilder {
       if (At(i).state != State::None) return;
       At(i).state = State::Building;
       jobs_.push_back({i, At(i).generation, std::move(make)});
-      if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+      if (!thread_.joinable()) {
+        try {
+          thread_ = start_ ? start_([this] { Run(); }) : std::thread([this] { Run(); });
+        } catch (...) {  // (no thread to be had: the job is dropped and the picture stays as before)
+          jobs_.pop_back();
+          At(i).state = State::Failed;
+          return;
+        }
+      }
     }
     wake_.notify_one();
   }
@@ -720,6 +730,7 @@ class HelperBuilder {
   }
   std::vector<Slot> slots_;
   std::function<void()> onThread_;
+  Start start_;
   std::deque<Job> jobs_;
   std::mutex mutex_;
   std::condition_variable wake_, done_;
