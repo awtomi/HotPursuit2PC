@@ -72,7 +72,7 @@ glyphs::Cell CellOf(const glyphs::Loops& loops, int w, int h) {
   return c;
 }
 
-// A font of block letters for the spacing: digits 8 wide, letters 10, narrow separators, every pair `usual` apart but AV (far) and ab (near).
+// A font of block letters for the spacing: digits 8 wide (9: 10), letters 10, narrow separators, every pair `usual` apart but AV (far) and ab (near).
 glyphs::FontData BlockFont() {
   glyphs::FontData f;
   f.font = 1;
@@ -85,7 +85,7 @@ glyphs::FontData BlockFont() {
     f.shapes.push_back(s);
     u += w;
   };
-  for (char c = '0'; c <= '9'; ++c) add(c, 9, 8);
+  for (char c = '0'; c <= '9'; ++c) add(c, 9, c == '9' ? 10.f : 8.f);  // (the widest digit makes a clock's slots)
   for (const char c : std::string("ABCVXabcd")) add(c, 11, 10);
   for (const char c : std::string(".:/-")) add(c, 5, 4);
   f.gap.assign(f.shapes.size() * f.shapes.size(), static_cast<float>(glyphs::kFontSpecs[1].median));
@@ -293,6 +293,25 @@ TEST(blanks_before_a_time_are_slots) {  // the race clock is filled up with draw
   const glyphs::Line line = glyphs::ReadLine(f, q, scales);
   REQUIRE(line.segments.size() == 1);
   CHECK(line.segments[0].clock);
+}
+
+TEST(slots_are_as_wide_as_the_widest_digit) {  // the results table: "4:24.07" in slots of twelve, columns as the game drew them
+  glyphs::FontData f = BlockFont();
+  f.font = 0;
+  for (glyphs::Shape& s : f.shapes) {
+    const char c = static_cast<char>(s.t.code);
+    s.t.advance = c == '4' ? 12.f : c == '1' || c == '7' ? (c == '1' ? 7.f : 11.f) : c == ':' || c == '.' ? 4.f : c == '-' ? 8.f : 11.f;
+    s.t.w = c == '4' || c == '2' || c == '7' || c == '5' ? 12.f : c == '1' || c == '-' ? 8.f : c == ':' || c == '.' ? 4.f : 11.f;
+  }
+  const std::string text = "4:17.52";
+  const float x[7][2] = {{379, 386}, {389, 391}, {395, 400}, {401, 408}, {410, 413}, {415, 423}, {423, 430}};
+  std::vector<glyphs::Quad> q;
+  for (std::size_t i = 0; i < text.size(); ++i) q.push_back({ShapeOf(f, text[i]), x[i][0], x[i][1]});
+  glyphs::Scales scales;
+  const glyphs::Line line = glyphs::ReadLine(f, q, scales);
+  REQUIRE(line.segments.size() == 1);
+  CHECK(line.segments[0].clock);
+  CHECK(std::abs(line.segments[0].scale - .6) < .03);
 }
 
 TEST(running_clock_does_not_tremble) {

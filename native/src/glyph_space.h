@@ -2,7 +2,7 @@
 // every letter to whole PS2 columns: the white between letters jumps by up to a column ("Pl ayer") and letters are drawn up to 6 %
 // too wide or narrow. From one line's quads this finds where the pen really was, and places the letters there, each pair whose white
 // is far from the font's usual one corrected. A string keeps the width the game gave it. Race clocks, whose characters sit in the
-// middle of slots ten texels wide, keep the slots, with narrower ones for the separators.
+// middle of slots as wide as the widest digit, keep the slots, with narrower ones for the separators.
 //
 // Pure (tests/test_glyph_shape.cpp); the caller (gs_gpu.cpp) keeps the results by the line's content, so a line is worked out once.
 #pragma once
@@ -41,7 +41,14 @@ inline bool IsAlnum(unsigned c) {
 inline bool IsSeparator(unsigned c) { return c == '.' || c == ':' || c == '/' || c == ','; }
 inline bool IsClockChar(unsigned c) { return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == ' ' || IsSeparator(c); }  // (a time is filled up with blanks, which are drawn)
 
-constexpr double kSlot = 10, kSeparatorSlot = 6;
+// The slot of a time's characters, texels: the font's widest digit (10 in the race clock's font, 12 in the results table's).
+inline double ClockSlot(const FontData& f) {
+  double slot = 0;
+  for (const Shape& s : f.shapes)
+    if (s.t.code >= '0' && s.t.code <= '9') slot = std::max(slot, static_cast<double>(s.t.advance));
+  return slot > 0 ? slot : 10;
+}
+constexpr double kSeparatorPart = .6;  // of a slot
 
 // What a pair's step changes by, texels: nothing within a fifth of the usual white, most of the excess beyond it.
 inline double PairCorrection(double gap, double usual, double capHeight) {
@@ -120,6 +127,7 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
   constexpr double kCut = 1.02;  // a column, and float room
   Line out;
   const int n = static_cast<int>(q.size());
+  const double slotWide = ClockSlot(f), separatorSlot = kSeparatorPart * slotWide;
   out.game.assign(q.size(), 0.0);
   out.even.assign(q.size(), 0.0);
   const auto quad = [&](int i) -> const Quad& { return q[static_cast<std::size_t>(i)]; };
@@ -139,7 +147,7 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     text.pen.assign(1, 0.0);
     text.blanks.assign(1, 0);
     words[1] = text;
-    clock.pen.assign(1, (kSlot - letter(first).advance) / 2);
+    clock.pen.assign(1, (slotWide - letter(first).advance) / 2);
     clock.blanks.assign(1, 1);
     clock.alive = IsClockChar(letter(first).code);
     int slot = 0;
@@ -186,7 +194,7 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
         bool found = false;
         if (IsClockChar(letter(end).code))
           for (int k = 1; k <= 3 && !found; ++k) {
-            const double pen = kSlot * (slot + k) + (kSlot - letter(end).advance) / 2;
+            const double pen = slotWide * (slot + k) + (slotWide - letter(end).advance) / 2;
             if (fits(clock, end, pen, lo, hi)) {
               found = true;
               slot += k;
@@ -234,8 +242,8 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     if (s.clock) {
       double left = 0;
       for (int i = first; i < end; ++i) {
-        const double wide = IsSeparator(letter(i).code) ? kSeparatorSlot : kSlot;
-        left += kSlot * (clock.blanks[static_cast<std::size_t>(i - first)] - 1);
+        const double wide = IsSeparator(letter(i).code) ? separatorSlot : slotWide;
+        left += slotWide * (clock.blanks[static_cast<std::size_t>(i - first)] - 1);
         out.even[static_cast<std::size_t>(i)] = left + (wide - letter(i).advance) / 2;
         left += wide;
       }
