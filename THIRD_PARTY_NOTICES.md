@@ -47,6 +47,18 @@ Russell, portions Copyright (C) 2000-2026 Martijn Laan. Its licence (https://jrs
 2026-12-24) allows any use, including commercial use, and asks that the existing copyright notices and web addresses in
 the binaries stay in place. A credit in the documentation is appreciated but not required.
 
+The setup program's own texts in six languages come from the translation files of Inno Setup 6. Their headers, read
+2026-12-28 from a local installation, name these people and state no licence of their own:
+
+- English (`Default.isl`): no author named.
+- Spanish: maintained by Jorge Andres Brugger; thanks to Germán Giraldo, Jordi Latorre, Ximo Tamarit, Emiliano Llano,
+  Ramón Verduzco, Graciela García, Carles Millan and Rafael Barranco-Droege.
+- Brazilian Portuguese: by Cesar82.
+- French: maintained by Pierre Yager; contributors Frédéric Bonduelle, Francis Pallini, Lumina and Pascal Peyrot.
+- German: Jens Brand; original authors Peter Stadler and Michael Reitz; contributors Roland Ruder, Hans Sperber and
+  LaughingMan.
+- Italian: by bovirus, based on earlier translations by Rinaldo M. (Whiteshark) and ale5000.
+
 ## Downloaded to your PC only when you ask (NOT included)
 
 - **Updates** of HotPursuit2PC, from this project's GitHub releases.
