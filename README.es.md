@@ -77,6 +77,9 @@ juego de PS2, convertido en un programa de Windows de verdad: código x64 nativo
 3. Pon **tu propio disco** en la unidad (o monta tu `.iso`). El launcher lo copia y lo comprueba, y traduce el juego
    **desde tu copia, en tu PC** (un minuto aprox.). Luego pulsa **Jugar**.
 
+**Texturas HD:** para la mejor calidad añade **Real-ESRGAN** (gratis, no incluido, requiere tarjeta con Vulkan) **antes** de generarlas;
+sigue la [guía paso a paso](docs/GETTING-STARTED.es.md#texturas-hd).
+
 Qué cambió en cada versión: [CHANGELOG.md](CHANGELOG.md) (en inglés).
 
 ¿Solo quieres jugar? Todo en una página: **[Jugar](docs/PLAY.es.md)**.

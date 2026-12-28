@@ -225,30 +225,78 @@ in the game with **F1**. The game's own text stays in English: that's how the No
 
 ### HD textures
 
-After the game is prepared, the launcher makes HD versions of the game's textures by itself, from your own disc (**HD
-Textures** page, **Generate HD Textures**; one progress bar, you can stop it and play, it continues later). You never need
-to play first. Pick the **Method** on that page: *From Your Disc* (default, best quality), *Real Time* (the game makes HD
-textures while you play, a little processor time, nothing to wait for) or *Both*. **HD Scale** (2x/4x/8x) is the factor; if
-you change it, the button says **Generate Again at Nx**. **Clear HD Textures** (asks twice) deletes only what the launcher can
-make again from your disc; your own files, screenshots and saves are never touched. Real-ESRGAN is optional (see below).
+HD textures are made on your PC, from your own disc, on the launcher's **HD Textures** page. The first setup does **not**
+start them: its last screen has the box **Make HD textures while you are not playing**, unticked.
 
-#### Sharper HD textures with Real-ESRGAN (optional)
+- **Generate HD Textures** makes them (you can stop, play, and continue later). Outside the setup, the launcher also
+  starts this by itself after it prepares the game again and finds no HD textures yet.
+- **HD Scale**: 2x, **4x (recommended)** or 8x (8x needs 6 GB of video memory and 20 GB free). The whole pack takes about
+  1 GB at 2x (an estimate), 4 GB at 4x and 17 GB at 8x. If you change it later, the button says **Generate Again at Nx**.
+- **HD Textures** (method): **From Your Disc** (default, best quality), **Real Time** (made while you play) or **Both**.
+- **Clear HD Textures** (in **Advanced**, press twice) deletes only what the launcher can make again from your disc.
 
-Real-ESRGAN is not included with the game. It is a portable program: no Python, no installer; it runs on your graphics card
-through Vulkan (any recent NVIDIA, AMD or Intel GPU with current drivers).
+Without extra downloads you get the built-in filter: it takes seconds and needs no special graphics card, but it is
+softer. For the best result add Real-ESRGAN.
 
-1. Download it from the official GitHub page, [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases):
-   release **v0.2.5.0**, file `realesrgan-ncnn-vulkan-20220424-windows.zip` (about 45 MB).
-2. Unzip it to any folder of your own (for example `D:\Tools\realesrgan`). The folder must contain
-   `realesrgan-ncnn-vulkan.exe` and its `models` folder.
-3. In the launcher, open the **HD Textures** page, select the **Real-ESRGAN Folder** row and choose that folder. The page
-   then says "Real-ESRGAN found: it will be used".
-4. Press **Generate HD Textures** (or **Generate Again at Nx** if they were already made). Real-ESRGAN is used for the
-   photographic textures (roads, foliage, rock, car paint); flat menu and HUD art and cut-out textures keep the built-in filter.
+#### Add Real-ESRGAN (needed for the best quality)
 
-The built-in filter takes seconds; Real-ESRGAN takes a few minutes, longer at 8x. With Real-ESRGAN, **4x** is the
-recommended HD Scale (8x only for 4K screens; it takes about 17 GB of disk). Licences: Real-ESRGAN BSD 3-Clause (Xintao
-Wang), realesrgan-ncnn-vulkan MIT, ncnn BSD 3-Clause (Tencent); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+It is free, and not included with the game. You need a graphics card with **Vulkan** (recent NVIDIA, AMD or Intel
+drivers). No Python and no installer.
+
+**Do this before you generate the HD textures.** So leave the setup's HD textures box unticked. (Already generated?
+See the end of these steps.)
+
+1. In the launcher, open **HD Textures**, open **Advanced** and press **Open GitHub page**. It opens the official
+   [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases).
+2. In release **v0.2.5.0**, download `realesrgan-ncnn-vulkan-20220424-windows.zip` (about 45 MB). Do not unzip it.
+3. Back in **Advanced**, press **Import downloaded upscaler...** and choose that zip.
+4. The launcher says **Unknown build** and shows a SHA-256 code. This is expected with this version: the button now reads
+   **Press again to import (unknown build)**. Press it once more. Only do this for the file you downloaded from the page above.
+5. Check that **Advanced** says **Upscaler: Installed**.
+6. Set **HD Scale** to **4x** and press **Generate HD Textures**. It takes a few minutes (longer at 8x); the page shows an
+   estimate for your PC.
+
+Use **Open GitHub page**, not the **GitHub / Releases** button under the upscaler's name: that one opens a different
+repository, whose downloads may not include the model. If you prefer to unzip the file yourself, choose the unzipped folder
+in **Advanced** → **Real-ESRGAN Folder**.
+
+**Already made HD textures without Real-ESRGAN?** Add it (steps 1–5), keep the same HD Scale, open **Advanced** and press
+**Retry Low-Quality Textures (N)**. Use that button, not **Generate Again**. (If you also want a larger HD Scale, choose
+it and press **Generate Again at Nx** instead.)
+
+**How to tell it worked:** when the job ends, the message includes "**… upscaled with Real-ESRGAN, … retried, … fell back
+to Lanczos**", with a first number above zero. Then start the game: roads, foliage, rock and car paint look sharper.
+Menu and in-race display art with flat colours, and cut-out textures, keep the built-in filter on purpose. The five
+game logos also become sharper.
+
+**Recommended settings:** Method **From Your Disc**, **HD Scale 4x** (8x only for 4K screens), **Upscale target: All (UI +
+World)** with **Real-ESRGAN x4plus**, **Real-ESRGAN GPU: Automatic (recommended)**. On a strong graphics card, set the
+game's Picture quality to 8x. If Automatic is very slow, try **Fast (native Vulkan)**.
+
+#### Optional: Nomos8kSC (for the 3D world and cars)
+
+A second, free model by Philip Hofmann (Helaman), licence **CC BY 4.0** (credit: "4xNomos8kSC by Helaman, CC BY 4.0"). It
+needs Real-ESRGAN (above) to run. It is not included, and the download is a PyTorch `.pth` file that has to be converted
+on your PC. The conversion has had little testing on real hardware, so skip it if you want the simple path.
+
+1. In **Advanced**, press **Open OpenModelDB page (Nomos8kSC)** ([page](https://openmodeldb.info/models/4x-Nomos8kSC);
+   the author's release page is [here](https://github.com/Phhofm/models/releases/tag/4xNomos8kSC)) and download
+   `4xNomos8kSC.pth` (about 67 MB).
+2. Press **Import .pth model...** and choose that file. Only that exact file is accepted.
+3. The conversion needs Python, PyTorch, spandrel and pnnx:
+   - **You don't have them:** the launcher asks **Download the temporary Python tools?** and lists every file first. About
+     195 MB to download and 800 MB on disk (an estimate). Press **Yes**; when it ends it offers to delete them.
+   - **You have your own:** install [PyTorch](https://pytorch.org) and spandrel (`pip install spandrel`), get
+     [pnnx](https://github.com/pnnx/pnnx/releases), and put them on your `PATH`, or set `python_path` and `pnnx_path` under
+     `[textures]` in `launcher.ini`.
+4. The model's line then reads **Installed** (maybe with **Converted locally**).
+5. Set **Upscale target** to **All (UI + World)** and **Upscaler** to **Auto (by texture)**: the launcher picks
+   Real-ESRGAN or Nomos for each texture.
+6. Press **Generate HD Textures**, or **Generate Again** if you already made them with Real-ESRGAN.
+
+Licences: Real-ESRGAN BSD 3-Clause (Xintao Wang), realesrgan-ncnn-vulkan MIT, ncnn BSD 3-Clause (Tencent), 4xNomos8kSC
+CC BY 4.0; see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
 Your disc and your files are never sent anywhere, and the game does not use the network. The launcher checks GitHub for updates
 and downloads only what you ask for.
 
