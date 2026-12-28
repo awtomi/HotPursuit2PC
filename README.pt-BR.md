@@ -282,5 +282,5 @@ O código e a documentação deste repositório são publicados sob a [licença 
   usados, reimplementados como patches que podem ser ligados e desligados. Obrigado!
 - **LLVM** (Apache 2.0 com exceções LLVM): o gerador de código do recompilador.
 - **Play!** de Jean-Philip Desjardins (BSD 2-Clause): o núcleo de emulador do launcher de referência e suas bibliotecas
-  (detalhes em [`docs/prior-art.md`](docs/prior-art.md)). O jogo nativo não contém código de terceiros; ele usa o
+  (detalhes em [`docs/prior-art.md`](docs/prior-art.md)). O único código de terceiros no código-fonte do jogo nativo é o filtro de antialiasing, adaptado do NVIDIA FXAA 3.11 de Timothy Lottes (BSD 3-Clause, veja [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)); ele usa o
   Direct3D 11, o XAudio2 e o XInput do Windows.

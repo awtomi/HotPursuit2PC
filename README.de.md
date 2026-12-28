@@ -288,5 +288,5 @@ Code und Dokumentation dieses Repositorys stehen unter der [MIT-Lizenz](LICENSE)
   und Werte, neu umgesetzt als schaltbare Patch-Punkte. Danke!
 - **LLVM** (Apache 2.0 mit LLVM-Ausnahmen): der Codegenerator des Recompilers.
 - **Play!** von Jean-Philip Desjardins (BSD 2-Clause): der Emulator-Kern des Referenz-Launchers und seine Bibliotheken
-  (Details in [`docs/prior-art.md`](docs/prior-art.md)). Das native Spiel enthält keinen fremden Code; es nutzt Direct3D 11,
+  (Details in [`docs/prior-art.md`](docs/prior-art.md)). Der einzige fremde Code im Quelltext des nativen Spiels ist sein Kantenglättungsfilter, angepasst aus NVIDIA FXAA 3.11 von Timothy Lottes (BSD 3-Clause, siehe [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)); es nutzt Direct3D 11,
   XAudio2 und XInput von Windows.

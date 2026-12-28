@@ -1,7 +1,7 @@
 # Third-party notices
 
 HotPursuit2PC itself is MIT-licensed (see `LICENSE`). This file lists the third-party software and data that the release
-is built from or can use, in four groups. No game files are part of any of them.
+is built from, contains adapted code of or can use, in four groups. No game files are part of any of them.
 
 ## Inside the programs of the release package
 
@@ -35,6 +35,38 @@ is built from or can use, in four groups. No game files are part of any of them.
   3. This notice may not be removed or altered from any source distribution.
 
   Mark Adler    madler@alumni.caltech.edu
+```
+- **Anti-aliasing filter** (`nfshp2.exe`, `PSFxaa` in `native/src/d3d11_present.cpp`): an HLSL adaptation of **NVIDIA FXAA
+  3.11** by Timothy Lottes, rewritten and modified for this project. Original work: Copyright (C) 2010, 2011 NVIDIA
+  Corporation. Used under the BSD 3-Clause terms of NVIDIA's later release of FXAA 3.11 (Copyright (c) 2014-2015, NVIDIA
+  CORPORATION. All rights reserved.):
+
+```
+  Copyright (c) 2014-2015, NVIDIA CORPORATION. All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+   * Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+   * Neither the name of NVIDIA CORPORATION nor the names of its
+     contributors may be used to endorse or promote products derived
+     from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+  EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+  PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+  OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 - **Widescreen and 60 fps values** from the PCSX2 community patches by nemesis2000, Aero_ and asasega. Thank you!
   Source: https://github.com/PCSX2/pcsx2_patches, which declares no licence (`docs/prior-art.md`); only addresses and

@@ -198,7 +198,9 @@ float4 PSOverlay(V i) : SV_Target {
   }
   return c * (1.0 - gFade.x);  // (premultiplied: the whole colour fades with its alpha)
 }
-// Anti-aliasing (FXAA-style, on the game's picture at its own size): where the brightness changes sharply, find the edge's
+// Anti-aliasing, adapted from NVIDIA FXAA 3.11 by Timothy Lottes (rewritten and modified for this project).
+// Copyright (C) 2010, 2011 NVIDIA Corporation; BSD 3-Clause, full text in THIRD_PARTY_NOTICES.md.
+// It runs on the game's picture at its own size: where the brightness changes sharply, find the edge's
 // direction and how far it runs each way, then sample across it by the pixel's place along the edge (stairs become ramps);
 // single-pixel specks get a small blend with their neighbours.
 float Luma(float2 uv) { return dot(src.SampleLevel(linearS, uv, 0).rgb, float3(0.299, 0.587, 0.114)); }

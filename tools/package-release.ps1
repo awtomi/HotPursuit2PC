@@ -105,7 +105,8 @@ HotPursuit2PC $Version - third-party notices
 
 hp2recomp.exe contains LLVM and LLD ($($llvmSrc.Name), https://llvm.org), used as the recompiler's code generator and
 linker. They are distributed under the Apache License v2.0 with LLVM Exceptions; the full texts follow.
-The other third-party items of this release are listed further down (THIRD_PARTY_NOTICES.md).
+nfshp2.exe contains an anti-aliasing filter adapted from NVIDIA FXAA 3.11 by Timothy Lottes (BSD 3-Clause); its notice
+and the other third-party items of this release are listed further down (THIRD_PARTY_NOTICES.md).
 
 Need for Speed and Hot Pursuit are trademarks of Electronic Arts Inc. This project is not affiliated with or endorsed
 by Electronic Arts or Sony Interactive Entertainment, and it contains none of their files.
@@ -157,7 +158,7 @@ What's in here:
   hp2-texup.exe             makes the optional HD texture pack from textures your game collected (launcher: HD Textures)
   CHANGELOG.md              what changed in each version
   LICENSE.txt               MIT license of this project
-  THIRD-PARTY-NOTICES.txt   license texts of LLVM and LLD (inside hp2recomp.exe), followed by the list below
+  THIRD-PARTY-NOTICES.txt   license texts of LLVM and LLD (inside hp2recomp.exe), followed by the list below (with the FXAA notice)
   THIRD_PARTY_NOTICES.md    the list of third-party items: inside the programs, the setup program, optional downloads and tools
 
 HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results, but it is not included

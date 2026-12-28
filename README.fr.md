@@ -284,5 +284,5 @@ Le code et la documentation de ce dépôt sont publiés sous [licence MIT](LICEN
   valeurs ont été utilisées, réimplémentées comme des patchs activables. Merci !
 - **LLVM** (Apache 2.0 avec exceptions LLVM) : le générateur de code du recompilateur.
 - **Play!** de Jean-Philip Desjardins (BSD 2-Clause) : le cœur d'émulation du lanceur de référence et ses bibliothèques
-  (détails dans [`docs/prior-art.md`](docs/prior-art.md)). Le jeu natif ne contient aucun code tiers ; il utilise
+  (détails dans [`docs/prior-art.md`](docs/prior-art.md)). Le seul code tiers dans le code source du jeu natif est son filtre d'anticrénelage, adapté de NVIDIA FXAA 3.11 de Timothy Lottes (BSD 3-Clause, voir [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)) ; il utilise
   Direct3D 11, XAudio2 et XInput de Windows.
