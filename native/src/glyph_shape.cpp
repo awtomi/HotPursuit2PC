@@ -61,6 +61,7 @@ T Word(const std::uint8_t* p) {
 
 // ---- table -------------------------------------------------------------------------------------------------------------------
 
+constexpr std::size_t kMaxKerns = 16384;
 bool ParseTable(const std::uint8_t* p, std::size_t n, std::uint32_t w, std::uint32_t h, std::vector<TableGlyph>& out) {
   out.clear();
   if (n < 16) return false;
@@ -81,7 +82,15 @@ bool ParseTable(const std::uint8_t* p, std::size_t n, std::uint32_t w, std::uint
       out.clear();
       return false;
     }
-    out.push_back(g);
+    // the kerning pairs follow the letters, 8 bytes each: the letter before, its change
+    const std::size_t pairs = Word<std::uint16_t>(b + 2), start = Word<std::uint32_t>(b + 28), from = 16 + std::size_t{32} * glyphCount;
+    if (pairs <= 512 && start <= kMaxKerns && from + 8 * (start + pairs) <= n)
+      for (std::size_t k = 0; k < pairs; ++k) {
+        const std::uint8_t* e = p + from + 8 * (start + k);
+        const float change = Word<float>(e + 4);
+        if (change >= -64 && change <= 64 && change != 0) g.kern.emplace_back(Word<std::uint16_t>(e), change);
+      }
+    out.push_back(std::move(g));
   }
   return true;
 }
@@ -92,7 +101,7 @@ bool FindTable(const std::uint8_t* ram, std::size_t bytes, std::uint32_t id, std
   for (std::size_t p = 12; p + 20 <= bytes; p += 4) {
     if (Word<std::uint32_t>(ram + p) != id || Word<std::uint32_t>(ram + p - 8) != 0x15010) continue;
     const std::size_t left = bytes - (p + 4);
-    const std::vector<std::uint8_t> copy(ram + p + 4, ram + p + 4 + std::min<std::size_t>(left, 16 + 32 * 512));
+    const std::vector<std::uint8_t> copy(ram + p + 4, ram + p + 4 + std::min<std::size_t>(left, 16 + 32 * 512 + 8 * kMaxKerns));
     if (ParseTable(copy.data(), copy.size(), w, h, out)) return true;
   }
   return false;

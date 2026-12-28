@@ -631,6 +631,8 @@ const Row kRows[] = {
      L"Lese das Spielprogramm", L"Lettura del programma del gioco"},
     {L"Translating the game's program", L"Traduciendo el programa del juego", L"Traduzindo o programa do jogo",
      L"Traduction du programme du jeu", L"Übersetze das Spielprogramm", L"Traduzione del programma del gioco"},
+    {L"Drawing the game's letters", L"Dibujando las letras del juego", L"Desenhando as letras do jogo", L"Dessin des lettres du jeu",
+     L"Zeichne die Spielschrift", L"Disegno delle lettere del gioco"},
     {L"Compiling the game's code for your processor", L"Compilando el código del juego para tu procesador",
      L"Compilando o código do jogo para o seu processador", L"Compilation du code du jeu pour votre processeur",
      L"Kompiliere den Spielcode für deinen Prozessor", L"Compilazione del codice del gioco per il tuo processore"},

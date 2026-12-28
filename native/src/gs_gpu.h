@@ -53,7 +53,7 @@ void SetLetterboxWide(bool on);
 // The game's current front-end/pause screen name from EE RAM ("" when none; main.cpp, once per refresh; any thread). The pause
 // screen makes the renderer treat the picture as a menu; a change of screen clears the menu placement memory.
 void SetScreenName(const char* name);
-// The game's main memory, for the font tables that the even letters read (ADR 0052). Once, before the first frame; read by helper threads.
+// The game's main memory, for the font tables that the even letters read (ADR 0054). Once, before the first frame; read by helper threads.
 void SetGuestRam(const std::uint8_t* ram, std::size_t bytes);
 std::uint32_t ScreenHash();  // hash of the current screen name (0: none known); diagnostics
 void SetAnisotropy(int taps);  // 1 (off) .. 16: taps along the long axis of a pixel's footprint on texture-pack textures (ADR 0023)

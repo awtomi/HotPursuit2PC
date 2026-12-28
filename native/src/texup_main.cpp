@@ -36,6 +36,7 @@
 // result file is written whole under a temporary name and renamed (texpack::WritePng), so an interrupted run leaves no
 // half image that a rerun would keep (only "*.png.part" files, which nothing reads).
 #include "esrgan_policy.h"
+#include "glyph_shape.h"
 #include "hd_gen_pipeline.h"
 #include "hd_gen_stream.h"
 #include "hd_gen_usage.h"
@@ -50,6 +51,7 @@
 #include "upscale.h"
 #include "upscale_method.h"
 #include "upscale_overrides.h"
+#include "userdata.h"
 
 #include "hp2/fileset.h"
 #include "hp2/lzc.h"
@@ -373,6 +375,63 @@ std::string ReadIniValue(const fs::path& file, const char* key) {
 // of the decoded texels: of the whole GS texture, or - for the textures smaller than the power-of-two GS texture they live in
 // (the 512x320 car skins) - of the picture alone (the crop key; the file name carries the picture's size). Resumable: files that
 // exist are kept; <out>\manifest.ini says it is complete for this disc, and then nothing is done.
+// --letters <disc folder> <letters.bin> (ADR 0054): fits the wide italic's outlines to the disc's own atlas and keeps them, the same
+// work (and the same file) as the game's at its first start. The launcher runs it as the end of Prepare, so that the first game has them.
+int RunLetters(int argc, wchar_t** argv) {
+  if (argc != 4) {
+    std::fwprintf(stderr, L"usage: hp2-texup --letters <disc folder> <letters.bin>\n");
+    return 2;
+  }
+  int font = 0;
+  while (font < glyphs::kFontCount && glyphs::kFontSpecs[font].face) ++font;  // (the one font without a Windows face is the fitted one)
+  if (font == glyphs::kFontCount) return 1;
+  const texup::SharpFont& atlas = texup::kSharpFonts[font];
+  const fs::path file = fs::absolute(argv[3]);
+  std::vector<std::uint32_t> pixels, rgba;
+  std::vector<glyphs::TableGlyph> table;
+  try {
+    const hp2::ZFileset set = hp2::ZFileset::open(fs::absolute(argv[2]));
+    for (const hp2::Entry& e : set.entries()) {
+      const std::string_view kind = e.kind.id;
+      if (e.record.size == 0 || e.duplicate_of || (kind != "texture-pack" && kind != "bundle" && kind != "bundle-lzc")) continue;
+      hp2::Bytes data = set.read(e);
+      if (kind == "bundle-lzc") data = hp2::lzc_decompress(data);
+      if (table.empty() && !glyphs::FindTable(reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), glyphs::kFontSpecs[font].tableId, atlas.w, atlas.h, table)) table.clear();
+      if (pixels.empty())
+        for (const std::size_t at : hp2::find_tpks(data))
+          for (const hp2::TpkTexture& t : hp2::parse_tpk(data, at))
+            if (pixels.empty() && t.w == atlas.w && t.h == atlas.h && hp2::decode_tpk_texture(data, t, rgba) && texpack::Hash(rgba.data(), t.w, t.h) == atlas.hash) pixels = rgba;
+      if (!table.empty() && !pixels.empty()) break;
+    }
+  } catch (const std::exception& e) {
+    std::fwprintf(stderr, L"letters: cannot read the disc: %hs\n", e.what());
+    return 1;
+  }
+  if (table.empty() || pixels.empty()) {
+    std::fwprintf(stderr, L"letters: %ls not found on this disc\n", pixels.empty() ? L"the atlas was" : L"the letter table was");
+    return 1;
+  }
+  std::uint32_t opaque = 0;
+  const std::vector<std::uint32_t> cells = texup::BuildFontCells(pixels, atlas.w, atlas.h, atlas.row, opaque);
+  bool saved = false, had = false;
+  glyphs::Store store;
+  store.load = [&](std::vector<std::uint8_t>& b) { return had = userdata::ReadWholeFile(file, b); };
+  store.save = [&](const std::vector<std::uint8_t>& b) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    saved = userdata::AtomicWrite(file, b.data(), b.size());
+    had = false;
+  };
+  glyphs::FontData data;
+  glyphs::Texture made;
+  if (cells.empty() || !glyphs::BuildFont(font, cells, atlas.w, atlas.h, table, store, data, made)) {
+    std::fwprintf(stderr, L"letters: the atlas could not be fitted\n");
+    return 1;
+  }
+  std::wprintf(L"letters: %d letters, %ls\n", data.fitted, had ? L"already there" : saved ? L"written" : L"NOT written");
+  return had || saved ? 0 : 1;
+}
+
 int RunExtract(int argc, wchar_t** argv) {
   if (argc < 4) {
     std::fwprintf(stderr, L"usage: hp2-texup --extract <disc folder> <out folder> [--progress] [--threads N] [--oracle <png folder>]\n");
@@ -552,6 +611,7 @@ int RunExtract(int argc, wchar_t** argv) {
 
 int wmain(int argc, wchar_t** argv) {
   if (argc >= 2 && std::wstring(argv[1]) == L"--extract") return RunExtract(argc, argv);
+  if (argc >= 2 && std::wstring(argv[1]) == L"--letters") return RunLetters(argc, argv);
   if (argc >= 2 && std::wstring(argv[1]) == L"--list-gpus") return ListGpus();
   // hp2-texup --prebuild [<textures folder>] [--rgba8] [--threads N] [--progress] [--check]: the prepared texture cache
   // (ADR 0024) from <textures folder>\replace (default: HP2_TEX_DIR, else the textures folder next to this program).

@@ -1,4 +1,4 @@
-// Even letters (ADR 0052). The game's six font atlases hold letters drawn by hand into a few texels each: stems, corners and the black
+// Even letters (ADR 0054). The game's six font atlases hold letters drawn by hand into a few texels each: stems, corners and the black
 // outline differ from letter to letter, and a sharper filter only shows that better. Here every letter gets a geometric outline:
 // five atlases are renderings of Arial and Impact, so their letters come from the player's own installed Windows fonts, laid over
 // the atlas's; the wide italic (BUSTED, pause, results) is no installed font, so its outlines are fitted to the player's atlas as
@@ -41,6 +41,12 @@ struct TableGlyph {
   std::uint16_t code = 0;    // Latin-1
   float u = 0, v = 0, w = 0, h = 0;  // its rectangle in the atlas
   float advance = 0;
+  std::vector<std::pair<std::uint16_t, float>> kern;  // what the step to this letter changes by, after each of these letters
+  float Kern(unsigned before) const {
+    for (const auto& k : kern)
+      if (k.first == before) return k.second;
+    return 0;
+  }
 };
 // `p`: the table's first word (the number of glyphs), `n` bytes readable. False when anything does not fit an atlas of w x h.
 bool ParseTable(const std::uint8_t* p, std::size_t n, std::uint32_t w, std::uint32_t h, std::vector<TableGlyph>& out);

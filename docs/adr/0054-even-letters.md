@@ -1,4 +1,4 @@
-# ADR 0052 - Even letters: geometric outlines and exact places for the game's text (amends 0027)
+# ADR 0054 - Even letters: geometric outlines and exact places for the game's text (amends 0027)
 
 ## Context
 The sharp cut of the font atlases (reports 93, 106, 119) shows what is in them: letters drawn into a few texels each, whose stems,

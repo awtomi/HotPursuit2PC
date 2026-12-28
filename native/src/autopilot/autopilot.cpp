@@ -144,6 +144,7 @@ void Event(const Host& host, State& s, const Frame& frame, const Ram& ram, const
       replay::Mark("S " + c.name);
       break;
     case Verb::Route: BuildRoute(host, s, ram, frame.vblank); break;
+    case Verb::AltEnter: host.altEnter(); break;
     case Verb::Log: Say(host, "%s (vblank %llu)", c.name.c_str(), vblank); break;
     case Verb::Dump: {
       std::filesystem::path path(c.name);

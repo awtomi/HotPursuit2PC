@@ -638,6 +638,11 @@ bool StartVerify(Progress& pr, const fs::path& folder, void* window, unsigned do
   return true;
 }
 
+namespace {
+int RunTexup(Progress& pr, const Paths& p, const std::wstring& args, const wchar_t* logName, const std::function<void(const std::string&)>& line,
+             DWORD& startError);
+}  // namespace
+
 bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* window, unsigned done) {
   if (!Begin(pr, Job::Prepare)) return false;
   g_worker = std::thread([&pr, p, disc, window, done] {
@@ -713,6 +718,13 @@ bool StartPrepare(Progress& pr, const Paths& p, const fs::path& disc, void* wind
     if (log) fclose(log);
     if (pr.cancel) return Finish(pr, L"Cancelled.", window, done);
     if (code != 0) return Finish(pr, i18n::F(L"Preparing the game failed: {0} (details in prepare.log)", {Widen(last)}), window, done);
+    // The wide italic's outlines (ADR 0054), some 15 s once: without them here the first game makes them itself, so a failure is no error.
+    if (!p.texup.empty()) {
+      pr.SetStatus(L"Drawing the game's letters");
+      DWORD startError = 0;
+      RunTexup(pr, p, L"--letters \"" + disc.wstring() + L"\" \"" + (p.data / L"cache" / L"letters.bin").wstring() + L"\"", L"letters.log", [](const std::string&) {}, startError);
+      if (pr.cancel) return Finish(pr, L"Cancelled.", window, done);
+    }
     pr.fraction = 1;
     Finish(pr, L"", window, done);
   });

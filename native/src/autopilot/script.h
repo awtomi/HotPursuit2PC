@@ -10,6 +10,7 @@
 //   arrest [timeout <s>]                      stand for 30 s, drive for 30 s, and so on until race off: the police's arrest
 //                                             (standing alone does not do it when no pursuit has started yet)
 //   begin <step> | end <step> | shot <name> | route | log <text> | quit
+//   altenter                                  Alt+Enter's message to the game's own window (no real key), and a log line with the window
 //   dump <file> [<address hex> <bytes>]        guest memory (all of it without the range) into the run's data folder
 //
 //   <condition>:  time <s>  |  screen "<name>"  |  race on  |  race off  |  menu
@@ -28,7 +29,7 @@
 
 namespace autopilot {
 
-enum class Verb { Wait, Press, Hold, Drive, Park, Arrest, Begin, End, Shot, Route, Dump, Log, Quit };
+enum class Verb { Wait, Press, Hold, Drive, Park, Arrest, Begin, End, Shot, Route, Dump, Log, AltEnter, Quit };
 enum class Until { None, Time, Screen, RaceOn, RaceOff, Menu };
 
 struct Command {
@@ -107,6 +108,7 @@ inline bool ParseScript(std::string_view text, std::vector<Command>& out, std::s
     else if (v == "route") c.verb = Verb::Route;
     else if (v == "dump") c.verb = Verb::Dump;
     else if (v == "log") c.verb = Verb::Log;
+    else if (v == "altenter") c.verb = Verb::AltEnter;
     else if (v == "quit") c.verb = Verb::Quit;
     else return bad("unknown command");
     if (c.verb == Verb::Press || c.verb == Verb::Hold) {
@@ -211,6 +213,7 @@ class Script {
         case Verb::Route:
         case Verb::Dump:
         case Verb::Log:
+        case Verb::AltEnter:
           event(c);
           Next();
           continue;

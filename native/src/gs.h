@@ -53,6 +53,9 @@ bool WindowFocused();
 // Closing (close_ask.h, E6): the game thread says whether progress is at risk; RequestUserClose acts as the title bar's X (tests).
 void SetProgressAtRisk(bool atRisk);
 void RequestUserClose();
+#ifdef HP2_AUTOPILOT
+void TestAltEnter();  // Alt+Enter's message, posted to the game's own window only
+#endif
 const char* TakeDisplayLine();  // test runs (HP2_DISPLAY): the "display: monitor ..." log line, once; else nullptr
 // Settings overlay (ADR 0013): while it is open the game gets no pad input. `pressed` = buttons held this vblank in libpad's bit
 // order (0x0001 select, 0x0008 start, 0x0010 up, 0x0020 right, 0x0040 down, 0x0080 left, 0x2000 circle, 0x4000 cross).

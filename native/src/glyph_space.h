@@ -1,4 +1,4 @@
-// Even spacing (ADR 0052). The game steps its pen by each letter's advance, ignores the font's own kerning, and cuts both edges of
+// Even spacing (ADR 0054). The game steps its pen by each letter's advance and the font's kerning, and cuts both edges of
 // every letter to whole PS2 columns: the white between letters jumps by up to a column ("Pl ayer") and letters are drawn up to 6 %
 // too wide or narrow. From one line's quads this finds where the pen really was, and places the letters there, each pair whose white
 // is far from the font's usual one corrected. A string keeps the width the game gave it. Race clocks, whose characters sit in the
@@ -39,7 +39,7 @@ inline bool IsAlnum(unsigned c) {
   return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == 0xAA || c == 0xB5 || c == 0xBA || (c >= 0xC0 && c <= 0xFF && c != 0xD7 && c != 0xF7);
 }
 inline bool IsSeparator(unsigned c) { return c == '.' || c == ':' || c == '/' || c == ','; }
-inline bool IsClockChar(unsigned c) { return (c >= '0' && c <= '9') || c == '-' || IsSeparator(c); }
+inline bool IsClockChar(unsigned c) { return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == ' ' || IsSeparator(c); }  // (a time is filled up with blanks, which are drawn)
 
 constexpr double kSlot = 10, kSeparatorSlot = 6;
 
@@ -51,19 +51,21 @@ inline double PairCorrection(double gap, double usual, double capHeight) {
   return 0;
 }
 
-// Pens of a string (texels, one a character and the end's). text: shape indices, -1 a blank that the game did not draw.
-inline std::vector<double> EvenPens(const FontData& f, const std::vector<int>& text) {
+// Pens of a string (texels, one a character and the end's). text: shape indices, -1 a blank that the game did not draw. kern: what the
+// game itself added after each character (empty: nothing).
+inline std::vector<double> EvenPens(const FontData& f, const std::vector<int>& text, const std::vector<double>& kern = {}) {
   const FontSpec& spec = kFontSpecs[f.font];
   const std::size_t n = text.size(), shapes = f.shapes.size();
   std::vector<double> pen(n + 1, 0.0), step(n, 0.0), slack(n, 0.0);
   const auto code = [&](int s) { return s < 0 ? 32u : static_cast<unsigned>(f.shapes[static_cast<std::size_t>(s)].t.code); };
+  const auto added = [&](std::size_t i) { return i < kern.size() ? kern[i] : 0.0; };
   double sum = 0, room = 0;
   for (std::size_t i = 0; i + 1 < n; ++i) {
     const int a = text[i], b = text[i + 1];
     if (code(a) == 32 || code(b) == 32) {
       slack[i] = .5 * spec.median;
     } else {
-      const double gap = static_cast<double>(f.gap[static_cast<std::size_t>(a) * shapes + static_cast<std::size_t>(b)]);
+      const double gap = static_cast<double>(f.gap[static_cast<std::size_t>(a) * shapes + static_cast<std::size_t>(b)]) + added(i);
       if (gap < 1e8) {
         if (IsAlnum(code(a)) && IsAlnum(code(b))) step[i] = PairCorrection(gap, spec.median, spec.capHeight);
         slack[i] = std::max(0.0, step[i] + gap - spec.outline - .12 * spec.median);
@@ -75,7 +77,7 @@ inline std::vector<double> EvenPens(const FontData& f, const std::vector<int>& t
   // The string keeps its width: what the corrections add or take is shared by the other gaps, never below the outline.
   for (std::size_t i = 0; i + 1 < n; ++i) step[i] -= sum > 0 ? (room > 0 ? std::min(sum / room, 1.0) * slack[i] : 0) : sum / static_cast<double>(n - 1);
   for (std::size_t i = 0; i < n; ++i)
-    pen[i + 1] = pen[i] + (text[i] < 0 ? static_cast<double>(f.space) : static_cast<double>(f.shapes[static_cast<std::size_t>(text[i])].t.advance)) + step[i];
+    pen[i + 1] = pen[i] + (text[i] < 0 ? static_cast<double>(f.space) : static_cast<double>(f.shapes[static_cast<std::size_t>(text[i])].t.advance)) + added(i) + step[i];
   return pen;
 }
 
@@ -102,7 +104,7 @@ class Scales {
 
 // Reads one line of quads (left to right). Both edges are cut down to whole columns, so a left edge says where the pen was to within
 // one column, and two of them bound the scale. Letters are taken together for as long as one pen and one scale explain them all:
-// plain text (up to three undrawn blanks between two letters) or a clock's slots.
+// text (up to three undrawn blanks between two letters), with the font's kerning or without, or a clock's slots.
 inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scales) {
   constexpr double kCut = 1.02;  // a column, and float room
   Line out;
@@ -118,12 +120,14 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     bool alive = true;
   };
   for (int first = 0; first < n;) {
-    Reading text, clock;
+    Reading words[2], clock;  // words: kerned, plain
+    Reading& text = words[0];
     const double w0 = static_cast<double>(quad(first).x1) - quad(first).x0;
     text.lo = clock.lo = std::max(.02, (w0 - kCut) / letter(first).w);
     text.hi = clock.hi = (w0 + kCut) / letter(first).w;
     text.pen.assign(1, 0.0);
     text.blanks.assign(1, 0);
+    words[1] = text;
     clock.pen.assign(1, (kSlot - letter(first).advance) / 2);
     clock.blanks.assign(1, 1);
     clock.alive = IsClockChar(letter(first).code);
@@ -137,7 +141,8 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
       hi = std::min(hi, (wide + kCut) / letter(j).w);
       for (int i = first; i < j && lo <= hi; ++i) {
         const double step = pen - r.pen[static_cast<std::size_t>(i - first)], seen = static_cast<double>(quad(j).x0) - quad(i).x0;
-        if (step <= 0) {
+        if (step <= 0) {  // (kerning can take a narrow letter's whole advance; it says nothing about the scale)
+          if (seen <= step * lo + kCut && seen >= step * hi - kCut) continue;
           lo = 1;
           hi = 0;
           break;
@@ -150,18 +155,21 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     int end = first + 1;
     for (; end < n; ++end) {
       double lo = 0, hi = 0;
-      if (text.alive) {
+      for (Reading& r : words) {
+        if (!r.alive) continue;
         bool found = false;
-        const double next = text.pen.back() + letter(end - 1).advance;
-        for (int k = 0; k <= 3 && !found; ++k)
-          if (fits(text, end, next + k * static_cast<double>(f.space), lo, hi)) {
+        for (int k = 0; k <= 3 && !found; ++k) {
+          double next = r.pen.back() + letter(end - 1).advance + k * static_cast<double>(f.space);
+          if (&r == &text && k == 0) next += letter(end).Kern(letter(end - 1).code);
+          if (fits(r, end, next, lo, hi)) {
             found = true;
-            text.pen.push_back(next + k * static_cast<double>(f.space));
-            text.blanks.push_back(k);
-            text.lo = lo;
-            text.hi = hi;
+            r.pen.push_back(next);
+            r.blanks.push_back(k);
+            r.lo = lo;
+            r.hi = hi;
           }
-        text.alive = found;
+        }
+        r.alive = found;
       }
       if (clock.alive) {
         bool found = false;
@@ -179,8 +187,12 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
           }
         clock.alive = found;
       }
-      if (!text.alive && !clock.alive) break;
+      if (!text.alive && !words[1].alive && !clock.alive) break;
     }
+    // The kerned reading, unless the plain one explains more letters or needs no blanks.
+    const auto plain = [](const std::vector<int>& blanks, int usual) { return std::all_of(blanks.begin() + 1, blanks.end(), [&](int k) { return k == usual; }); };
+    const bool kerned = !(words[1].pen.size() > text.pen.size() || (words[1].pen.size() == text.pen.size() && plain(words[1].blanks, 0) && !plain(text.blanks, 0)));
+    if (!kerned) text = words[1];
     Segment s;
     s.first = first;
     s.count = end - first;
@@ -188,7 +200,6 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     for (int i = first; i < end; ++i) separator = separator || IsSeparator(letter(i).code);
     // (a reading that died may hold one letter less than the segment)
     const std::size_t whole = static_cast<std::size_t>(s.count);
-    const auto plain = [](const std::vector<int>& blanks, int usual) { return std::all_of(blanks.begin() + 1, blanks.end(), [&](int k) { return k == usual; }); };
     // (slots can pass for text with a blank here and there: "1 /2")
     const bool asText = text.pen.size() == whole && (plain(text.blanks, 0) || clock.pen.size() < whole || !plain(clock.blanks, 1));
     s.clock = separator && s.count >= 3 && !asText && clock.pen.size() >= std::max<std::size_t>(3, text.pen.size() == whole ? whole : text.pen.size() + 1);
@@ -222,12 +233,16 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
       for (int i = first; i < end; ++i) out.even[static_cast<std::size_t>(i)] += shift;
     } else {
       std::vector<int> chars, where;
+      std::vector<double> kern;
       for (int i = first; i < end; ++i) {
         chars.insert(chars.end(), static_cast<std::size_t>(text.blanks[static_cast<std::size_t>(i - first)]), -1);
         where.push_back(static_cast<int>(chars.size()));
         chars.push_back(quad(i).shape);
+        if (!kerned) continue;
+        kern.resize(chars.size(), 0.0);
+        if (i + 1 < end && text.blanks[static_cast<std::size_t>(i + 1 - first)] == 0) kern.back() = letter(i + 1).Kern(letter(i).code);
       }
-      const std::vector<double> pen = EvenPens(f, chars);
+      const std::vector<double> pen = EvenPens(f, chars, kern);
       for (int i = first; i < end; ++i) out.even[static_cast<std::size_t>(i)] = pen[static_cast<std::size_t>(where[static_cast<std::size_t>(i - first)])];
     }
     out.segments.push_back(s);

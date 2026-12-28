@@ -956,6 +956,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (w == VK_RETURN && (l & (1 << 29))) {  // Alt+Enter
         g_settings.fullscreen ^= 1;
         SettingsChanged(h);
+#ifdef HP2_AUTOPILOT
+        RECT r = {};
+        GetWindowRect(h, &r);
+        std::snprintf(g_displayLine, sizeof g_displayLine, "test: Alt+Enter: %s, window %ld,%ld %ldx%ld, frame %s", g_settings.fullscreen ? "full screen" : "window", r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW ? "yes" : "no");
+        g_displayReady = true;  // (logged as the display line is)
+#endif
         return 0;
       }
       break;
@@ -3928,6 +3935,11 @@ bool WindowFocused() { return g_hwnd && GetForegroundWindow() == g_hwnd; }
 bool OverlayVisible() { return ui::Visible(); }
 bool TakeEscape() { return g_escape.exchange(0) != 0; }
 void SetProgressAtRisk(bool atRisk) { g_progressAtRisk = atRisk; }
+#ifdef HP2_AUTOPILOT
+void TestAltEnter() {
+  if (g_hwnd) PostMessageW(g_hwnd, WM_SYSKEYDOWN, VK_RETURN, (LPARAM{1} << 29) | 1);
+}
+#endif
 void RequestUserClose() {
   if (g_hwnd) PostMessageW(g_hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
 }

@@ -3030,7 +3030,8 @@ void RumbleUpdate(bool active) {
 #ifdef HP2_AUTOPILOT
 const autopilot::Host& TestHost() {  // what the test-only code may do besides reading guest memory
   static const autopilot::Host host{[](const std::string& line) { Log("%s", line.c_str()); },
-                                    [](const std::string& file) { gs::RequestWindowShot(file.c_str()); }, userdata::Root()};
+                                    [](const std::string& file) { gs::RequestWindowShot(file.c_str()); }, userdata::Root(),
+                                    [] { gs::TestAltEnter(); }};
   return host;
 }
 #endif

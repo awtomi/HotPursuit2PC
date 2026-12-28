@@ -1,4 +1,4 @@
-// Even letters (ADR 0052). Made-up tables, shapes and strings only: nothing of the game's in the repository.
+// Even letters (ADR 0054). Made-up tables, shapes and strings only: nothing of the game's in the repository.
 #include "minitest.h"
 #include "glyph_shape.h"
 #include "glyph_space.h"
@@ -33,16 +33,24 @@ std::vector<std::uint8_t> TableBytes(std::uint32_t id, const std::vector<glyphs:
   Put32(b, 0);
   Put32(b, 0x1C);
   Put32(b, 0x1C + 32 * static_cast<std::uint32_t>(g.size()));
+  std::uint32_t start = 0;
   for (const glyphs::TableGlyph& t : g) {
-    Put32(b, t.code);
+    const std::uint32_t pairs = static_cast<std::uint32_t>(t.kern.size());
+    Put32(b, t.code | pairs << 16);
     PutFloat(b, t.u);
     PutFloat(b, t.v);
     PutFloat(b, t.w);
     PutFloat(b, t.h);
     PutFloat(b, t.advance);
     Put32(b, 0);
-    Put32(b, 0);
+    Put32(b, start);
+    start += pairs;
   }
+  for (const glyphs::TableGlyph& t : g)
+    for (const auto& k : t.kern) {
+      Put32(b, k.first);
+      PutFloat(b, k.second);
+    }
   return b;
 }
 glyphs::Cell CellOf(const glyphs::Loops& loops, int w, int h) {
@@ -91,7 +99,7 @@ int ShapeOf(const glyphs::FontData& f, char c) {
 }
 float& Gap(glyphs::FontData& f, char a, char b) { return f.gap[static_cast<std::size_t>(ShapeOf(f, a)) * f.shapes.size() + static_cast<std::size_t>(ShapeOf(f, b))]; }
 // The game's own way: a pen of advances (or ten-texel slots), both edges cut to whole columns.
-std::vector<glyphs::Quad> Drawn(const glyphs::FontData& f, const std::string& text, double at, double scale, bool clock = false) {
+std::vector<glyphs::Quad> Drawn(const glyphs::FontData& f, const std::string& text, double at, double scale, bool clock = false, bool kerned = false) {
   std::vector<glyphs::Quad> q;
   double pen = 0;
   for (std::size_t i = 0; i < text.size(); ++i) {
@@ -104,6 +112,7 @@ std::vector<glyphs::Quad> Drawn(const glyphs::FontData& f, const std::string& te
     const double p = clock ? 10.0 * static_cast<double>(i) + (10 - t.advance) / 2 : pen;
     q.push_back({s, static_cast<float>(std::floor(at + p * scale)), static_cast<float>(std::floor(at + (p + t.w) * scale))});
     pen += t.advance;
+    if (kerned && i + 1 < text.size()) pen += static_cast<double>(f.shapes[static_cast<std::size_t>(ShapeOf(f, text[i + 1]))].t.Kern(static_cast<unsigned char>(text[i])));
   }
   return q;
 }
@@ -111,7 +120,7 @@ std::vector<glyphs::Quad> Drawn(const glyphs::FontData& f, const std::string& te
 }  // namespace
 
 TEST(table_is_found_in_memory_and_checked) {
-  std::vector<glyphs::TableGlyph> g = {{32, 0, 0, 6, 20, 6}, {'A', 6, 0, 12, 20, 11}};
+  std::vector<glyphs::TableGlyph> g = {{32, 0, 0, 6, 20, 6, {{'A', -1.0f}}}, {'A', 6, 0, 12, 20, 11, {{'V', -2.0f}, {'T', -3.0f}}}};
   const std::vector<std::uint8_t> table = TableBytes(0x1234, g);
   std::vector<std::uint8_t> ram(4096, 0);
   const std::uint32_t id = 0x1234;
@@ -122,6 +131,9 @@ TEST(table_is_found_in_memory_and_checked) {
   REQUIRE(out.size() == 2);
   CHECK_EQ(out[1].code, 'A');
   CHECK_EQ(out[1].advance, 11.0f);
+  CHECK_EQ(out[0].Kern('A'), -1.0f);
+  CHECK_EQ(out[1].Kern('T'), -3.0f);
+  CHECK_EQ(out[1].Kern('A'), 0.0f);
   CHECK(!glyphs::FindTable(ram.data(), ram.size(), 0x9999, 64, 64, out));
   CHECK(!glyphs::FindTable(ram.data(), ram.size(), id, 16, 64, out));  // a rectangle outside the atlas
   CHECK(!glyphs::FindTable(ram.data(), 1024 + 40, id, 64, 64, out));   // cut off
@@ -244,6 +256,34 @@ TEST(clock_separators_get_narrower_slots) {
   const glyphs::Line number = glyphs::ReadLine(f, Drawn(f, "12345", 60.3, .6), scales);
   REQUIRE(!number.segments.empty());
   CHECK(!number.segments[0].clock);
+}
+
+TEST(kerned_text_is_read_as_one_line) {  // the results table's times
+  glyphs::FontData f = BlockFont();
+  f.shapes[static_cast<std::size_t>(ShapeOf(f, '7'))].t.kern = {{'.', -4.0f}, {'3', 1.0f}};
+  f.shapes[static_cast<std::size_t>(ShapeOf(f, '.'))].t.kern = {{'7', -1.0f}};
+  glyphs::Scales scales;
+  for (double at = 60; at < 61; at += .13) {
+    const glyphs::Line line = glyphs::ReadLine(f, Drawn(f, "2:37.74", at, .6, false, true), scales);
+    REQUIRE(line.segments.size() == 1);
+    CHECK(!line.segments[0].clock);
+    CHECK(std::abs(line.game[4] - 28) < 1e-9);  // 8 + 4 + 8 + 1 + 8 - 1
+    CHECK(std::abs(line.game[5] - 28) < 1e-9);  // 4 - 4
+    CHECK(std::abs((line.even[6] - line.even[0]) - (line.game[6] - line.game[0])) < 1e-9);
+  }
+}
+
+TEST(blanks_before_a_time_are_slots) {  // the race clock is filled up with drawn blanks
+  glyphs::FontData f = BlockFont();
+  glyphs::Shape blank;
+  blank.t = {' ', 0, 0, 7, 20, 7};
+  f.shapes.push_back(blank);
+  std::vector<glyphs::Quad> q = Drawn(f, "...10.21", 60.3, .6, true);
+  for (int i = 0; i < 3; ++i) q[static_cast<std::size_t>(i)] = {static_cast<int>(f.shapes.size()) - 1, static_cast<float>(std::floor(60.3 + (10 * i + 1.5) * .6)), static_cast<float>(std::floor(60.3 + (10 * i + 8.5) * .6))};
+  glyphs::Scales scales;
+  const glyphs::Line line = glyphs::ReadLine(f, q, scales);
+  REQUIRE(line.segments.size() == 1);
+  CHECK(line.segments[0].clock);
 }
 
 TEST(running_clock_does_not_tremble) {

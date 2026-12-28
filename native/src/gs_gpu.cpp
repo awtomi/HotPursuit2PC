@@ -98,7 +98,7 @@ cbuffer C : register(b0) {
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
   float4 fontc;   // x: 0 off; sharp font (reports 93, 106) 1 cell-exact + 2 sharp cut + 4 smooth kernel; 8 + texup::ArtKind sharp HUD art (107, icons 115)
-                  // y the atlas's opaque alpha (GS units); font: z largest quad, w even letters (ADR 0052; 0: none): distance samples a texel
+                  // y the atlas's opaque alpha (GS units); font: z largest quad, w even letters (ADR 0054; 0: none): distance samples a texel
                   // + outline width / 16; art: z, w two colours, r + 256 g + 65536 b
 };
 Texture2D<float> G : register(t3);  // even letters: signed distances (glyphs::EncodeDistance)
@@ -492,7 +492,7 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
   return float4(rgb, floor(cov * fontc.y + 0.5));
 }
 )" R"(
-// Even letters (ADR 0052): the letter's edge and, a constant distance further out, its outline's, each one output pixel wide. st: samples
+// Even letters (ADR 0054): the letter's edge and, a constant distance further out, its outline's, each one output pixel wide. st: samples
 // of the distance texture; 0 beyond it, where the letter is far away.
 float GlyphDistance(int2 p) { return G.Load(int3(p, 0)) * 4.0 - 3.0; }
 float4 GlyphShape(float2 st, float2 fw) {
@@ -1216,7 +1216,7 @@ bool HelperReady(int slot) {
   return true;
 }
 bool FontCutOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }(); return on; }
-// ---- even letters (ADR 0052): the outlines and distances of glyph_shape.h, made on threads of their own ----
+// ---- even letters (ADR 0054): the outlines and distances of glyph_shape.h, made on threads of their own ----
 struct EvenFont {
   std::shared_ptr<glyphs::FontData> data;  // (written by the job, read here only once the helper has been taken)
   ID3D11Texture2D* tex = nullptr;
@@ -1332,7 +1332,7 @@ int g_copyW = 0, g_copyH = 0;
 
 Key g_key;
 std::vector<GpuVertex> g_verts;
-// Text (ADR 0052): the letters of the line being drawn, as they lie in g_verts. A line ends at the next one, or when the batch is drawn;
+// Text (ADR 0054): the letters of the line being drawn, as they lie in g_verts. A line ends at the next one, or when the batch is drawn;
 // SettleText then puts its letters in their places, all in g_verts, so nothing is held back and the drawing order never changes.
 struct TextLetter {
   float gx0 = 0, gx1 = 0;                  // the quad as the game drew it, GS pixels

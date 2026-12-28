@@ -23,6 +23,7 @@ struct Host {
   std::function<void(const std::string&)> log;
   std::function<void(const std::string&)> shot;  // a window picture into this file
   std::filesystem::path data;                    // the run's data folder: autopilot-input.csv, pictures, dumps
+  std::function<void()> altEnter;                // Alt+Enter's message to the game's own window
 };
 
 // The one place the autopilot's input enters the pad: its buttons are added to `pressed` (PS2 bit order, 1 = pressed) and,
