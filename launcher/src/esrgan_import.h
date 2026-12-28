@@ -91,7 +91,7 @@ bool RecycleArchive(const fs::path& archive);
 // SHA-256 of a file, lower-case hex; false when it cannot be read.
 bool Sha256Hex(const fs::path& file, std::string& hex);
 
-// Known official release hashes (see esrgan_import.cpp: left empty until verified against the project's release page).
+// Known official release hashes (see esrgan_import.cpp).
 bool IsKnownOfficial(std::string_view sha256Hex);
 
 // Zip entry name rules: false for absolute paths, drive letters, "..", ADS (":"), control / wildcard characters, trailing dot or

@@ -74,6 +74,7 @@
 #include "hd_gen_usage.h"
 #include "hd_option.h"
 #include "hd_estimate.h"
+#include "hd_improve.h"
 #include "hd_upscaler.h"
 #include "upscaler_install.h"
 #include "upscaler_registry.h"
@@ -144,7 +145,7 @@ enum : int {
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
-  kTexImportPth, kTexOmdb,                                                                                  // Import .pth model..., OpenModelDB page
+  kTexImportPth, kTexOmdb, kTexImprove, kImproveYes, kImproveNo,                                                                                  // Import .pth model..., OpenModelDB page
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizBack, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
@@ -227,6 +228,9 @@ struct App {
   int focus = -1;
   bool focusRail = true;
   bool guide = false;  // the Real-ESRGAN guide is open on the HD Textures page
+  bool improveAsk = false;    // the "Download Real-ESRGAN?" panel is open on the HD Textures page (nothing is fetched before Download)
+  bool improveChain = false;  // that panel came from Improve textures: the HD textures follow the install
+  bool improving = false;     // the running upscaler install is Improve textures': generate when it ends well
   std::vector<Widget> widgets;  // of the last drawn frame
   Progress job;
   Pkg pkg = Pkg::Unknown;
@@ -1209,7 +1213,7 @@ void PtBegin(Page from, Page to);
 
 void GoPage(Page p, bool toRail) {
   if (p != g.page) PtBegin(g.page, p);  // (before anything of the old page changes)
-  g.guide = false;
+  g.guide = g.improveAsk = false;
   CloseDrop();
   if (p != g.page) {
     g.page = p;
@@ -1645,20 +1649,14 @@ fs::path PickModelSource(bool pthOnly = false) {
 // The slot's Download / Repair / Import... button: Download (a pinned url + zip hash) runs the background install flow; without a pinned download the
 // import of what the player downloaded (the same dialogs as the Advanced buttons below) is the way.
 void AddUpscaleModel();
+void AskDownload(bool chain);
 void UpscalerAction(int slot) {
   if (g.job.running || g.game) return;
   const std::string fetch = UpscalerToFetch(SlotId(slot));
   const upscalers::Upscaler* u = upscalers::Find(fetch);
   if (!u) return;
   g.texResult.clear();
-  if (upscalers::Downloadable(*u)) {
-    const hp2upscalers::DownloadFn dl = [](const std::string& url, const fs::path& dest, const std::atomic<bool>& cancel,
-                                          const std::function<void(std::uint64_t, std::uint64_t)>& progress, std::string& err) {
-      return update::Download(url, dest, progress, cancel, err);
-    };
-    StartUpscalerInstall(g.job, g.paths, fetch, fs::path(), g.wnd, kJobDone, dl);
-    return;
-  }
+  if (upscalers::Downloadable(*u)) return AskDownload(false);  // (only the Real-ESRGAN entry is pinned)
   Toast(T(L"This upscaler can only be imported."));
   if (fetch == upscalers::kNomos) AddUpscaleModel();
   else ImportEsrgan();
@@ -3180,7 +3178,9 @@ void PaintRename(Graphics& gr) {
 void PaintJob(Graphics& gr, float x, float y, float w) {  // a running job: bar and status
   st::Progress(gr, RectF(x, y, w, 20), g.job.fraction);
   std::wstring s = g.job.Status();
-  if (g.job.job == Job::Copy && g.job.total) {
+  if (g.job.job == Job::UpscalerInstall && g.job.total && g.job.bytes < g.job.total) {
+    s += L"  " + F(L"{0} of {1}", {FormatBytes(g.job.bytes), FormatBytes(g.job.total)});
+  } else if (g.job.job == Job::Copy && g.job.total) {
     const double el = std::max(0.5, Clock() - g.job.started);
     const double rate = static_cast<double>(g.job.bytes) / el;
     s = F(L"{0} of {1}  ·  {2} MB/s", {FormatBytes(g.job.bytes), FormatBytes(g.job.total), std::to_wstring(static_cast<int>(rate / 1048576.0))});
@@ -3291,6 +3291,73 @@ bool HdRetryOffered() {
   return hdup::OfferRetry(s);
 }
 
+// ---- Improve textures (hd_improve.h): one press gets Real-ESRGAN (after the player says Download) and makes the HD textures ----
+hdimprove::State ImproveState() {
+  hdimprove::State s;
+  s.haveTool = !g.esrgan.empty();
+  s.generated = g.hd.generated;
+  s.scaleChanged = g.hd.generated && ScaleChanged();
+  s.methodChanged = s.haveTool && g.hd.generated && MethodChanged();
+  if (s.haveTool && s.generated && !s.scaleChanged) {
+    RefreshRetry();  // (cached)
+    s.lowQuality = std::max(hdRetry.retryable, hdRetry.builtinMade);
+  }
+  return s;
+}
+// The generation Improve textures starts (Real-ESRGAN is there): everything that is missing, or only the weak textures of a finished pack.
+void ImproveGenerate() {
+  if (g.hd.method == 1 || HdOriginal() || g.cfg.disc.empty() || g.game) return;
+  if (!upscalers::UsesTool(UpscalerChosen())) {  // (Upscale target Off / built-in: the press asks for better textures)
+    g.cfg.upscaleTarget = static_cast<int>(upscalers::Target::All);
+    g.cfg.upscalerAll = upscalers::kX4plus;
+    SaveConfig(g.paths, g.cfg);
+  }
+  const hdimprove::State s = ImproveState();
+  const bool redo = HdRetryOffered() || (s.generated && !s.scaleChanged && !s.methodChanged && s.lowQuality > 0);
+  StartGenerate(redo);
+  if (g.job.running) g.focus = kJobCancel;
+}
+std::uint64_t FreeForTool() {
+  if (const long long mb = EnvInt(L"HP2_LAUNCHER_DISK_MB", -1); mb >= 0) return static_cast<std::uint64_t>(mb) << 20;
+  return diskneed::FreeAt(g.paths.data);
+}
+// Opens the question (licence, source, size). Nothing is downloaded here; too little room is said instead.
+void AskDownload(bool chain) {
+  if (g.job.running || g.game) return;
+  std::uint64_t hdNeed = 0;
+  if (chain) hdNeed = diskneed::HdStillNeeded(HdScaleSetting(), ScaleChanged() ? 0 : diskneed::BytesIn(g.paths.textures / L"replace"));
+  g.texResult.clear();
+  g.texBad = false;
+  if (!hdimprove::Fits(FreeForTool(), chain ? FreeForHd() : diskneed::kUnknownFree, g.paths.data.root_name() == g.paths.textures.root_name(), hdNeed)) {
+    g.texBad = true;
+    g.texResult = chain ? F(L"Not enough free space for Real-ESRGAN and the HD textures: about {0} GB are needed.",
+                            {std::to_wstring((hdNeed + hdimprove::kToolBytes + diskneed::kGB - 1) / diskneed::kGB)})
+                        : F(L"Not enough free space for Real-ESRGAN: about {0} MB are needed.", {std::to_wstring(hdimprove::kToolBytes / 1000000)});
+    return Toast(g.texResult);
+  }
+  g.improveAsk = true;
+  g.improveChain = chain;
+  g.focusRail = false;
+  g.focus = kImproveNo;  // (the safe answer has the focus)
+}
+void DownloadUpscaler() {  // the player pressed Download
+  g.improveAsk = false;
+  g.focus = -1;
+  const hp2upscalers::DownloadFn dl = [](const std::string& url, const fs::path& dest, const std::atomic<bool>& cancel,
+                                         const std::function<void(std::uint64_t, std::uint64_t)>& progress, std::string& err) {
+    return update::Download(url, dest, progress, cancel, err);
+  };
+  const bool started = StartUpscalerInstall(g.job, g.paths, upscalers::kX4plus, fs::path(), g.wnd, kJobDone, dl);
+  g.improving = started && g.improveChain;
+  if (started) g.focus = kJobCancel;  // (the page scrolls to the progress and Cancel)
+}
+void Improve() {
+  if (g.job.running || g.game || g.hd.method == 1 || HdOriginal() || g.cfg.disc.empty() || g.paths.texup.empty()) return;
+  g.texResult.clear();
+  if (g.esrgan.empty()) return AskDownload(true);
+  ImproveGenerate();
+}
+
 void PaintTextures(Graphics& gr) {
   const RectF viewport(kPanelX, kPanelY + 4, kPanelR - kPanelX, kPanelB - 2 - (kPanelY + 4));
   const GraphicsState view = BeginView(gr, viewport);
@@ -3314,7 +3381,15 @@ void PaintTextures(Graphics& gr) {
   // The first row of the page: how the HD textures are used, Original (1x / Off) to 8x ([textures] replace + hd_scale, as the F1 menu).
   const bool hdOff = HdOriginal();  // 1x: the generated pack stays on disk, nothing is made or retried
   row(kTexScale, 0, 150, L"HD Scale", hdOff ? L"Original (1x / Off)" : std::to_wstring(HdScaleSetting()) + L"x", true);
-  vw.dy = 38.0f;  // everything below is shifted down by one row
+  // Improve textures: the one-press button, at the top so that it is seen without scrolling (right of HD Scale; under it when stacked),
+  // there while it has something to improve (hd_improve.h). Disabled exactly when Generate is.
+  const bool offer = g.hd.method != 1 && !hdOff && hdimprove::Offer(ImproveState());
+  if (offer) {
+    const bool can = !(g.job.running && g.job.job != Job::CheckPackage) && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty();
+    Button(gr, kTexImprove, narrow ? RectF(x, 188, std::min(w, 360.0f), 36) : RectF(x + w + 30, 149, availW - (w + 30), 34), L"Improve textures",
+           0, 1, 20, can, Align::Center, Weight::Primary);
+  }
+  vw.dy = offer && narrow ? 82.0f : 38.0f;  // everything below is shifted down by one row (two with the stacked button)
   gr.TranslateTransform(0.0f, vw.dy);
   // the page's vertical plan (page units): the right-hand block (Scale and Memory) sits beside Method, or below it when stacked; the Method text may need
   // more than its two lines in some languages (dyM: the left column and, stacked, the right block move down by the extra)
@@ -3604,10 +3679,9 @@ void PaintTextures(Graphics& gr) {
     footY = std::max(footY, noteY + noteH + 6.0f);
   }
   // (no Real-ESRGAN found: the footnote says where to get it; three lines at most in every language)
-  const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. Open the GitHub page, download realesrgan-ncnn-vulkan-20220424-windows.zip "
-                                               L"(Releases, v0.2.5.0), then press Import downloaded upscaler and choose the file: the launcher installs it for you. "
-                                               L"Licence: see About. Your disc and files are never sent; the launcher checks GitHub for updates."
-                                             : L"Real-ESRGAN is not included with the game: you install it yourself (see About for its licence). Your disc and "
+  const std::wstring foot = g.esrgan.empty() ? L"Real-ESRGAN is not included with the game. Improve textures downloads it after you confirm, or get it from the GitHub "
+                                               L"page yourself and press Import downloaded upscaler. Licence: see About. Your disc and files are never sent."
+                                             : L"Real-ESRGAN is not included with the game: it was added on this PC (see About for its licence). Your disc and "
                                                L"files are never sent; the launcher only checks GitHub for updates.";
   const float footH = st::PlainHeight(gr, foot, textW, 14) + 6.0f;
   Body(gr, foot, RectF(x, footY, textW, footH), pal.faint, 14);
@@ -3617,8 +3691,8 @@ void PaintTextures(Graphics& gr) {
 
 // The Real-ESRGAN guide: a panel over the HD Textures page (Esc, B or Close returns). Every text is a translated string; the
 // steps are numbered by the code and the heights follow the text (a language may need more lines).
-void PaintGuide(Graphics& gr) {
-  const float x = kIn0 + 16, w = kIn1 - kIn0 - 32;
+// The panel both Real-ESRGAN overlays of the HD Textures page stand on.
+void OverlayPanel(Graphics& gr) {
   const RectF box(kIn0 - 8, 146, kIn1 - kIn0 + 8, 478);
   const float cut = 26;  // the angled corners of the game's panels
   const PointF poly[6] = {{box.X + cut, box.Y}, {box.GetRight(), box.Y}, {box.GetRight(), box.GetBottom() - cut},
@@ -3632,6 +3706,11 @@ void PaintGuide(Graphics& gr) {
   } else {
     st::Popup(gr, box);  // (the other looks have no angled corners)
   }
+}
+
+void PaintGuide(Graphics& gr) {
+  const float x = kIn0 + 16, w = kIn1 - kIn0 - 32;
+  OverlayPanel(gr);
   Section(gr, L"Real-ESRGAN Guide", x, 158, w);
   float y = 192;
   auto text = [&](const std::wstring& s, float indent, ARGB c) {
@@ -3640,8 +3719,8 @@ void PaintGuide(Graphics& gr) {
     Body(gr, s, RectF(x + indent, y, avail, h), c, sz);
     y += h + 5;
   };
-  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: you download release v0.2.5.0 "
-         L"(realesrgan-ncnn-vulkan-20220424-windows.zip) yourself and import it here. It needs a Vulkan graphics card.", 0, pal.text);
+  text(L"Real-ESRGAN is an optional AI upscaler that makes the HD textures sharper. It is not included: Improve textures downloads it after "
+         L"you confirm, or follow these steps to add it yourself. It needs a Vulkan graphics card.", 0, pal.text);
   y += 4;
   const wchar_t* steps[] = {L"In Advanced, press Open GitHub page and download the .zip.",
                             L"Press Import downloaded upscaler and choose that file. Nothing to unzip.",
@@ -3661,6 +3740,31 @@ void PaintGuide(Graphics& gr) {
   text(L"Real-ESRGAN GPU: Automatic redoes black textures on a slower, safer device; Fast always uses the native Vulkan driver.", 0, pal.text);
   text(L"Without Real-ESRGAN the built-in Lanczos filter is used.", 0, pal.dim);
   Button(gr, kGuideClose, RectF(x, 570, 220, 42), L"Close", 0, 0, 21);
+}
+
+// "Download Real-ESRGAN?": what it is, its licence, where it comes from and how big it is. Only Download fetches anything.
+void PaintImproveAsk(Graphics& gr) {
+  const float x = kIn0 + 16, w = kIn1 - kIn0 - 32;
+  OverlayPanel(gr);
+  Section(gr, L"Download Real-ESRGAN?", x, 158, w);
+  float y = 194;
+  auto text = [&](const std::wstring& s, ARGB c) {
+    const float h = st::PlainHeight(gr, s, w, 15) + 2;
+    Body(gr, s, RectF(x, y, w, h), c, 15);
+    y += h + 10;
+  };
+  text(T(L"Real-ESRGAN is an AI upscaler that makes the HD textures sharper. It is not part of the game: it is downloaded only if you press Download. It needs a Vulkan graphics card."), pal.text);
+  text(T(L"Licence: BSD 3-Clause (Xintao Wang). Its program realesrgan-ncnn-vulkan is MIT; the ncnn library inside it is BSD 3-Clause (Tencent). Full texts: THIRD_PARTY_NOTICES.md."), pal.text);
+  text(T(L"Source: the official release v0.2.5.0 of xinntao/Real-ESRGAN on GitHub."), pal.text);
+  text(L"github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/\nrealesrgan-ncnn-vulkan-20220424-windows.zip", pal.dim);
+  text(F(L"Size: about {0} MB to download, about 100 MB of disk. The file is checked (SHA-256) before anything is installed.", {std::to_wstring(hdimprove::kToolMb)}), pal.text);
+  if (g.improveChain)
+    text(F(L"Then the HD textures are made at {0}x and prepared (about {1} GB). You can cancel at any time; press Improve textures again to go on.",
+           {std::to_wstring(HdScaleSetting()), std::to_wstring(diskneed::HdBytes(HdScaleSetting()) / diskneed::kGB)}),
+         pal.orangeHi);
+  Button(gr, kImproveYes, RectF(x, 570, 240, 42), L"Download", 0, 0, 21, true, Align::Center, Weight::Primary);
+  Button(gr, kTexGithub, RectF(x + 256, 570, 280, 42), L"GitHub / Releases", 0, 1, 21);
+  Button(gr, kImproveNo, RectF(x + 552, 570, 220, 42), L"Cancel", 0, 2, 21);
 }
 
 float PaintStorage(Graphics& gr, float y0, int nav);
@@ -3895,7 +3999,7 @@ void PaintAbout(Graphics& gr) {
         L"generation by LLVM (Apache 2.0 with LLVM exceptions). The Play! emulator (BSD 2-Clause) was a reference during "
         L"development; none of it is in the native game.\n"
         L"Optional, not included: HD Textures can use Real-ESRGAN (BSD 3-Clause, Xintao Wang), realesrgan-ncnn-vulkan (MIT) and "
-        L"ncnn (BSD 3-Clause, Tencent) if you install them yourself. Licences: THIRD_PARTY_NOTICES.md.",
+        L"ncnn (BSD 3-Clause, Tencent) once you add them. Licences: THIRD_PARTY_NOTICES.md.",
         0);
   block(L"Legal",
         L"Not affiliated with, sponsored by or endorsed by Electronic Arts or Sony. Need for Speed and Hot Pursuit 2 are "
@@ -4711,7 +4815,7 @@ void PaintPageBody(Graphics& gr) {
     case Page::Controls: PaintControls(gr); PaintSettingsPlate(gr, L"Select a box and press a key or button for it. Esc cancels, Delete clears a key."); break;
     case Page::Saves: PaintSaves(gr); break;
     case Page::Screenshots: PaintScreenshots(gr); break;
-    case Page::Textures: g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
+    case Page::Textures: g.improveAsk ? PaintImproveAsk(gr) : g.guide ? PaintGuide(gr) : PaintTextures(gr); break;
     case Page::Setup: PaintSetup(gr); break;
     case Page::About: PaintAbout(gr); break;
     case Page::Count: break;
@@ -4868,7 +4972,7 @@ void PaintUi(Graphics& gr) {
         break;
       }
   }
-  if (!g.wizard && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide))) FollowFocus();
+  if (!g.wizard && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide && !g.improveAsk))) FollowFocus();
 }
 
 void PaintAll(Graphics& gr) {
@@ -6548,6 +6652,12 @@ void Activate(int id) {
     case kTexFolder: return ChooseEsrganFolder();
     case kTexImport: return ImportEsrgan();
     case kTexGithub: return OpenEsrganGithub();
+    case kTexImprove: return Improve();
+    case kImproveYes: return DownloadUpscaler();
+    case kImproveNo:
+      g.improveAsk = false;
+      g.focus = -1;
+      return;
     case kTexRecycle: return ToggleRecycleImport();
     case kTexGuide:
       g.guide = true;
@@ -6555,7 +6665,7 @@ void Activate(int id) {
       g.focus = kGuideClose;
       return;
     case kGuideClose:
-      g.guide = false;
+      g.guide = g.improveAsk = false;
       g.focus = kTexGuide;
       return;
     case kTexOpen: {
@@ -6778,8 +6888,13 @@ void Input(In in) {
     return;
   }
   if (g.drop.id >= 0) return DropKey(in);  // an open list takes the keys and buttons
+  if (g.improveAsk && in == In::Back) {  // the question closes first: nothing was downloaded
+    g.improveAsk = false;
+    g.focus = -1;
+    return;
+  }
   if (g.guide && in == In::Back) {  // the guide closes first; the focus returns to its button
-    g.guide = false;
+    g.guide = g.improveAsk = false;
     g.focus = kTexGuide;
     return;
   }
@@ -7109,6 +7224,7 @@ void JobDone(Job job) {
       hdEst.valid = false;
       g.texBad = !error.empty();
       g.texResult = error.empty() ? g.job.Status() : error;
+      if (const bool chain = g.improving; g.improving = false, chain && error.empty() && !g.game) return ImproveGenerate();
       return Toast(g.texResult);
     case Job::TextureCache:
       RefreshTextures();
@@ -7337,7 +7453,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g.dirty = true;
         return 0;
       }
-      if (!g.wizard && !g.prompt && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide))) {  // smooth scrolling (the timer eases to the target)
+      if (!g.wizard && !g.prompt && (IsSettingsPage(g.page) || g.page == Page::Controls || g.page == Page::Setup || (g.page == Page::Textures && !g.guide && !g.improveAsk))) {  // smooth scrolling (the timer eases to the target)
         vw.target = std::clamp(vw.target - static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / 120.0f * 54.0f, 0.0f, vw.maxScroll);
         return 0;
       }
@@ -7602,7 +7718,7 @@ int DrawThemeShots(const fs::path* outDir, const CLSID& png) {
         CloseDrop();
         g.prompt = false;
         g.viewer = -1;
-        g.guide = false;
+        g.guide = g.improveAsk = false;
         const bool ps2 = shot == kHomePs2Shot || shot == kSettingsPs2;
         const bool oobeShot = shot >= kOobeLangShot;  // the first-run flow: a valid disc, a 120 Hz display (the extra box is drawn)
         g.wizard = g.oobeOn = oobeShot;
@@ -7827,7 +7943,7 @@ int DrawTransitionShots(const fs::path* outDir, const CLSID& png) {
   g.oobeOn = false;
   g.prompt = false;
   g.viewer = -1;
-  g.guide = false;
+  g.guide = g.improveAsk = false;
   g.cfg.performance = 0;
   ApplyTheme();
   pt.disabled = false;
@@ -7881,6 +7997,10 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures-memory", false, Step::Welcome, Page::Textures, 1, 8},  // (the Video Memory row focused)
       {L"textures-memory-lowvram", false, Step::Welcome, Page::Textures, 1, 2},  // (8x and 4 GB greyed out)
       {L"textures-retry", false, Step::Welcome, Page::Textures, 12},       // made with the built-in filter, Real-ESRGAN added since
+      {L"textures-improve-ask", false, Step::Welcome, Page::Textures, 13},  // the question before the download (from Improve textures)
+      {L"textures-improve-ask-slot", false, Step::Welcome, Page::Textures, 14},  // (from the upscaler card's Download button)
+      {L"textures-improve-downloading", false, Step::Welcome, Page::Textures, 15},
+      {L"textures-improve-failed", false, Step::Welcome, Page::Textures, 16},  // a failed download, the button still there
       // the upscaler manager (ADR 0037), Advanced group open: 7 Custom (UI + World), 8 All, 9 UI only, 10 World only, 11 Off; the last with the tool present
       {L"textures-upscaler-custom", false, Step::Welcome, Page::Textures, 7},  {L"textures-upscaler-all", false, Step::Welcome, Page::Textures, 8},
       {L"textures-upscaler-ui", false, Step::Welcome, Page::Textures, 9},      {L"textures-upscaler-world", false, Step::Welcome, Page::Textures, 10},
@@ -8017,6 +8137,16 @@ int DrawScreens(const fs::path* outDir) {
     g.prepResult.clear();
     g.armed = s.tex == 5 ? kTexClear : -1;
     g.guide = s.tex == 6;
+    g.improveAsk = s.tex == 13 || s.tex == 14;
+    g.improveChain = s.tex == 13;
+    if (g.improveAsk) g.focus = kImproveNo;
+    if (s.tex == 15) g.focus = kJobCancel;
+    if (s.tex == 16) {
+      g.paths.texup = L"hp2-texup.exe";  // (the button is live: it offers the retry)
+      g.cfg.disc = L"D:\\disc";
+      g.texResult = F(L"Download failed: {0}. Check your internet connection and try again.", {L"12007"});
+      g.texBad = true;
+    }
     g.texCache = texcache::Status{};
     if (g.hd.generated) {
       g.pkg = Pkg::Ok;
@@ -8024,6 +8154,14 @@ int DrawScreens(const fs::path* outDir) {
       g.texCache.sources = g.texCache.entries = g.texCache.current = 3274;
       g.texCache.bytes = 2400ull << 20;
       g.texCache.byScale[2] = g.texCache.entries;  // (a 4x pack)
+    }
+    if (s.tex == 15) {
+      g.job.running = true;
+      g.job.job = Job::UpscalerInstall;
+      g.job.fraction = 0.3;
+      g.job.total = 45474481;
+      g.job.bytes = 20000000;
+      g.job.SetStatus(F(L"Downloading {0}...", {L"Real-ESRGAN x4plus"}));
     }
     if (s.tex == 2) {
       g.job.running = true;
@@ -8061,7 +8199,9 @@ int DrawScreens(const fs::path* outDir) {
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
     hdRetry = {};
-    g.guide = false;
+    g.texBad = false;
+    g.job.total = 0;
+    g.guide = g.improveAsk = false;
     g.oobeOn = false;
     g.oobe120 = false;
     g.oobeCtlChosen = false;

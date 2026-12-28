@@ -106,6 +106,8 @@ if(BUILD_TESTING)
   hp2_add_test(test_shortcuts SOURCES tests/test_shortcuts.cpp src/shortcuts.cpp LIBS ole32 shell32 user32)
   target_include_directories(test_shortcuts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # Space checks of the large writes and when HD textures are made by themselves.
+  hp2_add_test(test_hd_improve SOURCES tests/test_hd_improve.cpp)
+  target_include_directories(test_hd_improve PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_disk_need SOURCES tests/test_disk_need.cpp)
   target_include_directories(test_disk_need PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The launcher's job messages all have translations.

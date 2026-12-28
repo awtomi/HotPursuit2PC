@@ -85,8 +85,7 @@ Just want to play? Everything on one page: **[Play](docs/PLAY.md)**.
 - Hit **Play**.
 - Use the launcher for settings with a recommendation for your screen, memory card backups and the screenshot gallery (**F12**).
 - It works with mouse, keyboard or controller.
-- HD textures: for the best quality add **Real-ESRGAN** (free, not included, needs a Vulkan graphics card) **before** you generate them; follow [the step-by-step guide](docs/GETTING-STARTED.md#hd-textures).
-- Optional: the **Nomos8kSC** model (CC BY 4.0), converted on your PC with **Import .pth model...**; same guide.
+- HD textures: for the best quality press **Improve textures** on the HD Textures page. It asks, then downloads **Real-ESRGAN** (free, not included, needs a Vulkan graphics card) and makes the textures; [step-by-step guide](docs/GETTING-STARTED.md#hd-textures).
 - Recommended on a strong GPU: **internal resolution 8x** with **4x Real-ESRGAN textures**.
 - The controller layout can also be switched in the game with **F1**.
 

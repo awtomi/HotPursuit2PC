@@ -181,8 +181,10 @@ TEST(registry_invariants_no_invented_download) {
     if (std::string_view(u.url).size()) CHECK(std::string_view(u.zipSha256).size() == 64);  // never a url without its zip hash
     CHECK(!u.builtin || !Downloadable(u));
   }
-  // nothing is pinned: every entry is import-only (the Download button stays hidden)
-  for (const Upscaler& u : kRegistry) CHECK(!Downloadable(u));
+  // only the tool is pinned (the official Real-ESRGAN release); the others are import-only
+  for (const Upscaler& u : kRegistry) CHECK_EQ(Downloadable(u), std::string_view(u.id) == kX4plus);
+  CHECK(std::string(Find(kX4plus)->url) == "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip");
+  CHECK(std::string(Find(kX4plus)->zipSha256) == "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d");
   CHECK(Find(kBuiltin)->builtin && !Find(kX4plus)->builtin);
   CHECK(Find("nope") == nullptr && IndexOf("nope") == -1);
   // the nomos entry is exactly the allowlisted pair, its runtime the default upscaler

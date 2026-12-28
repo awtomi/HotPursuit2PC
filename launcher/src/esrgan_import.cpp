@@ -19,10 +19,9 @@
 namespace hp2esrgan {
 namespace {
 
-// SHA-256 of the official realesrgan-ncnn-vulkan-*-windows.zip builds. Deliberately EMPTY: no hash is pinned until it has been
-// checked against the project's release page. Every zip is then "unknown build" and the player confirms the import (the hash is
-// shown). To pin a release, add its lower-case hex digest here.
-constexpr std::array<std::string_view, 0> kOfficialSha256 = {};
+// SHA-256 of the official realesrgan-ncnn-vulkan-*-windows.zip builds (the one upscaler_registry.h pins for the download: release v0.2.5.0).
+// Any other zip is "unknown build" and the player confirms the import (the hash is shown).
+constexpr std::array<std::string_view, 1> kOfficialSha256 = {"abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d"};
 
 // ---- CRC-32 ----
 std::uint32_t Crc32(const std::uint8_t* p, std::size_t n, std::uint32_t crc = 0) {

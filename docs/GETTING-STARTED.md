@@ -240,29 +240,35 @@ softer. For the best result add Real-ESRGAN.
 
 #### Add Real-ESRGAN (needed for the best quality)
 
-It is free, and not included with the game. You need a graphics card with **Vulkan** (recent NVIDIA, AMD or Intel
-drivers). No Python and no installer.
+It is free, and not included with the game or the installer. You need a graphics card with **Vulkan** (recent NVIDIA, AMD
+or Intel drivers). No Python and no installer.
 
-**Do this before you generate the HD textures.** So leave the setup's HD textures box unticked. (Already generated?
-See the end of these steps.)
+**The quick way: one button.**
 
-1. In the launcher, open **HD Textures**, open **Advanced** and press **Open GitHub page**. It opens the official
+1. In the launcher, open **HD Textures** and press **Improve textures** (top right).
+2. The launcher shows what it is about to fetch: Real-ESRGAN's licence (BSD 3-Clause), where it comes from (the official
+   release **v0.2.5.0** on GitHub) and its size (about 45 MB). Press **Download**, or **Cancel** and nothing happens.
+3. It downloads the file, checks that it is exactly the expected one (SHA-256), installs it, makes the HD textures and
+   prepares them. **Cancel** stops it at any point; press **Improve textures** again to go on. A download that was stopped
+   or failed starts again from the beginning.
+
+If Real-ESRGAN is already there, the same button makes the HD textures, or redoes only the low-quality ones of a pack made
+without it. The button disappears when there is nothing left to improve.
+
+**By hand** (for example on a PC that is offline):
+
+1. In **HD Textures**, open **Advanced** and press **Open GitHub page**. It opens the official
    [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases).
 2. In release **v0.2.5.0**, download `realesrgan-ncnn-vulkan-20220424-windows.zip` (about 45 MB). Do not unzip it.
-3. Back in **Advanced**, press **Import downloaded upscaler...** and choose that zip.
-4. The launcher says **Unknown build** and shows a SHA-256 code. This is expected with this version: the button now reads
-   **Press again to import (unknown build)**. Press it once more. Only do this for the file you downloaded from the page above.
-5. Check that **Advanced** says **Upscaler: Installed**.
-6. Set **HD Scale** to **4x** and press **Generate HD Textures**. It takes a few minutes (longer at 8x); the page shows an
-   estimate for your PC.
+3. Back in **Advanced**, press **Import downloaded upscaler...** and choose that zip. If the launcher says **Unknown
+   build**, it is not that file: do not import it.
+4. Check that **Advanced** says **Upscaler: Installed**, then press **Improve textures** or **Generate HD Textures**.
 
-Use **Open GitHub page**, not the **GitHub / Releases** button under the upscaler's name: that one opens a different
-repository, whose downloads may not include the model. If you prefer to unzip the file yourself, choose the unzipped folder
-in **Advanced** → **Real-ESRGAN Folder**.
+If you prefer to unzip the file yourself, choose the unzipped folder in **Advanced** → **Real-ESRGAN Folder**.
 
-**Already made HD textures without Real-ESRGAN?** Add it (steps 1–5), keep the same HD Scale, open **Advanced** and press
-**Retry Low-Quality Textures (N)**. Use that button, not **Generate Again**. (If you also want a larger HD Scale, choose
-it and press **Generate Again at Nx** instead.)
+**Already made HD textures without Real-ESRGAN?** Add it and keep the same HD Scale: the page then says how many textures
+were made with the built-in filter, and **Improve textures** (or **Generate Again**) redoes only the low-quality ones.
+Nothing starts by itself. (If you also want a larger HD Scale, choose it first and everything is made again.)
 
 **How to tell it worked:** when the job ends, the message includes "**… upscaled with Real-ESRGAN, … retried, … fell back
 to Lanczos**", with a first number above zero. Then start the game: roads, foliage, rock and car paint look sharper.
@@ -272,7 +278,6 @@ game logos also become sharper.
 **Recommended settings:** Method **From Your Disc**, **HD Scale 4x** (8x only for 4K screens), **Upscale target: All (UI +
 World)** with **Real-ESRGAN x4plus**, **Real-ESRGAN GPU: Automatic (recommended)**. On a strong graphics card, set the
 game's Picture quality to 8x. If Automatic is very slow, try **Fast (native Vulkan)**.
-
 #### Optional: Nomos8kSC (for the 3D world and cars)
 
 A second, free model by Philip Hofmann (Helaman), licence **CC BY 4.0** (credit: "4xNomos8kSC by Helaman, CC BY 4.0"). It

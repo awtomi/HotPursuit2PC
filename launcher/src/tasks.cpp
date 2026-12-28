@@ -950,9 +950,9 @@ bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, con
     std::wstring err;
     switch (r.status) {
       case S::Ok: break;
-      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::Cancelled: err = localSource.empty() && !migrate ? i18n::T(L"Download cancelled. Nothing was changed.") : i18n::T(L"Import cancelled. Nothing was changed."); break;
       case S::NotDownloadable: err = i18n::T(L"This upscaler can only be imported."); break;
-      case S::NetworkFailed: err = i18n::F(L"Download failed: {0}. Try again.", {d}); break;
+      case S::NetworkFailed: err = i18n::F(L"Download failed: {0}. Check your internet connection and try again.", {d}); break;
       case S::UnknownId: err = i18n::T(L"No supported upscale model was found there. Only the models listed by the launcher can be added."); break;
       case S::OpenFailed: err = i18n::T(L"That folder or zip could not be read."); break;
       case S::Corrupt: err = i18n::F(L"The zip is damaged or incomplete ({0}). Download it again.", {d}); break;
@@ -960,7 +960,12 @@ bool StartUpscalerInstall(Progress& pr, const Paths& p, std::string_view id, con
       case S::Unsafe: err = i18n::F(L"The zip contains an unsafe file name ({0}). Nothing was installed.", {d}); break;
       case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {d}); break;
       case S::NotPinned: err = i18n::F(L"{0} cannot be verified yet, so it was not installed.", {d}); break;
-      case S::Mismatch: err = i18n::F(L"{0} is not the expected file (damaged, incomplete or another version). Nothing was installed.", {d}); break;
+      case S::Mismatch:
+        if (localSource.empty() && !migrate && r.detail == L"zip") {
+          err = i18n::T(L"The download is not the official file (SHA-256 differs). Nothing was installed. Try again.");
+          break;
+        }
+        err = i18n::F(L"{0} is not the expected file (damaged, incomplete or another version). Nothing was installed.", {d}); break;
       case S::Incomplete: err = i18n::F(L"This is not the Real-ESRGAN ncnn-vulkan Windows build: {0} is missing.", {d}); break;
       case S::WriteFailed: err = i18n::F(L"The model could not be installed ({0}). Nothing was changed.", {d}); break;
     }

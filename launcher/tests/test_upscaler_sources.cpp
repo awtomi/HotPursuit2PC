@@ -79,7 +79,7 @@ TEST(registry_urls_are_https_github_and_pinned_hashes_are_64_hex) {
     if (u.builtin) CHECK(page.empty() && url.empty());
   }
   // the Real-ESRGAN slot links to the official ncnn-vulkan releases page
-  CHECK(std::string(upscalers::Find(upscalers::kX4plus)->releasesUrl) == "https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases");
+  CHECK(std::string(upscalers::Find(upscalers::kX4plus)->releasesUrl) == "https://github.com/xinntao/Real-ESRGAN/releases");
   CHECK(HasReleasesPage(*upscalers::Find(upscalers::kX4plus)));
   CHECK(!HasReleasesPage(*upscalers::Find(upscalers::kBuiltin)));
 }

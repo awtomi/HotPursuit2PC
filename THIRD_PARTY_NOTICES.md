@@ -103,16 +103,17 @@ The setup program's own texts in six languages come from the translation files o
 ## Optional tools for the HD Textures step: NOT included
 
 The launcher's **HD Textures** page can make a higher-resolution texture pack from the textures your own game collected.
-By default it uses the built-in Lanczos filter (nothing to install). If **you** install the tools below yourself
-(for example the `realesrgan-ncnn-vulkan` release for Windows from the Real-ESRGAN project page) and put them in
-`tools\realesrgan\` next to the launcher or choose their folder in the launcher, it uses them for sharper results.
+By default it uses the built-in Lanczos filter (nothing to install). With the tools below it gives sharper results. The
+launcher can get them for you: **only when you press Improve textures (or Download) and then confirm**, it downloads the
+official `realesrgan-ncnn-vulkan-20220424-windows.zip` from release v0.2.5.0 of
+https://github.com/xinntao/Real-ESRGAN, checks its SHA-256 and unpacks it into the player's data folder
+(`tools\realesrgan-x4plus`). You can instead download it yourself and import it, or choose its folder.
 
-**None of these programs, and none of their model files, is part of this repository or of the release package.** The
-project does not download them and does not distribute them. They are named here because the launcher can call a copy
-that you installed, and because their licences ask that their notices travel with anything that redistributes them: if
-you redistribute your copy, include its own licence files. The summaries below are the standard texts of these licences
-and are given for information; the files that come with your copy are the authoritative ones.
-
+**None of these programs, and none of their model files, is part of this repository, the release zip or the installer.**
+The project does not redistribute them. That official zip holds the program, its models (x4plus among them), a short
+README, sample pictures and Microsoft's OpenMP runtime DLLs (`vcomp140.dll`, `vcomp140d.dll`); it contains **no licence
+file**, so the texts below are given here. They are the standard texts of these licences. If you redistribute your copy,
+include them.
 ### Real-ESRGAN (models and PyTorch code)
 
 - Project: https://github.com/xinntao/Real-ESRGAN, by Xintao Wang and contributors
@@ -233,7 +234,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ncnn also includes third-party code under zlib and BSD licences; see the upstream licence files:
 https://github.com/Tencent/ncnn/blob/master/LICENSE.txt and https://github.com/Tencent/ncnn/tree/master/src (per-file headers).
 
-None of these components is bundled with this project; they are downloaded by the user. The copyright lines above were
+None of these components is bundled with this project; they are downloaded on the user's PC, at the user's request. The copyright lines above were
 checked against the upstream licence files on 2026-11-28:
 https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE,
 https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/blob/master/LICENSE and
@@ -244,5 +245,6 @@ https://github.com/Tencent/ncnn/blob/master/LICENSE.txt.
 - 4xNomos8kSC by Philip Hofmann (Helaman), released 10.05.2023: https://github.com/Phhofm/models/releases/tag/4xNomos8kSC
 - OpenModelDB page: https://openmodeldb.info/models/4x-Nomos8kSC
 - Licence: CC BY 4.0 (attribution required), as stated by the author's own release page above; OpenModelDB agrees.
-- Not part of this repository, the zip or the installer. The user imports a converted ncnn pair with "Add upscale model..."; the launcher
-  accepts it only if its SHA-256 matches the allowlist (`launcher/src/upscale_models.h`). Credit line: "4xNomos8kSC by Helaman, CC BY 4.0".
+- Not part of this repository, the zip or the installer. The user imports the `.pth` file with "Import .pth model..." (converted on the
+  user's PC) or an already converted ncnn pair with "Import ncnn model folder..." (HD Textures page, Advanced); the launcher
+  accepts only files whose SHA-256 matches the allowlist (`launcher/src/upscale_models.h`). Credit line: "4xNomos8kSC by Helaman, CC BY 4.0".

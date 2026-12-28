@@ -240,30 +240,35 @@ suave. Para el mejor resultado añade Real-ESRGAN.
 
 #### Añade Real-ESRGAN (necesario para la mejor calidad)
 
-Es gratis y no viene con el juego. Necesitas una tarjeta gráfica con **Vulkan** (controladores recientes de NVIDIA, AMD o
-Intel). Sin Python y sin instalador.
+Es gratis y no viene con el juego ni con el instalador. Necesitas una tarjeta gráfica con **Vulkan** (controladores
+recientes de NVIDIA, AMD o Intel). Sin Python y sin instalador.
 
-**Hazlo antes de generar las texturas HD.** Así que deja sin marcar la casilla de texturas HD de la configuración. (¿Ya
-las generaste? Mira al final de estos pasos.)
+**La forma rápida: un botón.**
 
-1. En el launcher abre **Texturas HD**, despliega **Avanzado** y pulsa **Abrir página de GitHub**. Abre las
+1. En el launcher abre **Texturas HD** y pulsa **Mejorar texturas** (arriba a la derecha).
+2. El launcher muestra lo que va a descargar: la licencia de Real-ESRGAN (BSD 3-Clause), de dónde viene (la versión
+   oficial **v0.2.5.0** en GitHub) y su tamaño (unos 45 MB). Pulsa **Descargar**, o **Cancelar** y no pasa nada.
+3. Descarga el archivo, comprueba que es exactamente el esperado (SHA-256), lo instala, crea las texturas HD y las
+   prepara. **Cancelar** lo detiene en cualquier momento; pulsa **Mejorar texturas** otra vez para seguir. Una descarga
+   detenida o fallida empieza de nuevo desde el principio.
+
+Si Real-ESRGAN ya está, el mismo botón crea las texturas HD, o rehace solo las de baja calidad de un paquete creado sin él.
+El botón desaparece cuando no queda nada que mejorar.
+
+**A mano** (por ejemplo, en un PC sin conexión):
+
+1. En **Texturas HD**, despliega **Avanzado** y pulsa **Abrir página de GitHub**. Abre las
    [versiones oficiales de Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases).
 2. En la versión **v0.2.5.0**, descarga `realesrgan-ncnn-vulkan-20220424-windows.zip` (unos 45 MB). No lo descomprimas.
-3. De vuelta en **Avanzado**, pulsa **Importar escalador descargado...** y elige ese zip.
-4. El launcher dice **Versión desconocida** y muestra un código SHA-256. Es lo esperado en esta versión: el botón pasa a
-   decir **Pulsa otra vez para importar (versión desconocida)**. Púlsalo otra vez. Hazlo solo con el archivo que
-   descargaste de la página anterior.
-5. Comprueba que **Avanzado** dice **Escalador: instalado**.
-6. Pon **Escala HD** en **4x** y pulsa **Generar texturas HD**. Tarda unos minutos (más a 8x); la página muestra una
-   estimación para tu PC.
+3. De vuelta en **Avanzado**, pulsa **Importar escalador descargado...** y elige ese zip. Si el launcher dice **Versión
+   desconocida**, no es ese archivo: no lo importes.
+4. Comprueba que **Avanzado** dice **Escalador: instalado** y pulsa **Mejorar texturas** o **Generar texturas HD**.
 
-Usa **Abrir página de GitHub**, no el botón **GitHub / Versiones** que está bajo el nombre del escalador: ese abre otro
-repositorio, cuyas descargas pueden no incluir el modelo. Si prefieres descomprimir tú el archivo, elige la carpeta
-descomprimida en **Avanzado** → **Carpeta de Real-ESRGAN**.
+Si prefieres descomprimir tú el archivo, elige la carpeta descomprimida en **Avanzado** → **Carpeta de Real-ESRGAN**.
 
-**¿Ya creaste texturas HD sin Real-ESRGAN?** Añádelo (pasos 1–5), mantén la misma Escala HD, abre **Avanzado** y pulsa
-**Reintentar texturas de baja calidad (N)**. Usa ese botón, no **Generar de nuevo**. (Si además quieres una Escala HD
-mayor, elígela y pulsa **Generar de nuevo a Nx**.)
+**¿Ya creaste texturas HD sin Real-ESRGAN?** Añádelo y mantén la misma Escala HD: la página dice entonces cuántas
+texturas se hicieron con el filtro integrado, y **Mejorar texturas** (o **Generar de nuevo**) rehace solo las de baja
+calidad. Nada empieza solo. (Si además quieres una Escala HD mayor, elígela antes y se vuelve a crear todo.)
 
 **Cómo saber que funcionó:** al terminar, el mensaje incluye "**… escaladas con Real-ESRGAN, … reintentadas, … pasaron a
 Lanczos**", con el primer número mayor que cero. Después arranca el juego: asfalto, vegetación, roca y pintura de los
@@ -273,7 +278,6 @@ el filtro integrado. Los cinco logotipos del juego también se ven más nítidos
 **Ajustes recomendados:** método **Desde tu disco**, **Escala HD 4x** (8x solo para pantallas 4K), **Destino de escalado:
 Todo (IU + mundo)** con **Real-ESRGAN x4plus**, **GPU de Real-ESRGAN: Automático (recomendado)**. Con una tarjeta gráfica
 potente, pon la calidad de imagen del juego en 8x. Si Automático va muy lento, prueba **Rápido (Vulkan nativo)**.
-
 #### Opcional: Nomos8kSC (para el mundo 3D y los coches)
 
 Un segundo modelo gratuito de Philip Hofmann (Helaman), licencia **CC BY 4.0** (crédito: "4xNomos8kSC by Helaman, CC BY
