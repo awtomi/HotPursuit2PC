@@ -28,6 +28,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ### Fixed
 - One long frame less in a race: cached textures that are no longer used are given back a few at a time instead of thousands at once.
+- Fewer long frames in the heaviest moments of a race: less processor time per triangle, so other work on the PC is felt less.
 - 16:9 race display: the stars fly into their holes and the lit X stays with its strip, the wrong-way icon glides into place without a jump, and the radar squares under the mirror are evenly spaced.
 - 16:9, arrest picture: the REC mark, date, time and stars panel stand at the screen edges.
 - 16:9 menus: on several screen changes the first picture of the new screen is no longer laid out as the old one (a gap in the Select Track thumbnail strip, the corner logo at its 4:3 place).
