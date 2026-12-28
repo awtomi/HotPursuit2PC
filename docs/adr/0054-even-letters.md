@@ -14,15 +14,17 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
 - **Drawing.** `glyph_shape.cpp` turns the outlines into one signed distance texture an atlas (8 samples a texel, 9D21 4). The shader
   (`GlyphShape`) takes the fill's edge at distance 0 and the outline's at the atlas's own median width, one output pixel wide each.
 - **Places.** `glyph_space.h` reads the pen back from a line's quads and the font's table in the game's memory (found by its name hash,
-  copied, checked), puts the letters on exact places, corrects pairs more than a fifth off the usual white (at most 0.23 of the
-  capital height) and shares the correction over the line, whose width stays. Race clocks keep ten-texel slots, separators get six.
+  copied, checked; its kerning, keyed by the letter before, is what the game steps by), puts the letters on exact places, corrects pairs more than a fifth off the usual white (at most 0.23 of the
+  capital height) and shares the correction over the line, whose width stays. Race clocks keep ten-texel slots, separators get six,
+  the last digit stays in place.
 - **Nothing is held back.** Letters go into the batch as before; when the line ends, or the batch is drawn, their vertices already in
   the batch are rewritten (`SettleText`). Drawing order, batches and state do not change.
 - **Fallback.** Anything missing (font, table, a letter that does not fit, a quad that is not a whole letter, below about 1.6 output
   pixels a texel, that is 1x and 2x) leaves the text as before. The TM sign keeps its atlas picture. `HP2_GLYPH_SHAPES=0` turns the
   change off, `HP2_GLYPH_SPACING=0` only the places; `HP2_FONT_SHARP=0` and `text_sharp=0` (PlayStation 2 Native Edition) include it.
 - **Nothing copyrighted is stored here.** The repository holds numbers only (scales, slants, widths). The fitted italic is kept in the
-  player's data folder (`cache\letters.bin`), bound to the atlas by checksum.
+  player's data folder (`cache\letters.bin`), bound to the atlas by checksum. The launcher makes it as the end of Prepare
+  (`hp2-texup --letters`, the same code and the same bytes); without it the game's first start does.
 
 ## Cost by design (not yet measured)
 - Everything is prepared once a run on two lowest-priority threads. The italic's fit is minutes long, once ever, then read back.
