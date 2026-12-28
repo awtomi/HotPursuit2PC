@@ -5265,7 +5265,7 @@ bool ReadDepth(std::uint32_t bp, int x, int y, int w, int h, std::vector<std::ui
 
 std::uint64_t DrawSerial() { return g_drawSerial; }
 
-// HP2_BUSTED_LOG=1: per colour read-back stats into <exe>.log (max 30 lines) and the first 3 reads per page as PPM (max 6 files)
+// HP2_BUSTED_LOG=1: per colour read-back stats into the game log and PPM pictures in <data>\busted (a rolling set of 40)
 void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   if (!BustedOn()) return;
   const std::vector<std::uint32_t>& px = *r.px;
@@ -5302,10 +5302,11 @@ void BustedLogRead(const ColorRead& r, int usedRows, u64 drawSerial) {
   const int step = std::max(1, (r.w + 639) / 640);
   const int ow = r.w / step, oh = r.h / step;
   std::error_code ec;
-  std::filesystem::create_directories("D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted", ec);
-  char name[256];
-  std::snprintf(name, sizeof name, "D:\\Claude Files\\WIP\\HotPursuit2PC\\.cache\\scratch\\busted\\colorread_%02d.ppm", slot);
-  if (FILE* f = std::fopen(name, "wb")) {
+  const std::filesystem::path dir = userdata::Root() / L"busted";  // beside the game log, not a fixed folder of one PC
+  std::filesystem::create_directories(dir, ec);
+  wchar_t name[32];
+  std::swprintf(name, 32, L"colorread_%02d.ppm", slot);
+  if (FILE* f = _wfopen((dir / name).c_str(), L"wb")) {
     ++files;
     std::fprintf(f, "P6\n%d %d\n255\n", ow, oh);
     std::vector<unsigned char> row(static_cast<std::size_t>(ow) * 3);
