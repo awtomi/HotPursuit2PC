@@ -49,7 +49,6 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy smoke or dust: a picture that has not changed is no longer copied and presented again while the next frame is being drawn. With an overlay that hooks Present (RTSS and the like) those repeats could turn a slow frame into a freeze of 100 to 300 ms.
 - Video memory no longer grows to about 2 GB at 8x when the game clears its video memory in small pieces (seen after an arrest camera): those buffers start small and are freed when unused.
 - Automatic resolution finds its way back to the chosen scale after a cloud (it asked for a GPU frame time that reads about a whole frame at any scale), waits longer each time a step up has to be taken back, and steps down again sooner when one step is not enough.
-- The road no longer flickers pale and dark in races. One of the two frame buffers could be switched to another alpha format by an ordinary texture, and stayed that way. Every other blend that uses the frame's alpha was affected too.
 - The launcher no longer restores a memory card backup while the game is running.
 - Saving a second time over an existing save works: opening the save folder was answered as denied.
 - The memory card is written safely: an interrupted write leaves the previous save as it was, and the replaced save is kept in `saves\_previous`. Before the first change of each run the whole card is also copied to `saves\backups` (before saving), the newest 10 of which are kept and can be restored in the launcher. Overwriting no longer grows `saves\_deleted`.
