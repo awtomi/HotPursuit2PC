@@ -4573,7 +4573,12 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   // Sharp HUD art (report 107) is known by its exact content alone: found before the depth, shape and pack rules below, which are
   // for glyphs (the game draws some of this art where those rules do not look).
   static const bool artSharp = [] { const char* v = std::getenv("HP2_ART_SHARP"); return !v || std::atoi(v) != 0; }();
-  if (artSharp && texup::IsSharpArtSize(tex.w, tex.h)) {  // (3D textures have these sizes too: one map lookup per primitive for them)
+  // 3D textures have these sizes too, and most of a race's triangles repeat the last one's texture: the answer is on its entry, so the
+  // entry is looked up once per texture change (one lookup per triangle was 1.5 ms of a race's refresh, report 125). An entry keeps
+  // its texels allocated, so within one epoch the address names the same texture.
+  static const u32* artSeen = nullptr;
+  static u64 artSeenEpoch = 0;
+  if (artSharp && !(tex.pix.get() == artSeen && g_texturesEpoch == artSeenEpoch) && texup::IsSharpArtSize(tex.w, tex.h)) {
     auto at = g_textures.find(tex.pix.get());
     if (at == g_textures.end() || !at->second.artChecked) {
       float artHd[4];
@@ -4584,6 +4589,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       at->second.artChecked = true;
       if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex, at->second.fullHash));
     }
+    if (at != g_textures.end()) artSeen = tex.pix.get(), artSeenEpoch = g_texturesEpoch;
   }
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
