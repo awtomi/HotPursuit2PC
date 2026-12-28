@@ -25,6 +25,7 @@
 #include "shader_cache.h"
 #include "stall_record.h"
 #include "texture_pack.h"
+#include "texture_trim.h"
 #include "upscale.h"
 #include "sharp_art.h"
 #include "userdata.h"
@@ -1102,6 +1103,16 @@ u64 g_clock = 0;
 // Change counters for the per-primitive memos (GpuTexture in gs.cpp, Add): bumped wherever what they remember can change.
 u64 g_targetEpoch = 1;    // targets / depth buffers created or dropped, a target covering more rows
 u64 g_texturesEpoch = 1;  // g_textures entries created, erased or given another replacement
+textrim::Queue<const u32*> g_trim;  // textures not used for a while, listed once there are too many; their decoded buffers go with them
+bool IdleTexture(const GpuTexture& e) { return g_clock - e.used > 120; }
+void TrimTextures() {  // between frames: one slice of them
+  if (g_trim.Empty()) return;
+  const std::size_t gone = g_trim.Step(g_textures, textrim::kSlice, IdleTexture, [](GpuTexture& e) {
+    Release(e.srv);  // (a replacement stays in g_hdTextures)
+    Release(e.tex);
+  });
+  if (gone) ++g_texturesEpoch;
+}
 // Texture pack uploads by outcome (reported with the stats), and HP2_TEX_TRACE=1: game texture slots whose texels went
 // from a texture with a replacement to a near copy without one (or back) - textures that would switch between the HD and
 // the original look while the game draws the same thing.
@@ -2076,17 +2087,7 @@ ID3D11ShaderResourceView* GetTexture(const Texture& t, float hd[4]) {
     ++(e.hdSrv ? g_pack.hd : e.pending ? g_pack.loading : g_pack.none);
     if (trace) TraceSlot(t, e);
   }
-  if (g_textures.size() > 3000) {  // forget textures not used for a while (their decoded buffers go with them)
-    ++g_texturesEpoch;
-    for (auto it = g_textures.begin(); it != g_textures.end();)
-      if (g_clock - it->second.used > 120 && it->second.srv != e.srv) {
-        Release(it->second.srv);  // (a replacement stays in g_hdTextures)
-        Release(it->second.tex);
-        it = g_textures.erase(it);
-      } else {
-        ++it;
-      }
-  }
+  if (g_textures.size() > textrim::kLimit) g_trim.Fill(g_textures, IdleTexture);  // (TrimTextures forgets them, a slice per refresh)
   std::memcpy(hd, e.hd, sizeof e.hd);
   return e.hdSrv ? e.hdSrv : e.srv;
 }
@@ -4574,7 +4575,12 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
   // Sharp HUD art (report 107) is known by its exact content alone: found before the depth, shape and pack rules below, which are
   // for glyphs (the game draws some of this art where those rules do not look).
   static const bool artSharp = [] { const char* v = std::getenv("HP2_ART_SHARP"); return !v || std::atoi(v) != 0; }();
-  if (artSharp && texup::IsSharpArtSize(tex.w, tex.h)) {  // (3D textures have these sizes too: one map lookup per primitive for them)
+  // 3D textures have these sizes too, and most of a race's triangles repeat the last one's texture: the answer is on its entry, so the
+  // entry is looked up once per texture change (one lookup per triangle was 1.5 ms of a race's refresh, report 125). An entry keeps
+  // its texels allocated, so within one epoch the address names the same texture.
+  static const u32* artSeen = nullptr;
+  static u64 artSeenEpoch = 0;
+  if (artSharp && !(tex.pix.get() == artSeen && g_texturesEpoch == artSeenEpoch) && texup::IsSharpArtSize(tex.w, tex.h)) {
     auto at = g_textures.find(tex.pix.get());
     if (at == g_textures.end() || !at->second.artChecked) {
       float artHd[4];
@@ -4585,6 +4591,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
       at->second.artChecked = true;
       if (at->second.sharpFont == 0) at->second.sharpFont = static_cast<std::uint8_t>(FindArt(tex, at->second.fullHash));
     }
+    if (at != g_textures.end()) artSeen = tex.pix.get(), artSeenEpoch = g_texturesEpoch;
   }
   float zlo = g[0].z;
   for (int i = 1; i < n; ++i) zlo = std::min(zlo, g[i].z);
@@ -5068,6 +5075,7 @@ bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh) {
   texpack::FrameEnd();
   ApplyHdReload();
   EvictHd();
+  TrimTextures();
   static const bool everyRefresh = std::getenv("HP2_PRESENT_REPEAT") != nullptr;
   static repeat::Shown last;  // (g_newest holds its copy)
   const GsLockGuard lock;
