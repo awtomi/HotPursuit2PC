@@ -265,8 +265,9 @@ KOFI-END -->
 
 ## Geplante Meilensteine
 
-- **v0.6.0 — Ray-Tracing- / Path-Tracing-Forschung:** Machbarkeitsstudie und experimentelle hardwarebeschleunigte Beleuchtung/Reflexionen durch Abfangen von Pre-VU1-Geometrie und -Matrizen (`hp2code.dll`) auf kompatiblen GPUs.
+- **v0.6.0 — Schärfere Rennanzeige, 16:9-Korrekturen und flüssigere Rennen:** schärferer Text und neu gezeichnete HUD-Grafiken, Korrekturen für 16:9, weniger verlorene Bilder und Ruckler, sichereres Schreiben der Memory Card und eine klare Ablehnung nicht unterstützter Discs.
 - **v0.7.0 — Multi-Region- und Demo-Disc-Unterstützung (ein Ziel, noch nicht verfügbar):** Kompatibilität mit allen Handelsversionen (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asien/Japan/Korea**) sowie **PS2-Demo-Discs** (Einzel-, Magazin-/OPM- und Kiosk-Demos) durch `SYSTEM.CNF`-Erkennung und signaturbasierte Patch-Tabellen.
+- **Später (noch ohne Versionsnummer) — Ray-Tracing- / Path-Tracing-Forschung:** Machbarkeitsstudie und experimentelle hardwarebeschleunigte Beleuchtung/Reflexionen durch Abfangen von Pre-VU1-Geometrie und -Matrizen (`hp2code.dll`) auf kompatiblen GPUs.
 
 ## Langfristiger Support
 

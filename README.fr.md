@@ -261,8 +261,9 @@ KOFI-END -->
 
 ## Feuille de Route
 
-- **v0.6.0 — Recherche Ray Tracing / Path Tracing :** Étude de faisabilité et implémentation expérimentale d'éclairage et de reflets accélérés par le matériel via l'interception de la géométrie et des matrices pré-VU1 (`hp2code.dll`) sur les GPU compatibles.
+- **v0.6.0 — Affichage de course plus net, corrections 16:9 et courses plus fluides :** texte plus net et éléments du HUD redessinés, corrections en 16:9, moins d'images perdues et de saccades, écriture plus sûre de la memory card et refus explicite des disques non pris en charge.
 - **v0.7.0 — Support Multi-Régions et Disques Démo (un objectif, pas encore disponible) :** Compatibilité avec toutes les éditions commerciales (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asie/Japon/Corée**) et les **disques Démo PS2** (démos autonomes, magazines/OPM et bornes) grâce à la détection d'exécutable via `SYSTEM.CNF` et aux tables de correctifs par signature.
+- **Plus tard (sans numéro de version pour l'instant) — Recherche Ray Tracing / Path Tracing :** Étude de faisabilité et implémentation expérimentale d'éclairage et de reflets accélérés par le matériel via l'interception de la géométrie et des matrices pré-VU1 (`hp2code.dll`) sur les GPU compatibles.
 
 ## Support à long terme
 

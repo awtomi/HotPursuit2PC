@@ -216,8 +216,9 @@ KOFI-END -->
 
 ## Future Roadmap
 
-- **v0.6.0 — Ray Tracing / Path Tracing Research:** Feasibility study and experimental hardware-accelerated lighting/reflections by intercepting pre-VU1 world-space geometry and matrices (`hp2code.dll`) on compatible GPUs.
+- **v0.6.0 — Sharper race display, 16:9 fixes, smoother races:** sharper text and redrawn HUD art, 16:9 fixes, fewer dropped frames and stutters, safer memory card writing, and a clear refusal of unsupported discs.
 - **v0.7.0 — Multi-Region & Demo Disc Support (a goal, not available yet):** compatibility with all commercial releases (**USA `SLUS-20362`**, **Europe/PAL `SLES-50731`**, **Asia/Japan/Korea**) and **PS2 Demo discs** (standalone, magazine/OPM, and kiosk discs) via `SYSTEM.CNF` executable detection and signature-based patch tables.
+- **Later (no version number yet) — Ray Tracing / Path Tracing Research:** Feasibility study and experimental hardware-accelerated lighting/reflections by intercepting pre-VU1 world-space geometry and matrices (`hp2code.dll`) on compatible GPUs.
 
 ## Feedback & Bug Reports
 

@@ -257,8 +257,9 @@ KOFI-END -->
 
 ## Metas a Futuro
 
-- **v0.6.0 — Investigación de Ray Tracing / Path Tracing:** Estudio de viabilidad e implementación experimental de iluminación y reflejos acelerados por hardware interceptando geometría y matrices previas a VU1 (`hp2code.dll`) en GPUs compatibles.
+- **v0.6.0 — Información en carrera más nítida, arreglos en 16:9 y carreras más fluidas:** texto más nítido y gráficos del HUD redibujados, arreglos en 16:9, menos fotogramas perdidos y tirones, escritura más segura de la memory card y rechazo claro de los discos no compatibles.
 - **v0.7.0 — Soporte Multi-Región y Discos Demo (un objetivo, todavía no disponible):** Compatibilidad con todas las variantes comerciales del juego (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asia/Japón/Corea**) y **discos Demo de PS2** (demos individuales, revistas/OPM y kiosco) mediante detección de ejecutable por `SYSTEM.CNF` y tablas de parches por firma.
+- **Más adelante (todavía sin número de versión) — Investigación de Ray Tracing / Path Tracing:** Estudio de viabilidad e implementación experimental de iluminación y reflejos acelerados por hardware interceptando geometría y matrices previas a VU1 (`hp2code.dll`) en GPUs compatibles.
 
 ## Soporte a largo plazo
 
