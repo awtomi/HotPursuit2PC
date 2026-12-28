@@ -27,6 +27,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Heavy dust or smoke is drawn at half the internal resolution and laid over the full picture (4x and up), so that 8x can be kept through a full-screen cloud. On by default; cloud edges against nearer objects look slightly different. Turn it off with Low-resolution dust (F1 menu, Performance, or the launcher), or `[graphics] lowres_dust=0` in hp2native.ini.
 
 ### Fixed
+- One long frame less in a race: cached textures that are no longer used are given back a few at a time instead of thousands at once.
 - 16:9 race display: the stars fly into their holes and the lit X stays with its strip, the wrong-way icon glides into place without a jump, and the radar squares under the mirror are evenly spaced.
 - 16:9, arrest picture: the REC mark, date, time and stars panel stand at the screen edges.
 - 16:9 menus: on several screen changes the first picture of the new screen is no longer laid out as the old one (a gap in the Select Track thumbnail strip, the corner logo at its 4:3 place).
