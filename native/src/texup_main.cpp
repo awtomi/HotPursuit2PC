@@ -43,6 +43,7 @@
 #include "hd_quality.h"
 #include "hwinfo.h"
 #include "logo_art.h"
+#include "logo_geom.h"
 #include "tex_cache.h"
 #include "texup_health.h"
 #include "texture_pack.h"
@@ -832,12 +833,22 @@ int wmain(int argc, wchar_t** argv) {
   };
   // An existing result: is it made again (--upgrade: a lower scale; --retry-low-quality: its record says it is weak, or has none;
   // --retry-model-change: made by another model than --method wants now)? `oldScale` gets its scale (for the _to_delete folder).
-  const auto needsWork = [&](const std::wstring& name, std::uint32_t& oldScale) {
+  const std::function<bool(const std::wstring&, std::uint32_t&)> needsWork = [&](const std::wstring& name, std::uint32_t& oldScale) {
     oldScale = 0;
     const bool logo = logosOn && logoOf(name);
     if (logo) {  // a recorded file from before the logo pass is made again (one without a record may be the player's: kept)
       const hdquality::Entry* e = hdquality::Find(quality, hdquality::KeyOf(name));
-      if (e && e->cls != texup::kLogoClass) {
+      bool again = e && e->cls != texup::kLogoClass;
+      if (e && !again) {  // a loading logo is needed again to make its menu logo (logo_geom.h)
+        const std::string menuKey = texup::logogeom::MenuKeyOf(hdquality::KeyOf(name));
+        if (!menuKey.empty()) {
+          const std::wstring menu = std::wstring(menuKey.begin(), menuKey.end()) + L".png";
+          std::uint32_t menuScale = 0;
+          again = (only.empty() || _wcsnicmp(menu.c_str(), only.c_str(), only.size()) == 0) && fs::exists(in / menu, ec) &&
+                  (!fs::exists(out / menu, ec) || needsWork(menu, menuScale));
+        }
+      }
+      if (again) {
         oldScale = FileScale(out / name, name);
         if (!oldScale) oldScale = e->scale;
         return true;
@@ -1063,6 +1074,23 @@ int wmain(int argc, wchar_t** argv) {
   std::vector<texup::Model> modelOfJob;
   for (const Job& j : allTool) modelOfJob.push_back(j.model);
   const std::vector<texup::ModelGroup> groups = texup::GroupByModel(modelOfJob);
+  // The logos' letters (logo_geom.h): a menu logo is finished after its loading logo, from the same straightened artwork. All logos
+  // use the Std model, so both are always in the same group.
+  struct MenuLogo {
+    std::wstring name;
+    std::vector<std::uint32_t> big, bgra;
+    std::uint32_t w = 0, h = 0;
+    const char* result = "";
+    std::string device;
+  };
+  std::mutex logoMx;  // the three below
+  std::unordered_map<std::string, texup::logogeom::Straight> straightLogos;
+  std::unordered_set<std::string> weakLogos;  // loading logos the model gave no usable result for
+  std::vector<MenuLogo> menuLogos;
+  const auto noteLogo = [&](const std::wstring& name, const std::string& why) {
+    std::fwprintf(stderr, L"%ls: letters not straightened: %hs\n", name.c_str(), why.c_str());
+    note(name + L": letters not straightened: " + std::wstring(why.begin(), why.end()));
+  };
   for (const texup::ModelGroup& grp : groups) {
     forTool.clear();
     for (const std::size_t id : grp.ids) forTool.push_back(std::move(allTool[id]));
@@ -1330,6 +1358,16 @@ int wmain(int argc, wchar_t** argv) {
       return hw::Verdict::Ok;
     };
     // CPU stage 2: colour restore, enlargement to the asked scale, alpha, the file
+    const auto finished1 = [&](std::uint32_t w, std::uint32_t h) {  // one texture is done: counters and progress
+      toolDone.fetch_add(1);
+      toolPxDone.fetch_add(static_cast<std::uint64_t>(w) * h);
+      {
+        std::lock_guard<std::mutex> lock(mx);
+        const std::size_t d = before + std::min(++finished, forTool.size());
+        if (progress && d > peak) peak = d, report(d);
+      }
+      emitWork(false);
+    };
     hooks.finish = [&](std::size_t k, hw::Verdict v) {
       const Job& j = forTool[k];
       const std::uint32_t rw = j.w * 4, rh = j.h * 4;
@@ -1344,6 +1382,29 @@ int wmain(int argc, wchar_t** argv) {
       if (j.logo) {  // always 4x, then the small print again
         big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
         texup::RepairLogo(*j.logo, big, j.bgra, j.w, j.h);
+        const std::string key = j.logo->key;
+        if (v == hw::Verdict::Ok && !texup::logogeom::LoadingKeyOf(key).empty()) {  // a menu logo: finished after the pipeline
+          MenuLogo m;
+          m.name = j.name, m.big = std::move(big), m.w = j.w, m.h = j.h, m.result = texup::ResultWord(j.model);
+          m.device = st[k].viaRetry || (gpu >= 0 && gpu == safeGpu) ? "safe-d3d12" : gpu >= 0 ? "native-" + std::to_string(gpu) : "tool-default";
+          m.bgra = std::move(forTool[k].bgra);
+          std::vector<std::uint32_t>().swap(st[k].plain);
+          std::lock_guard<std::mutex> lock(logoMx);
+          menuLogos.push_back(std::move(m));
+          return;
+        }
+        if (v == hw::Verdict::Ok) {
+          texup::logogeom::Straight straight;
+          std::string why;
+          if (!texup::logogeom::StraightenLogo(key, big, j.bgra, static_cast<int>(j.w), static_cast<int>(j.h), straight, &why)) noteLogo(j.name, why);
+          else if (!texup::logogeom::MenuKeyOf(key).empty()) {
+            std::lock_guard<std::mutex> lock(logoMx);
+            straightLogos[key] = std::move(straight);
+          }
+        } else {
+          std::lock_guard<std::mutex> lock(logoMx);
+          weakLogos.insert(key);
+        }
       } else if (scale == 8)  // the model's 4x result, then 2x Lanczos; alpha straight to 8x
         big = texup::WithAlpha(texup::Upscale(rgb, rw, rh, 2, texup::Filter::Lanczos), texup::Upscale(j.bgra, j.w, j.h, 8, texup::Filter::Bilinear));
       else {
@@ -1357,17 +1418,31 @@ int wmain(int argc, wchar_t** argv) {
       std::vector<std::uint32_t>().swap(st[k].rgb);  // (what this texture held is freed now)
       std::vector<std::uint32_t>().swap(st[k].plain);
       std::vector<std::uint32_t>().swap(forTool[k].bgra);
-      toolDone.fetch_add(1);
-      toolPxDone.fetch_add(static_cast<std::uint64_t>(j.w) * j.h);
-      {
-        std::lock_guard<std::mutex> lock(mx);
-        const std::size_t d = before + std::min(++finished, forTool.size());
-        if (progress && d > peak) peak = d, report(d);
-      }
-      emitWork(false);
+      finished1(j.w, j.h);
     };
     const ULONGLONG pipeStart = GetTickCount64();
     const hw::PipelineStats ps = hw::RunBatchPipeline(forTool.size(), batches, hooks);
+    for (MenuLogo& m : menuLogos) {  // (this thread only: the pipeline is over)
+      const std::string key = hdquality::KeyOf(m.name), from = texup::logogeom::LoadingKeyOf(key);
+      const auto straight = straightLogos.find(from);
+      const char* cls = texup::kLogoClass;
+      if (straight != straightLogos.end()) {
+        std::string why;
+        if (!texup::logogeom::StraightenMenu(key, m.big, m.bgra, static_cast<int>(m.w), static_cast<int>(m.h), straight->second, &why)) noteLogo(m.name, why);
+      } else {
+        // Its loading logo was left out by --only, or the model failed on it: this file is written without the straight letters, as a
+        // logo of the class before, so the next generation makes both again. (Not on this disc, the player's own file, or letters that
+        // cannot be found: the next run would find the same, so it stays.)
+        const std::wstring file = std::wstring(from.begin(), from.end()) + L".png";
+        const bool leftOut = !only.empty() && _wcsnicmp(file.c_str(), only.c_str(), only.size()) != 0 && fs::exists(in / file, ec) &&
+                             (!fs::exists(out / file, ec) || hdquality::Find(quality, from));
+        if (leftOut || weakLogos.count(from)) cls = texup::kLogoClassBefore;
+      }
+      if (finish(m.name, std::move(m.big), m.w * texup::kLogoScale, m.h * texup::kLogoScale, cls, m.result, m.device, texup::kLogoScale)) bump(made);
+      else bump(failed);
+      finished1(m.w, m.h);
+    }
+    menuLogos.clear();
     secGpu += gpuSeconds;
     runCount += ps.runs;
     secFinish += phaseSec(pipeStart);

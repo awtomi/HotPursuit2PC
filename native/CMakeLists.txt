@@ -68,7 +68,7 @@ endif()
 # Texture packs (ADR 0018): hp2-texup makes a pack from the textures the game dumped, on the player's PC (classic filters).
 # The prepared texture cache (ADR 0024): `hp2-texup --prebuild` (and the game's --prebuild-textures) makes it from the pack.
 set(HP2_TEXPACK_SOURCES src/userdata.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/upscale.cpp src/upscale_class.cpp)
-add_executable(hp2-texup src/texup_main.cpp ${HP2_TEXPACK_SOURCES})
+add_executable(hp2-texup src/texup_main.cpp src/logo_geom.cpp ${HP2_TEXPACK_SOURCES})
 target_link_libraries(hp2-texup PRIVATE hp2_build_flags hp2assets ole32 windowscodecs gdi32)  # gdi32: the logos' redrawn small print (logo_art.h)
 if(BUILD_TESTING)
   hp2_add_test(test_texture_pack SOURCES tests/test_texture_pack.cpp ${HP2_TEXPACK_SOURCES} LIBS ole32 windowscodecs)
@@ -81,6 +81,12 @@ if(BUILD_TESTING)
   target_include_directories(test_sharp_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_logo_art SOURCES tests/test_logo_art.cpp src/upscale.cpp LIBS gdi32)  # the five logos: names, TM and copyright redraw, record rule (made-up pixels)
   target_include_directories(test_logo_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_logo_geom SOURCES tests/test_logo_geom.cpp src/logo_geom.cpp)  # the logos' straight letters (made-up pixels)
+  target_include_directories(test_logo_geom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # developer tool, never shipped: runs logo_geom on pictures from the developer's own disc and compares with a reference folder
+  add_executable(hp2-logo-geom-compare tests/logo_geom_compare.cpp src/logo_geom.cpp ${HP2_TEXPACK_SOURCES})
+  target_include_directories(hp2-logo-geom-compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(hp2-logo-geom-compare PRIVATE hp2_build_flags hp2assets ole32 windowscodecs)
   hp2_add_test(test_upscale_class SOURCES tests/test_upscale_class.cpp src/upscale_class.cpp src/upscale.cpp)  # model classifier cascade, stats, override table parser
   target_include_directories(test_upscale_class PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_upscale_method SOURCES tests/test_upscale_method.cpp)  # --method / --models-dir parsing, model resolution, grouping per model

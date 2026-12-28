@@ -23,7 +23,8 @@
 namespace texup {
 
 inline constexpr std::uint32_t kLogoScale = 4;          // always, whatever the pack's scale
-inline constexpr const char* kLogoClass = "logo1";      // the quality record's class: any other one means the file is from before
+inline constexpr const char* kLogoClass = "logo2";      // the quality record's class: any other one means the file is from before
+inline constexpr const char* kLogoClassBefore = "logo1";  // small print redrawn, letters as the model left them (logo_geom.h not run)
 
 struct LogoArt {
   const char* key;               // <hash>-<w>x<h>: the original's file name without ".png"
