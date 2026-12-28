@@ -9,6 +9,7 @@
 #include "gs_gpu.h"
 #include "gs_lowres.h"
 #include "present_repeat.h"
+#include "prim_fast.h"
 #include "scale_hold.h"
 
 #include "channel_copy.h"
@@ -50,6 +51,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <set>
 #include <unordered_set>
@@ -3133,26 +3135,48 @@ struct KeyMemo {
   int scale = 0, aniso = 0;
   u64 targetEpoch = 0, texturesEpoch = 0, clock = 0;
   Key key;
+  u64 serial = 0;  // names the content of `key`: counted up at each store
 };
 KeyMemo g_keyMemo;
+primfast::BatchSerial g_batchSerial;  // what g_key is proven equal to (prim_fast.h)
+primfast::Check g_keyCheck;  // HP2_PRIM_CHECK
+u64 g_keyTriangles = 0;       // ... triangles among what it compared
+
+// HP2_PRIM_CHECK: after a primitive whose key is memoised went into the batch, the batch's key against one made from scratch
+// (MakeKey past the memo, the taps from these vertices). Kept or not, stored or not: the primitive is drawn with g_key.
+__declspec(noinline) void CheckKey(const State& st, const Texture& tex, const GpuVertex* v, int n, float maxZ) {
+  Key full;
+  bool same = MakeKey(st, tex, full);
+  if (same) {
+    full.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, full.c.hd[2], maxZ);
+    if (full.frontEnd) full.c.hd[2] = FrontEndTaps(full.c.hd[2], v, n);
+    same = SameKey(full, g_key);
+  }
+  g_keyTriangles += static_cast<u64>(n / 3);
+  if (g_keyCheck.Count(same))
+    NoteForLog("prim-check: batch key " + std::to_string(g_keyCheck.checked) + " primitives compared (" + std::to_string(g_keyTriangles) +
+               " triangles), " + std::to_string(g_keyCheck.mismatches) + " mismatches");
+}
 
 void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
   static const bool noMemo = std::getenv("HP2_NO_DRAW_MEMO") != nullptr;
   static const bool verify = std::getenv("HP2_VERIFY_CACHES") != nullptr;
-  Key k;
+  std::optional<Key> own;  // this primitive's key, made only when the batch's key cannot be kept (a Key is ~300 bytes to set up)
   KeyMemo& m = g_keyMemo;
   const bool hit = !noMemo && m.valid && std::memcmp(&m.st, &st, sizeof st) == 0 && m.pix == tex.pix.get() && m.palette == tex.palette && m.w == tex.w && m.h == tex.h &&
                    m.target == tex.target && m.scale == g_scale && m.aniso == g_aniso.load() && m.targetEpoch == g_targetEpoch &&
                    m.texturesEpoch == g_texturesEpoch && m.clock == g_clock;
+  bool memoHolds = hit;  // the memo's key is this primitive's (the taps apart)
   if (hit) {
-    k = m.key;
+    if (!primfast::g_on) own.emplace(m.key);  // (fast: copied below, and only when the batch's key is not it already)
     if (verify) {
       Key fresh;
       perf::Add(perf::g.verifyChecks, 1);
-      if (!MakeKey(st, tex, fresh) || !SameKey(fresh, k)) perf::Add(perf::g.verifyMismatches, 1);
+      if (!MakeKey(st, tex, fresh) || !SameKey(fresh, m.key)) perf::Add(perf::g.verifyMismatches, 1);
     }
   } else {
     m.valid = false;
+    Key& k = own.emplace();
     if (!MakeKey(st, tex, k)) return;
     if (!noMemo) {
       bool settled = true;
@@ -3174,30 +3198,49 @@ void Add(const State& st, const Texture& tex, const GpuVertex* v, int n) {
         m.texturesEpoch = g_texturesEpoch;
         m.clock = g_clock;
         m.key = k;
+        ++m.serial;
+        memoHolds = true;
       }
     }
   }
   float maxY = 0;  // rows the primitive reaches (inside the scissor): the GS memory the target now stands for
   float maxZ = 0;
   for (int i = 0; i < n; ++i) maxY = std::max(maxY, v[i].y), maxZ = std::max(maxZ, v[i].z);
-  k.c.hd[2] = gpuscale::HdTapsForDepth(g_hdFilter, k.c.hd[2], maxZ);  // (by the vertices, so not part of the memoised key)
-  if (k.frontEnd) [[unlikely]] k.c.hd[2] = FrontEndTaps(k.c.hd[2], v, n);
-  const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(k.scissor.bottom / g_scale));
+  const Key& base = hit ? m.key : *own;  // (the taps are by the vertices, so not part of the memoised key)
+  float taps = gpuscale::HdTapsForDepth(g_hdFilter, base.c.hd[2], maxZ);
+  if (base.frontEnd) [[unlikely]] taps = FrontEndTaps(taps, v, n);
+  // Kept: the open batch's key is this primitive's already (prim_fast.h), so it is neither copied nor compared.
+  const bool kept = primfast::g_on && g_batchSerial.Keeps(hit, !g_verts.empty(), m.serial, taps, g_key.c.hd[2]);
+  if (!kept) {
+    if (hit && primfast::g_on) own.emplace(m.key);
+    own->c.hd[2] = taps;
+  }
+  const Key& use = kept ? g_key : *own;  // (equal in every field read below)
+  const int rows = std::min(static_cast<int>(maxY) + 1, static_cast<int>(use.scissor.bottom / g_scale));
   // (rows below the texture: a taller one first; GrowTarget / GrowDepth draw the pending batch before they swap textures)
-  if (rows > k.rt->rows) GrowTarget(k.rt, rows);
-  if (k.ds && k.ds->rows < std::min(k.rt->rows, k.ds->h)) GrowDepth(k.ds, k.rt->rows);
-  if (!g_verts.empty() && (!SameKey(k, g_key) || g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices)) Flush();
-  if (g_verts.empty()) g_key = k;
-  if (const int used = std::min(rows, k.rt->h); used > k.rt->usedRows) {  // (CoversPages answers change with it)
-    k.rt->usedRows = used;
+  Target* const rt = use.rt;
+  Depth* const ds = use.ds;
+  if (rows > rt->rows) GrowTarget(rt, rows);
+  if (ds && ds->rows < std::min(rt->rows, ds->h)) GrowDepth(ds, rt->rows);
+  g_batchSerial.Join(
+      g_key, own, kept, memoHolds, m.serial, [] { return !g_verts.empty(); }, [](const Key& a) { return !SameKey(a, g_key); },
+      [n] { return g_verts.size() + static_cast<std::size_t>(n) > kMaxVertices; },
+      [](const Key&) { Flush(); },  // (the argument: the primitive's key, for a Flush that takes the next one; never &*own, empty while kept)
+      [&] {  // (drawn just above: stored again, as the full way does)
+        own.emplace(m.key);
+        own->c.hd[2] = taps;
+      });
+  if (const int used = std::min(rows, rt->h); used > rt->usedRows) {  // (CoversPages answers change with it)
+    rt->usedRows = used;
     ++g_targetEpoch;
   }
-  ++k.rt->drawSerial;
-  k.rt->lastDraw = g_drawSerial + 1;
-  k.rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
+  ++rt->drawSerial;
+  rt->lastDraw = g_drawSerial + 1;
+  rt->lastUsed = g_clock;  // (a memoised key skips FindTarget, but only within the refresh that looked it up)
   ++g_drawSerial;
   g_verts.insert(g_verts.end(), v, v + n);
   ++g_count.prims;
+  if (primfast::Checking() && memoHolds) CheckKey(st, tex, v, n, maxZ);
 }
 
 }  // namespace
@@ -4145,10 +4188,27 @@ void FrontEndClip(State& st, const Texture& tex, float xa, float xb, float ya, f
   st.scissor = (st.scissor & ~0x07FF0000ull) | (447ull << 16);
 }
 
+// The box of a primitive as it came in (report 97): Triangle and Sprite work it out once and hand it to HudEdges as well, unless a
+// rule has moved the vertices since. g_handOver.moved: set where a rule writes them and can still leave the primitive to the rules
+// after it (SelectCarWide growing the podium); every other rule that writes them answers true, and HudEdges is not reached.
+struct Box {
+  float x0, x1, y0, y1;
+};
+primfast::HandOver g_handOver;
+
 void Bounds(const GpuVertex* g, int n, float& x0, float& x1, float& y0, float& y1) {  // (before anything moves it)
   x0 = x1 = g[0].x;
   y0 = y1 = g[0].y;
   for (int i = 1; i < n; ++i) { x0 = std::min(x0, g[i].x); x1 = std::max(x1, g[i].x); y0 = std::min(y0, g[i].y); y1 = std::max(y1, g[i].y); }
+}
+
+// HP2_PRIM_CHECK: the box handed over is, bit for bit, the box of the vertices as they are now.
+__declspec(noinline) void CheckBox(const GpuVertex* g, int n, const Box& box) {
+  static primfast::Check check;
+  Box now;
+  Bounds(g, n, now.x0, now.x1, now.y0, now.y1);
+  if (check.Count(std::memcmp(&now, &box, sizeof box) == 0))
+    NoteForLog("prim-check: box " + std::to_string(check.checked) + " checked, " + std::to_string(check.mismatches) + " mismatches");
 }
 
 // The strips queued for the primitive just added (drawn with `drawn`, its final state): filtered like it.
@@ -4170,11 +4230,12 @@ bool IsWrongWaySign(const Texture& tex) {
   return sign;
 }
 
-void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
+void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n, const Box* known) {  // (a moved quad also widens the scissor: the game's clips the squeezed band)
   static const bool sharp = [] { const char* e = std::getenv("HP2_HUD_SHARP"); return !e || std::atoi(e) != 0; }();
   if (!g_hudEdges && !sharp) return;
-  float xa = g[0].x, xb = g[0].x;
-  for (int i = 1; i < n; ++i) {
+  if (known && primfast::Checking()) CheckBox(g, n, *known);
+  float xa = known ? known->x0 : g[0].x, xb = known ? known->x1 : g[0].x;
+  for (int i = 1; !known && i < n; ++i) {
     xa = std::min(xa, g[i].x);
     xb = std::max(xb, g[i].x);
   }
@@ -4223,8 +4284,8 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n) {  // (a moved
   static const bool menuSharp = [] { const char* e = std::getenv("HP2_MENU_SHARP"); return !e || std::atoi(e) != 0; }();
   if (sharp && (menuSharp || !UiFrameNow())) st.scissor |= kHudSharpBit;
   if (!g_hudEdges) return;
-  float ya2 = g[0].y, yb2 = g[0].y;
-  for (int i = 1; i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
+  float ya2 = known ? known->y0 : g[0].y, yb2 = known ? known->y1 : g[0].y;
+  for (int i = 1; !known && i < n; ++i) { ya2 = std::min(ya2, g[i].y); yb2 = std::max(yb2, g[i].y); }
   if (gpuscale::IsBandPanel(xa, xb, ya2, yb2, 512.f)) {
     if (!RecodedFrame()) g_menuPanelClock = g_frames + 1;  // (a menu screen: until a few presents after the last panel)
     ExtendToEdges(st, g, n);         // and the panel fills the wider frame (Starting Grid, pause: no 4:3 stripe)
@@ -4388,6 +4449,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
         g[i].a = 0.f;  // (outer vertices fade to A = 0: no vertical cut against the black margins; no clamp, which smeared a dark edge texel)
         if (fst) g[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
         else g[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
+        g_handOver.moved = true;
       }
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     }
@@ -4725,6 +4787,8 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 3, gx0, gx1, gy0, gy1);
+  const Box box = {gx0, gx1, gy0, gy1};
+  g_handOver.moved = false;
   const char* path = "hud";
   // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
   const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
@@ -4740,7 +4804,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   } else if (FeGrid(s2, tex, g, 3)) { path = "fegrid";
   } else if (HalfOfAxisQuad(g) && UiAnchor(s2, tex, g, 3)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 3);
+    HudEdges(s2, tex, g, 3, g_handOver.Known(primfast::g_on, box));
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   if (HalfOfAxisQuad(g)) NavCapture(st, tex, g, 3);
@@ -4767,6 +4831,8 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   State s2 = st;
   float gx0, gx1, gy0, gy1;
   Bounds(g, 6, gx0, gx1, gy0, gy1);
+  const Box box = {gx0, gx1, gy0, gy1};
+  g_handOver.moved = false;
   if (tex.palette && gx1 - gx0 >= 512.f) g_recodedClock = g_clock + 1;
   const char* path = "hud";
 #ifdef HP2_AUTOPILOT
@@ -4780,7 +4846,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   } else if (FeGrid(s2, tex, g, 6)) { path = "fegrid";
   } else if (UiAnchor(s2, tex, g, 6)) { path = "uianchor";
   } else {
-    HudEdges(s2, tex, g, 6);
+    HudEdges(s2, tex, g, 6, g_handOver.Known(primfast::g_on, box));
     FrontEndClip(s2, tex, gx0, gx1, gy0, gy1);
   }
   NavCapture(st, tex, g, 6);

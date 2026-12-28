@@ -1,7 +1,9 @@
 #include "gs.h"
 #include "present_repeat.h"
 #include "screen_state.h"
+#include "prim_fast.h"
 #include <map>
+#include <optional>
 
 #include "adapter_pick.h"
 #include "app_identity.h"
@@ -105,6 +107,9 @@ struct Ticks {
   Ticks(const Ticks&) = delete;
   Ticks& operator=(const Ticks&) = delete;
 };
+// GS set-up (report 97): timed once per vertex packet (DoGifPacket, GS thread), not twice per vertex; the clock reads in Kick were
+// ~2 per vertex. A vertex written outside a packet (GIF paths 2 and 3) is still timed on its own. HP2_PRIM_FAST=0: per vertex.
+bool g_timedPacket = false;  // the running packet is timed, Kick is inside it
 
 u64 g_pageVersion[512] = {};  // bumped on every write into an 8 KB page of local memory (texture cache)
 u64 g_memEpoch = 1;           // bumped wherever a page version is (any write into local memory): the per-primitive texture memo (GpuTexture)
@@ -2674,18 +2679,25 @@ void ReadBufferRows(u32 bp, u32 bw, int y, int h, std::vector<u32>& rgba) {  // 
   for (u32 r = 0; r < static_cast<u32>(h); ++r)
     for (u32 x = 0; x < w; ++x) rgba[static_cast<std::size_t>(r) * w + x] = ReadPixel(CT32, bp, bw, x, static_cast<u32>(y) + r);
 }
-gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
-  gpu::Texture t;
-  if (!((g_prim >> 4) & 1)) return t;
+// The answer is by reference (no copy of its two shared_ptrs per primitive): it stays as it is until the next call of this function.
+// fresh: past the memo, the full way (HP2_PRIM_CHECK; HP2_VERIFY_CACHES does the same and compares here).
+const gpu::Texture& GpuTexture(bool fresh = false) {  // a GPU target when TEX0 names one, else the decoded texture of the CPU cache
+  static const gpu::Texture untextured;
+  if (!((g_prim >> 4) & 1)) return untextured;
   const Ctx& c = g_ctx[(g_prim >> 9) & 1];
   if (gpu::IsTarget(c.tex0)) {
-    t.target = true;
-    return t;
+    static const gpu::Texture target = [] {
+      gpu::Texture x;
+      x.target = true;
+      return x;
+    }();
+    return target;
   }
   if (gpu::IsIndexedTarget(c.tex0)) {
-    t.target = true;
-    t.palette = PaletteColours(c);
-    return t;
+    static gpu::Texture indexed;
+    indexed.target = true;
+    indexed.palette = PaletteColours(c);
+    return indexed;
   }
   // A primitive that uses the texture state of the one before it (the same TEX0 and TEXA, no write into local memory, no palette load,
   // no change to the GPU's targets in between) gets that answer again: the decode lookup and the target coverage test are skipped.
@@ -2712,10 +2724,11 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
     u64 gen = 0;
     hit = gpu::CachedReadGen(memo.pages, gen) && gen == memo.readGen;
   }
-  if (hit && !verify) {
+  if (hit && !verify && !fresh) {
     if (memo.what[0]) gpu::Note(memo.what);
     return memo.result;
   }
+  gpu::Texture t;
   const TexCache* tcp = &GetTexture(c);
   char what[96] = {};
   u64 readSerial = 0, readGen = 0;
@@ -2735,12 +2748,12 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
       static std::map<u32, std::pair<u64, u64>> stored;  // target (page, width, 16-bit) -> (generation, page-version sum after its store)
       const auto key = [](const gpu::ColorRead& r) { return r.page | (r.fbw << 16) | (r.is16 ? 1u << 31 : 0u); };
       const u64 sumNow = PageVersionSum(tcp->pageList);
-      bool fresh = false;
+      bool unstored = false;
       for (const gpu::ColorRead& r : reads) {
         const auto it = stored.find(key(r));
-        if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) fresh = true;
+        if (it == stored.end() || it->second.first != r.gen || it->second.second != sumNow) unstored = true;
       }
-      if (fresh) {
+      if (unstored) {
         const auto t0 = std::chrono::steady_clock::now();
         DrawBarrier();
         for (const gpu::ColorRead& r : reads) StoreTargetColor(r);
@@ -2876,14 +2889,18 @@ gpu::Texture GpuTexture() {  // a GPU target when TEX0 names one, else the decod
   if (readGen) memo.pages = tcp->pageList;
   memo.result = t;
   std::memcpy(memo.what, what, sizeof what);
-  return t;
+  return memo.result;
 }
 // Development: HP2_DRAW_LOG=1 writes each distinct blended, textured state the GPU renderer draws (texture format and
 // size, alpha registers, the texture's alpha range, the primitive's screen size and colour) to .cache/native/draw_log.txt.
 u64 g_smokeCount = 0, g_sceneCount = 0;
 double g_smokeAlpha = 0, g_smokeArea = 0;
-void LogGpuDraw(const char* kind, const gpu::State& st, const gpu::Texture& tex, float w, float h, const Vertex& c) {
+int DrawLogMode() {
   static const int on = getenv("HP2_DRAW_LOG") ? atoi(getenv("HP2_DRAW_LOG")) : 0;  // 2: every draw into frame pages >= 384
+  return on;
+}
+void LogGpuDraw(const char* kind, const gpu::State& st, const gpu::Texture& tex, float w, float h, const Vertex& c) {
+  const int on = DrawLogMode();
   if (on == 4) {  // per refresh while HP2_PRIMLOG_AT runs: flat blended 8-bit quads (smoke, dust) summed, written by DoPresent
     if (g_primLog && (st.frame & 0x1FF) < 384) ++g_sceneCount;
     if (g_primLog && (st.prim & 0x5F) == 0x54 && ((st.tex0 >> 20) & 0x3F) == T8 && ((st.frame >> 16) & 0x3F) == 8) {  // (main view)
@@ -3029,6 +3046,21 @@ inline void CountRareState() {
   }
 }
 
+// HP2_PRIM_CHECK: the answer the triangle is drawn with against one worked out anew, past the memo (the same texels, palette and
+// flags; texels compared by content when the buffers differ). Textured triangles only.
+bool SameWords(const std::shared_ptr<const u32[]>& a, const std::shared_ptr<const u32[]>& b, std::size_t count) {
+  return a == b || (a && b && std::memcmp(a.get(), b.get(), count * 4) == 0);
+}
+__declspec(noinline) void CheckTexture(const gpu::Texture& drawn) {
+  if (!((g_prim >> 4) & 1)) return;
+  static primfast::Check check;
+  const gpu::Texture& full = GpuTexture(true);
+  const bool same = drawn.w == full.w && drawn.h == full.h && drawn.target == full.target && drawn.noPack == full.noPack && drawn.slot == full.slot &&
+                    SameWords(drawn.pix, full.pix, static_cast<std::size_t>(full.w) * full.h) && SameWords(drawn.palette, full.palette, 256);
+  if (check.Count(same))
+    gpu::NoteForLog("prim-check: texture " + std::to_string(check.checked) + " triangles compared, " + std::to_string(check.mismatches) + " mismatches");
+}
+
 void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool flat) {
   CountRareState();
   static const bool skip = getenv("HP2_NOGS") != nullptr;  // development: measure the rest of the runtime without rasterising
@@ -3036,9 +3068,14 @@ void DrawTriangle(const Vertex& v0, const Vertex& v1_, const Vertex& v2_, bool f
   if (gpu::Enabled()) {
     const gpu::Vertex v[3] = {GpuVertex(v0, flat ? v2_ : v0), GpuVertex(v1_, flat ? v2_ : v1_), GpuVertex(v2_, v2_)};
     const gpu::State st = GpuState();
-    const gpu::Texture tex = GpuTexture();
-    LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
-               static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
+    const gpu::Texture& answer = GpuTexture();
+    std::optional<gpu::Texture> copy;  // HP2_PRIM_FAST=0: by value, as before; HP2_PRIM_CHECK: to compare after the triangle
+    if (!primfast::g_on || primfast::Checking()) copy.emplace(answer);
+    const gpu::Texture& tex = copy ? *copy : answer;
+    if (primfast::Checking()) CheckTexture(*copy);
+    if (!primfast::g_on || DrawLogMode() != 0)  // (the box of the three vertices is for the log alone)
+      LogGpuDraw("tri", st, tex, static_cast<float>(std::max({v0.x, v1_.x, v2_.x}) - std::min({v0.x, v1_.x, v2_.x})) / 16.0f,
+                 static_cast<float>(std::max({v0.y, v1_.y, v2_.y}) - std::min({v0.y, v1_.y, v2_.y})) / 16.0f, v2_);
     ProbeTextures(st, tex, v);
     gpu::Triangle(st, tex, v);
     return;
@@ -3185,7 +3222,8 @@ Vertex MakeVertex(u64 xyz, bool hasF) {
 
 // draw=false (XYZ3/XYZF3): the vertex is queued but no primitive is emitted (the vertex-kick is only XYZ2/XYZF2).
 void Kick(bool hasF, u64 xyz, bool draw) {
-  Ticks timer(g_stats.drawTicks);
+  std::optional<Ticks> timer;
+  if (!g_timedPacket) timer.emplace(g_stats.drawTicks);
   const u32 type = static_cast<u32>(g_prim & 7);
   const bool flat = ((g_prim >> 3) & 1) == 0;
   Vertex v = MakeVertex(xyz, hasF);
@@ -4000,6 +4038,11 @@ void DoRgbaPacked(u32 rgba) {
 }
 
 void DoGifPacket(const u8* d, std::size_t bytes) {
+  std::optional<Ticks> packetTimer;  // register decode and every primitive of the packet (a path-1 packet carries no image data)
+  if (primfast::g_on) {
+    packetTimer.emplace(g_stats.drawTicks);
+    g_timedPacket = true;
+  }
   u32 nloop = 0, nreg = 0, flg = 0, index = 0;
   u64 regs = 0, imageLeft = 0;
   for (std::size_t pos = 0; pos + 16 <= bytes; pos += 16) {
@@ -4050,6 +4093,7 @@ void DoGifPacket(const u8* d, std::size_t bytes) {
       }
     }
   }
+  g_timedPacket = false;
 }
 
 #pragma warning(push)
