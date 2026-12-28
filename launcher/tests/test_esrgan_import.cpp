@@ -193,7 +193,8 @@ TEST(esrgan_sha256) {
   CHECK(Sha256Hex(e.dir / "abc.bin", hex));
   CHECK(hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   CHECK(!Sha256Hex(e.dir / "missing.bin", hex));
-  CHECK(!IsKnownOfficial(hex));  // no hash is pinned
+  CHECK(!IsKnownOfficial(hex));
+  CHECK(IsKnownOfficial("abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d"));  // the pinned release
 }
 
 TEST(esrgan_valid_layout_installs) {

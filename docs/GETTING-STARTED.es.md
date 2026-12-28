@@ -222,6 +222,86 @@ El launcher y el menú de ajustes del juego están en inglés, español, portugu
 primera vez siguen el idioma de tu Windows; cámbialo en el launcher en **Ajustes → Idioma** o en el juego con **F1**. Los
 textos propios del juego siguen en inglés: así viene el disco norteamericano.
 
+### Texturas HD
+
+Las texturas HD se crean en tu PC, a partir de tu propio disco, en la página **Texturas HD** del launcher. La primera
+configuración **no** las inicia: su última pantalla tiene la casilla **Crear texturas HD mientras no juegas**, sin marcar.
+
+- **Generar texturas HD** las crea (puedes parar, jugar y continuar después). Fuera de la configuración, el launcher también
+  empieza solo cuando vuelve a preparar el juego y aún no hay texturas HD.
+- **Escala HD**: 2x, **4x (recomendado)** u 8x (8x necesita 6 GB de memoria de vídeo y 20 GB libres). El paquete completo
+  ocupa cerca de 1 GB a 2x (estimado), 4 GB a 4x y 17 GB a 8x. Si la cambias después, el botón dice **Generar de nuevo a Nx**.
+- **Texturas HD** (método): **Desde tu disco** (por defecto, la mejor calidad), **Tiempo real** (se crean mientras juegas) o
+  **Ambas**.
+- **Borrar texturas HD** (en **Avanzado**, pulsa dos veces) borra solo lo que el launcher puede volver a crear desde tu disco.
+
+Sin descargar nada extra tienes el filtro integrado: tarda segundos y no exige una tarjeta gráfica especial, pero es más
+suave. Para el mejor resultado añade Real-ESRGAN.
+
+#### Añade Real-ESRGAN (necesario para la mejor calidad)
+
+Es gratis y no viene con el juego ni con el instalador. Necesitas una tarjeta gráfica con **Vulkan** (controladores
+recientes de NVIDIA, AMD o Intel). Sin Python y sin instalador.
+
+**La forma rápida: un botón.**
+
+1. En el launcher abre **Texturas HD** y pulsa **Mejorar texturas** (arriba a la derecha).
+2. El launcher muestra lo que va a descargar: la licencia de Real-ESRGAN (BSD 3-Clause), de dónde viene (la versión
+   oficial **v0.2.5.0** en GitHub) y su tamaño (unos 45 MB). Pulsa **Descargar**, o **Cancelar** y no pasa nada.
+3. Descarga el archivo, comprueba que es exactamente el esperado (SHA-256), lo instala, crea las texturas HD y las
+   prepara. **Cancelar** lo detiene en cualquier momento; pulsa **Mejorar texturas** otra vez para seguir. Una descarga
+   detenida o fallida empieza de nuevo desde el principio.
+
+Si Real-ESRGAN ya está, el mismo botón crea las texturas HD, o rehace solo las de baja calidad de un paquete creado sin él.
+El botón desaparece cuando no queda nada que mejorar.
+
+**A mano** (por ejemplo, en un PC sin conexión):
+
+1. En **Texturas HD**, despliega **Avanzado** y pulsa **Abrir página de GitHub**. Abre las
+   [versiones oficiales de Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases).
+2. En la versión **v0.2.5.0**, descarga `realesrgan-ncnn-vulkan-20220424-windows.zip` (unos 45 MB). No lo descomprimas.
+3. De vuelta en **Avanzado**, pulsa **Importar escalador descargado...** y elige ese zip. Si el launcher dice **Versión
+   desconocida**, no es ese archivo: no lo importes.
+4. Comprueba que **Avanzado** dice **Escalador: instalado** y pulsa **Mejorar texturas** o **Generar texturas HD**.
+
+Si prefieres descomprimir tú el archivo, elige la carpeta descomprimida en **Avanzado** → **Carpeta de Real-ESRGAN**.
+
+**¿Ya creaste texturas HD sin Real-ESRGAN?** Añádelo y mantén la misma Escala HD: la página dice entonces cuántas
+texturas se hicieron con el filtro integrado, y **Mejorar texturas** (o **Generar de nuevo**) rehace solo las de baja
+calidad. Nada empieza solo. (Si además quieres una Escala HD mayor, elígela antes y se vuelve a crear todo.)
+
+**Cómo saber que funcionó:** al terminar, el mensaje incluye "**… escaladas con Real-ESRGAN, … reintentadas, … pasaron a
+Lanczos**", con el primer número mayor que cero. Después arranca el juego: asfalto, vegetación, roca y pintura de los
+coches se ven más nítidos. El arte de colores planos de menús e indicadores y las texturas recortadas usan a propósito
+el filtro integrado. Los cinco logotipos del juego también se ven más nítidos.
+
+**Ajustes recomendados:** método **Desde tu disco**, **Escala HD 4x** (8x solo para pantallas 4K), **Destino de escalado:
+Todo (IU + mundo)** con **Real-ESRGAN x4plus**, **GPU de Real-ESRGAN: Automático (recomendado)**. Con una tarjeta gráfica
+potente, pon la calidad de imagen del juego en 8x. Si Automático va muy lento, prueba **Rápido (Vulkan nativo)**.
+#### Opcional: Nomos8kSC (para el mundo 3D y los coches)
+
+Un segundo modelo gratuito de Philip Hofmann (Helaman), licencia **CC BY 4.0** (crédito: "4xNomos8kSC by Helaman, CC BY
+4.0"). Necesita Real-ESRGAN (arriba) para funcionar. No viene incluido, y la descarga es un archivo PyTorch `.pth` que hay
+que convertir en tu PC. La conversión se ha probado poco en equipos reales; sáltatelo si quieres el camino simple.
+
+1. En **Avanzado**, pulsa **Abrir página de OpenModelDB (Nomos8kSC)** ([página](https://openmodeldb.info/models/4x-Nomos8kSC);
+   la publicación del autor está [aquí](https://github.com/Phhofm/models/releases/tag/4xNomos8kSC)) y descarga
+   `4xNomos8kSC.pth` (unos 67 MB).
+2. Pulsa **Importar modelo .pth...** y elige ese archivo. Solo se acepta ese archivo exacto.
+3. La conversión necesita Python, PyTorch, spandrel y pnnx:
+   - **No los tienes:** el launcher pregunta **¿Descargar las herramientas temporales de Python?** y antes lista cada
+     archivo. Unos 195 MB de descarga y 800 MB en disco (estimado). Pulsa **Sí**; al terminar ofrece borrarlas.
+   - **Ya los tienes:** instala [PyTorch](https://pytorch.org) y spandrel (`pip install spandrel`), consigue
+     [pnnx](https://github.com/pnnx/pnnx/releases) y ponlos en el `PATH`, o define `python_path` y `pnnx_path` en
+     `[textures]` de `launcher.ini`.
+4. La línea del modelo pasa a decir **Instalado** (quizá con **Convertido en local**).
+5. Pon **Destino de escalado** en **Todo (IU + mundo)** y **Escalador** en **Auto (por textura)**: el launcher elige
+   Real-ESRGAN o Nomos para cada textura.
+6. Pulsa **Generar texturas HD**, o **Generar de nuevo** si ya las hiciste con Real-ESRGAN.
+
+Licencias: Real-ESRGAN BSD 3-Clause (Xintao Wang), realesrgan-ncnn-vulkan MIT, ncnn BSD 3-Clause (Tencent), 4xNomos8kSC
+CC BY 4.0; ver [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
 ### Salir
 
 **F1 → Salir del juego** (púlsalo dos veces para confirmar), o **Alt+F4**.

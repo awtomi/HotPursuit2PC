@@ -1,6 +1,6 @@
 // Upscaler install flow (upscaler_install.h): download behind an injected fake file source (no network), SHA-256 verification, staging, the
 // swap that keeps the previous install, install.ini written last, import of a local zip / folder, cancel, unsafe names, state probing.
-// Synthetic files only; the registry entries are injected (the real table pins no url or hash).
+// Synthetic files; the registry entries are injected, except where the real pinned Real-ESRGAN entry is checked (with a fake source).
 #include <process.h>
 
 #include <atomic>
@@ -292,11 +292,44 @@ TEST(network_error_is_retried_once_then_reported) {
   Drop(data2.parent_path());
 }
 
+// The real pinned entry behind a fake source: any other bytes are refused and set aside, nothing is installed.
+TEST(pinned_real_esrgan_rejects_other_bytes) {
+  const fs::path data = Scratch("pinbad") / "data";
+  FakeSource src{F().toolZip};
+  Options o = Opts(data, "realesrgan-x4plus", &src);
+  o.table = upscalers::kRegistry;
+  const Result r = Install(o);
+  CHECK(r.status == Status::Mismatch);
+  CHECK_EQ(src.calls, 1);
+  CHECK(Exists(r.rejected));
+  CHECK(!Exists(data / "tools" / "realesrgan-x4plus"));
+  Drop(data.parent_path());
+}
+
+// The official zip itself, when HP2_ESRGAN_ZIP names a local copy: the pinned hash, the unpack and the check of the content.
+// Nothing from it is run. Skipped without the variable.
+TEST(pinned_real_esrgan_installs_the_official_zip) {
+  const wchar_t* env = _wgetenv(L"HP2_ESRGAN_ZIP");
+  if (!env || !*env) {
+    std::puts("skipped: HP2_ESRGAN_ZIP not set");
+    return;
+  }
+  const fs::path data = Scratch("pinok") / "data";
+  FakeSource src{fs::path(env)};
+  Options o = Opts(data, "realesrgan-x4plus", &src);
+  o.table = upscalers::kRegistry;
+  const Result r = Install(o);
+  CHECK(r.status == Status::Ok);
+  CHECK(hp2esrgan::ValidateInstall(data / "tools" / "realesrgan-x4plus"));
+  CHECK(!FindToolExe(PlacesOf(data)).empty());
+  Drop(data.parent_path());
+}
+
 TEST(entries_without_a_pinned_url_or_hash_are_not_downloadable) {
   const fs::path data = Scratch("nodl") / "data";
   FakeSource src{F().toolZip};
-  Options o = Opts(data, "realesrgan-x4plus", &src);
-  o.table = upscalers::kRegistry;  // the real registry: nothing pinned
+  Options o = Opts(data, "nomos8ksc", &src);
+  o.table = upscalers::kRegistry;  // the real registry: the Nomos pair has no download
   CHECK(Install(o).status == Status::NotDownloadable);
   CHECK_EQ(src.calls, 0);  // the file source is never asked
   Options b = Opts(data, "builtin", &src);
@@ -304,6 +337,7 @@ TEST(entries_without_a_pinned_url_or_hash_are_not_downloadable) {
   Options u = Opts(data, "no-such", &src);
   CHECK(Install(u).status == Status::UnknownId);
   Options noFn = Opts(data, "realesrgan-x4plus", nullptr);  // pinned but no download function: still no download
+  noFn.table = upscalers::kRegistry;
   CHECK(Install(noFn).status == Status::NotDownloadable);
   Drop(data.parent_path());
 }

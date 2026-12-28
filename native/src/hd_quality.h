@@ -197,6 +197,7 @@ struct Summary {
   std::uint32_t fallback = 0;    // result lanczos-fallback or missing
   std::uint32_t rejected = 0;    // result rejected
   std::uint32_t lowerScale = 0;  // recorded at a scale below the target
+  std::uint32_t builtinOnly = 0;  // result "low" (made without the upscaler) that a retry with it would really improve
 };
 
 inline Summary CountLowQuality(const std::filesystem::path& originalsDir, const std::filesystem::path& replaceDir, std::uint32_t targetScale) {
@@ -219,6 +220,8 @@ inline Summary CountLowQuality(const std::filesystem::path& originalsDir, const 
     if (e->result == "lanczos-fallback" || e->result == "missing") ++s.fallback;
     if (e->result == "rejected") ++s.rejected;
     if (e->scale < TargetFor(*e, targetScale)) ++s.lowerScale;
+    // (a side under 16 px stays Lanczos whatever is installed: counting it would keep the launcher's offer up for good)
+    if (e->result == "low" && w >= 16 && h >= 16) ++s.builtinOnly;
   }
   return s;
 }

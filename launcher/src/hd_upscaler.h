@@ -89,6 +89,18 @@ inline std::wstring MethodArgs(Method effective, const std::wstring& modelsDirQu
 }
 inline const wchar_t* kRetryModelChange = L" --retry-model-change";
 
+// ---- textures made before the upscaler was there ----
+// The HD Textures page offers, outside Advanced, to redo them: only for a From Your Disc / Both pack at the chosen scale (another
+// scale makes everything again anyway), when the next run would use the tool and `builtinMade` (hd_quality.h: Summary::builtinOnly)
+// says some textures were made without it. It only offers: the run starts on the player's press.
+struct RetryState {
+  bool generated = false, realTime = false, original = false, scaleChanged = false, haveTool = false, usesTool = false;
+  std::uint32_t builtinMade = 0;
+};
+inline bool OfferRetry(const RetryState& s) {
+  return s.generated && !s.realTime && !s.original && !s.scaleChanged && s.haveTool && s.usesTool && s.builtinMade > 0;
+}
+
 // ---- time estimate (spec: x4plus and Nomos8kSC are both RRDBNet, so the tool throughput is the existing one; Balanced sends about
 // 85 % of the pixels to the tool by the 60/25/15 prior; Fast is the CPU filter alone) ----
 inline double ToolShare(Method m) {

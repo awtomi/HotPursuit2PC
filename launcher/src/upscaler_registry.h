@@ -36,12 +36,14 @@ struct Upscaler {
 // The pinned Nomos pair (the same table entry the model import allowlists).
 inline constexpr hp2models::FileSpec kNomosFiles[] = {hp2models::kKnownModels[0].param, hp2models::kKnownModels[0].bin};
 
-// url and zipSha256 are EMPTY on purpose: the GitHub API (2026-12) gives no "digest" for the Real-ESRGAN-ncnn-vulkan v0.2.0 windows zip
-// (xinntao/Real-ESRGAN-ncnn-vulkan, realesrgan-ncnn-vulkan-v0.2.0-windows.zip, 2159606 bytes), and a hash is never invented.
+// x4plus: the official release v0.2.5.0 of xinntao/Real-ESRGAN (the tool with its models; the ncnn-vulkan repository's own zips have no models).
+// The SHA-256 and size (45474481 bytes) were taken on 2026-12-28 from a copy of that file already on the development PC.
 // Nomos8kSC: the pinned files are a local ncnn conversion, so there is no official GitHub release of that exact pair: no releases page.
 inline constexpr Upscaler kRegistry[] = {
     {kBuiltin, "Built-in filter", "1", "soft", "built in", "", "", "", {}, true},
-    {kX4plus, "Real-ESRGAN x4plus", "0.2.5.0", "general", "BSD-3-Clause", "", "", "", {}, false, "https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases"},
+    {kX4plus, "Real-ESRGAN x4plus", "0.2.5.0", "general", "BSD-3-Clause", "",
+     "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip",
+     "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d", {}, false, "https://github.com/xinntao/Real-ESRGAN/releases"},
     {kNomos, "Nomos8kSC 4x", "1", "world", "CC BY 4.0 (Helaman)", kX4plus, "", "", kNomosFiles, false},
     {kAuto, "Automatic (by texture)", "1", "general", "", kX4plus, "", "", {}, false},
 };

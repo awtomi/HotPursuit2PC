@@ -85,8 +85,7 @@ Just want to play? Everything on one page: **[Play](docs/PLAY.md)**.
 - Hit **Play**.
 - Use the launcher for settings with a recommendation for your screen, memory card backups and the screenshot gallery (**F12**).
 - It works with mouse, keyboard or controller.
-- Optional Real-ESRGAN HD textures: the **HD Textures** page has a built-in **Real-ESRGAN Guide** (steps, 2x/4x/8x trade-offs, fallback); the full tutorial is in [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
-- Optional: convert the Nomos8kSC `.pth` model yourself (**Add model...** or `tools/convert-pth-to-ncnn.ps1`; needs your own Python with torch+spandrel and pnnx): see [docs/research/upscale-models-integration.md](docs/research/upscale-models-integration.md).
+- HD textures: for the best quality press **Improve textures** on the HD Textures page. It asks, then downloads **Real-ESRGAN** (free, not included, needs a Vulkan graphics card) and makes the textures; [step-by-step guide](docs/GETTING-STARTED.md#hd-textures).
 - Recommended on a strong GPU: **internal resolution 8x** with **4x Real-ESRGAN textures**.
 - The controller layout can also be switched in the game with **F1**.
 

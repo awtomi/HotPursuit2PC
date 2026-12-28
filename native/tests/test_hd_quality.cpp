@@ -159,6 +159,26 @@ TEST(count_low_quality_on_a_temp_tree) {
   CHECK_EQ(s.lowerScale, 1u);
 }
 
+TEST(builtin_only_counts_what_the_upscaler_would_improve) {
+  const fs::path root = Scratch("builtin");
+  const fs::path orig = root / "originals", rep = root / "replace";
+  Map m;
+  const auto add = [&](const char* key, const char* cls, const char* result) {
+    Put(orig / (std::string(key) + ".png"), "x");
+    Put(rep / (std::string(key) + ".png"), "x");
+    m[key] = E(key, 4, cls, result, "cpu");
+  };
+  add("01-64x64", "photo", "low");     // made without the upscaler
+  add("02-64x64", "flat", "low");      // the same
+  add("03-8x64", "photo", "low");      // too small for the tool: stays Lanczos whatever is installed
+  add("04-8x8", "cpu-tiny", "low");    // the same, after a run with the tool
+  add("05-64x64", "photo", "ok");      // Lanczos by the player's per-slot choice
+  add("06-64x64", "photo", "rejected");  // a failed model result: not "made without the upscaler"
+  add("07-64x64", "photo", "esrgan");
+  CHECK(SaveFileIfChanged(rep / ".quality", m));
+  CHECK_EQ(CountLowQuality(orig, rep, 4).builtinOnly, 2u);
+}
+
 TEST(progress_lines_roundtrip) {
   using namespace hdprogress;
   const Plan p{12, 3456, 7, 987654321012ull, 4};
