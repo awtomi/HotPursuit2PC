@@ -15,7 +15,7 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
   (`GlyphShape`) takes the fill's edge at distance 0 and the outline's at the atlas's own median width, one output pixel wide each.
 - **Places.** `glyph_space.h` reads the pen back from a line's quads and the font's table in the game's memory (found by its name hash,
   copied, checked; its kerning, keyed by the letter before, is what the game steps by), puts the letters on exact places, corrects pairs more than a fifth off the usual white (at most 0.23 of the
-  capital height) and shares the correction over the line, whose width stays. Race clocks keep ten-texel slots, separators get six,
+  capital height) and shares the correction over the line, whose width stays. Race clocks and the results table's times sit in slots as wide as the font's widest digit (10 and 12 texels) and keep them, separators get 0.6 of one,
   the last digit stays in place.
 - **Nothing is held back.** Letters go into the batch as before; when the line ends, or the batch is drawn, their vertices already in
   the batch are rewritten (`SettleText`). Drawing order, batches and state do not change.
@@ -26,16 +26,15 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
   player's data folder (`cache\letters.bin`), bound to the atlas by checksum. The launcher makes it as the end of Prepare
   (`hp2-texup --letters`, the same code and the same bytes); without it the game's first start does.
 
-## Cost by design (not yet measured)
-- Everything is prepared once a run on two lowest-priority threads. The italic's fit is minutes long, once ever, then read back.
-- Uploads: one band of 512 KB a refresh.
-- A frame: a line is worked out once and then looked up by its content. A primitive that is not text pays one comparison.
-- The shader reads 4 bytes a pixel instead of the cut's 16 texels plus the sample it replaced.
-- Memory: the distance textures, estimated 25 to 50 MB in all if every font is seen.
+## Cost (measured 2026-12-28, fixed route at 1080p output, five runs with the letters and four with HP2_GLYPH_SHAPES=0)
+- Everything is prepared once a run on two lowest-priority threads: 0.17 to 0.23 s an atlas. The italic's fit takes about 15 s, once
+  ever, then it is read back (0.1 s). Uploads: one band of 512 KB a refresh.
+- A line is worked out once and then looked up by its content. A primitive that is not text pays one comparison.
+- The same recorded race: GS set-up 10.83 ms with, 10.85 without; GPU frame the same within 0.2 ms.
+- Menus: worst frame 17.1 ms with, 17.0 without. Races with: none over 33 ms in five runs, worst 19.2 ms; without: three over 33 ms in
+  one run of four (worst 78.6 ms). Police chases with: one frame of 50.6 ms in one run of five; without: none over 33 ms in four.
+  That frame's cause is not known: its log shows the game asleep and waiting for the GS, and a 4.7 ms wait for the graphics lock.
+- Video memory: 22 MB for the five distance textures the route shows (8 bits a sample).
 
-If it still costs too much, these leave the picture as it is: build only during menus and loading; smaller bands; a hardware bilinear
+If it ever costs too much, these leave the picture as it is: build only during menus and loading; smaller bands; a hardware bilinear
 sampler instead of four loads; the finished textures kept on disk; tiles without unused rows.
-
-## Open
-Not built or run when written. The C++ fit of the italic is a port of the prototype behind the approved sheets and must be compared
-with them.
