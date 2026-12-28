@@ -113,7 +113,7 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
   const auto letter = [&](int i) -> const TableGlyph& { return f.shapes[static_cast<std::size_t>(quad(i).shape)].t; };
   struct Reading {
     std::vector<double> pen;
-    std::vector<int> blanks;  // undrawn blanks before each letter
+    std::vector<int> blanks;  // before each letter: undrawn blanks; a clock: slots from the letter before (1: the next one)
     double lo = 0, hi = 0;
     bool alive = true;
   };
@@ -125,6 +125,7 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     text.pen.assign(1, 0.0);
     text.blanks.assign(1, 0);
     clock.pen.assign(1, (kSlot - letter(first).advance) / 2);
+    clock.blanks.assign(1, 1);
     clock.alive = IsClockChar(letter(first).code);
     int slot = 0;
     // The scales that also explain letter j with its pen at `pen`; false when there are none.
@@ -186,8 +187,11 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
     bool separator = false;
     for (int i = first; i < end; ++i) separator = separator || IsSeparator(letter(i).code);
     // (a reading that died may hold one letter less than the segment)
-    s.clock = clock.alive || (!text.alive && clock.pen.size() > text.pen.size());
-    s.clock = s.clock && separator && s.count >= 3 && !(text.pen.size() == static_cast<std::size_t>(s.count));
+    const std::size_t whole = static_cast<std::size_t>(s.count);
+    const auto plain = [](const std::vector<int>& blanks, int usual) { return std::all_of(blanks.begin() + 1, blanks.end(), [&](int k) { return k == usual; }); };
+    // (slots can pass for text with a blank here and there: "1 /2")
+    const bool asText = text.pen.size() == whole && (plain(text.blanks, 0) || clock.pen.size() < whole || !plain(clock.blanks, 1));
+    s.clock = separator && s.count >= 3 && !asText && clock.pen.size() >= std::max<std::size_t>(3, text.pen.size() == whole ? whole : text.pen.size() + 1);
     const Reading& r = s.clock ? clock : text;
     if (r.pen.size() < static_cast<std::size_t>(s.count)) s.count = static_cast<int>(r.pen.size());
     end = first + s.count;
@@ -209,10 +213,13 @@ inline Line ReadLine(const FontData& f, const std::vector<Quad>& q, Scales& scal
       double left = 0;
       for (int i = first; i < end; ++i) {
         const double wide = IsSeparator(letter(i).code) ? kSeparatorSlot : kSlot;
-        if (i > first) left += kSlot * (clock.blanks[static_cast<std::size_t>(i - first - 1)] - 1);
+        left += kSlot * (clock.blanks[static_cast<std::size_t>(i - first)] - 1);
         out.even[static_cast<std::size_t>(i)] = left + (wide - letter(i).advance) / 2;
         left += wide;
       }
+      // the last digit stays where it is: the game sets its times flush right, one above the other
+      const double shift = out.game[static_cast<std::size_t>(end - 1)] - out.even[static_cast<std::size_t>(end - 1)];
+      for (int i = first; i < end; ++i) out.even[static_cast<std::size_t>(i)] += shift;
     } else {
       std::vector<int> chars, where;
       for (int i = first; i < end; ++i) {

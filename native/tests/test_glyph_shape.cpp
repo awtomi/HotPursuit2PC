@@ -233,6 +233,13 @@ TEST(clock_separators_get_narrower_slots) {
   CHECK(std::abs(line.even[2] - line.even[0] - 16) < 1e-9);  // 1 to 2: a slot of ten and one of six
   CHECK(std::abs(line.even[3] - line.even[2] - 10) < 1e-9);
   CHECK(p[1].x - p[0].x < q[1].x0 - q[0].x0);
+  CHECK(std::abs(line.even[6] - line.game[6]) < 1e-9);  // flush right, as the game sets them
+  for (const char* s : {"1/2", "--:--:--", "8.13"})     // (not text with blanks in it)
+    for (double at = 60; at < 61; at += .13) {
+      const glyphs::Line one = glyphs::ReadLine(f, Drawn(f, s, at, .6, true), scales);
+      REQUIRE(one.segments.size() == 1);
+      CHECK(one.segments[0].clock);
+    }
   // a plain number is no clock
   const glyphs::Line number = glyphs::ReadLine(f, Drawn(f, "12345", 60.3, .6), scales);
   REQUIRE(!number.segments.empty());
