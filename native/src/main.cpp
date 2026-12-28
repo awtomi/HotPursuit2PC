@@ -4061,6 +4061,7 @@ int wmain(int argc, wchar_t** argv) {
     g_ram = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kNativeRamSize + 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     g_spr = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     if (!g_ram || !g_spr) fail("cannot allocate the game's memory");
+    gpu::SetGuestRam(g_ram, kNativeRamSize);
     for (const ElfSegment& seg : elf.segments())
       if (seg.loadable() && seg.filesz) memcpy(g_ram + Phys(seg.vaddr), elf.file().data() + seg.offset, seg.filesz);
     Log("Executable loaded: %s (entry %08X)", to_utf8(rom / L"SLUS_203.62").c_str(), elf.entry());

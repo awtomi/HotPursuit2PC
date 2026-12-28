@@ -10,7 +10,7 @@ configure_file(res/hp2-native.rc.in "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" 
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" PROPERTIES OBJECT_DEPENDS "${HP2_APP_ICON}")
 configure_file(res/hp2-native.manifest "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.manifest" @ONLY)
 add_executable(hp2-native "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.rc" "${CMAKE_BINARY_DIR}/generated/version_info.rc" "${CMAKE_CURRENT_BINARY_DIR}/hp2-native.manifest" src/main.cpp src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp src/audio.cpp src/memcard.cpp src/userdata.cpp src/units.cpp
-                          src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp)
+                          src/mouse_nav.cpp src/texture_pack.cpp src/tex_cache.cpp src/tex_cache_build.cpp src/bc7.cpp src/hwinfo.cpp src/shader_cache.cpp src/upscale.cpp src/glyph_shape.cpp)
 if(HP2_DEV_HUD)
   set(HP2_DEV_HUD_SOURCES src/dev_hud.cpp)
   target_sources(hp2-native PRIVATE ${HP2_DEV_HUD_SOURCES})
@@ -79,6 +79,8 @@ if(BUILD_TESTING)
   target_include_directories(test_flat_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_sharp_art SOURCES tests/test_sharp_art.cpp src/upscale.cpp)  # sharp HUD art (report 107): tables, widths, borders
   target_include_directories(test_sharp_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_glyph_shape SOURCES tests/test_glyph_shape.cpp src/glyph_shape.cpp src/upscale.cpp LIBS gdi32)  # even letters (ADR 0052): made-up atlas, table and strings
+  target_include_directories(test_glyph_shape PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_logo_art SOURCES tests/test_logo_art.cpp src/upscale.cpp LIBS gdi32)  # the five logos: names, TM and copyright redraw, record rule (made-up pixels)
   target_include_directories(test_logo_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_logo_geom SOURCES tests/test_logo_geom.cpp src/logo_geom.cpp)  # the logos' straight letters (made-up pixels)
@@ -176,7 +178,7 @@ endif()
 # GS tests that run the real GS code (gs.cpp and what it links: the renderer, presenter and overlay; no window is made without a present)
 if(BUILD_TESTING)
   set(HP2_GS_TEST_SOURCES src/gs.cpp src/gs_gpu.cpp src/d3d11_present.cpp src/overlay.cpp src/startup_card.cpp src/hp2_style.cpp src/controls.cpp src/input_glyphs.cpp src/i18n.cpp
-                          src/mouse_nav.cpp ${HP2_TEXPACK_SOURCES} src/shader_cache.cpp src/audio.cpp ${HP2_DEV_HUD_SOURCES})
+                          src/mouse_nav.cpp ${HP2_TEXPACK_SOURCES} src/shader_cache.cpp src/glyph_shape.cpp src/audio.cpp ${HP2_DEV_HUD_SOURCES})
   hp2_add_test(test_gs_texcache SOURCES tests/test_gs_texcache.cpp ${HP2_GS_TEST_SOURCES} LIBS user32 gdi32 d3d11 ole32 windowscodecs gdiplus)
   target_include_directories(test_gs_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()

@@ -1,0 +1,284 @@
+// Even letters (ADR 0052). Made-up tables, shapes and strings only: nothing of the game's in the repository.
+#include "minitest.h"
+#include "glyph_shape.h"
+#include "glyph_space.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+void Put32(std::vector<std::uint8_t>& b, std::uint32_t v) {
+  const std::size_t n = b.size();
+  b.resize(n + 4);
+  std::memcpy(b.data() + n, &v, 4);
+}
+void PutFloat(std::vector<std::uint8_t>& b, float f) {
+  std::uint32_t v;
+  std::memcpy(&v, &f, 4);
+  Put32(b, v);
+}
+// 0, 0x00015010, size, id, table: as the game keeps it
+std::vector<std::uint8_t> TableBytes(std::uint32_t id, const std::vector<glyphs::TableGlyph>& g) {
+  std::vector<std::uint8_t> b;
+  Put32(b, 0);
+  Put32(b, 0x15010);
+  Put32(b, 1000);
+  Put32(b, id);
+  Put32(b, static_cast<std::uint32_t>(g.size()));
+  Put32(b, 0);
+  Put32(b, 0x1C);
+  Put32(b, 0x1C + 32 * static_cast<std::uint32_t>(g.size()));
+  for (const glyphs::TableGlyph& t : g) {
+    Put32(b, t.code);
+    PutFloat(b, t.u);
+    PutFloat(b, t.v);
+    PutFloat(b, t.w);
+    PutFloat(b, t.h);
+    PutFloat(b, t.advance);
+    Put32(b, 0);
+    Put32(b, 0);
+  }
+  return b;
+}
+glyphs::Cell CellOf(const glyphs::Loops& loops, int w, int h) {
+  glyphs::Cell c;
+  c.id = 1;
+  c.w = w;
+  c.h = h;
+  std::vector<double> acc;
+  glyphs::Cover(loops, acc, c.c, w, h);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const double q = c.c[static_cast<std::size_t>(y * w + x)];
+      c.m0 += q;
+      c.mx += q * (x + .5);
+      c.my += q * (y + .5);
+    }
+  c.mx /= c.m0;
+  c.my /= c.m0;
+  return c;
+}
+
+// A font of block letters for the spacing: digits 8 wide, letters 10, narrow separators, every pair `usual` apart but AV (far) and ab (near).
+glyphs::FontData BlockFont() {
+  glyphs::FontData f;
+  f.font = 1;
+  f.space = 7;
+  float u = 0;
+  const auto add = [&](char c, float w, float advance) {
+    glyphs::Shape s;
+    s.t = {static_cast<std::uint16_t>(static_cast<unsigned char>(c)), u, 0, w, 20, advance};
+    s.drawn = true;
+    f.shapes.push_back(s);
+    u += w;
+  };
+  for (char c = '0'; c <= '9'; ++c) add(c, 9, 8);
+  for (const char c : std::string("ABCVXabcd")) add(c, 11, 10);
+  for (const char c : std::string(".:/-")) add(c, 5, 4);
+  f.gap.assign(f.shapes.size() * f.shapes.size(), static_cast<float>(glyphs::kFontSpecs[1].median));
+  glyphs::IndexShapes(f);
+  return f;
+}
+int ShapeOf(const glyphs::FontData& f, char c) {
+  for (std::size_t i = 0; i < f.shapes.size(); ++i)
+    if (f.shapes[i].t.code == static_cast<unsigned char>(c)) return static_cast<int>(i);
+  return -1;
+}
+float& Gap(glyphs::FontData& f, char a, char b) { return f.gap[static_cast<std::size_t>(ShapeOf(f, a)) * f.shapes.size() + static_cast<std::size_t>(ShapeOf(f, b))]; }
+// The game's own way: a pen of advances (or ten-texel slots), both edges cut to whole columns.
+std::vector<glyphs::Quad> Drawn(const glyphs::FontData& f, const std::string& text, double at, double scale, bool clock = false) {
+  std::vector<glyphs::Quad> q;
+  double pen = 0;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == ' ') {
+      pen += static_cast<double>(f.space);
+      continue;
+    }
+    const int s = ShapeOf(f, text[i]);
+    const glyphs::TableGlyph& t = f.shapes[static_cast<std::size_t>(s)].t;
+    const double p = clock ? 10.0 * static_cast<double>(i) + (10 - t.advance) / 2 : pen;
+    q.push_back({s, static_cast<float>(std::floor(at + p * scale)), static_cast<float>(std::floor(at + (p + t.w) * scale))});
+    pen += t.advance;
+  }
+  return q;
+}
+
+}  // namespace
+
+TEST(table_is_found_in_memory_and_checked) {
+  std::vector<glyphs::TableGlyph> g = {{32, 0, 0, 6, 20, 6}, {'A', 6, 0, 12, 20, 11}};
+  const std::vector<std::uint8_t> table = TableBytes(0x1234, g);
+  std::vector<std::uint8_t> ram(4096, 0);
+  const std::uint32_t id = 0x1234;
+  std::memcpy(ram.data() + 64, &id, 4);  // (text objects carry the same id: not a table)
+  std::memcpy(ram.data() + 1024, table.data(), table.size());
+  std::vector<glyphs::TableGlyph> out;
+  REQUIRE(glyphs::FindTable(ram.data(), ram.size(), id, 64, 64, out));
+  REQUIRE(out.size() == 2);
+  CHECK_EQ(out[1].code, 'A');
+  CHECK_EQ(out[1].advance, 11.0f);
+  CHECK(!glyphs::FindTable(ram.data(), ram.size(), 0x9999, 64, 64, out));
+  CHECK(!glyphs::FindTable(ram.data(), ram.size(), id, 16, 64, out));  // a rectangle outside the atlas
+  CHECK(!glyphs::FindTable(ram.data(), 1024 + 40, id, 64, 64, out));   // cut off
+  CHECK(!glyphs::FindTable(nullptr, 0, id, 64, 64, out));
+}
+
+TEST(coverage_is_the_exact_area) {
+  const glyphs::Loops square = {{{1.25, 1.5}, {4.25, 1.5}, {4.25, 3.0}, {1.25, 3.0}}};
+  std::vector<double> acc, out;
+  glyphs::Cover(square, acc, out, 6, 5);
+  double sum = 0;
+  for (const double v : out) sum += v;
+  CHECK(std::abs(sum - 4.5) < 1e-9);
+  CHECK(std::abs(out[1 * 6 + 1] - .375) < 1e-9);
+  CHECK(std::abs(out[2 * 6 + 2] - 1) < 1e-9);
+}
+
+TEST(distance_signs_holes_and_round_trip) {
+  const glyphs::Loops frame = {{{2, 2}, {12, 2}, {12, 12}, {2, 12}}, {{5, 5}, {5, 9}, {9, 9}, {9, 5}}};
+  const std::vector<float> d = glyphs::Distance(frame, 14, 14, 4);
+  const auto at = [&](double x, double y) { return d[static_cast<std::size_t>(static_cast<int>(y * 4) * 14 * 4 + static_cast<int>(x * 4))]; };
+  CHECK(std::abs(at(3.1, 7.1) - 1.125f) < .02f);   // inside: 3.125 - 2
+  CHECK(std::abs(at(1.1, 7.1) + .875f) < .02f);    // left of it
+  CHECK(at(7.1, 7.1) < -1.5f);                      // the hole
+  CHECK(at(0.1, 0.1) < -2.0f);
+  for (float v = -2.9f; v < .95f; v += .13f) CHECK(std::abs(glyphs::DecodeDistance(glyphs::EncodeDistance(v)) - v) < .0085f);
+  CHECK_EQ(glyphs::EncodeDistance(-9.0f), 0);
+  CHECK_EQ(glyphs::EncodeDistance(9.0f), 255);
+}
+
+TEST(polygon_fit_gives_straight_edges_back) {
+  const glyphs::Loops ell = {{{3.3, 3.2}, {8.6, 3.2}, {8.6, 18.4}, {17.7, 18.4}, {17.7, 23.1}, {3.3, 23.1}}};
+  const glyphs::Cell c = CellOf(ell, 22, 27);
+  double rms = 1;
+  int edges = 0;
+  const glyphs::Loops got = glyphs::FitPolygon(c, 0, rms, edges);
+  REQUIRE(got.size() == 1);
+  CHECK_EQ(edges, 6);
+  CHECK(rms < .03);
+  double x0 = 99, x1 = -99;
+  for (const glyphs::P2& p : got[0]) x0 = std::min(x0, p.x), x1 = std::max(x1, p.x);
+  CHECK(std::abs(x0 - 3.3) < .1);
+  CHECK(std::abs(x1 - 17.7) < .1);
+}
+
+TEST(a_missing_font_is_not_replaced) {
+  glyphs::Loops out;
+  CHECK(!glyphs::FaceOutline(L"No Such Font HP2", L'A', out));
+  if (!glyphs::FaceOutline(L"Arial", L'O', out)) SKIP("Arial is not installed");
+  CHECK_EQ(out.size(), std::size_t{2});
+}
+
+TEST(string_is_read_back_and_drawn_on_exact_places) {
+  const glyphs::FontData f = BlockFont();
+  for (const double scale : {.6, .76, .44})
+    for (double at = 100; at < 101; at += .17) {
+      const std::vector<glyphs::Quad> q = Drawn(f, "ABC abcd 12", at, scale);
+      glyphs::Scales scales;
+      const glyphs::Line line = glyphs::ReadLine(f, q, scales);
+      REQUIRE(line.segments.size() == 1);
+      CHECK(!line.segments[0].clock);
+      CHECK(std::abs(line.segments[0].scale - scale) < .03 * scale);
+      glyphs::Placer placer;
+      const std::vector<glyphs::Placed> p = placer.Place(f, q, 50);
+      double pen = 0;  // (every pair is the usual distance apart: the pen is the plain sum of the advances)
+      const double first = p[0].x;
+      std::size_t i = 0;
+      for (const char c : std::string("ABC abcd 12")) {
+        if (c == ' ') {
+          pen += 7;
+          continue;
+        }
+        CHECK(std::abs(p[i].x - first - pen * scale) < .8);
+        CHECK(std::abs(p[i].x - q[i].x0) < 1.1);  // never far from where the game put it
+        pen += f.shapes[static_cast<std::size_t>(ShapeOf(f, c))].t.advance;
+        ++i;
+      }
+    }
+}
+
+TEST(loose_and_tight_pairs_are_evened_at_the_same_width) {
+  glyphs::FontData f = BlockFont();
+  Gap(f, 'A', 'V') = 5.0f;
+  Gap(f, 'a', 'b') = 0.4f;
+  const auto pens = [&](const std::string& s) {
+    std::vector<int> t;
+    for (const char c : s) t.push_back(c == ' ' ? -1 : ShapeOf(f, c));
+    return glyphs::EvenPens(f, t);
+  };
+  const std::vector<double> loose = pens("CAVCC"), tight = pens("CabCC"), plain = pens("CXC");
+  CHECK(loose[2] - loose[1] < 10);                  // AV closer
+  CHECK(std::abs(loose[4] - 40) < 1e-6);            // the last letter where it was
+  CHECK(tight[2] - tight[1] > 10);
+  CHECK(std::abs(tight[4] - 40) < 1e-6);
+  CHECK(std::abs(plain[1] - 10) < 1e-9);
+  CHECK_EQ(glyphs::PairCorrection(2.3, 2.3, 11), 0.0);
+  CHECK(glyphs::PairCorrection(99, 2.3, 11) >= -.23 * 11 - 1e-9);  // capped
+}
+
+TEST(clock_separators_get_narrower_slots) {
+  const glyphs::FontData f = BlockFont();
+  const std::vector<glyphs::Quad> q = Drawn(f, "1:23.45", 60.3, .6, true);
+  glyphs::Placer placer;
+  const std::vector<glyphs::Placed> p = placer.Place(f, q, 10);
+  glyphs::Scales scales;
+  const glyphs::Line line = glyphs::ReadLine(f, q, scales);
+  REQUIRE(line.segments.size() == 1);
+  CHECK(line.segments[0].clock);
+  CHECK(std::abs(line.even[2] - line.even[0] - 16) < 1e-9);  // 1 to 2: a slot of ten and one of six
+  CHECK(std::abs(line.even[3] - line.even[2] - 10) < 1e-9);
+  CHECK(p[1].x - p[0].x < q[1].x0 - q[0].x0);
+  // a plain number is no clock
+  const glyphs::Line number = glyphs::ReadLine(f, Drawn(f, "12345", 60.3, .6), scales);
+  REQUIRE(!number.segments.empty());
+  CHECK(!number.segments[0].clock);
+}
+
+TEST(running_clock_does_not_tremble) {
+  const glyphs::FontData f = BlockFont();
+  glyphs::Placer placer;
+  double first = 0;  // (the letters of this font are all cut the same way: the pen never has a reason to move)
+  for (int t = 0; t < 1000; t += 7) {
+    std::string s = "1:00.00";
+    s[3] = static_cast<char>('0' + t / 100 % 10);
+    s[5] = static_cast<char>('0' + t / 10 % 10);
+    s[6] = static_cast<char>('0' + t % 10);
+    const std::vector<glyphs::Placed> p = placer.Place(f, Drawn(f, s, 60.3, .6, true), 10);
+    if (t == 0) first = p[2].x;
+    CHECK(std::abs(p[2].x - first) < 1e-6);
+  }
+}
+
+TEST(a_line_is_worked_out_once) {
+  const glyphs::FontData f = BlockFont();
+  glyphs::Placer placer;
+  for (int i = 0; i < 50; ++i) placer.Place(f, Drawn(f, "ABC 12", 30.27 + i, .6), static_cast<float>(i));
+  CHECK_EQ(placer.Read(), std::uint64_t{1});
+}
+
+TEST(letters_with_no_common_pen_keep_their_places) {
+  const glyphs::FontData f = BlockFont();
+  std::vector<glyphs::Quad> q = Drawn(f, "ABC", 30, .6);
+  q[1].x0 += 3;
+  q[1].x1 += 3;
+  q[2].x0 += 9;
+  q[2].x1 += 9;
+  glyphs::Placer placer;
+  const std::vector<glyphs::Placed> p = placer.Place(f, q, 5);
+  for (std::size_t i = 0; i < q.size(); ++i) CHECK(std::abs(p[i].x - q[i].x0) <= 1.1);
+}
+
+TEST(only_whole_letters_are_recognised) {
+  const glyphs::FontData f = BlockFont();
+  const glyphs::TableGlyph& t = f.shapes[3].t;
+  CHECK_EQ(glyphs::FindShape(f, t.u, t.v, t.u + t.w), 3);
+  CHECK_EQ(glyphs::FindShape(f, t.u + 4, t.v, t.u + t.w), -1);
+  CHECK_EQ(glyphs::FindShape(f, t.u, t.v, t.u + 3), -1);
+  CHECK_EQ(glyphs::FindShape(f, -5, 0, 3), -1);
+}
+MINITEST_MAIN()

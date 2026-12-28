@@ -28,6 +28,8 @@
 #include "texture_trim.h"
 #include "upscale.h"
 #include "sharp_art.h"
+#include "glyph_shape.h"
+#include "glyph_space.h"
 #include "userdata.h"
 #include "game_paths.h"
 
@@ -94,8 +96,10 @@ cbuffer C : register(b0) {
   uint4 dither;   // DIMX entries 0..7, entries 8..15 (4 bits each), dither on (DTHE and a 16-bit target)
   uint4 wide;     // ADR 0043: x the drawn target stores alpha / 255 (not / 128), y the sampled target does
   float4 fontc;   // x: 0 off; sharp font (reports 93, 106) 1 cell-exact + 2 sharp cut + 4 smooth kernel; 8 + texup::ArtKind sharp HUD art (107, icons 115)
-                  // y the atlas's opaque alpha (GS units); font: z largest quad; art: z, w two colours, r + 256 g + 65536 b
+                  // y the atlas's opaque alpha (GS units); font: z largest quad, w even letters (ADR 0052; 0: none): distance samples a texel
+                  // + outline width / 16; art: z, w two colours, r + 256 g + 65536 b
 };
+Texture2D<float> G : register(t3);  // even letters: signed distances (glyphs::EncodeDistance)
 Texture2D<float4> F : register(t2);  // sharp font cells (texup::BuildFontCells) or a sharp HUD art helper (texup::BuildArt)
 Texture2D<float4> T : register(t0);
 Texture2D<float4> Pal : register(t1);  // 256 x 1: the palette of a T8H view of a target (ADR 0047)
@@ -485,6 +489,19 @@ float4 ArtSharp(float2 st, float4 today, float hw) {
   if (fontc.x == 10) return float4(rgb, today.a);
   return float4(rgb, floor(cov * fontc.y + 0.5));
 }
+)" R"(
+// Even letters (ADR 0052): the letter's edge and, a constant distance further out, its outline's, each one output pixel wide. st: samples
+// of the distance texture; 0 beyond it, where the letter is far away.
+float GlyphDistance(int2 p) { return G.Load(int3(p, 0)) * 4.0 - 3.0; }
+float4 GlyphShape(float2 st, float2 fw) {
+  const float samples = floor(fontc.w), outline = frac(fontc.w) * 16.0;
+  const float2 f = st - 0.5, fl = floor(f), w = f - fl;
+  const int2 p = int2(fl);
+  const float d = lerp(lerp(GlyphDistance(p), GlyphDistance(p + int2(1, 0)), w.x), lerp(GlyphDistance(p + int2(0, 1)), GlyphDistance(p + int2(1, 1)), w.x), w.y);
+  const float ppt = samples / sqrt(fw.x * fw.y);  // output pixels a texel
+  const float g = floor(222.0 * saturate(d * ppt + 0.5) + 0.5);
+  return float4(g, g, g, floor(saturate((d + outline) * ppt + 0.5) * fontc.y + 0.5));
+}
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
   float4 c = floor(i.c);
@@ -499,7 +516,10 @@ POut PS(VOut i) {
       haloF = pow(clamp(1.0 - hd0, 0.0, 1.0), 2.5);
     }
     float4 t;
-    if (misc.w != 0) {
+    const bool even = fontc.w != 0 && fontc.x < 8 && i.lim.x < -1000.0;  // (SettleText marks the quad)
+    if (even) {
+      t = GlyphShape(own, max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4));
+    } else if (misc.w != 0) {
       float2 U = (st - 0.5) * texs.z + 0.5;
       if (wrap.z != 0) {
         float2 f = U - 0.5;
@@ -549,7 +569,7 @@ POut PS(VOut i) {
         t = a > 0 ? float4(floor((t.rgb * a0 + s.rgb * a1) / a + 0.5), floor(a + 0.5)) : float4(0, 0, 0, 0);
       }
     }
-    if (fontc.x != 0 && fontc.x < 8) {  // sharp font, texup::FontSharpPixel: today's sample above, cell-exact and / or replaced by the cut
+    if (fontc.x != 0 && fontc.x < 8 && !even) {  // sharp font, texup::FontSharpPixel: today's sample above, cell-exact and / or replaced by the cut
       const float2 ffw = max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4);
       const float2 size = i.lim.zw - i.lim.xy;
       if (all(size <= fontc.z)) {
@@ -658,8 +678,9 @@ using gpuscale::kFontMenuBit;
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
-  float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits
+  float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits; kEvenLetter first: see SettleText
 };
+constexpr float kEvenLetter = -4096.0f;  // lim[0] of a quad that shows the distance texture (the shader's `even`)
 
 struct Target {
   u32 page = 0, fbw = 0;
@@ -1193,6 +1214,113 @@ bool HelperReady(int slot) {
   return true;
 }
 bool FontCutOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }(); return on; }
+// ---- even letters (ADR 0052): the outlines and distances of glyph_shape.h, made on threads of their own ----
+struct EvenFont {
+  std::shared_ptr<glyphs::FontData> data;  // (written by the job, read here only once the helper has been taken)
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  std::vector<std::uint8_t> bytes;         // the distances still to be uploaded
+  u32 w = 0, h = 0, row = 0;               // rows uploaded
+  bool ready = false;
+};
+EvenFont g_even[texup::kSharpFontCount];
+std::atomic<const std::uint8_t*> g_guestRam{nullptr};
+std::atomic<std::size_t> g_guestRamBytes{0};
+static_assert(glyphs::kFontCount == texup::kSharpFontCount);
+constexpr int kFittedFont = 2;  // 1B3F: fitted to the atlas for minutes at its first use ever, so it has a thread of its own
+// HP2_GLYPH_SHAPES=0: the letters as before (the atlas's own, cut sharp). HP2_GLYPH_SPACING=0: even letters at the game's places.
+bool EvenLettersOn() { static const bool on = [] { const char* v = std::getenv("HP2_GLYPH_SHAPES"); return !v || std::atoi(v) != 0; }(); return on; }
+bool EvenSpacingOn() { static const bool on = [] { const char* v = std::getenv("HP2_GLYPH_SPACING"); return !v || std::atoi(v) != 0; }(); return on; }
+texup::HelperBuilder& EvenBuilder(int font) {  // (never destroyed: the process's exit ends the threads)
+  const auto lowest = [] {
+    hw::NameThread(L"glyphshape");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+  };
+  static auto* faces = new texup::HelperBuilder(texup::kSharpFontCount, lowest);
+  static auto* fitted = new texup::HelperBuilder(texup::kSharpFontCount, lowest);
+  return font == kFittedFont ? *fitted : *faces;
+}
+// Asks for the even letters of atlas `font`, once.
+void RequestEvenLetters(const Texture& tex, int font) {
+  EvenFont& e = g_even[font];
+  if (!EvenLettersOn() || e.data) return;
+  const std::uint8_t* ram = g_guestRam.load();
+  const std::size_t bytes = g_guestRamBytes.load();
+  if (!ram) return;
+  e.data = std::make_shared<glyphs::FontData>();
+  EvenBuilder(font).Request(font, [pix = tex.pix, w = tex.w, h = tex.h, font, ram, bytes, data = e.data](texup::Helper& out) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<glyphs::TableGlyph> table;
+    if (!glyphs::FindTable(ram, bytes, glyphs::kFontSpecs[font].tableId, w, h, table)) return false;
+    std::uint32_t opaque = 0;
+    const std::size_t n = static_cast<std::size_t>(w) * h;
+    const std::vector<std::uint32_t> cells = texup::BuildFontCells(std::vector<std::uint32_t>(pix.get(), pix.get() + n), w, h, texup::kSharpFonts[font].row, opaque);
+    if (cells.empty()) return false;
+    // The fitted outlines are made from the player's own disc and stay in the player's own data folder.
+    const std::filesystem::path file = userdata::Root() / L"cache" / L"letters.bin";
+    glyphs::Store store;
+    store.load = [&](std::vector<std::uint8_t>& b) { return userdata::ReadWholeFile(file, b); };
+    store.save = [&](const std::vector<std::uint8_t>& b) { userdata::AtomicWrite(file, b.data(), b.size()); };
+    glyphs::Texture t;
+    if (!glyphs::BuildFont(font, cells, w, h, table, store, *data, t)) return false;
+    out.w = t.w;
+    out.h = t.h;
+    out.bpp = 1;
+    out.opaque = static_cast<float>(opaque);
+    out.mode = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());  // (for the log)
+    out.bytes = std::move(t.bytes);
+    return true;
+  });
+}
+// Whether atlas `font` can be drawn with even letters. Its texture goes up in bands, at most one a refresh, so that no frame carries a
+// whole one (up to some 20 MB).
+bool EvenReady(int font) {
+  EvenFont& e = g_even[font];
+  if (e.ready) return true;
+  if (!e.data) return false;
+  static u64 bandClock = ~u64{0};
+  const bool wait = HelperWait();
+  if (!wait && bandClock == g_clock) return false;
+  if (!e.tex) {
+    texup::Helper h;
+    if (!EvenBuilder(font).Take(font, h, wait)) return false;
+    bandClock = g_clock;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = h.w;
+    d.Height = h.h;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const GsLockGuard lock;
+    if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &e.tex)) || FAILED(g_dev->CreateShaderResourceView(e.tex, nullptr, &e.srv))) {
+      Release(e.tex);
+      e.tex = nullptr;
+      e.data.reset();  // (not tried again: the builder's slot stays taken)
+      return false;
+    }
+    e.w = h.w;
+    e.h = h.h;
+    e.bytes = std::move(h.bytes);
+    DiagNote("even letters: atlas %016llX, %d letters, %ux%u, made in %.0f ms", static_cast<unsigned long long>(texup::kSharpFonts[font].hash), e.data->fitted, h.w, h.h,
+             static_cast<double>(h.mode));
+    if (!wait) return false;
+  }
+  constexpr u32 kBandBytes = 512u << 10;
+  bandClock = g_clock;
+  const GsLockGuard lock;
+  do {
+    const u32 rows = std::min(e.h - e.row, std::max(1u, kBandBytes / e.w));
+    const D3D11_BOX box = {0, e.row, 0, e.w, e.row + rows, 1};
+    g_ctx->UpdateSubresource(e.tex, 0, &box, e.bytes.data() + static_cast<std::size_t>(e.row) * e.w, e.w, 0);
+    e.row += rows;
+  } while (wait && e.row < e.h);
+  if (e.row < e.h) return false;
+  std::vector<std::uint8_t>().swap(e.bytes);
+  e.ready = true;
+  return true;
+}
 bool FontCellOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_CELL"); return !v || std::atoi(v) != 0; }(); return on; }
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
 constexpr u64 kChannelCopy = 1ull << 60, kChannelFromHigh = 1ull << 59, kChannelToHigh = 1ull << 58;
@@ -1202,6 +1330,31 @@ int g_copyW = 0, g_copyH = 0;
 
 Key g_key;
 std::vector<GpuVertex> g_verts;
+// Text (ADR 0052): the letters of the line being drawn, as they lie in g_verts. A line ends at the next one, or when the batch is drawn;
+// SettleText then puts its letters in their places, all in g_verts, so nothing is held back and the drawing order never changes.
+struct TextLetter {
+  float gx0 = 0, gx1 = 0;                  // the quad as the game drew it, GS pixels
+  float x0 = 0, x1 = 0, y0 = 0, y1 = 0;    // and after the 16:9 placement
+  int shape = -1;
+  int n = 0;                               // vertices noted
+  u32 vert[6] = {};
+  std::uint8_t corner[6] = {};             // 1 right, 2 bottom
+};
+struct TextLine {
+  int font = -1;
+  float gy0 = 0, gy1 = 0;
+  bool fst = false;
+  float tw = 0, th = 0;                    // the texture's size, for STQ
+  std::vector<TextLetter> letters;
+};
+TextLine g_text;
+struct {  // the letter ReadLetter found, for AddText (not a local: every 3D triangle would pay for clearing it)
+  TextLetter letter;
+  float gy0 = 0, gy1 = 0, tw = 0, th = 0;
+  bool fst = false;
+} g_letter;
+int g_textFont = 0;  // (set by TextSharp for each primitive: 1 + the font atlas it shows, 0 none)
+void SettleText();
 
 // presentation: three rotating copies of the shown rectangle; the window thread takes the newest
 struct Picture {
@@ -2327,6 +2480,7 @@ void AlphaReadLater(const Key& k) {
 }
 
 void Flush() {
+  if (!g_text.letters.empty()) SettleText();
   if (g_verts.empty()) return;
   const std::uint64_t lockT0 = __rdtsc();
   std::uint64_t lockT1 = 0;
@@ -2400,7 +2554,10 @@ void Flush() {
   }
   if (srv) g_ctx->PSSetShaderResources(0, 1, &srv);
   if (k.palette) g_ctx->PSSetShaderResources(1, 1, &g_palSrv);
-  if (k.font) g_ctx->PSSetShaderResources(2, 1, &g_fontSrv[k.font - 1]);
+  if (k.font) {
+    g_ctx->PSSetShaderResources(2, 1, &g_fontSrv[k.font - 1]);
+    if (k.font <= texup::kSharpFontCount && k.c.fontc[3] != 0) g_ctx->PSSetShaderResources(3, 1, &g_even[k.font - 1].srv);
+  }
   if (k.c.hd[2] < 0) BindHdSamplers(static_cast<int>(-k.c.hd[2]));  // (bound at every such batch: the presenter binds its own samplers on this context)
   auto draw = [&](const Consts& c, ID3D11BlendState* bs, ID3D11DepthStencilState* dss) {
     if (cbRing) {
@@ -2900,6 +3057,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
               c.fontc[0] = static_cast<float>(mode);
               c.fontc[1] = g_fontOpaque[i];
               c.fontc[2] = f.maxQuad;
+              if (FontCutOn() && EvenReady(i)) c.fontc[3] = static_cast<float>(glyphs::kFontSpecs[i].samples + glyphs::kFontSpecs[i].outline / 16);
             }
           }
         }
@@ -3353,6 +3511,11 @@ void SetHdFilter(int filter) {
   ++g_texturesEpoch;  // (the batch-key memo knows the hd sign through this epoch)
 }
 void SetLetterboxWide(bool on) { g_letterboxWide = on; }
+void SetGuestRam(const std::uint8_t* ram, std::size_t bytes) {
+  g_guestRamBytes.store(bytes);
+  g_guestRam.store(ram);
+}
+
 void SetScreenName(const char* name) {
   g_screenPause = screenstate::IsPause(name);
   g_screenAfterRace = screenstate::IsAfterRace(name);
@@ -4562,6 +4725,7 @@ int FindArt(const Texture& tex, std::uint64_t fullHash) {
 // primitive's geometry (HudEdges only knows the race HUD's rules, and the front end's elements never reach it). The 3D world keeps its
 // filter (foliage that looks like a glyph to the classifier stays soft). HP2_TEXT_SHARP=0 turns this off.
 void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
+  g_textFont = 0;
   // Not the pause (its menu and its pages, "Pause...": the owner asked for those letters sharp too); every other menu keeps them as before.
   if (UiFrameNow() && !g_screenPause) st.scissor |= kFontMenuBit;  // (part of the state: the key memo and the batches see the difference)
   // [graphics] text_sharp in hp2native.ini (the launcher's PlayStation 2 Native Edition profile writes 0); HP2_TEXT_SHARP wins
@@ -4617,7 +4781,10 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     if ((FontCutOn() || FontCellOn()) && !cropped && !tex.noPack && fontSize) {
       const u64 hash = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
       const int font = texup::SharpFontIndex(hash, tex.w, tex.h);
-      if (font >= 0 && MakeFontCells(tex, font)) e.sharpFont = static_cast<std::uint8_t>(font + 1);
+      if (font >= 0 && MakeFontCells(tex, font)) {
+        e.sharpFont = static_cast<std::uint8_t>(font + 1);
+        if (FontCutOn()) RequestEvenLetters(tex, font);
+      }
     }
     if ((listed || autoGlyph) && !tex.noPack && w != 0 && h != 0 && src) {
       const u64 key = texpack::Active() && e.fullHash ? e.fullHash : texpack::Hash(tex.pix.get(), tex.w, tex.h);
@@ -4661,7 +4828,124 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     }
   }
   if (e.glyph || (e.sharpFont > texup::kSharpFontCount && HelperReady(e.sharpFont - 1))) st.scissor |= kHudSharpBit;
+  if (e.sharpFont != 0 && e.sharpFont <= texup::kSharpFontCount && g_even[e.sharpFont - 1].ready) g_textFont = e.sharpFont;
 }
+
+namespace {
+// Even letters: what a primitive of a font atlas shows (into g_letter). g: before Limits; gx0..gy1: its box before anything moved it.
+// False: no whole letter of the font (then it is drawn as before). Only called while g_textFont is set: other primitives pay one
+// comparison.
+bool ReadLetter(const State& st, const GpuVertex* g, int n, float gx0, float gx1, float gy0, float gy1) {
+  if (n == 3 && !HalfOfAxisQuad(g)) return false;
+  TextLetter& out = g_letter.letter;
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), th = static_cast<float>(1u << ((st.tex0 >> 30) & 15));
+  g_letter.fst = fst;
+  g_letter.tw = tw;
+  g_letter.th = th;
+  g_letter.gy0 = gy0;
+  g_letter.gy1 = gy1;
+  Bounds(g, n, out.x0, out.x1, out.y0, out.y1);
+  if (!(out.x1 > out.x0 && out.y1 > out.y0 && gx1 > gx0)) return false;
+  float u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+  const float mx = (out.x0 + out.x1) * .5f, my = (out.y0 + out.y1) * .5f;
+  for (int i = 0; i < n; ++i) {
+    if (!fst && g[i].q == 0) return false;
+    const float u = fst ? g[i].u : g[i].s / g[i].q * tw, v = fst ? g[i].v : g[i].t / g[i].q * th;
+    const bool right = g[i].x > mx, bottom = g[i].y > my;
+    (right ? u1 : u0) = u;
+    (bottom ? v1 : v0) = v;
+    out.corner[i] = static_cast<std::uint8_t>((right ? 1 : 0) | (bottom ? 2 : 0));
+  }
+  const glyphs::FontData& f = *g_even[g_textFont - 1].data;
+  out.shape = glyphs::FindShape(f, u0, v0, u1);
+  if (out.shape < 0 || std::fabs(v1 - v0 - f.shapes[static_cast<std::size_t>(out.shape)].t.h) > 1.01f) return false;
+  out.gx0 = gx0;
+  out.gx1 = gx1;
+  return true;
+}
+// Notes the letter whose `n` vertices Add has just put at the end of g_verts.
+void NoteLetter(int n) {
+  const TextLetter& letter = g_letter.letter;
+  const float gy0 = g_letter.gy0, gy1 = g_letter.gy1, tw = g_letter.tw, th = g_letter.th;
+  const bool fst = g_letter.fst;
+  const std::size_t first = g_verts.size() - static_cast<std::size_t>(n);
+  const auto put = [&](TextLetter& to) {
+    for (int i = 0; i < n; ++i) {
+      to.vert[to.n] = static_cast<u32>(first + static_cast<std::size_t>(i));
+      to.corner[to.n++] = letter.corner[i];
+    }
+  };
+  const bool sameRow = !g_text.letters.empty() && g_text.font == g_textFont - 1 && g_text.gy0 == gy0 && g_text.gy1 == gy1 && g_text.fst == fst && g_text.tw == tw && g_text.th == th;
+  if (sameRow) {
+    TextLetter& last = g_text.letters.back();
+    if (last.shape == letter.shape && last.gx0 == letter.gx0 && last.gx1 == letter.gx1 && last.n + n <= 6) {  // (the quad's other triangle)
+      put(last);
+      return;
+    }
+    if (letter.gx0 <= last.gx0 || letter.gx0 - last.gx1 > 48.f) SettleText();  // another string
+  } else if (!g_text.letters.empty()) {
+    SettleText();
+  }
+  if (g_text.letters.empty()) {
+    g_text.font = g_textFont - 1;
+    g_text.gy0 = gy0;
+    g_text.gy1 = gy1;
+    g_text.fst = fst;
+    g_text.tw = tw;
+    g_text.th = th;
+  }
+  TextLetter& to = g_text.letters.emplace_back(letter);
+  to.n = 0;
+  put(to);
+}
+// Puts the noted letters in their places and points them at the distance texture.
+void SettleText() {
+  static glyphs::Placer* placer = new glyphs::Placer;  // (kept: a line is worked out once and then looked up)
+  static std::vector<glyphs::Quad> quads;
+  const glyphs::FontData& f = *g_even[g_text.font].data;
+  quads.clear();
+  for (const TextLetter& l : g_text.letters) quads.push_back({l.shape, l.gx0, l.gx1});
+  const std::vector<glyphs::Placed>* at = EvenSpacingOn() ? &placer->Place(f, quads, g_text.gy0) : nullptr;
+  const float S = static_cast<float>(glyphs::kFontSpecs[g_text.font].samples);
+  for (std::size_t i = 0; i < g_text.letters.size(); ++i) {
+    const TextLetter& l = g_text.letters[i];
+    const glyphs::Shape& s = f.shapes[static_cast<std::size_t>(l.shape)];
+    const float kx = (l.x1 - l.x0) / (l.gx1 - l.gx0);  // the 16:9 placement moves, and may scale, the whole string
+    const float left = at ? l.x0 + (static_cast<float>((*at)[i].x) - l.gx0) * kx : l.x0;
+    const float sx = at ? static_cast<float>((*at)[i].scale) * kx : (l.x1 - l.x0) / s.t.w, sy = (l.y1 - l.y0) / s.t.h;
+    // Too few pixels a texel for a shape to show (1x, 2x): the letters stay as they were.
+    if (std::min(sx, sy) * static_cast<float>(g_scale) < 1.6f) continue;
+    if (!s.drawn) {  // (the TM sign: as it was, on the pen of its string)
+      for (int k = 0; k < l.n; ++k) g_verts[l.vert[k]].x += left - l.x0;
+      continue;
+    }
+    const float X0 = left + s.ox * sx, Y0 = l.y0 + s.oy * sy, X1 = X0 + s.tw / S * sx, Y1 = Y0 + s.th / S * sy;
+    for (int k = 0; k < l.n; ++k) {
+      GpuVertex& v = g_verts[l.vert[k]];
+      const bool right = (l.corner[k] & 1) != 0, bottom = (l.corner[k] & 2) != 0;
+      v.x = right ? X1 : X0;
+      v.y = bottom ? Y1 : Y0;
+      const float u = s.tx + (right ? s.tw : 0.0f), w = s.ty + (bottom ? s.th : 0.0f);
+      if (g_text.fst) {
+        v.u = u;
+        v.v = w;
+      } else {
+        v.s = u / g_text.tw * v.q;
+        v.t = w / g_text.th * v.q;
+      }
+      v.lim[0] = v.lim[1] = v.lim[2] = v.lim[3] = kEvenLetter;
+    }
+  }
+  g_text.letters.clear();
+}
+// Add, for a primitive that may be a letter.
+void AddText(const State& s2, const Texture& tex, const GpuVertex* g, int n) {
+  const u64 before = g_drawSerial;
+  Add(s2, tex, g, n);
+  if (g_drawSerial != before && g_key.font == g_textFont && g_key.c.fontc[3] != 0) NoteLetter(n);
+}
+}  // namespace
 
 // HP2_HALO_LOG=1: textured additive-blend prims (ABE, A = Cs, B = 0, D = Cd) beyond z 0.01, one line per texture hash + size
 // ("halo:" in <exe>.log, 100 lines at most), so a brake-light halo can be traced to its texture. Diagnostics only.
@@ -4747,9 +5031,11 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   TextSharp(s2, tex, g, 3);
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
+  const bool text = g_textFont != 0 && ReadLetter(s2, g, 3, gx0, gx1, gy0, gy1);
   Limits(s2, tex, g, 3, g);
   SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 3);
-  Add(s2, tex, g, 3);
+  if (text) AddText(s2, tex, g, 3);
+  else Add(s2, tex, g, 3);
   FlushStrips(tex, s2);
 }
 
@@ -4787,9 +5073,11 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   TextSharp(s2, tex, g, 6);
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
+  const bool text = g_textFont != 0 && ReadLetter(s2, g, 6, gx0, gx1, gy0, gy1);
   Limits(s2, tex, g, 6, g);
   SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 6);
-  Add(s2, tex, g, 6);
+  if (text) AddText(s2, tex, g, 6);
+  else Add(s2, tex, g, 6);
   FlushStrips(tex, s2);
 }
 
