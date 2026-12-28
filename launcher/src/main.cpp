@@ -14,6 +14,7 @@
 //   --iso-test <image> <folder>   validate a disc image and extract it (the "Select an .iso file" step without a window)
 //   --hdgen-test <disc folder> <textures folder> [--scale N] [--force] [--esrgan <folder>] [--cancel-after-ms N | --cancel-at-progress N]   (Generate HD Textures without a window)
 //   --hdclear-test <textures folder>   (Clear HD Textures without a window or confirmation: tests only)
+//   --prepare-test <disc folder>   (Prepare without a window: the game's code, then its letters)
 //   --texcache-test <textures folder> [--cancel-after-ms N | --cancel-at-progress N]   (Prepare Textures without a window)
 #include <windows.h>
 #include <dxgi.h>
@@ -8337,6 +8338,19 @@ int IsoTest(wchar_t** argv) {
   return err.empty() ? 0 : 1;
 }
 
+// --prepare-test <disc folder>: Prepare without a window, into the program's own folders (HP2_LAUNCHER_DIR redirects the data root).
+int PrepareTest(wchar_t** argv) {
+  Progress pr;
+  const Paths p = FindPaths();
+  if (!StartPrepare(pr, p, argv[2], nullptr, 0)) return 2;
+  while (pr.running) Sleep(20);
+  JoinWorker();
+  const std::wstring err = pr.Error();
+  std::error_code ec;
+  std::wprintf(L"state: %ls | error: %ls | letters: %ls\n", err.empty() ? L"done" : L"failed", err.c_str(), fs::exists(p.data / L"cache" / L"letters.bin", ec) ? L"yes" : L"no");
+  return err.empty() ? 0 : 1;
+}
+
 // --branding-test <disc folder> [--force]: the disc artwork job without a window, into <data root>randing (HP2_LAUNCHER_DIR redirects the root).
 int BrandingTest(int argc, wchar_t** argv) {
   Progress pr;
@@ -8371,6 +8385,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   }
   if (argc >= 3 && std::wstring(argv[1]) == L"--texcache-test") return TexpackTest(argc, argv, true);
   if (argc >= 4 && std::wstring(argv[1]) == L"--iso-test") return IsoTest(argv);
+  if (argc >= 3 && std::wstring(argv[1]) == L"--prepare-test") return PrepareTest(argv);
   if (argc >= 3 && std::wstring(argv[1]) == L"--branding-test") return BrandingTest(argc, argv);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front

@@ -67,11 +67,15 @@ inline std::vector<double> EvenPens(const FontData& f, const std::vector<int>& t
     gap[i] = static_cast<double>(f.gap[static_cast<std::size_t>(a) * shapes + static_cast<std::size_t>(b)]) + added(i);
     if (gap[i] < 1e8 && IsAlnum(code(a)) && IsAlnum(code(b))) step[i] = PairCorrection(gap[i], spec.median, spec.capHeight);
   }
-  // A point or colon between two digits stands in the middle ("3: 04. 30").
+  // A point or colon between two digits stands in the middle ("3: 04. 30"), not tucked under a 7 by the kerning ("7.387").
   const auto digit = [&](std::size_t i) { return code(text[i]) >= '0' && code(text[i]) <= '9'; };
   for (std::size_t i = 1; i + 1 < n; ++i) {
     if ((code(text[i]) != '.' && code(text[i]) != ':') || !digit(i - 1) || !digit(i + 1) || gap[i - 1] > 1e8 || gap[i] > 1e8) continue;
-    const double most = .1 * spec.capHeight, left = std::clamp((gap[i] - gap[i - 1]) / 2, -most, most);
+    const double before = gap[i - 1] - added(i - 1), after = gap[i] - added(i), most = .1 * spec.capHeight;
+    // (the white after a 7 is measured from its foot, far to the left: it says nothing here)
+    const double left = code(text[i - 1]) == '7' ? 0 : std::clamp((after - before) / 2, -most, most);
+    step[i - 1] -= added(i - 1);
+    step[i] -= added(i);
     step[i - 1] += left;
     step[i] -= left;
   }
