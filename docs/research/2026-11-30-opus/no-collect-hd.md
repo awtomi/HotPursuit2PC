@@ -54,7 +54,7 @@
 | (c) Pre-made HD pack | Only if the user obtains a pack | Perfect for what the pack covers | Same as today | Low for us (import UI), but cannot be shipped by the project (copyright) |
 | (d) Hybrid (b) + auto-collect + background upscale (a) | Yes; quality converges as you play | Complete: (b) covers the bulk, runtime covers the rest | Install job disk/time; occasional first-sight upscale; FPS neutral in steady state | High overall, but each phase ships value alone |
 
-## 4. Recommendation — definitive architecture (AWAITING TOMI'S APPROVAL before any planning or implementation)
+## 4. Recommendation — definitive architecture (AWAITING THE OWNER'S APPROVAL before any planning or implementation)
 Converge on (d), built in phases so the user-visible goal ("no Collect step") lands first:
 - **Phase 1 — Auto-collect + background upscale (no disc RE).** Remove `collect=1` as a user concept: the game always
   queues unseen hashes (already deduplicated vs the prepared cache), a worker upscales them with a fast GPU path (xBRZ or

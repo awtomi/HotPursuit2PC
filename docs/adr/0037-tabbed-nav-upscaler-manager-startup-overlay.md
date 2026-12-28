@@ -288,7 +288,7 @@ fixed average-advance measure and fails when any would be ellipsized.
 - `test_startup_card` (new): in/out durations, ease monotonic and 0/1 at ends, auto-dismiss at 280 + 7000 ms, Dismiss during In,
   reduce-motion instant, Show twice restarts.
 - i18n fit test: every new key x 6 languages within budget.
-- Manual (Tomi, release build, 0 LM Studio models loaded): F1 tabs with pad + keyboard, Q/E in launcher, card at start in Game look
+- Manual (owner, release build, 0 LM Studio models loaded): F1 tabs with pad + keyboard, Q/E in launcher, card at start in Game look
   and with Performance Mode on, 4K and 1080p crispness. `pwsh tools/build.ps1 -Preset dev` must stay green (all tests).
 
 ## Risks

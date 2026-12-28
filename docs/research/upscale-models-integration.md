@@ -41,7 +41,7 @@ Lanczos safest for smoke/sky/soft-alpha sprites; x4plus needs wrap padding on ti
 - Recommendation: (a) now, with a hosted option later. We publish the converted pair as a separate GitHub release asset
   `4xNomos8kSC-ncnn.zip` (attribution LICENSE-NOTE.txt inside, SHA-256 listed in the launcher table). The launcher offers "Open download page" (like
   `OpenEsrganGithub`, main.cpp:1289) and "Add model...". Attribution text goes in About credits, THIRD_PARTY_NOTICES.md and the zip. Revisit (b) only
-  if Tomi wants a one-click install (then ship as an optional installer component, unchecked by default).
+  if the owner wants a one-click install (then ship as an optional installer component, unchecked by default).
 - UltraSharp / ClearReality (CC BY-NC-SA 4.0): never shipped, never hash-whitelisted, never named in UI. The import verifier is a closed allowlist, so a
   user cannot add them through the normal path either ("unknown model" -> refused unless a documented advanced override is used; recommend no override).
 
@@ -160,7 +160,7 @@ Quality record: new `result` values `esrgan` (std) and `esrgan-nomos`, `class` u
 5. Quality evaluation + docs (GPU approval needed). Run Standard, Balanced, Nature, Fast on the 24 samples with `make-sheets_v2.ps1` (same sheets), score per class
    (side by side), measure time per method for the estimator, confirm Nomos/x4plus speed parity, decide the unresolved thresholds. Update ADR (new ADR 0036),
    THIRD_PARTY_NOTICES.md, README x6 (attribution), CHANGELOG. ~2 h + 1 h GPU.
-Order: 1 -> 3 (parallel) -> 2 -> 4 -> 5. Briefs 1, 3 and 4 validate fully without GPU; 2 and 5 need Tomi's explicit yes (GPU, `lms unload --all` first).
+Order: 1 -> 3 (parallel) -> 2 -> 4 -> 5. Briefs 1, 3 and 4 validate fully without GPU; 2 and 5 need the owner's explicit yes (GPU, `lms unload --all` first).
 Total estimate: ~17 agent-hours (14 builder + 3 review/GPU).
 
 ## 6. Risks

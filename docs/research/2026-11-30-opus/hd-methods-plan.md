@@ -104,7 +104,7 @@ Input: no-collect-hd.md. Prototype (throwaway, git-ignored): `.cache\research\hd
   `--prebuild "<tex>"`), fractions 0-0.05/0.05-0.85/0.85-1, statuses "Reading your disc", "Making HD textures: x of y", "Preparing";
   on success write generated.ini. Cancel = kill + CleanTexturePackTemp (558) + remove cache .part (as 727-733); resumable.
   ClearHdTextures: deletes only regenerable content (`disc\`, `replace\disc\`, `replace\auto\`, the prepared cache file); user files
-  in `replace\` root and `archive\` untouched (decision for Tomi: repo rule "never delete" vs freeing GBs; alternative = archive).
+  in `replace\` root and `archive\` untouched (decision for the owner: repo rule "never delete" vs freeing GBs; alternative = archive).
 - `main.cpp:81` ids: drop kTexCollect/kTexMake/kTexPrepare; add `kTexMethod, kTexGenerate, kTexClear` (keep kTexFolder, kTexOpen,
   kTexScale, kTexVram, kTexRam). `main.cpp:152-158` state: drop `collect, texDumped, makeScale`; add `HdState hd`.
 - `main.cpp:543-548` RefreshTextures: `g.hd = ReadHdState(g.paths)`; drop collect/dump counts.

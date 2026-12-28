@@ -161,7 +161,7 @@ Baseline = shipped v0.5.5 Generate at Maximum on this PC, whole 3275-texture set
 Upper bound for C: at best the tiny-image inefficiency vanishes. If every image had 5 ms of fixed in-tool cost [E] that is 16 s of 190 s,
 before the gutter penalty. So C cannot be a large win unless the benchmark shows a much bigger per-image fixed cost.
 
-## 5. Smallest experiment that decides (DO NOT RUN without Tomi's yes; `lms unload --all`, `lms ps` = 0 first, GPU run)
+## 5. Smallest experiment that decides (DO NOT RUN without the owner's yes; `lms unload --all`, `lms ps` = 0 first, GPU run)
 
 Phase 0 (no new GPU run, no code): the next normal Generate already writes `texup.log` with "tool running (GPU busy) X s of Y s streaming
 wall time" and megapixel totals. If X/Y >= 0.9 and X ~ 190-250 s, the GPU is the bottleneck and nothing below is worth it. Free.
@@ -173,7 +173,7 @@ Phase 1 benchmark script (new, under `tools\`, scratch on `<repo>\.cache\scratch
 3. one wrap-padded folder run (as upscale_prep `.pad.raw` inputs, 16 px; tool removed from the repo; in git history before 4b0837a) -> seconds, crop and compare to run 2.
 4. one atlas: pack the same 24 (and then the 200) into one 2048x2048 sheet, 32 px gutters, wrap-padded, -t 0 -> seconds, split by manifest.
 Measure: wall seconds, input and output Mpx/s per run, per-image PSNR of 3 and 4 vs 2 (and vs 1), max abs diff, seam metric of
-section 3.5; during runs sample GPU utilization (`nvidia-smi -l 1`: a GPU/hardware query, needs Tomi's separate approval; the tool's
+section 3.5; during runs sample GPU utilization (`nvidia-smi -l 1`: a GPU/hardware query, needs the owner's separate approval; the tool's
 own wall time is the fallback). Cost: ~1-3 min of GPU, a few hundred MB written to scratch.
 Decision rules: atlas pursued only if (4) is >= 1.3x faster than (2) on the small set AND PSNR vs (2) >= 45 dB and no seam. Else stop at A.
 
