@@ -8,6 +8,7 @@
 #include "game_paths.h"
 #include "hd_progress.h"
 #include "hd_upscaler.h"
+#include "logo_state.h"
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
@@ -1297,7 +1298,9 @@ bool StartHdGenerate(Progress& pr, const Paths& p, const fs::path& disc, const f
     if (modelChange) args += hdup::kRetryModelChange;
     // (never with a retry: it moves the old files first, and the other category would then be left without one)
     if (modelChange && !retryLow && changedMask == 1) args += L" --only-category ui";  // (only one slot changed: only that category is made again)
-    else if (modelChange && !retryLow && changedMask == 2) args += L" --only-category world";
+    // (--only-category world switches the logo pass off: old logos would be left, and Improve textures would stay)
+    else if (modelChange && !retryLow && changedMask == 2 && (eff.ui == upscalers::kBuiltin || !texup::CountOldLogos(originals, replace)))
+      args += L" --only-category world";
     if (retryLow && !esrgan.empty()) args += L" --retry-low-quality";
     code = RunTexup(pr, p, args, L"texup.log", line, startError);
     if (code == -1) return startFailed();

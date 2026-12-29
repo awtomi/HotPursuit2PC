@@ -1996,11 +1996,6 @@ constexpr LogoRows kLogoRows[] = {
     {"70EC7019CDD5018C-512x184", "POURSUITEINFERNA&2", 0, 0, 70, 150},   // loading page, French
     {"9379EBEC8F4DC01A-512x448", "HOTPURSUIT2", 8, 372, 60, 110},        // title
 };
-struct MenuPair { const char *menu, *loading; bool french; };
-constexpr MenuPair kMenuPairs[] = {
-    {"7BB821C724420A72-296x80", "3361A69E988F55C9-512x184", false},
-    {"3BF7AAE9E9266E00-296x80", "70EC7019CDD5018C-512x184", true},
-};
 
 bool SizesFit(const std::vector<std::uint32_t>& big, const std::vector<std::uint32_t>& orig, int w, int h) {
   if (w < 8 || h < 8) return false;
@@ -2061,16 +2056,6 @@ std::array<double, 5> Register(const std::vector<float>& big, int W, int H, cons
   return {p[0], p[1], p[2], p[3], e0};
 }
 
-std::string LoadingKeyOf(const std::string& menuKey) {
-  for (const MenuPair& m : kMenuPairs)
-    if (menuKey == m.menu) return m.loading;
-  return {};
-}
-std::string MenuKeyOf(const std::string& loadingKey) {
-  for (const MenuPair& m : kMenuPairs)
-    if (loadingKey == m.loading) return m.menu;
-  return {};
-}
 
 bool StraightenRows(const std::vector<RowSpec>& specs, std::vector<std::uint32_t>& big, const std::vector<std::uint32_t>& orig, int w, int h, Straight& out,
                     std::string* log) {

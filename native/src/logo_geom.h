@@ -43,9 +43,22 @@ bool StraightenLogo(const std::string& key, std::vector<std::uint32_t>& big, con
 bool StraightenMenu(const std::string& key, std::vector<std::uint32_t>& big, const std::vector<std::uint32_t>& orig, int w, int h,
                     const Straight& loading, std::string* log = nullptr);
 
-// The loading logo a menu logo needs; "" for every other key. And the other way round.
-std::string LoadingKeyOf(const std::string& menuKey);
-std::string MenuKeyOf(const std::string& loadingKey);
+// The loading logo a menu logo needs; "" for every other key. And the other way round. (Inline: the launcher asks too, logo_state.h.)
+struct MenuPair { const char *menu, *loading; bool french; };
+inline constexpr MenuPair kMenuPairs[] = {
+    {"7BB821C724420A72-296x80", "3361A69E988F55C9-512x184", false},
+    {"3BF7AAE9E9266E00-296x80", "70EC7019CDD5018C-512x184", true},
+};
+inline std::string LoadingKeyOf(const std::string& menuKey) {
+  for (const MenuPair& m : kMenuPairs)
+    if (menuKey == m.menu) return m.loading;
+  return {};
+}
+inline std::string MenuKeyOf(const std::string& loadingKey) {
+  for (const MenuPair& m : kMenuPairs)
+    if (loadingKey == m.loading) return m.menu;
+  return {};
+}
 
 // Where the artwork `big` (W x H) lies in the smaller picture `sm` (w x h): 4 * x = p0 + p1 * X, 4 * y = p2 + p3 * Y; [4] is the rms
 // error left. Fitted over the box (in `sm` pixels) from the start values `p`.

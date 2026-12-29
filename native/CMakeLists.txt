@@ -85,6 +85,8 @@ if(BUILD_TESTING)
   target_include_directories(test_logo_art PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_logo_geom SOURCES tests/test_logo_geom.cpp src/logo_geom.cpp)  # the logos' straight letters (made-up pixels)
   target_include_directories(test_logo_geom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_logo_state SOURCES tests/test_logo_state.cpp src/upscale.cpp LIBS gdi32)  # which logos of a pack the launcher offers to remake
+  target_include_directories(test_logo_state PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # developer tool, never shipped: runs logo_geom on pictures from the developer's own disc and compares with a reference folder
   add_executable(hp2-logo-geom-compare tests/logo_geom_compare.cpp src/logo_geom.cpp ${HP2_TEXPACK_SOURCES})
   target_include_directories(hp2-logo-geom-compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

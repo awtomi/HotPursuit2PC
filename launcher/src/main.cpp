@@ -76,6 +76,7 @@
 #include "hd_option.h"
 #include "hd_estimate.h"
 #include "hd_improve.h"
+#include "logo_state.h"
 #include "hd_upscaler.h"
 #include "upscaler_install.h"
 #include "upscaler_registry.h"
@@ -377,6 +378,7 @@ struct HdRetry {
   bool valid = false, hasRecord = false;
   std::uint32_t retryable = 0;
   std::uint32_t total = 0, builtinMade = 0;  // replacements found; of them, made without the upscaler
+  std::uint32_t oldLogos = 0;  // game logos that are not the 4x ones yet (logo_state.h)
   std::uint32_t quarantined = 0;  // entries in <data root>\quarantine.txt (replacements the game could not use)
 } hdRetry;
 
@@ -3270,6 +3272,7 @@ void RefreshRetry() {
     if (userdata::ReadWholeFile(userdata::Root() / quarantinefile::kFileName, q))
       hdRetry.quarantined = static_cast<std::uint32_t>(quarantinefile::Count(std::string(q.begin(), q.end())));
   }
+  hdRetry.oldLogos = texup::CountOldLogos(g.paths.textures / L"disc", replace);
   if (hdRetry.hasRecord) {
     const hdquality::Summary s = hdquality::CountLowQuality(g.paths.textures / L"disc", replace, static_cast<std::uint32_t>(g.hd.scale));
     hdRetry.retryable = s.retryable;
@@ -3302,6 +3305,12 @@ hdimprove::State ImproveState() {
   if (s.haveTool && s.generated && !s.scaleChanged) {
     RefreshRetry();  // (cached)
     s.lowQuality = std::max(hdRetry.retryable, hdRetry.builtinMade);
+  }
+  s.realTime = g.hd.method == 1;
+  s.original = HdOriginal();
+  if (s.generated) {
+    RefreshRetry();  // (cached)
+    s.oldLogos = hdimprove::LogosDue(true, UpscalerChosen().ui == upscalers::kBuiltin, hdRetry.oldLogos);
   }
   return s;
 }
@@ -3384,13 +3393,21 @@ void PaintTextures(Graphics& gr) {
   row(kTexScale, 0, 150, L"HD Scale", hdOff ? L"Original (1x / Off)" : std::to_wstring(HdScaleSetting()) + L"x", true);
   // Improve textures: the one-press button, at the top so that it is seen without scrolling (right of HD Scale; under it when stacked),
   // there while it has something to improve (hd_improve.h). Disabled exactly when Generate is.
-  const bool offer = g.hd.method != 1 && !hdOff && hdimprove::Offer(ImproveState());
+  const hdimprove::State improve = ImproveState();
+  const bool offer = hdimprove::Offer(improve);
   if (offer) {
     const bool can = !(g.job.running && g.job.job != Job::CheckPackage) && !g.game && !g.paths.texup.empty() && !g.cfg.disc.empty();
     Button(gr, kTexImprove, narrow ? RectF(x, 188, std::min(w, 360.0f), 36) : RectF(x + w + 30, 149, availW - (w + 30), 34), L"Improve textures",
            0, 1, 20, can, Align::Center, Weight::Primary);
   }
-  vw.dy = offer && narrow ? 82.0f : 38.0f;  // everything below is shifted down by one row (two with the stacked button)
+  float logoNoteH = 0.0f;  // why the button is there, when it is for the logos (under it)
+  if (offer && improve.oldLogos > 0) {
+    const std::wstring why = T(L"Your HD textures do not have the sharper 4x game logos yet. Improve textures makes them.");
+    const float wx = narrow ? x : x + w + 30, ww = narrow ? availW : availW - (w + 30), wy = narrow ? 228.0f : 187.0f;
+    logoNoteH = st::PlainHeight(gr, why, ww, 15) + 6.0f;
+    Body(gr, why, RectF(wx, wy, ww, logoNoteH), pal.orangeHi, 15);
+  }
+  vw.dy = (offer && narrow ? 82.0f : 38.0f) + logoNoteH;  // everything below is shifted down by one row (two with the stacked button)
   gr.TranslateTransform(0.0f, vw.dy);
   // the page's vertical plan (page units): the right-hand block (Scale and Memory) sits beside Method, or below it when stacked; the Method text may need
   // more than its two lines in some languages (dyM: the left column and, stacked, the right block move down by the extra)
@@ -8002,6 +8019,7 @@ int DrawScreens(const fs::path* outDir) {
       {L"textures-improve-ask-slot", false, Step::Welcome, Page::Textures, 14},  // (from the upscaler card's Download button)
       {L"textures-improve-downloading", false, Step::Welcome, Page::Textures, 15},
       {L"textures-improve-failed", false, Step::Welcome, Page::Textures, 16},  // a failed download, the button still there
+      {L"textures-oldpack", false, Step::Welcome, Page::Textures, 17},     // a pack with Real-ESRGAN from before the 4x logos: the button and why
       // the upscaler manager (ADR 0037), Advanced group open: 7 Custom (UI + World), 8 All, 9 UI only, 10 World only, 11 Off; the last with the tool present
       {L"textures-upscaler-custom", false, Step::Welcome, Page::Textures, 7},  {L"textures-upscaler-all", false, Step::Welcome, Page::Textures, 8},
       {L"textures-upscaler-ui", false, Step::Welcome, Page::Textures, 9},      {L"textures-upscaler-world", false, Step::Welcome, Page::Textures, 10},
@@ -8096,7 +8114,7 @@ int DrawScreens(const fs::path* outDir) {
     if (std::wstring(s.name) == L"setup-storage") g.cfg.groupsOpen |= 1u << hp2groups::kStorage;  // (the Storage group of Setup open)
     const int savedTarget = g.cfg.upscaleTarget;
     const std::string savedUp[3] = {g.cfg.upscalerAll, g.cfg.upscalerUi, g.cfg.upscalerWorld};
-    if (s.tex == 12) g.cfg.upscaleTarget = 1;  // (All: the offer needs a run that uses the tool)
+    if (s.tex == 12 || s.tex == 17) g.cfg.upscaleTarget = 1;  // (All: the offer needs a run that uses the tool)
     if (s.tex >= 7 && s.tex <= 11) {  // the upscaler manager: the Advanced group open, the target of the screen, the two slots on different upscalers
       g.cfg.groupsOpen |= 1u << hp2groups::kAdvanced;
       g.cfg.upscaleTarget = s.tex == 7 ? 4 : s.tex == 8 ? 1 : s.tex == 9 ? 2 : s.tex == 10 ? 3 : 0;
@@ -8123,12 +8141,17 @@ int DrawScreens(const fs::path* outDir) {
     // 4 both (generated at 4x), 5 the Clear button asked for its confirmation
     g.hd = HdState{};
     g.hd.method = s.tex == 3 ? 1 : s.tex == 4 ? 2 : 0;
-    g.hd.extracted = s.tex == 1 || s.tex == 4 || s.tex == 5 || s.tex == 12;
+    g.hd.extracted = s.tex == 1 || s.tex == 4 || s.tex == 5 || s.tex == 12 || s.tex == 17;
     g.hd.generated = g.hd.extracted;
     g.hd.scale = g.hd.generated ? 4 : 0;
     g.hd.count = g.hd.generated ? 3274 : 0;
-    g.esrgan = s.tex == 2 || s.tex == 12 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
+    g.esrgan = s.tex == 2 || s.tex == 12 || s.tex == 17 ? fs::path(L"realesrgan-ncnn-vulkan.exe") : fs::path();
     hdRetry = {};
+    if (s.tex == 17) {  // (no record is read: five logos of another class than today's)
+      hdRetry.valid = hdRetry.hasRecord = true;
+      hdRetry.total = 3274;
+      hdRetry.oldLogos = 5;
+    }
     if (s.tex == 12) {  // (no record is read: the counts of a pack made before the upscaler was added)
       hdRetry.valid = hdRetry.hasRecord = true;
       hdRetry.retryable = hdRetry.builtinMade = 2870;
@@ -8147,6 +8170,10 @@ int DrawScreens(const fs::path* outDir) {
       g.cfg.disc = L"D:\\disc";
       g.texResult = F(L"Download failed: {0}. Check your internet connection and try again.", {L"12007"});
       g.texBad = true;
+    }
+    if (s.tex == 17) {  // (the button is live, as with a chosen disc)
+      g.paths.texup = L"hp2-texup.exe";
+      g.cfg.disc = L"D:\\disc";
     }
     g.texCache = texcache::Status{};
     if (g.hd.generated) {

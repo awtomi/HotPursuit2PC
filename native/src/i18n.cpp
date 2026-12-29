@@ -1677,6 +1677,12 @@ const Row kRows[] = {
     {L"{0} installed.", L"{0} instalado.", L"{0} instalado.", L"{0} installé.", L"{0} installiert.", L"{0} installato."},
     // "Improve textures": the one press that downloads Real-ESRGAN after a confirmation (hd_improve.h)
     {L"Improve textures", L"Mejorar texturas", L"Melhorar texturas", L"Améliorer les textures", L"Texturen verbessern", L"Migliora le texture"},
+    {L"Your HD textures do not have the sharper 4x game logos yet. Improve textures makes them.",
+     L"Tus texturas HD aún no tienen los logotipos 4x del juego, más nítidos. Mejorar texturas los crea.",
+     L"Suas texturas HD ainda não têm os logotipos 4x do jogo, mais nítidos. Melhorar texturas os cria.",
+     L"Vos textures HD n'ont pas encore les logos 4x du jeu, plus nets. Améliorer les textures les crée.",
+     L"Deine HD-Texturen haben noch nicht die schärferen 4x-Logos des Spiels. „Texturen verbessern“ erzeugt sie.",
+     L"Le tue texture HD non hanno ancora i loghi 4x del gioco, più nitidi. Migliora le texture li crea."},
     {L"Download Real-ESRGAN?", L"¿Descargar Real-ESRGAN?", L"Baixar o Real-ESRGAN?", L"Télécharger Real-ESRGAN ?", L"Real-ESRGAN herunterladen?", L"Scaricare Real-ESRGAN?"},
     {L"Real-ESRGAN is an AI upscaler that makes the HD textures sharper. It is not part of the game: it is downloaded only if you press Download. It needs a Vulkan graphics card.",
      L"Real-ESRGAN es un escalador de IA que hace más nítidas las texturas HD. No forma parte del juego: solo se descarga si pulsas Descargar. Necesita una tarjeta gráfica con Vulkan.",

@@ -13,9 +13,19 @@ struct State {
   bool scaleChanged = false;   // the chosen HD scale is not the pack's
   bool methodChanged = false;  // the pack was made with another upscaler than the next run would use
   std::uint32_t lowQuality = 0;  // textures the quality record marks as weak (a retry redoes them)
+  std::uint32_t oldLogos = 0;    // game logos that are not the 4x ones yet and that the press would make (LogosDue)
+  bool realTime = false, original = false;  // Real Time method, or HD Scale 1x / Off: nothing is made from the disc
 };
 // The button is there as long as pressing it would improve something; a press after a cancel or a failure goes on from there.
-inline bool Offer(const State& s) { return !s.haveTool || !s.generated || s.scaleChanged || s.methodChanged || s.lowQuality > 0; }
+inline bool Offer(const State& s) {
+  if (s.realTime || s.original) return false;
+  return !s.haveTool || !s.generated || s.scaleChanged || s.methodChanged || s.lowQuality > 0 || s.oldLogos > 0;
+}
+
+// The logos (logo_state.h) a press would really make: hp2-texup remakes them only when the UI slot of the chosen upscaler runs the
+// tool (texup_main.cpp, logosOn). `old`: how many of a generated pack are not the 4x ones. They are also what the note under the
+// button speaks of.
+inline std::uint32_t LogosDue(bool generated, bool uiBuiltin, std::uint32_t old) { return generated && !uiBuiltin ? old : 0; }
 
 // Real-ESRGAN: the download (45 MB) stays beside the unpacked copy (53 MB) until the install is done; with room to spare.
 constexpr std::uint64_t kToolBytes = 200ull * 1000 * 1000;
