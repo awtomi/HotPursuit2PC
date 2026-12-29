@@ -84,29 +84,101 @@ TEST(release_parse_rejects_bad_answers) {
   CHECK(!ParseRelease("{\"tag_name\":\"v1.0.0\",\"assets\":[{\"name\":\"a-setup.exe\",\"browser_download_url\":\"https://x/a\"}", r, err));  // truncated
 }
 
-TEST(offer_rules) {
-  Release r;
+namespace {
+// A releases answer as GitHub gives it: tags with their pre-release / draft marks.
+struct Fake {
+  const char* tag;
+  bool pre = false, draft = false;
+};
+std::vector<Release> Fakes(std::initializer_list<Fake> list) {
+  std::string j = "[";
+  for (const Fake& f : list) {
+    std::string one = Canned(f.tag, true, "", "");
+    const std::string marks = std::string("\"draft\":") + (f.draft ? "true" : "false") + ",\"prerelease\":" + (f.pre ? "true" : "false");
+    const std::string plain = "\"draft\":false,\"prerelease\":false";
+    one.replace(one.find(plain), plain.size(), marks);
+    j += (j.size() > 1 ? "," : "") + one;
+  }
+  std::vector<Release> out;
   std::string err;
-  CHECK(ParseRelease(Canned("v0.6.0", true, "", ""), r, err));
-  CHECK(ShouldOffer(r, "0.5.0", ""));
-  CHECK(!ShouldOffer(r, "0.6.0", ""));
-  CHECK(!ShouldOffer(r, "0.5.0", "v0.6.0"));  // skipped: not reminded again
-  CHECK(ShouldOffer(r, "0.5.0", "v0.5.5"));   // an older skip does not hide a newer release
-  r.prerelease = true;
-  CHECK(!ShouldOffer(r, "0.5.0", ""));
+  CHECK(ParseReleaseList(j + "]", out, err));
+  return out;
+}
+// The tag offered ("" none); a way back to stable is marked "<tag>".
+std::string Offered(const std::vector<Release>& list, const char* current, Channel channel, const char* skipped = "") {
+  Offer o;
+  if (!ChooseOffer(list, current, channel, skipped, o)) return {};
+  return o.downgrade ? "<" + o.release.tag : o.release.tag;
+}
+}  // namespace
+
+TEST(nightly_ordering) {
+  const char* rising[] = {"0.6.1", "v0.6.2-nightly.1", "v0.6.2-nightly.2", "v0.6.2-nightly.10", "v0.6.2", "v0.6.3-nightly.1"};
+  for (std::size_t i = 0; i + 1 < std::size(rising); ++i) {
+    CHECK(IsNewer(rising[i + 1], rising[i]));
+    CHECK(!IsNewer(rising[i], rising[i + 1]));
+  }
+  CHECK(!IsNewer("v0.6.2-nightly.2", "0.6.2-nightly.2"));
 }
 
-// Nightly builds (tag v0.6.2-nightly.N, published as a GitHub pre-release): no release player is offered one, and a nightly is not
-// offered the older release.
-TEST(nightly_versions) {
-  Release r;
+TEST(release_list_leaves_out_the_unusable) {
+  std::vector<Release> out;
   std::string err;
-  CHECK(ParseRelease(Canned("v0.6.2-nightly.1", true, "", ""), r, err));
-  r.prerelease = true;
-  CHECK(!ShouldOffer(r, "0.6.0", ""));
-  CHECK(!IsNewer("v0.6.0", "0.6.2-nightly.1"));
-  CHECK(IsNewer("v0.6.2", "0.6.2-nightly.1"));
-  CHECK(!IsNewer("v0.6.2-nightly.2", "0.6.2-nightly.1"));
+  CHECK(ParseReleaseList("[]", out, err));
+  CHECK(out.empty());
+  CHECK(ParseReleaseList("[{\"tag_name\":\"v9.0.0\",\"assets\":[]}," + Canned("v0.6.1", true, "", "") + "]", out, err));
+  CHECK_EQ(out.size(), static_cast<std::size_t>(1));
+  CHECK(ParseReleaseList(Canned("v0.6.1", true, "", ""), out, err));  // releases/latest: one object
+  CHECK_EQ(out.size(), static_cast<std::size_t>(1));
+  CHECK(!ParseReleaseList("not json", out, err));
+  CHECK(!ParseReleaseList("\"text\"", out, err));
+}
+
+TEST(stable_channel_never_offers_a_pre_release) {
+  const auto list = Fakes({{"v0.7.0-nightly.1", true}, {"v0.7.0", true}, {"v0.6.5-nightly.1", false}, {"v0.6.4", false, true}, {"v0.6.2"}, {"v0.6.1"}});
+  CHECK_EQ(Offered(list, "0.6.1", Channel::Stable), std::string("v0.6.2"));
+  CHECK_EQ(Offered(list, "0.6.2", Channel::Stable), std::string());
+  CHECK_EQ(Offered(list, "0.6.3", Channel::Stable), std::string());  // a newer build than the last release: no way back
+}
+
+TEST(nightly_channel_offers_the_newest_of_both) {
+  auto list = Fakes({{"v0.6.1"}, {"v0.6.2-nightly.2", true}, {"v0.6.2-nightly.1", true}, {"v0.9.0-rc1", true}, {"v0.8.0-nightly.1", true, true}});
+  CHECK_EQ(Offered(list, "0.6.1", Channel::Nightly), std::string("v0.6.2-nightly.2"));
+  CHECK_EQ(Offered(list, "0.6.2-nightly.1", Channel::Nightly), std::string("v0.6.2-nightly.2"));
+  CHECK_EQ(Offered(list, "0.6.2-nightly.2", Channel::Nightly), std::string());
+  CHECK_EQ(Offered(list, "0.6.2-nightly.3", Channel::Nightly), std::string());  // never a downgrade on Nightly
+  list = Fakes({{"v0.6.2"}, {"v0.6.2-nightly.2", true}});
+  CHECK_EQ(Offered(list, "0.6.2-nightly.2", Channel::Nightly), std::string("v0.6.2"));
+}
+
+TEST(stable_channel_takes_a_nightly_back) {
+  const auto list = Fakes({{"v0.6.1"}});
+  CHECK_EQ(Offered(list, "0.6.2-nightly.2", Channel::Stable), std::string("<v0.6.1"));
+  CHECK_EQ(Offered(list, "0.6.1-nightly.1", Channel::Stable), std::string("v0.6.1"));  // newer: a plain update
+  CHECK_EQ(Offered(list, "0.6.2-nightly.2", Channel::Stable, "v0.6.1"), std::string());
+  Offer o;
+  CHECK(ChooseOffer(list, "0.6.2-nightly.2", Channel::Stable, "", o));
+  CHECK_EQ(o.release.name, std::string("HotPursuit2PC-v0.6.1-setup.exe"));
+  CHECK(!ChooseOffer(Fakes({{"v0.7.0-nightly.1", true}}), "0.6.2-nightly.2", Channel::Stable, "", o));
+}
+
+TEST(offer_rules) {
+  const auto list = Fakes({{"v0.6.0"}});
+  CHECK_EQ(Offered(list, "0.5.0", Channel::Stable), std::string("v0.6.0"));
+  CHECK_EQ(Offered(list, "0.6.0", Channel::Stable), std::string());
+  CHECK_EQ(Offered(list, "0.5.0", Channel::Stable, "v0.6.0"), std::string());  // skipped: not reminded again
+  CHECK_EQ(Offered(list, "0.5.0", Channel::Stable, "v0.5.5"), std::string("v0.6.0"));
+  CHECK_EQ(Offered({}, "0.5.0", Channel::Nightly), std::string());
+}
+
+// The check at start must not push a nightly back to the older release: that is shown only when the player asks.
+TEST(a_way_back_is_never_announced_by_itself) {
+  Offer o;
+  CHECK(ChooseOffer(Fakes({{"v0.6.1"}}), "0.6.2-nightly.1", Channel::Stable, "", o));
+  CHECK(!Announce(o, false));
+  CHECK(Announce(o, true));
+  CHECK(ChooseOffer(Fakes({{"v0.6.2"}}), "0.6.2-nightly.1", Channel::Stable, "", o));  // the final release: a plain update
+  CHECK(Announce(o, false));
 }
 
 TEST(sha256_file_check) {

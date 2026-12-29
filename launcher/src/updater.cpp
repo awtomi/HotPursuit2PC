@@ -280,6 +280,10 @@ bool ParseVersion(std::string_view text, Version& out) {
   out.minor = parts[1];
   out.patch = parts[2];
   out.pre = i < text.size() && text[i] == '-';
+  constexpr std::string_view kNightly = "-nightly.";
+  if (out.pre && text.substr(i, kNightly.size()) == kNightly)
+    for (std::size_t j = i + kNightly.size(); j < text.size() && std::isdigit(static_cast<unsigned char>(text[j])); ++j)
+      out.nightly = static_cast<int>(std::min(out.nightly * 10L + (text[j] - '0'), 1000000L));
   return true;
 }
 
@@ -288,6 +292,7 @@ int Compare(const Version& a, const Version& b) {
   if (a.minor != b.minor) return a.minor < b.minor ? -1 : 1;
   if (a.patch != b.patch) return a.patch < b.patch ? -1 : 1;
   if (a.pre != b.pre) return a.pre ? -1 : 1;
+  if (a.nightly != b.nightly) return a.nightly < b.nightly ? -1 : 1;
   return 0;
 }
 
@@ -296,9 +301,9 @@ bool IsNewer(std::string_view latestTag, std::string_view current) {
   return ParseVersion(latestTag, a) && ParseVersion(current, b) && Compare(a, b) > 0;
 }
 
-bool ParseRelease(std::string_view json, Release& out, std::string& error, bool installed) {
-  Json root;
-  if (!Reader(json).Parse(root) || root.t != Json::T::Obj) { error = "The answer is not valid JSON."; return false; }
+namespace {
+bool FromJson(const Json& root, Release& out, std::string& error, bool installed) {
+  if (root.t != Json::T::Obj) { error = "The answer is not valid JSON."; return false; }
   Release r;
   r.tag = root.Str("tag_name");
   r.notes = root.Str("body");
@@ -341,18 +346,59 @@ bool ParseRelease(std::string_view json, Release& out, std::string& error, bool 
   return true;
 }
 
-bool ShouldOffer(const Release& r, std::string_view current, std::string_view skippedTag) {
-  if (r.draft || r.prerelease) return false;
-  if (!skippedTag.empty() && skippedTag == r.tag) return false;
-  return IsNewer(r.tag, current);
+// What a channel may offer at all. A pre-release is a nightly ("-nightly.N") or nothing; Stable also refuses a suffixed tag that
+// was published without the pre-release mark.
+bool Eligible(const Release& r, Channel channel, Version& v) {
+  if (r.draft || !ParseVersion(r.tag, v)) return false;
+  if (!r.prerelease && !v.pre) return true;
+  return channel == Channel::Nightly && v.nightly > 0;
+}
+}  // namespace
+
+bool ParseRelease(std::string_view json, Release& out, std::string& error, bool installed) {
+  Json root;
+  if (!Reader(json).Parse(root)) { error = "The answer is not valid JSON."; return false; }
+  return FromJson(root, out, error, installed);
+}
+
+bool ParseReleaseList(std::string_view json, std::vector<Release>& out, std::string& error, bool installed) {
+  out.clear();
+  Json root;
+  if (!Reader(json).Parse(root) || (root.t != Json::T::Arr && root.t != Json::T::Obj)) { error = "The answer is not valid JSON."; return false; }
+  std::string skipped;  // (why one release is left out is not the answer's error)
+  Release r;
+  if (root.t == Json::T::Obj) {
+    if (!FromJson(root, r, error, installed)) return false;
+    out.push_back(std::move(r));
+    return true;
+  }
+  for (const Json& one : root.arr)
+    if (FromJson(one, r, skipped, installed)) out.push_back(std::move(r));
+  return true;
+}
+
+bool ChooseOffer(const std::vector<Release>& releases, std::string_view current, Channel channel, std::string_view skippedTag, Offer& out) {
+  Version cur, best;
+  if (!ParseVersion(current, cur)) return false;
+  const Release* pick = nullptr;
+  for (const Release& r : releases) {
+    Version v;
+    if (Eligible(r, channel, v) && (!pick || Compare(v, best) > 0)) pick = &r, best = v;
+  }
+  if (!pick || (!skippedTag.empty() && skippedTag == pick->tag)) return false;
+  const int order = Compare(best, cur);
+  const bool back = order < 0 && channel == Channel::Stable && cur.pre;
+  if (order <= 0 && !back) return false;
+  out = {*pick, back};
+  return true;
 }
 
 // ---- network ----
-bool FetchLatest(std::string& json, std::string& error) {
+bool FetchReleases(Channel channel, std::string& json, std::string& error) {
   json.clear();
-  return Get(kLatestHost, kLatestPath, INTERNET_DEFAULT_HTTPS_PORT, L"application/vnd.github+json", false,
+  return Get(kLatestHost, channel == Channel::Nightly ? kListPath : kLatestPath, INTERNET_DEFAULT_HTTPS_PORT, L"application/vnd.github+json", false,
              [&](const char* d, std::size_t n, std::uint64_t) {
-               if (json.size() + n > (4u << 20)) return false;  // (a release answer is a few KB)
+               if (json.size() + n > (8u << 20)) return false;  // (a release is a few KB, the list 30 of them)
                json.append(d, n);
                return true;
              },

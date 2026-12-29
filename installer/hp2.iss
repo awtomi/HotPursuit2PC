@@ -17,6 +17,11 @@
 #else
   #define DisplayVer AppVersion
 #endif
+; a nightly is "0.6.2-nightly.1": the version resource takes numbers only
+#define NumericVersion AppVersion
+#if Pos("-", AppVersion) > 0
+  #define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#endif
 #ifndef SourceDir
   #define SourceDir "..\.cache\dist\HotPursuit2PC-v" + AppVersion + "-win64"
 #endif
@@ -64,7 +69,7 @@ CloseApplicationsFilter=HotPursuit2Launcher.exe,nfshp2.exe,HotPursuit2Native.exe
 RestartApplications=no
 ; the launcher holds this mutex while it runs: setup asks to close it before replacing files
 AppMutex=HotPursuit2PC.Launcher
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
 VersionInfoTextVersion={#DisplayVer}
 VersionInfoDescription=Hot Pursuit 2 PC setup
 
@@ -310,6 +315,34 @@ begin
   end;
 end;
 
+// "0.6.2-nightly.3 (build ...)": the numbers first, then a nightly before its release and nightlies by their number
+function CompareVersions(A, B: String): Integer;
+var I, NA, NB: Integer;
+    SA, SB: String;
+begin
+  I := Pos(' ', A);
+  if I > 0 then A := Copy(A, 1, I - 1);
+  I := Pos(' ', B);
+  if I > 0 then B := Copy(B, 1, I - 1);
+  SA := '';
+  SB := '';
+  I := Pos('-', A);
+  if I > 0 then begin SA := Copy(A, I + 1, Length(A)); A := Copy(A, 1, I - 1); end;
+  I := Pos('-', B);
+  if I > 0 then begin SB := Copy(B, I + 1, Length(B)); B := Copy(B, 1, I - 1); end;
+  Result := CompareDotted(A, B);
+  if Result <> 0 then Exit;
+  if (SA = '') and (SB = '') then Exit;
+  if SA = '' then begin Result := 1; Exit; end;
+  if SB = '' then begin Result := -1; Exit; end;
+  StringChangeEx(SA, 'nightly.', '', True);
+  StringChangeEx(SB, 'nightly.', '', True);
+  NA := StrToIntDef(SA, 0);
+  NB := StrToIntDef(SB, 0);
+  if NA < NB then Result := -1
+  else if NA > NB then Result := 1;
+end;
+
 function InstalledVersion: String;
 var Key: String;
 begin
@@ -328,7 +361,7 @@ begin
   if Old = '' then Exit;
   Log('Existing install version: ' + Old + '; this setup: {#AppVersion}');
   // same version = a rebuild: files are always replaced (ignoreversion). An older setup over a newer install asks first.
-  if (CompareDotted(Old, '{#AppVersion}') > 0) and not WizardSilent then
+  if (CompareVersions(Old, '{#AppVersion}') > 0) and not WizardSilent then
     Result := MsgBox(FmtMessage(CustomMessage('Downgrade'), [Old, '{#AppVersion}']), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 

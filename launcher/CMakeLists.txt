@@ -100,6 +100,9 @@ if(BUILD_TESTING)
   target_include_directories(test_upscaler_sources PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The copy of the card and the settings before one build gives way to another.
+  hp2_add_test(test_switch_backup SOURCES tests/test_switch_backup.cpp "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" LIBS advapi32 shell32)
+  target_include_directories(test_switch_backup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/recycle.cpp src/updater.cpp LIBS winhttp bcrypt shell32)
   target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The HD generation's ETA tracker (hp2-texup's plan / work lines in, a monotonic countdown out).

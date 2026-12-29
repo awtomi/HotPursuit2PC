@@ -71,7 +71,7 @@ und kein Emulator dazwischen.
 
 **Herunterladen und spielen**, ganz ohne Build-Werkzeuge:
 
-1. Hol dir **`HotPursuit2PC-v0.6.0-win64.zip`** aus dem **[neuesten Release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** und entpacke es, wohin du willst.
+1. Hol dir **`HotPursuit2PC-v0.6.1-win64.zip`** aus dem **[neuesten Release](https://github.com/awtomi/HotPursuit2PC/releases/latest)** und entpacke es, wohin du willst.
 2. Starte **`HotPursuit2Launcher.exe`**. Die Programme sind nicht signiert, deshalb fragt Windows vielleicht zuerst:
    *Weitere Informationen* → *Trotzdem ausführen*.
 3. Leg **deine eigene Disc** ins Laufwerk (oder binde deine `.iso` ein). Der Launcher kopiert und prüft sie und
@@ -265,6 +265,7 @@ KOFI-END -->
 
 ## Geplante Meilensteine
 
+- **v0.6.1 — Stabil oder Nightly:** ein Update-Kanal im Bereich Versionen der Seite für Disc und Einrichtung. Stabil ist voreingestellt; Nightly probiert Vorabversionen im selben Ordner mit denselben Spielständen aus, und zurück auf Stabil holt die neueste Veröffentlichung.
 - **v0.6.0 — Schärfere Rennanzeige, 16:9-Korrekturen und flüssigere Rennen:** schärferer Text und neu gezeichnete HUD-Grafiken, Korrekturen für 16:9, weniger verlorene Bilder und Ruckler, sichereres Schreiben der Memory Card und eine klare Ablehnung nicht unterstützter Discs.
 - **v0.7.0 — Multi-Region- und Demo-Disc-Unterstützung (ein Ziel, noch nicht verfügbar):** Kompatibilität mit allen Handelsversionen (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asien/Japan/Korea**) sowie **PS2-Demo-Discs** (Einzel-, Magazin-/OPM- und Kiosk-Demos) durch `SYSTEM.CNF`-Erkennung und signaturbasierte Patch-Tabellen.
 - **Später (noch ohne Versionsnummer) — Ray-Tracing- / Path-Tracing-Forschung:** Machbarkeitsstudie und experimentelle hardwarebeschleunigte Beleuchtung/Reflexionen durch Abfangen von Pre-VU1-Geometrie und -Matrizen (`hp2code.dll`) auf kompatiblen GPUs.

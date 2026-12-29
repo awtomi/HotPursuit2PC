@@ -8,6 +8,16 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-29
+
+### Added
+- **Update channel** (Disc & Setup > Versions): **Stable** (default) or **Nightly**, in six languages. Stable never offers a pre-release. Nightly offers the newest of the nightly builds (pre-releases tagged v0.6.2-nightly.N) and the releases. A nightly is the same program in the same folder, with the same saves and settings.
+- A way back: with a nightly installed, switching to Stable offers the latest release, even though it is older. In the installed version the setup asks to confirm installing an older version.
+- Before the updater installs anything, and at the first start of another version, the memory card and the two settings files are copied to saves\backups\ (named "before switching"; the Memory Card page restores the card from it). If the copy fails, nothing is installed.
+
+### Changed
+- A portable copy is updated in its own folder: close the launcher and unzip the download over it (before: unzip next to it, which made a second copy).
+
 ## [0.6.0] — 2026-12-28
 
 ### Added
