@@ -8,6 +8,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-28
+
 ### Added
 - **Improve textures** button on the HD Textures page: after you confirm (licence, source and size are shown), the launcher downloads Real-ESRGAN (about 45 MB, official GitHub release v0.2.5.0), checks its SHA-256, installs it, makes the HD textures, redoes the low-quality ones and prepares them. Nothing is downloaded without that confirmation; it is not part of the installer. The upscaler's Download button does the same download, and its GitHub / Releases button now opens the repository that has that file. Adding it by hand still works.
 
