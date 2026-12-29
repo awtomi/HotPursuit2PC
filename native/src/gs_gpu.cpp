@@ -1158,6 +1158,8 @@ std::shared_ptr<const u32[]> g_palNow;
 // Sharp font (reports 93, 100): the cells texture of each small font atlas, made at its first draw and kept (like the device).
 // t2 helpers: the sharp fonts' cells, then the sharp HUD art's (Key.font = 1 + index).
 ID3D11ShaderResourceView* g_fontSrv[texup::kSharpFontCount + texup::kSharpArtCount] = {};
+static_assert(texup::kSharpFontCount + texup::kSharpArtCount <= 64);
+texup::FromNextFrame g_helperOn;  // (by t2 slot)
 float g_fontOpaque[texup::kSharpFontCount] = {};  // each atlas's opaque alpha, GS units
 struct ArtConsts { float mode, opaque, dark, light; };  // (the colours packed as fontc.z / w take them)
 ArtConsts g_artConsts[texup::kSharpArtCount] = {};
@@ -1184,9 +1186,10 @@ bool HelperWait() {
 }
 // Whether t2 slot `slot` can be drawn with; uploads it when the thread has finished it. False: draw as before.
 bool HelperReady(int slot) {
-  if (g_fontSrv[slot]) return true;
+  if (g_helperOn.On(slot)) return true;
   static u64 uploadClock = ~u64{0};
   const bool wait = HelperWait();
+  if (g_helperOn.Has(slot)) return wait;  // (waited for, it was there at the frame's first draw with it)
   if (!wait && uploadClock == g_clock) return false;
   texup::Helper h;
   if (!Helpers().Take(slot, h, wait)) return false;
@@ -1209,11 +1212,12 @@ bool HelperReady(int slot) {
     Helpers().Fail(slot);
     return false;
   }
+  g_helperOn.Loaded(slot);
   if (slot < texup::kSharpFontCount) g_fontOpaque[slot] = h.opaque;
   else g_artConsts[slot - texup::kSharpFontCount] = {h.mode, h.opaque, h.dark, h.light};
   if (slot < texup::kSharpFontCount) DiagNote("sharp font: cells of atlas %016llX made", static_cast<unsigned long long>(texup::kSharpFonts[slot].hash));
   else DiagNote("sharp art: %016llX made", static_cast<unsigned long long>(texup::kSharpArt[slot - texup::kSharpFontCount].hash));
-  return true;
+  return wait;
 }
 bool FontCutOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_SHARP"); return !v || std::atoi(v) != 0; }(); return on; }
 // ---- even letters (ADR 0054): the outlines and distances of glyph_shape.h, made on threads of their own ----
@@ -1223,9 +1227,9 @@ struct EvenFont {
   ID3D11ShaderResourceView* srv = nullptr;
   std::vector<std::uint8_t> bytes;         // the distances still to be uploaded
   u32 w = 0, h = 0, row = 0;               // rows uploaded
-  bool ready = false;
 };
 EvenFont g_even[texup::kSharpFontCount];
+texup::FromNextFrame g_evenOn;  // (by font: TextSharp and the key ask at different moments of a triangle, and get one answer a frame)
 std::atomic<const std::uint8_t*> g_guestRam{nullptr};
 std::atomic<std::size_t> g_guestRamBytes{0};
 static_assert(glyphs::kFontCount == texup::kSharpFontCount);
@@ -1278,8 +1282,8 @@ void RequestEvenLetters(const Texture& tex, int font) {
 // whole one (up to some 20 MB).
 bool EvenReady(int font) {
   EvenFont& e = g_even[font];
-  if (e.ready) return true;
-  if (!e.data) return false;
+  if (g_evenOn.On(font)) return true;
+  if (!e.data || g_evenOn.Has(font)) return false;
   static u64 bandClock = ~u64{0};
   const bool wait = HelperWait();
   if (!wait && bandClock == g_clock) return false;
@@ -1320,8 +1324,8 @@ bool EvenReady(int font) {
   } while (wait && e.row < e.h);
   if (e.row < e.h) return false;
   std::vector<std::uint8_t>().swap(e.bytes);
-  e.ready = true;
-  return true;
+  g_evenOn.Loaded(font);
+  return false;
 }
 bool FontCellOn() { static const bool on = [] { const char* v = std::getenv("HP2_FONT_CELL"); return !v || std::atoi(v) != 0; }(); return on; }
 // State.test bits the GS does not have: a channel copy (CopyChannel), from B and A, to B and A
@@ -3802,6 +3806,8 @@ void HudFrameEnd() {
   if (g_primsNow == 0) return;  // a present without drawing (the display refreshed): nothing of the screen changes
   g_primsNow = 0;
   ++g_frames;
+  g_helperOn.FrameEnd();
+  g_evenOn.FrameEnd();
   NavFrameEnd();
   g_feBgPhase = true;
   [[maybe_unused]] bool screenChanged = false;  // (first seen by this present)
@@ -4890,7 +4896,7 @@ void TextSharp(State& st, const Texture& tex, const GpuVertex* g, int n) {
     }
   }
   if (e.glyph || (e.sharpFont > texup::kSharpFontCount && HelperReady(e.sharpFont - 1))) st.scissor |= kHudSharpBit;
-  if (e.sharpFont != 0 && e.sharpFont <= texup::kSharpFontCount && g_even[e.sharpFont - 1].ready) g_textFont = e.sharpFont;
+  if (e.sharpFont != 0 && e.sharpFont <= texup::kSharpFontCount && g_evenOn.On(e.sharpFont - 1)) g_textFont = e.sharpFont;
 }
 
 namespace {

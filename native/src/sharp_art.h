@@ -626,6 +626,19 @@ inline bool MakeArtHelper(int index, const std::vector<std::uint32_t>& crop, Hel
   return true;
 }
 
+// Textures that arrive while the game draws (helpers, even letters) are drawn with from the next frame on: a letter or an icon is two
+// triangles, and one that changed between them was torn for a frame.
+class FromNextFrame {
+ public:
+  void Loaded(int i) { loaded_ |= 1ull << i; }
+  bool Has(int i) const { return (loaded_ >> i & 1) != 0; }
+  bool On(int i) const { return (on_ >> i & 1) != 0; }
+  void FrameEnd() { on_ = loaded_; }
+
+ private:
+  std::uint64_t loaded_ = 0, on_ = 0;
+};
+
 // Builds helpers on one thread of its own, so that no frame pays for one (report 107: tens of ms for the larger ones). A job holds
 // what it reads (copies or shared pointers), never a texture entry: releasing or reloading a texture cannot touch it. No D3D here;
 // the GS thread takes a finished helper and uploads it. (Not the texture pack's loader thread: that one only runs with a pack, and

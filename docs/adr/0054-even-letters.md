@@ -19,6 +19,9 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
   the last digit stays in place.
 - **Nothing is held back.** Letters go into the batch as before; when the line ends, or the batch is drawn, their vertices already in
   the batch are rewritten (`SettleText`). Drawing order, batches and state do not change.
+- **The change happens between frames.** A font whose texture is complete is drawn with even letters from the next frame on
+  (`texup::FromNextFrame`, also for the sharp fonts and icons): it used to change inside the first letter, between its two triangles,
+  and that letter was torn for one frame.
 - **Fallback.** Anything missing (font, table, a letter that does not fit, a quad that is not a whole letter, below about 1.6 output
   pixels a texel, that is 1x and 2x) leaves the text as before. The TM sign keeps its atlas picture. `HP2_GLYPH_SHAPES=0` turns the
   change off, `HP2_GLYPH_SPACING=0` only the places; `HP2_FONT_SHARP=0` and `text_sharp=0` (PlayStation 2 Native Edition) include it.

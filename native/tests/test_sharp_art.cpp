@@ -395,3 +395,23 @@ TEST(art_helper_thread_that_cannot_start_fails_the_slot_and_drops_the_job) {
 }
 
 MINITEST_MAIN()
+
+// A letter is drawn as two triangles; its texture may arrive before either, or between them.
+TEST(what_arrives_while_a_frame_is_drawn_is_used_from_the_next_frame_on) {
+  for (int arrival = 0; arrival < 6; ++arrival) {
+    texup::FromNextFrame gate;
+    for (int frame = 0; frame < 3; ++frame) {
+      for (int triangle = 0; triangle < 6; ++triangle) {
+        if (frame == 1 && triangle == arrival) gate.Loaded(5);
+        CHECK(gate.On(5) == (frame == 2));  // (the whole frame gets one answer)
+        CHECK(gate.Has(5) == (frame == 2 || (frame == 1 && triangle >= arrival)));
+        CHECK(!gate.On(4) && !gate.Has(4));
+      }
+      gate.FrameEnd();
+    }
+  }
+  texup::FromNextFrame gate;  // (the last slot there can be)
+  gate.Loaded(63);
+  gate.FrameEnd();
+  CHECK(gate.On(63) && !gate.On(0) && !gate.On(31));
+}
