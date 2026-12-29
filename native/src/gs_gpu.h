@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "hud_mask.h"
+
 namespace gpu {
 
 // x, y: GS pixels with the drawing offset removed (sub-pixel precision kept); z: the 32-bit depth the GS compares
@@ -84,8 +86,11 @@ void Uploaded(std::uint32_t bp, std::uint32_t bw, int x, int y, int w, int h, co
 bool Present(std::uint64_t dispfb, int x, int y, int w, int h, bool* fresh);
 // The renderer's video memory, as measured at the latest presents (stutter.log, any thread; "" before the first measurement).
 std::string VideoMemoryText();
-// Window thread: the last picture (ID3D11ShaderResourceView*, AddRef'd; release with ReleaseFrame) or nullptr.
-void* AcquireFrame(int* w, int* h);
+// Sharpening is on (ADR 0053): collect the HUD / text mask that travels with each picture. Off: nothing is collected. GS thread.
+void SetSharpenMask(bool on);
+// Window thread: the last picture (ID3D11ShaderResourceView*, AddRef'd; release with ReleaseFrame) or nullptr. shot: that
+// picture's mask, or sharpen = false when it must not be sharpened.
+void* AcquireFrame(int* w, int* h, hudmask::Shot* shot = nullptr);
 void ReleaseFrame(void* srv);
 // A local-to-host transfer of a depth buffer the GPU holds (the game reads depth around the sun to hide its glare behind
 // scenery): Z values (32-bit) of the GS-pixel rectangle, read from the GPU. False: no GPU depth buffer holds it.

@@ -685,6 +685,7 @@ std::atomic<bool> g_wantHudEdges{true};  // Settings::hudEdges
 std::atomic<bool> g_wantLetterboxWide{true};  // Settings::letterboxWide
 std::atomic<bool> g_wantLowResDust{true};  // Settings::lowResDust
 std::atomic<int> g_wantAniso{16};  // Settings::aniso as a tap count
+std::atomic<bool> g_wantSharpen{false};  // Settings::sharpen > 0 (the renderer then collects the HUD / text mask)
 std::atomic<int> g_wantHdFilter{-1};  // Settings::hdFilter (L10, ADR 0051)
 std::atomic<bool> g_wantAutoRes{true};      // Settings::autoResolution (L12)
 std::atomic<int> g_lowResDustOverride{-1};  // OverrideLowResDust
@@ -703,6 +704,7 @@ void PublishRendererSettings(const ui::Settings& s) {
   g_wantHudEdges = s.hudEdges != 0;
   g_wantLetterboxWide = s.letterboxWide != 0;
   g_wantAniso = 1 << std::clamp(s.aniso, 0, 4);
+  g_wantSharpen = s.sharpen > 0;
   g_wantHdFilter = s.hdFilter;
   g_wantLowResDust = s.lowResDust != 0;
   g_wantAutoRes = s.autoResolution != 0;
@@ -1528,7 +1530,9 @@ void WindowThread() {
     if (send || menuChanged || g_redraw || subPresent) {
       if (shotAt && ++drawn == shotAt) present::RequestShot(".cache/native/present.bmp");
       int gw = 0, gh = 0;
-      void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh) : nullptr;
+      static hudmask::Shot hudShot;  // the picture's HUD / text mask (ADR 0053)
+      hudShot.sharpen = false;
+      void* gpuFrame = gpuPicture ? gpu::AcquireFrame(&gw, &gh, &hudShot) : nullptr;
       stall::Scope slotHold(stall::Site::WinFrameSlot);
       present::WaitForFrameSlot(50);  // (before the graphics lock: the GS thread's renderer keeps drawing meanwhile)
       slotHold.Stop();
@@ -1541,7 +1545,7 @@ void WindowThread() {
                     menu && !g_overlayPixels.empty() ? g_overlayPixels.data() : nullptr, g_overlayW, g_overlayH, menuChanged, shown, gpuFrame,
                     gw, gh, shownMovie, g_movieSector,  // (a full-screen movie: its picture fills the window)
 #ifdef HP2_DEV_HUD
-                    cardOn ? &cardLayer : hudOn ? &hudLayer : nullptr);
+                    cardOn ? &cardLayer : hudOn ? &hudLayer : nullptr, &hudShot);
       if (hudOn) hudPending = false;
       if (devhud::Enabled()) {
         static std::uint64_t hudLastLost = 0;
@@ -1550,7 +1554,7 @@ void WindowThread() {
         hudLastLost = lostNow;
       }
 #else
-                    cardOn ? &cardLayer : nullptr);
+                    cardOn ? &cardLayer : nullptr, &hudShot);
 #endif
       gpu::ReleaseFrame(gpuFrame);
       g_redraw = false;
@@ -3863,6 +3867,7 @@ void DoPresent() {
     gpu::SetHudEdges(g_wantHudEdges && g_widePicture);  // (16:9 pictures only)
     gpu::SetLetterboxWide(g_wantLetterboxWide && g_widePicture);
     gpu::SetAnisotropy(g_wantAniso);
+    gpu::SetSharpenMask(g_wantSharpen);
     gpu::SetHdFilter(g_wantHdFilter);
     // [graphics] lowres_dust (ADR 0046, on unless 0; F1 menu, live); HP2_LOWRES_DUST=0/1 wins
     static const char* lowResEnv = std::getenv("HP2_LOWRES_DUST");
