@@ -77,7 +77,6 @@ function Move-Aside([string]$file) {
 }
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 $new = @(Get-ChildItem -LiteralPath $staged -Recurse -File | ForEach-Object { $_.FullName.Substring($staged.Length + 1) })
-$new += Split-Path -Leaf $zip
 $manifest = Join-Path $Dest 'nightly-files.txt'
 if (Test-Path -LiteralPath $manifest) {
   foreach ($old in Get-Content -LiteralPath $manifest) {
@@ -86,7 +85,7 @@ if (Test-Path -LiteralPath $manifest) {
   }
 }
 foreach ($rel in $new) {
-  $src = if ($rel -eq (Split-Path -Leaf $zip)) { $zip } else { Join-Path $staged $rel }
+  $src = Join-Path $staged $rel
   $to = Join-Path $Dest $rel
   if (Test-Path -LiteralPath $to) {
     if ((Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $src).Hash) { continue }
