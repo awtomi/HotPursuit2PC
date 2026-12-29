@@ -60,6 +60,7 @@
 #include "adapter_pick.h"
 #include "disc_message.h"
 #include "first_run.h"
+#include "auto_scale.h"
 #include "game_paths.h"
 #include "hp2_version.h"
 #include "hw_budget.h"
@@ -4027,7 +4028,8 @@ int wmain(int argc, wchar_t** argv) {
       const firstrun::Plan plan = firstrun::Decide(hasSettings, profile);
       if (plan.apply) {
         ui::Settings s = ui::Load();
-        s.resolution = plan.values.resolution;
+        s.resolution = plan.resolution;  // automatic, capped by this hardware (auto_scale.h)
+        ui::SetAutoHardware(profile);
         if (plan.wholePreset) {
           s.frameRate = plan.values.frameRate;
           s.antialias = plan.values.antialias;
@@ -4042,6 +4044,13 @@ int wmain(int argc, wchar_t** argv) {
           if (plan.values.ramCacheMb >= 0) WritePrivateProfileStringW(L"memory", L"ram_cache_mb", std::to_wstring(plan.values.ramCacheMb).c_str(), ini.c_str());
         }
         Log("First run (no settings in hp2native.ini): recommended preset %d applied%s", static_cast<int>(plan.preset), plan.wholePreset ? "" : " (resolution only)");
+      }
+      // Automatic resolution: the number in the file is refreshed for this screen before the texture pack reads it (mip skip).
+      if (ui::LoadResolution(L"graphics", ini, ui::Settings{}.resolution) == autoscale::kIndex) {
+        ui::Settings s = ui::Load();  // (the saved monitor)
+        s.resolution = autoscale::kIndex;
+        ui::SaveResolution(s, L"graphics", ini);
+        Log("Internal resolution: automatic, %dx", ui::ResolutionScale(s));
       }
     }
     t_gameThread = true;

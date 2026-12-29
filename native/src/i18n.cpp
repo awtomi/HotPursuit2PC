@@ -300,6 +300,8 @@ const Row kRows[] = {
     // setting names and values (shared with the in-game menu)
     {L"Renderer", L"Renderizador", L"Renderizador", L"Rendu", L"Renderer", L"Renderer"},
     {L"Internal resolution", L"Resolución interna", L"Resolução interna", L"Résolution interne", L"Interne Auflösung", L"Risoluzione interna"},
+    {L"Automatic", L"Automática", L"Automática", L"Automatique", L"Automatisch", L"Automatica"},
+    {L"Automatic ({0})", L"Automática ({0})", L"Automática ({0})", L"Automatique ({0})", L"Automatisch ({0})", L"Automatica ({0})"},
     {L"Frame rate", L"Fotogramas por segundo", L"Taxa de quadros", L"Images par seconde", L"Bildrate", L"Frame rate"},
     {L"Display mode", L"Modo de pantalla", L"Modo de exibição", L"Mode d'affichage", L"Anzeigemodus", L"Modalità schermo"},
     {L"V-Sync", L"Sincronización vertical", L"V-Sync", L"Synchro verticale", L"V-Sync", L"V-Sync"},

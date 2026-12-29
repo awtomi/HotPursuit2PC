@@ -1,6 +1,7 @@
 // "Reset to Defaults" puts back only the rows of the page it is on (Display or Performance). The language, sound, controls and
 // everything else stay. Pure: tested without the launcher.
 #pragma once
+#include "auto_scale.h"
 #include "hw_budget.h"
 #include "overlay.h"
 
@@ -16,7 +17,7 @@ inline ui::Settings Reset(ui::Settings now, Page page, const hw::Recommendation&
   const bool limited = rec.limit != hw::Limit::Screen;
   if (page == Page::Performance) {
     now.renderer = def.renderer;
-    now.resolution = v.resolution;
+    if (now.resolution != autoscale::kIndex) now.resolution = v.resolution;  // (automatic already follows this PC)
     now.frameRate = limited ? v.frameRate : def.frameRate;
     now.vsync = def.vsync;
     now.antialias = limited ? v.antialias : def.antialias;

@@ -10,11 +10,15 @@
 #include <string>
 #include <vector>
 
+namespace hw {
+struct HwProfile;
+}
+
 namespace ui {
 
 struct Settings {
   int renderer = 1;    // 0 software GS, 1 GPU (ADR 0014)
-  int resolution = 3;  // GPU internal resolution: 0 1x (native), 1 2x, 2 3x, 3 4x (default), 4 6x, 5 8x, 6 16x (above the screen's: supersampling)
+  int resolution = 3;  // GPU internal resolution: 0 1x (native), 1 2x, 2 3x, 3 4x (default), 4 6x, 5 8x, 6 16x (above the screen's: supersampling), 7 automatic (auto_scale.h)
   int frameRate = 1;   // 0 30 frames per second (the game's own), 1 60 (the game's 60 fps patch, ADR 0015), 2..5 120 / 180 / 240 / 360 (experimental: the same frame presented 2 / 3 / 4 / 6 times per tick, the sim stays 60), 6 Auto-match
   int fullscreen = 1;  // 0 window, 1 borderless full screen (default)
   int vsync = 1;       // 0 off (tearing allowed when the system supports it), 1 on
@@ -59,7 +63,7 @@ struct SettingInfo {
   const wchar_t* label;
   int Settings::*field;
   int count;
-  const wchar_t* names[7];
+  const wchar_t* names[8];
 };
 int SettingCount();
 const SettingInfo& Setting(int i);
@@ -68,6 +72,17 @@ const SettingInfo& Setting(int i);
 std::wstring IniPath();
 Settings Load();
 void Save(const Settings& s);
+// The internal resolution scale the setting stands for now (auto_scale.h: the automatic one follows the screen and this PC).
+int ResolutionScale(const Settings& s);
+// The name of setting i's value in `s`, in English (diagnostics): "Automatic (3x)" for the automatic resolution.
+std::wstring ValueText(const Settings& s, int i);
+// The game: the lines of the screen its window is on. 0 (the default, and the launcher): the chosen monitor's.
+void SetOutputHeight(int lines);
+// What the automatic choice is capped by; read from this PC at the first need when never set.
+void SetAutoHardware(const hw::HwProfile& profile);
+// `resolution` and its automatic mark (auto_scale.h) in one ini section.
+void SaveResolution(const Settings& s, const wchar_t* section, const std::wstring& ini);
+int LoadResolution(const wchar_t* section, const std::wstring& ini, int fallback);
 // The HD Textures option ([textures] replace / hd_scale: the launcher's keys; 1x / Off writes replace=0 and leaves the pack on disk).
 void SaveHd(int option);
 // false: the pack was not read at start (replace=0), so turning HD textures on shows "(restart)".
