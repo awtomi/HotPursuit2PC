@@ -4889,7 +4889,7 @@ const versions::Installed* BringSource() {
 void PaintUpdatePrompt(Graphics& gr) {
   const bool isUpdate = g.promptKind == 1;
   const bool tall = isUpdate || BringSource();  // (a third button)
-  const RectF b(330, tall ? 190.0f : 214.0f, 620, tall ? 340.0f : 292.0f);
+  const RectF b(330, tall ? 190.0f : 214.0f, 620, isUpdate ? 346.0f : tall ? 340.0f : 292.0f);
   st::Popup(gr, b);
   if (hp2style::look.kind != hp2style::LookKind::System) {
     SolidBrush top{Color(pal.orange)};
@@ -4905,11 +4905,11 @@ void PaintUpdatePrompt(Graphics& gr) {
     Body(gr, F(g.relDowngrade ? L"The latest stable version is {0} (you have {1}). Install it? Your saves and settings stay."
                               : L"Version {0} is available (you have {1}). Install it now?",
                {tag, kShownVersion}),
-         RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
-    st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 48), 14, pal.dim, Align::Left, true);
-    Button(gr, kUpdNow, RectF(b.X + 28, b.Y + 170, 564, 44), L"Install now", 0, 0, 22);
-    Button(gr, kUpdLater, RectF(b.X + 28, b.Y + 220, 564, 44), L"Install later", 1, 0, 22);
-    Button(gr, kUpdSkip, RectF(b.X + 28, b.Y + 270, 564, 44), L"Skip and don't remind me again", 2, 0, 22);
+         RectF(b.X + 28, b.Y + 52, b.Width - 56, 78), pal.body, 19);
+    st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 130, b.Width - 56, 44), 14, pal.dim, Align::Left, true);
+    Button(gr, kUpdNow, RectF(b.X + 28, b.Y + 176, 564, 44), L"Install now", 0, 0, 22);
+    Button(gr, kUpdLater, RectF(b.X + 28, b.Y + 226, 564, 44), L"Install later", 1, 0, 22);
+    Button(gr, kUpdSkip, RectF(b.X + 28, b.Y + 276, 564, 44), L"Skip and don't remind me again", 2, 0, 22);
   } else {
     Section(gr, L"Older versions found", b.X + 28, b.Y + 20, b.Width - 56);
     Body(gr, F(L"{0} older version(s) use {1} ({2} free on this disk). Move them to the _old_versions folder? Nothing is deleted.",
