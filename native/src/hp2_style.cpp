@@ -441,11 +441,11 @@ float DrawGlyph(Graphics& g, float x, float y, float h, const glyphs::Glyph& gl,
       static const wchar_t* names[4] = {L"A", L"B", L"X", L"Y"};
       const int i = static_cast<int>(gl.kind) - static_cast<int>(Kind::FaceA);
       if (ctl::GlyphStyle() == 1) {  // PlayStation labels (same button): a steel disc with a drawn symbol, A = Cross, B = Circle, X = Square, Y = Triangle
-        static const ARGB sym[4] = {0xFF7FA6F0, 0xFFEE6A62, 0xFFE59AC8, 0xFF62D2A4};
+        static const ARGB sym[4] = {0xFF5A80FF, 0xFFBD5A5A, 0xFFFFAFE4, 0xFF6EE86E};  // the game icons' colours (sharp_icons.h)
         Pen ring(Color(col::silverLo), 1.2f);
         g.FillEllipse(&dark, x, y, h, h);
         g.DrawEllipse(&ring, x, y, h, h);
-        Pen ink{Color(sym[i]), std::max(1.4f, h * 0.1f)};
+        Pen ink{Color(sym[i]), std::max(1.6f, h * 0.12f)};  // (one width for all four)
         const float c = h * 0.5f, k = h * 0.2f;
         const auto smooth = g.GetSmoothingMode();
         g.SetSmoothingMode(SmoothingModeAntiAlias);
