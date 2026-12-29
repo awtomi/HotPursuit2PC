@@ -161,8 +161,9 @@ What's in here:
   THIRD-PARTY-NOTICES.txt   license texts of LLVM and LLD (inside hp2recomp.exe), followed by the list below (with the FXAA notice)
   THIRD_PARTY_NOTICES.md    the list of third-party items: inside the programs, the setup program, optional downloads and tools
 
-HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results, but it is not included
-and it is never downloaded by itself: install it yourself if you want it (see the notices), or use the built-in filter.
+HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN for sharper results. It is not included: its
+"Improve textures" button can download it after you confirm, or you add your own copy (see the notices). It is never
+downloaded without that confirmation, and the built-in filter works without it.
 "@
 Set-Content -LiteralPath (Join-Path $out 'README.txt') -Value $readme -Encoding utf8
 
