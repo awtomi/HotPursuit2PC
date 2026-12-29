@@ -96,17 +96,17 @@ TEST(offer_rules) {
   CHECK(!ShouldOffer(r, "0.5.0", ""));
 }
 
-// Nightly builds (tag v0.6.1-nightly.N, published as a GitHub pre-release): no release player is offered one, and a nightly is not
+// Nightly builds (tag v0.6.2-nightly.N, published as a GitHub pre-release): no release player is offered one, and a nightly is not
 // offered the older release.
 TEST(nightly_versions) {
   Release r;
   std::string err;
-  CHECK(ParseRelease(Canned("v0.6.1-nightly.1", true, "", ""), r, err));
+  CHECK(ParseRelease(Canned("v0.6.2-nightly.1", true, "", ""), r, err));
   r.prerelease = true;
   CHECK(!ShouldOffer(r, "0.6.0", ""));
-  CHECK(!IsNewer("v0.6.0", "0.6.1-nightly.1"));
-  CHECK(IsNewer("v0.6.1", "0.6.1-nightly.1"));
-  CHECK(!IsNewer("v0.6.1-nightly.2", "0.6.1-nightly.1"));
+  CHECK(!IsNewer("v0.6.0", "0.6.2-nightly.1"));
+  CHECK(IsNewer("v0.6.2", "0.6.2-nightly.1"));
+  CHECK(!IsNewer("v0.6.2-nightly.2", "0.6.2-nightly.1"));
 }
 
 TEST(sha256_file_check) {
