@@ -110,7 +110,7 @@ bool WriteInstallIni(const fs::path& dir, const Upscaler& u, std::string_view zi
     if (!f) return false;
   }
   std::error_code ec;
-  fs::rename(tmp, dir / L"install.ini", ec);
+  hp2esrgan::RenameRetry(tmp, dir / L"install.ini", ec);
   return !ec;
 }
 
@@ -310,7 +310,7 @@ Result Install(const Options& o) {
       if (src.empty()) return fail(Status::Incomplete, Wide(f.name));
       std::string hex;
       if (fs::file_size(src, ec) != f.size || ec || !hp2esrgan::Sha256Hex(src, hex) || hex != f.sha256) return fail(Status::Mismatch, Wide(f.name));
-      fs::rename(src, inst / Wide(f.name), ec);
+      hp2esrgan::RenameRetry(src, inst / Wide(f.name), ec);
       if (ec) return fail(Status::WriteFailed, Wide(f.name));
       if (cancelled()) return fail(Status::Cancelled);
     }
