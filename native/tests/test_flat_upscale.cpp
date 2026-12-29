@@ -1014,4 +1014,137 @@ TEST(sharp_font_title_slit_ends_in_one_tip_without_loose_dots) {
   for (int hy = 20; hy <= 23; ++hy)
     for (int hx = 20; hx <= 23; ++hx) CHECK_EQ(trimmed[static_cast<std::size_t>(hy * 32 + hx)], a.cells[static_cast<std::size_t>(hy * 32 + hx)]);
 }
+// TrimFontSpecks samples only what can hold a dark dot, and after a pass only what reads a changed texel (report 132: the button icons
+// wait behind it on the helper thread). The plain way, every sample in every pass, must give the same texels.
+namespace {
+constexpr float kFillLum = 222.0f;
+void ReferenceTrim(std::vector<std::uint32_t>& cells, std::uint32_t w, std::uint32_t h) {
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  if (n == 0 || cells.size() < n) return;
+  constexpr int kS = 6;                             // samples per texel and axis
+  constexpr std::size_t kSpeck = 2 * kS * kS;       // 2 texels of area (the dots are under 1, a letter's smallest hole over 5)
+  enum : std::uint8_t { kClear, kDark, kOpen };     // kOpen: by the glyph's edge, where its outline is
+  const int sw = static_cast<int>(w) * kS, sh = static_cast<int>(h) * kS;
+  const auto texel = [&](int x, int y) { return cells[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)]; };
+  std::vector<std::uint8_t> mask(static_cast<std::size_t>(sw) * static_cast<std::size_t>(sh));
+  std::vector<int> stack, part;
+  std::vector<std::uint8_t> flat(n, 1);  // texels with nothing but fill within two texels: no sample of theirs is dark or by an edge
+  for (int y = 0; y < static_cast<int>(h); ++y)
+    for (int x = 0; x < static_cast<int>(w); ++x) {
+      const std::uint32_t c = texel(x, y);
+      for (int b = y - 2; b <= y + 2 && flat[static_cast<std::size_t>(y) * w + x]; ++b)
+        for (int a = x - 2; a <= x + 2; ++a) {
+          const std::uint32_t t = a >= 0 && b >= 0 && a < static_cast<int>(w) && b < static_cast<int>(h) ? texel(a, b) : 0;
+          if ((t >> 24) < 128 || static_cast<float>(t & 0xFF) < kFillLum || ((t ^ c) & 0xFF00) != 0) flat[static_cast<std::size_t>(y) * w + x] = 0;
+        }
+    }
+  for (int pass = 0; pass < 8; ++pass) {  // (lifting one texel can leave a smaller dot behind)
+    for (int j = 0; j < sh; ++j)
+      for (int i = 0; i < sw; ++i) {
+        const float u = (static_cast<float>(i) + 0.5f) / kS, v = (static_cast<float>(j) + 0.5f) / kS;
+        const std::uint32_t here = texel(i / kS, j / kS);
+        const int cell = static_cast<int>((here >> 8) & 0xFF);
+        const int bx = static_cast<int>(std::floor(u - 0.5f)) - 1, by = static_cast<int>(std::floor(v - 0.5f)) - 1;
+        std::uint8_t m = kClear;
+        if (flat[static_cast<std::size_t>(j / kS) * w + i / kS]) {
+          mask[static_cast<std::size_t>(j) * sw + i] = m;
+          continue;
+        }
+        bool edge = false, shade = false;
+        for (int y = by; y < by + 4; ++y)
+          for (int x = bx; x < bx + 4; ++x) {
+            const bool in = x >= 0 && y >= 0 && x < static_cast<int>(w) && y < static_cast<int>(h);
+            const std::uint32_t t = in ? texel(x, y) : 0;
+            edge = edge || (t >> 24) < 128 || static_cast<int>((t >> 8) & 0xFF) != cell;
+            shade = shade || static_cast<float>(t & 0xFF) < kFillLum;
+          }
+        if (cell != 0 && edge) {
+          m = kOpen;
+        } else if (cell != 0 && shade) {
+          const bool smooth = ((here >> 16) & 0xFF) == 0;
+          const std::uint32_t s = texup::FontSharpSample(cells, w, h, u, v, cell, 255.0f, 0.02f, smooth);
+          if ((s >> 24) >= 128 && static_cast<float>(s & 0xFF) < kFillLum * 0.5f) m = kDark;
+        }
+        mask[static_cast<std::size_t>(j) * sw + i] = m;
+      }
+    constexpr int kNeck = 1;  // the dark eroded by one sample first: a bead behind a neck thinner than that is a dot too
+    {
+      const auto full = mask;
+      for (int p = 0; p < sw * sh; ++p) {
+        if (full[p] != kDark) continue;
+        const int x = p % sw, y = p / sw;
+        for (int dy = -kNeck; dy <= kNeck; ++dy)
+          for (int dx = -kNeck; dx <= kNeck; ++dx)
+            if (std::abs(dx) + std::abs(dy) <= kNeck && x + dx >= 0 && y + dy >= 0 && x + dx < sw && y + dy < sh && full[(y + dy) * sw + x + dx] == kClear) mask[p] = kClear;
+      }
+    }
+    bool lifted = false;
+    for (int start = 0; start < sw * sh; ++start) {
+      if (mask[start] != kDark) continue;
+      stack.assign(1, start);
+      part.clear();
+      mask[start] = kClear;
+      bool open = false;
+      while (!stack.empty()) {
+        const int p = stack.back();
+        stack.pop_back();
+        part.push_back(p);
+        const int x = p % sw, y = p / sw;
+        for (const int q : {x > 0 ? p - 1 : -1, x + 1 < sw ? p + 1 : -1, y > 0 ? p - sw : -1, y + 1 < sh ? p + sw : -1}) {
+          if (q < 0 || mask[q] == kOpen) {
+            open = true;
+          } else if (mask[q] == kDark) {
+            mask[q] = kClear;
+            stack.push_back(q);
+          }
+        }
+      }
+      if (open || part.size() > kSpeck) continue;
+      for (const int p : part) {  // lift the darkest of the four texels round each sample of the dot
+        const float u = (static_cast<float>(p % sw) + 0.5f) / kS - 0.5f, v = (static_cast<float>(p / sw) + 0.5f) / kS - 0.5f;
+        const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+        int bx = std::clamp(x0 + (u - x0 >= 0.5f ? 1 : 0), 0, static_cast<int>(w) - 1), by = std::clamp(y0 + (v - y0 >= 0.5f ? 1 : 0), 0, static_cast<int>(h) - 1);
+        if (static_cast<float>(texel(bx, by) & 0xFF) >= kFillLum) {
+          for (int y = std::max(y0, 0); y <= std::min(y0 + 1, static_cast<int>(h) - 1); ++y)
+            for (int x = std::max(x0, 0); x <= std::min(x0 + 1, static_cast<int>(w) - 1); ++x)
+              if ((texel(x, y) & 0xFF) < (texel(bx, by) & 0xFF)) bx = x, by = y;
+        }
+        std::uint32_t& t = cells[static_cast<std::size_t>(by) * w + static_cast<std::size_t>(bx)];
+        if (static_cast<float>(t & 0xFF) < kFillLum) {
+          t = (t & ~0xFFu) | static_cast<std::uint32_t>(kFillLum);
+          lifted = true;
+        }
+      }
+    }
+    if (!lifted) break;
+  }
+}
+
+std::uint32_t Next(std::uint32_t& s) { return s = s * 1664525u + 1013904223u; }
+}  // namespace
+
+TEST(sharp_font_trim_gives_the_same_texels_as_sampling_everything) {
+  std::uint32_t seed = 132;
+  int changed = 0;
+  for (int round = 0; round < 24; ++round) {
+    constexpr std::uint32_t kW = 48, kH = 36;
+    std::vector<std::uint32_t> cells(kW * kH, 0);
+    for (std::uint32_t y = 0; y < kH; ++y)
+      for (std::uint32_t x = 0; x < kW; ++x) {
+        const std::uint32_t id = x < 22 ? 1u : x < 46 ? 2u : 0u;  // two glyph cells to the texture's top, left and bottom edge, then none
+        std::uint32_t lum = 222, alpha = 255;
+        const std::uint32_t r = (Next(seed) >> 16) % 100;
+        if (r < static_cast<std::uint32_t>(4 + round)) lum = (Next(seed) >> 16) % 223;  // dark texels, alone and in clusters
+        if (round % 3 == 1 && r == 99) alpha = (Next(seed) >> 16) % 256;                // some rounds: holes in the coverage
+        if (round % 4 == 2 && x > 6 && x < 9) lum = 0;                                  // and a bar through a cell
+        cells[y * kW + x] = (alpha << 24) | (round % 2 && id == 2 ? 0xFF0000u : 0u) | (id << 8) | lum;
+      }
+    auto quick = cells, plain = cells;
+    texup::TrimFontSpecks(quick, kW, kH);
+    ReferenceTrim(plain, kW, kH);
+    CHECK(quick == plain);
+    changed += plain != cells;
+  }
+  CHECK(changed >= 20);  // (the rounds do hold dots)
+}
 MINITEST_MAIN()
