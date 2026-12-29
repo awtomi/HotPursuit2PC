@@ -33,7 +33,7 @@ TEST(weak_pc_first_run_gets_the_recommended_preset_not_the_heavy_defaults) {
   CHECK(p.values.resolution < 3);  // below 4x
   // What a first run writes is Automatic (values.resolution is only the preset's own number); on this PC that is 1x.
   CHECK_EQ(p.resolution, autoscale::kIndex);
-  CHECK_EQ(autoscale::Scale(768, 110, autoscale::Hardware(Celeron())), 1);
+  CHECK_EQ(autoscale::Scale(768, 110, autoscale::Hardware(LowEndPc())), 1);
   CHECK(p.values.aniso < 4);       // below 16x
 }
 

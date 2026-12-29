@@ -515,6 +515,9 @@ TEST(restored_entries_without_the_alpha_test_flag_are_made_again) {
     for (auto& e : index) e.flags = static_cast<std::uint8_t>(e.flags & ~texcache::kWrapRule3);
     f.seekp(static_cast<std::streamoff>(header.indexOffset));
     f.write(reinterpret_cast<const char*>(index.data()), bytes);
+    header.reserved[1] = texpack::Hash(reinterpret_cast<const std::uint32_t*>(index.data()), static_cast<std::uint32_t>(bytes / 4), 1);  // (layout 2 checks its index)
+    f.seekp(0);
+    f.write(reinterpret_cast<const char*>(&header), sizeof header);
     REQUIRE(f.good());
   }
   const auto r = BuildIt(p);
