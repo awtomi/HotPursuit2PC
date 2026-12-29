@@ -217,6 +217,7 @@ struct App {
   bool oobeOn = false;         // the wizard is the first-run experience (Language first, quick profile, effects, summary)
   int oobeCard = 0;            // the quick profile chosen (oobe::Profile index; Recommended preselected)
   bool oobe120 = false;        // "120 FPS (Experimental)" ticked (never preselected; only offered on a display that can show it)
+  unsigned logicalCpus = 0;    // 0: this PC's (the clip audit sets its own)
   bool oobeApplied = false;    // a quick profile was applied in this run (Skip applies Recommended only when none was)
   int oobeCtl = 0;             // the Controls step's card (oobe::ControlsPreset); only meaningful once oobeCtlChosen (else the device's default shows)
   bool oobeCtlChosen = false;  // a card was picked in this run (Skip applies the device's default only when none was)
@@ -2825,6 +2826,19 @@ void PaintSettings(Graphics& gr) {
   EndView(gr, view);
 }
 
+// The focused row's recommendation, on the right of the plate's title line, in all the room the title leaves. A picture-quality line too
+// long for it names the resolution by its scale alone ("Quality — 4x"), without its size in pixels (the row itself shows that).
+void PlateRecommendation(Graphics& gr, const RectF& plate, int row) {
+  const float x = plate.X + 16 + st::OutlinedWidth(gr, RowLabel(row), st::HeaderFamily(), FontStyleBold, 18) + 16;
+  const RectF box(x, plate.Y + 10, plate.GetRight() - 16 - x, 22);
+  std::wstring text = F(L"Recommended: {0}.", {kRows[row].setting == 1 ? Recommendation() : PresetRecommendation()});
+  if (kRows[row].setting == 1 && st::PlainWidth(gr, text, 16) > box.Width) {
+    const int i = std::clamp(g.recommended, 0, gpuscale::kScaleCount - 1);
+    text = F(L"Recommended: {0}.", {Reason(std::wstring(kQualityNames[i]) + L" — " + std::to_wstring(gpuscale::kScales[i]) + L"x")});
+  }
+  st::Plain(gr, text, box, 16, pal.orangeHi, Align::Right);
+}
+
 // The explanation of the focused row, on a plate along the bottom of the panel (not scrolled, not scaled).
 void PaintSettingsPlate(Graphics& gr, const wchar_t* idle = L"Pick a setting to see what it does.") {
   const int focusedRow = g_settingsFocusRow;
@@ -2843,13 +2857,8 @@ void PaintSettingsPlate(Graphics& gr, const wchar_t* idle = L"Pick a setting to 
                                                   : kRows[focusedRow].setting == 2 && g.set.frameRate >= framerate::kExperimental ? T(kHelpFrameRate120)
                                                                                                                       : T(kRows[focusedRow].help),
          RectF(plate.X + 16, plate.Y + 34, plate.Width - 32, 64), pal.body, 16);
-    if (kRows[focusedRow].setting == -3 && !RowLocked(-3))
-      st::Plain(gr, F(L"Recommended: {0}.", {PresetRecommendation()}), RectF(plate.X + 250, plate.Y + 10, plate.Width - 266, 22), 16, pal.orangeHi,
-                Align::Right);
-    if (kRows[focusedRow].setting == 1 && !RowLocked(1)) {
-      st::Plain(gr, F(L"Recommended: {0}.", {Recommendation()}), RectF(plate.X + 300, plate.Y + 10, plate.Width - 316, 22), 16, pal.orangeHi,
-                Align::Right);
-    }
+    const int setting = kRows[focusedRow].setting;
+    if ((setting == -3 || setting == 1) && !RowLocked(setting)) PlateRecommendation(gr, plate, focusedRow);
   } else {
     Body(gr, idle, RectF(plate.X + 16, plate.Y + 12, plate.Width - 32, 40), pal.dim, 17);
   }
@@ -3219,7 +3228,7 @@ const wchar_t* const kUsageText[hw::kGenUsageCount] = {
     L"Low (30%): low resource usage to keep heat and fan noise to a minimum.",
     L"Background (15%): minimal CPU, VRAM and I/O priority so textures build quietly while you work or play something else."};
 int UsageIndex() { return std::clamp(g.cfg.hdGenUsage, 0, hw::kGenUsageCount - 1); }
-hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage>(k), hw::LogicalCpus(), g.vramBytes >> 20); }
+hw::GenPreset UsageNow(int k) { return hw::GenPresetFor(static_cast<hw::GenUsage>(k), g.logicalCpus ? g.logicalCpus : hw::LogicalCpus(), g.vramBytes >> 20); }
 
 std::wstring ShortPath(const std::wstring& s) { return s.size() > 28 ? L"..." + s.substr(s.size() - 25) : s; }
 
@@ -7990,8 +7999,48 @@ int DrawTransitionShots(const fs::path* outDir, const CLSID& png) {
   return 0;
 }
 
+// The clip audit's hardware: every string that depends on the PC (the "Recommended:" lines above all) is drawn for PCs made up here, never
+// for the one that runs the test, so a machine without Direct3D 11 (a CI runner) and a player's PC are checked alike.
+struct AuditPc {
+  const wchar_t* name;  // for the failure message
+  const wchar_t* card;  // "" : no name short enough to show
+  int screenW, screenH, featureLevel;
+  unsigned cores;
+  int ramGiB, vramMb;
+};
+constexpr const wchar_t* kAuditCard = L"AMD Radeon RX 7900 XTX";  // as long as a shown name gets (gpuadapter::ShortName: 18)
+const AuditPc kAuditBase = {L"baseline", kAuditCard, 1920, 1080, 110, 8, 16, 8192};
+const AuditPc kAuditPcs[] = {
+    {L"no Direct3D 11", L"", 1920, 1080, 101, 8, 16, 8192},        {L"no Direct3D 11, named card", kAuditCard, 1920, 1080, 101, 8, 16, 8192},
+    {L"integrated graphics", L"", 1920, 1080, 110, 8, 16, 128},     {L"integrated graphics, named card", kAuditCard, 1920, 1080, 110, 8, 16, 512},
+    {L"1.5 GB card", L"", 2560, 1440, 110, 8, 16, 1536},            {L"1.5 GB card, named", kAuditCard, 2560, 1440, 110, 8, 16, 1536},
+    {L"3 GB card", L"", 3840, 2160, 110, 8, 16, 3072},              {L"3 GB card, named", kAuditCard, 3840, 2160, 110, 8, 16, 3072},
+    {L"one core", kAuditCard, 1920, 1080, 110, 1, 16, 8192},        {L"two cores", kAuditCard, 1920, 1080, 110, 2, 16, 8192},
+    {L"four cores", kAuditCard, 2560, 1440, 110, 4, 16, 8192},      {L"six cores", kAuditCard, 3840, 2160, 110, 6, 16, 8192},
+    {L"2 GB of memory", kAuditCard, 1920, 1080, 110, 8, 2, 8192},   {L"4 GB of memory", kAuditCard, 1920, 1080, 110, 8, 4, 8192},
+    {L"6 GB of memory", kAuditCard, 2560, 1440, 110, 8, 6, 8192},   {L"720p screen", kAuditCard, 1280, 720, 110, 8, 16, 8192},
+    {L"1440p screen", kAuditCard, 2560, 1440, 110, 8, 16, 8192},    {L"4K screen", kAuditCard, 3840, 2160, 110, 8, 16, 8192},
+    {L"8K screen", kAuditCard, 7680, 4320, 110, 64, 128, 24576},
+};
+void UseAuditPc(const AuditPc& pc) {
+  g.screenW = pc.screenW;
+  g.screenH = pc.screenH;
+  g.gpuName = pc.card;
+  g.vramBytes = static_cast<std::uint64_t>(pc.vramMb) << 20;
+  g.vramShared = 8ull << 30;
+  g.profile = hw::HwProfile{};
+  g.profile.vramDedicated = g.vramBytes;
+  g.profile.integrated = g.vramBytes < hw::kGiB;
+  g.profile.featureLevel = pc.featureLevel;
+  g.profile.physicalCores = pc.cores;
+  g.profile.ramBytes = static_cast<std::uint64_t>(pc.ramGiB) << 30;
+  g.logicalCpus = 64;  // (two digits: the widest "Uses {0} CPU threads" of a desktop PC)
+  UpdateRecommendation();
+}
+
 // --selftest / --screenshot: every screen drawn off-screen at the logical size (scale 1) or 1.5.
-int DrawScreens(const fs::path* outDir) {
+// `only` (the clip audit's hardware pass): just these screens, without the theme, art, transition and overlay pictures.
+int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = nullptr) {
   if (_wgetenv(L"HP2_LAUNCHER_ENGLISH")) i18n::Set(0);  // (pictures for the docs, whatever language this PC is set to)
   else if (const wchar_t* lg = _wgetenv(L"HP2_LAUNCHER_LANG"); lg && *lg) i18n::Set(_wtoi(lg));  // 0 EN, 1 ES, 2 PT-BR, 3 FR, 4 DE, 5 IT (layout checks)
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
@@ -8053,6 +8102,7 @@ int DrawScreens(const fs::path* outDir) {
   g.disc.state = DiscState::Ok;  // (the pictures show a chosen disc; the "-nodisc" ones none)
   fx.still = true;  // (the pictures show no echo or flash, not a random moment of them)
   for (const Screen& s : screens) {
+    if (only && std::find(only->begin(), only->end(), s.name) == only->end()) continue;
     g.pkg = pkg0;
     g.controller = s.pad >= 0 ? s.pad != 0 : defaultPad;
     g.wizard = s.wizard;
@@ -8259,6 +8309,12 @@ int DrawScreens(const fs::path* outDir) {
       fwprintf(stderr, L"screen %ls has no controls\n", s.name);
       ++failures;
     }
+  }
+  if (only) {
+    g.job.running = false;
+    g.controller = false;
+    g.disc.state = foundDisc;
+    return failures ? 1 : 0;
   }
   failures += DrawThemeShots(outDir, png);
   failures += DrawArtShots(outDir, png);
@@ -8512,20 +8568,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       std::set<std::wstring> seen;
       // Hermetic: a long remembered image path (never saved; the audit does not write the config) so the wizard's "Last image" label is covered
       g.cfg.iso = L"D:\\Very Long Folder Name For Game Backups\\Console Disc Images\\Racing Games Collection\\Original Retail Dumps\\Need for Speed - Hot Pursuit 2 (USA).iso";
+      g.drives = {{L"E:\\", L"NFSHP2_DISC_BACKUP", true}, {L"F:\\", L"", false}};  // (not this PC's drives)
+      // The screens whose text depends on the PC: "performance" has the preset row focused, "performance-lowvram" the quality row.
+      const std::vector<std::wstring> hardwareScreens = {L"home",         L"performance",  L"performance-lowvram", L"textures-generating", L"textures-memory",
+                                                         L"oobe-profile", L"oobe-summary", L"setup"};
       for (int lang = 0; lang < i18n::kLangCount; ++lang) {
         if (only >= 0 && lang != only) continue;
         for (int step = 0; step < uiscale::kStepCount; ++step) {
           if (uiscale::kSteps[step] != 75 && uiscale::kSteps[step] != 100 && uiscale::kSteps[step] != 125 && uiscale::kSteps[step] != 150) continue;
           i18n::Set(lang);
           g.cfg.uiScale = uiscale::kSteps[step];
-          hp2style::ClipAuditEnable(true);
-          DrawScreens(nullptr);  // (its own layout checks are the plain self-test's; here only the clip hits count)
-          for (const std::wstring& h : hp2style::ClipAuditHits())
-            if (seen.insert(h).second) {
-              fwprintf(stderr, L"clipped (lang %d, scale %d%%): %ls\n", lang, uiscale::kSteps[step], h.c_str());
-              r = 1;
-            }
-          hp2style::ClipAuditEnable(false);
+          const auto audit = [&](const AuditPc& pc, const std::vector<std::wstring>* screens) {
+            UseAuditPc(pc);
+            hp2style::ClipAuditEnable(true);
+            DrawScreens(nullptr, screens);  // (its own layout checks are the plain self-test's; here only the clip hits count)
+            for (const std::wstring& h : hp2style::ClipAuditHits())
+              if (seen.insert(h).second) {
+                fwprintf(stderr, L"clipped (lang %d, scale %d%%, %ls): %ls\n", lang, uiscale::kSteps[step], pc.name, h.c_str());
+                r = 1;
+              }
+            hp2style::ClipAuditEnable(false);
+          };
+          audit(kAuditBase, nullptr);
+          for (const AuditPc& pc : kAuditPcs) audit(pc, &hardwareScreens);
         }
       }
     } else {

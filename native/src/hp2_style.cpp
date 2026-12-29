@@ -189,19 +189,34 @@ void SteelStrip(Graphics& g, RectF r, float alpha) {
   g.DrawLine(&bottom, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
 }
 
-void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family, int style, float size, ARGB fill, Align a,
-              float lean, float outline) {
-  if (text.empty()) return;
-  if (look.kind == LookKind::System) {  // Segoe UI, upright, no outline: the same layout at a size that matches the condensed face
+namespace {
+// The face and size Outlined really draws with (the look and the launcher's fonts change both).
+void OutlinedFace(FontFamily*& family, float& size) {
+  if (look.kind == LookKind::System) {  // Segoe UI at a size that matches the condensed face
     MakeFonts();
     if (g_sys) family = g_sys.get();
     size *= look.textScale;
-    lean = 0.0f;
   } else if (launcherFonts) {  // Game / Simple look: rows in Segoe UI are wider than the condensed face, so they are set smaller (as System UI does)
     MakeFonts();
     if (family == g_sys.get()) size *= kRowFaceScale;
   }
   size = Floor(size);
+}
+}  // namespace
+
+float OutlinedWidth(Graphics& g, const std::wstring& s, FontFamily* family, int style, float size) {
+  OutlinedFace(family, size);
+  Font font(family, size, style, UnitPixel);
+  RectF out;
+  g.MeasureString(i18n::T(s.c_str()), -1, &font, PointF(0, 0), Format(Align::Left, false), &out);
+  return out.Width;
+}
+
+void Outlined(Graphics& g, const std::wstring& text, RectF r, FontFamily* family, int style, float size, ARGB fill, Align a,
+              float lean, float outline) {
+  if (text.empty()) return;
+  if (look.kind == LookKind::System) lean = 0.0f;  // upright, no outline: the same layout in Segoe UI
+  OutlinedFace(family, size);
   const wchar_t* s = i18n::T(text.c_str());  // every drawn string is shown in the chosen language (i18n.h)
   GraphicsPath path(FillModeWinding);  // winding: the fonts' overlapping contours stay filled
   if (g_audit) {

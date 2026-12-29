@@ -119,6 +119,8 @@ void Cell(Gdiplus::Graphics& g, Gdiplus::RectF r, bool selected);
 // Outlined lettering (the game's menu text): `family` at `size`, fill colour, black outline, optional lean.
 void Outlined(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, Gdiplus::FontFamily* family, int style, float size,
               Gdiplus::ARGB fill, Align a = Align::Left, float lean = 0.0f, float outline = -1.0f);
+// Width of a string as Outlined would draw it (the look's face and text scale).
+float OutlinedWidth(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::FontFamily* family, int style, float size);
 // Menu item text (condensed bold, outlined): grey, or orange when selected.
 void Item(Gdiplus::Graphics& g, const std::wstring& s, Gdiplus::RectF r, float size, bool selected, Align a = Align::Left);
 // Plain text (no outline) for small print and paragraphs; `wrap` breaks lines inside r.
