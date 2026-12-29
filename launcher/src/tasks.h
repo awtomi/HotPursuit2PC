@@ -40,6 +40,8 @@ struct Config {
   std::int64_t verified = 0;    // time the whole disc was checked against the manifest (0 never)
   int afterGame = 0;            // 0 show the launcher again, 1 close it
   int classicBackground = 0;    // 0 slideshow of the screenshots behind the launcher (default), 1 the plain blueprint grid
+  int layout = 0;               // [launcher] layout: 0 new (the first screen with every page, default), 1 classic (the menu at the left)
+  int straightToGame = 0;       // [launcher] straight_to_game: 1 the game starts when the launcher opens (Shift or any press stays)
   int theme = 0;               // [launcher] theme: 0 game (Game UI Inspired, default), 1 simple (Simple Game UI), 2 system (System UI)
   int systemMode = 0;           // [launcher] system_mode: 0 auto (what Windows says, read at launcher start), 1 light, 2 dark
   int profile = 0;              // [launcher] profile: 0 enhanced (the player's own settings), 1 ps2 (PlayStation 2 Native Edition)

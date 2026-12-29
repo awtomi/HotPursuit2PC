@@ -165,6 +165,10 @@ HD textures are optional. The launcher's HD Textures page can use Real-ESRGAN fo
 "Improve textures" button can download it after you confirm, or you add your own copy (see the notices). It is never
 downloaded without that confirmation, and the built-in filter works without it.
 "@
+if ($Version -match '-nightly\.\d+$') {
+  $readme = "NIGHTLY BUILD $Version - a test build, not a release. It is not tested as a release is.`r`nWhat is new and what is untested: NIGHTLY-NOTES.md`r`n`r`n" + $readme
+  Copy-Item -LiteralPath (Join-Path $repo "docs\nightly\v$Version.md") -Destination (Join-Path $out 'NIGHTLY-NOTES.md')
+}
 Set-Content -LiteralPath (Join-Path $out 'README.txt') -Value $readme -Encoding utf8
 
 # nothing from the game may ship: disc images, the game's program, dumps, the translated code, saves, settings

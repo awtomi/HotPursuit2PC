@@ -285,6 +285,16 @@ void Selection(Graphics& g, RectF r, bool underline) {
   }
 }
 
+static void FillShape(Graphics& g, const Brush& b, RectF r) {
+  if (look.radius <= 0.5f) {
+    g.FillRectangle(&b, r);
+    return;
+  }
+  GraphicsPath p;
+  RoundPath(p, r, look.radius);
+  g.FillPath(&b, &p);
+}
+
 void Panel(Graphics& g, RectF r, float alpha) {
   if (look.flat) {
     if (look.kind == LookKind::System) {
@@ -300,9 +310,9 @@ void Panel(Graphics& g, RectF r, float alpha) {
   }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), Color(static_cast<BYTE>(175 * alpha), 34, 34, 34),
                         Color(static_cast<BYTE>(120 * alpha), 30, 32, 34));
-  g.FillRectangle(&b, r);
+  FillShape(g, b, r);
   Pen edge(Color(static_cast<BYTE>(70 * alpha), 200, 200, 200), 1.0f);
-  g.DrawLine(&edge, r.X, r.Y, r.GetRight(), r.Y);
+  g.DrawLine(&edge, r.X + look.radius, r.Y, r.GetRight() - look.radius, r.Y);
 }
 
 void Row(Graphics& g, RectF r, bool selected) {
@@ -313,7 +323,7 @@ void Row(Graphics& g, RectF r, bool selected) {
   }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), selected ? Color(215, 88, 88, 88) : Color(175, 30, 30, 30),
                         selected ? Color(120, 70, 70, 70) : Color(40, 30, 30, 30));
-  g.FillRectangle(&b, r);
+  FillShape(g, b, r);
   if (selected) Selection(g, r, true);
 }
 
@@ -329,7 +339,7 @@ void Cell(Graphics& g, RectF r, bool selected) {
   }
   LinearGradientBrush b(PointF(r.X, r.Y), PointF(r.GetRight(), r.Y), selected ? Color(220, 70, 70, 70) : Color(200, 38, 38, 38),
                         Color(30, 38, 38, 38));
-  g.FillRectangle(&b, r);
+  FillShape(g, b, r);
   Pen sep(Color(150, 0, 0, 0), 1.0f);
   g.DrawLine(&sep, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
   if (selected) Selection(g, r, false);

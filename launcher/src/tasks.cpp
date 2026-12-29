@@ -263,6 +263,8 @@ Config LoadConfig(const Paths& p) {
   c.verified = ReadIniInt(p, L"disc", L"verified");
   c.afterGame = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"after_game"), 0, 1));
   c.classicBackground = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"launcher", L"classic_background"), 0, 1));
+  c.layout = ReadIni(p, L"launcher", L"layout") == L"classic" ? 1 : 0;
+  c.straightToGame = ReadIni(p, L"launcher", L"straight_to_game") == L"1" ? 1 : 0;
   c.uiScale = ReadIni(p, L"launcher", L"ui_scale").empty() ? uiscale::kDefault : uiscale::Clamp(ReadIniInt(p, L"launcher", L"ui_scale"));
   c.cinematic = ReadIni(p, L"launcher", L"cinematic") == L"0" ? 0 : 1;
   c.useDiscArt = ReadIni(p, L"launcher", L"use_disc_art") == L"0" ? 0 : 1;
@@ -329,6 +331,8 @@ void SaveConfig(const Paths& p, const Config& c) {
   }
   WriteIni(p, L"launcher", L"after_game", std::to_wstring(c.afterGame));
   WriteIni(p, L"launcher", L"classic_background", std::to_wstring(c.classicBackground));
+  WriteIni(p, L"launcher", L"layout", c.layout == 1 ? L"classic" : L"new");
+  WriteIni(p, L"launcher", L"straight_to_game", c.straightToGame ? L"1" : L"0");
   WriteIni(p, L"launcher", L"ui_scale", std::to_wstring(uiscale::Clamp(c.uiScale)));
   WriteIni(p, L"launcher", L"cinematic", c.cinematic ? L"1" : L"0");
   WriteIni(p, L"launcher", L"use_disc_art", c.useDiscArt ? L"1" : L"0");

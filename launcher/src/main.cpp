@@ -113,6 +113,15 @@ using i18n::T;
 namespace {
 
 constexpr const wchar_t* kVersion = HP2_VERSION_W;  // project(VERSION) in CMakeLists.txt
+#define HP2_STR2(x) L#x
+#define HP2_STR(x) HP2_STR2(x)
+#ifdef HP2_NIGHTLY  // launcher/nightly.txt: shown, and compared by the update check (a nightly is older than its release)
+constexpr const wchar_t* kShownVersion = HP2_VERSION_W L"-nightly." HP2_STR(HP2_NIGHTLY);
+constexpr const wchar_t* kWindowClass = L"HotPursuit2PC.Launcher.Nightly";  // (a nightly and a release open side by side)
+#else
+constexpr const wchar_t* kShownVersion = HP2_VERSION_W;
+constexpr const wchar_t* kWindowClass = L"HotPursuit2PC.Launcher";
+#endif
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -139,7 +148,7 @@ enum class Pkg { Unknown, Checking, Ok, Missing, Stale };
 // Control ids (unique per screen).
 enum : int {
   kRail = 100,  // + page
-  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomeEnhanced, kHomePs2,
+  kPlay = 1, kHomeSettings, kHomeFolder, kHomeLog, kHomeReport, kHomeEnhanced, kHomePs2, kHomeStraight,
   kSetRow = 10,  // + row
   kSetReset = 400, kSetGroup = 410,  // (+ group: the Settings group headers; clear of the rows' ids 10..34)
   kSaveBackup = 40, kSaveFolder, kSaveExport, kSaveImport, kSaveDataFolder, kSaveRow = 500,  // + backup (up to 50)
@@ -177,6 +186,9 @@ struct Widget {
 };
 
 const Widget* Find(int id);
+bool NewHome();      // the New layout's first screen is in front (no rail, the panel spans the window)
+float PanelLeft();   // the page panel's left edge
+void CancelAutoStart();  // any press while "go straight to the game" counts down keeps the launcher
 
 struct Storage {  // the Storage page: what the data root holds, measured on a thread of its own (a texture pack is thousands of files)
   std::mutex m;
@@ -213,6 +225,7 @@ struct App {
   Config cfg;
   ui::Settings set;
   int speedUnits = 0;          // [game] speed_units in hp2native.ini: 0 auto, 1 kph, 2 mph
+  double autoStartAt = 0;      // go straight to the game: -1 waits for the package check, > 0 the Clock() it starts at, 0 off
   bool firstSettings = false;  // there was no hp2native.ini: the recommended picture quality is applied after setup
   bool wizard = false;
   bool oobeOn = false;         // the wizard is the first-run experience (Language first, quick profile, effects, summary)
@@ -619,6 +632,7 @@ void ApplyTheme() {
   g.perf = g.cfg.performance == 1;
   g.theme = ui::Resolve(static_cast<ui::ThemeKind>(std::clamp(g.cfg.theme, 0, ui::kThemeCount - 1)),
                         static_cast<ui::SystemMode>(std::clamp(g.cfg.systemMode, 0, ui::kModeCount - 1)), g.env, g.perf);
+  if (g.cfg.layout == 0 && g.theme.look.radius < 5) g.theme.look.radius = 5;  // (New: slightly rounded corners)
   ui::Apply(g.theme);
   g.bg.reset();  // (the background is drawn once per look and size)
   fx.items.clear();
@@ -1252,6 +1266,7 @@ void GoPage(Page p, bool toRail) {
     }
     if (p == Page::Textures) RefreshTextures();
   }
+  if (NewHome()) toRail = false;  // (no rail there)
   g.focusRail = toRail;
   g.focus = toRail ? kRail + static_cast<int>(p) : -1;
   g.dirty = true;
@@ -2016,8 +2031,13 @@ void StartThumbs() {
 
 // ------------------------------------------------------------------------------------------------ background ----
 
+constexpr float kNewPanelX = 28;  // the New layout's first screen
+bool NewHome() { return g.cfg.layout == 0 && g.page == Page::Home && !g.wizard; }
+float PanelLeft() { return NewHome() ? kNewPanelX : kPanelX; }
+
 void PaintBackground(Graphics& gr, float gridAlpha = 1.0f) {
-  st::Grid(gr, RectF(0, 0, kW, kH), 40, gridAlpha);
+  if (g.cfg.layout == 0) st::Grid(gr, RectF(0, 0, kW, kH), 80, gridAlpha * 0.7f);  // (calmer in the New layout)
+  else st::Grid(gr, RectF(0, 0, kW, kH), 40, gridAlpha);
   st::SteelStrip(gr, RectF(0, kStripY, kW, kStripH));
   st::Rules(gr, 0, kW, kRulesY, 250);
   st::SteelStrip(gr, RectF(250, kTickerY, kW - 250, kTickerH), 0.95f);
@@ -2031,7 +2051,7 @@ void PaintTitleBar(Graphics& gr) {
   gr.FillRectangle(&dark, 0.0f, 0.0f, kW, kTitleH);
   Chevrons(gr, 14, 9, 15, pal.orange, 2, 0.35f);
   st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::HeaderFamily(), FontStyleBold, 17, pal.silver, Align::Left, 0.0f, 0.0f);
-  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(42 + st::ItemWidth(gr, L"HotPursuit2PC", 17) + 8, 0, 200, kTitleH), 13, pal.faint);  // (beside the name, whatever face and size it has)
+  st::Plain(gr, std::wstring(L"v") + kShownVersion, RectF(42 + st::ItemWidth(gr, L"HotPursuit2PC", 17) + 8, 0, 200, kTitleH), 13, pal.faint);  // (beside the name, whatever face and size it has)
   const float bw = 46;
   for (int i = 0; i < 2; ++i) {
     const float x = kW - bw * (2 - i);
@@ -2049,7 +2069,7 @@ void PaintTitleBar(Graphics& gr) {
   }
 }
 
-void PaintPageTitle(Graphics& gr, const std::wstring& title) { st::Title(gr, title, 300, kStripY - 22, 62); }
+void PaintPageTitle(Graphics& gr, const std::wstring& title) { st::Title(gr, title, NewHome() ? 52.0f : 300.0f, kStripY - 22, 62); }
 
 void PaintRail(Graphics& gr) {
   const wchar_t* names[] = {L"Play", L"Display", L"Performance", L"Controls", L"Audio", L"HD Textures", L"Launcher", L"Saves", L"Screenshots", L"Setup", L"About"};
@@ -2259,7 +2279,7 @@ void DiscLogo(Graphics& gr, const RectF& box) {
 void HeroInPanel(Graphics& gr) {  // the player's newest screenshot inside the panel, like the game's video panel
   if (g.overSlides || g.perf) return;  // (the slideshow behind the window already shows the screenshots; Reduce animations and effects draws none)
   std::lock_guard l(g.thumbs.m);
-  const RectF r(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY);
+  const RectF r(PanelLeft(), kPanelY, kPanelR - PanelLeft(), kPanelB - kPanelY);
   if (!g.thumbs.hero) {
     if (g.shots.empty()) DiscHero(gr, r);  // no screenshots of the player's: the disc's own picture, dimmed
     return;
@@ -2382,6 +2402,103 @@ void PaintHome(Graphics& gr) {
       st::Plain(gr, k[1], RectF(rx + 170, ky, rw - 180, 34), 16, pal.text);
       ky += 36;
     }
+  }
+}
+
+void RoundedEdge(Graphics& gr, const RectF& r, float radius, ARGB c, float width) {
+  GraphicsPath p;
+  const float d = radius * 2;
+  p.AddArc(r.X, r.Y, d, d, 180, 90);
+  p.AddArc(r.GetRight() - d, r.Y, d, d, 270, 90);
+  p.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0, 90);
+  p.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
+  p.CloseFigure();
+  Pen pen(Color(c), width);
+  gr.DrawPath(&pen, &p);
+}
+
+// The New layout's first screen: one large Play, one status block, and a button for everything the launcher has (the Classic
+// rail's pages and the Classic first screen's actions). The inner pages are the same in both layouts.
+void PaintHomeNew(Graphics& gr) {
+  HeroInPanel(gr);
+  const bool preparing = JobIs(Job::Prepare);
+  const bool noDisc = g.disc.state != DiscState::Ok;
+  const bool needPrep = !noDisc && (g.pkg == Pkg::Missing || g.pkg == Pkg::Stale);
+  const float x0 = kNewPanelX + 24, x1 = kPanelR - 24, w = x1 - x0;
+
+  const RectF play(x0, 156, 752, 112);
+  const bool f = Add(kPlay, play, 0, 0);
+  FxRow(gr, kPlay, play, f);
+  if (!preparing && !f) {
+    GraphicsPath p;
+    const float d = 12;
+    p.AddArc(play.X, play.Y, d, d, 180, 90);
+    p.AddArc(play.GetRight() - d, play.Y, d, d, 270, 90);
+    p.AddArc(play.GetRight() - d, play.GetBottom() - d, d, d, 0, 90);
+    p.AddArc(play.X, play.GetBottom() - d, d, d, 90, 90);
+    p.CloseFigure();
+    SolidBrush fill{Color(g.theme.btn.primaryFill)};
+    gr.FillPath(&fill, &p);
+  }
+  RoundedEdge(gr, play, 6, f ? pal.orange : g.theme.btn.primaryEdge, f ? 2.0f : 1.0f);
+  if (preparing) {
+    st::Item(gr, L"Preparing...", RectF(play.X + 28, play.Y + 12, 690, 56), 44, true);
+    st::Progress(gr, RectF(play.X + 28, play.Y + 76, 690, 16), g.job.fraction);
+  } else {
+    MenuText(gr, kPlay, noDisc ? L"Choose your disc" : needPrep ? L"Prepare & Play" : L"Play", RectF(play.X + 28, play.Y, 600, play.Height),
+             noDisc || needPrep ? 56.0f : 74.0f, f, f ? pal.orange : g.theme.btn.primaryText, Align::Left, 0.12f);
+    Chevrons(gr, play.GetRight() - 104, play.Y + 34, 44, f ? pal.orange : g.theme.btn.primaryText, 3, 0.3f);
+  }
+  PaintProfileSwitch(gr, RectF(x0 + 768, 156, w - 768, 112));
+
+  // status: what matters, in three lines
+  const bool disc = !noDisc;
+  const std::wstring state =
+      std::wstring(T(!disc ? L"No disc chosen" : g.cfg.verified ? L"Disc checked" : L"Disc found")) + L"  ·  " +
+      T(!disc ? L"Not prepared yet" : g.pkg == Pkg::Ok ? L"Game prepared" : g.pkg == Pkg::Checking || g.pkg == Pkg::Unknown ? L"Checking the game..."
+        : g.pkg == Pkg::Missing ? L"Not prepared yet" : L"New version: prepare again");
+  const int pack = TexturesInt(L"replace", 1) != 0 ? PackScale() : 0;
+  const std::wstring picture =
+      F(L"Internal resolution {0}x  ·  {1} fps  ·  {2}",
+        {std::to_wstring(DrawScaleChosen()), framerate::FpsText(g.set.frameRate), T(ui::Setting(6).names[g.set.aspect])}) +
+      L"  ·  " + F(L"HD textures {0}  ·  VRAM {1}", {pack ? std::to_wstring(pack) + L"x" : std::wstring(T(L"off")), VramText(MemoryInt(L"hd_vram_mb"))});
+  std::wstring stats = g.cfg.sessions ? F(L"Last played {0}  ·  {1} behind the wheel", {FormatAgo(g.cfg.lastPlayed), FormatDuration(g.cfg.playedSeconds)})
+                                      : std::wstring(T(L"Not played yet - have a good race!"));
+  const int last = IniInt(L"status", L"draw_scale", 0);
+  if (last > 0 && last < DrawScaleChosen()) stats += L"  " + F(L"(last race: {0}x, lowered automatically)", {std::to_wstring(last)});
+  st::Cell(gr, RectF(x0, 280, w, 84), false);
+  st::Mark(gr, x0 + 14, 290, 18, disc && g.pkg == Pkg::Ok);
+  st::Plain(gr, state, RectF(x0 + 42, 285, w - 56, 28), 18, pal.text);
+  st::Plain(gr, picture, RectF(x0 + 42, 312, w - 56, 24), 16, pal.text);
+  st::Plain(gr, stats, RectF(x0 + 42, 336, w - 56, 24), 16, pal.dim);
+
+  // every page of the launcher, in the rail's order
+  const struct { Page page; const wchar_t* name; } pages[] = {
+      {Page::Display, L"Display"}, {Page::Performance, L"Performance"}, {Page::Controls, L"Controls"}, {Page::Audio, L"Audio"},
+      {Page::Textures, L"HD Textures"}, {Page::Launcher, L"Launcher"}, {Page::Saves, L"Saves"}, {Page::Screenshots, L"Screenshots"},
+      {Page::Setup, L"Setup"}, {Page::About, L"About"}};
+  const float gap = 10, bw = (w - 4 * gap) / 5;
+  for (int i = 0; i < 10; ++i)
+    Button(gr, kRail + static_cast<int>(pages[i].page), RectF(x0 + static_cast<float>(i % 5) * (bw + gap), 376 + static_cast<float>(i / 5) * 56.0f, bw, 48),
+           pages[i].name, 1 + i / 5, i % 5, 22);
+  const auto tool = [&](int i) { return RectF(x0 + static_cast<float>(i) * (bw + gap), 494, bw, 40); };
+  Button(gr, kHomeFolder, tool(0), L"Game Folder", 3, 0, 19);
+  Button(gr, kHomeSetupAgain, tool(1), L"Run Setup Again", 3, 1, 19);
+  Button(gr, kHomeFeedback, tool(2), L"Send Feedback", 3, 2, 19);
+  if (!g.problem.empty()) {
+    Button(gr, kHomeLog, tool(3), L"Open Log", 3, 3, 19);
+    Button(gr, kHomeReport, tool(4), L"Report a Problem", 3, 4, 19);
+  }
+  Button(gr, kHomeStraight, RectF(x0, 546, 560, 40),
+         std::wstring(T(L"Go straight to the game next time")) + L":  " + T(g.cfg.straightToGame ? L"On" : L"Off"), 4, 0, 19, true, Align::Left);
+  st::Plain(gr, T(L"Hold Shift while the launcher opens to stay in it."), RectF(x0 + 576, 546, w - 576, 40), 16, pal.dim, Align::Left, true);
+  if (!g.problem.empty()) {
+    st::Mark(gr, x0 + 4, 598, 18, false);
+    st::Plain(gr, g.problem, RectF(x0 + 32, 590, w - 32, 40), 14, pal.text, Align::Left, true);
+  } else {
+    st::Plain(gr, std::wstring(T(L"In the game")) + L":  F1  " + T(L"Settings and Quit game") + L"  ·  F12  " + T(L"Screenshot") + L"  ·  Alt+Enter  " +
+                      T(L"Full screen") + L"  ·  Select + Start  " + T(L"Settings (controller)"),
+              RectF(x0 + 4, 592, w - 8, 36), 16, pal.dim, Align::Left, true);
   }
 }
 
@@ -2531,6 +2648,8 @@ const SettingRow kRows[] = {
      L"rows landing one after another. Off is instant, and Reduce animations and effects turns every transition off."},
     {-15, L"", Page::Launcher,
      L"Artwork is read from your own disc and kept only on this PC. Off: the launcher uses only its own drawn art."},
+    {-20, L"", Page::Launcher, L"New has a first screen with a large Play button and a button for every page. Classic is the earlier arrangement, with the menu at the left."},
+    {-21, L"", Page::Launcher, L"Opening the launcher starts the game. To stay in the launcher, hold Shift while it opens, or press any key or button in the first moment."},
 };
 constexpr int kRowCount = static_cast<int>(sizeof kRows / sizeof kRows[0]);
 
@@ -2624,6 +2743,12 @@ int RowValue(int row, int** field, int* count) {
     if (count) *count = n;
     return g.set.monitor;
   }
+  if (kRows[row].setting == -20 || kRows[row].setting == -21) {  // layout (New / Classic), straight to the game
+    int& v = kRows[row].setting == -20 ? g.cfg.layout : g.cfg.straightToGame;
+    if (field) *field = &v;
+    if (count) *count = 2;
+    return v;
+  }
   if (kRows[row].setting == -7) {  // speed units: [game] speed_units in hp2native.ini
     if (field) *field = &g.speedUnits;
     if (count) *count = 3;
@@ -2642,6 +2767,8 @@ int RowValue(int row, int** field, int* count) {
 }
 
 std::wstring RowLabel(int r) {
+  if (kRows[r].setting == -20) return L"Layout";
+  if (kRows[r].setting == -21) return L"Go straight to the game";
   return kRows[r].setting == 1 ? L"Picture Quality" : kRows[r].setting == -3 ? L"Performance Preset" : kRows[r].setting == -2 ? L"Launcher Background"
          : kRows[r].setting == -19 ? L"Monitor" : kRows[r].setting == -7 ? L"Speed Units" : kRows[r].setting == -4 ? L"Theme" : kRows[r].setting == -5 ? L"Appearance" : kRows[r].setting == -6 ? L"Reduce animations and effects"
          : kRows[r].setting == -18 ? L"Page Transitions"
@@ -2733,6 +2860,8 @@ bool PaintSettingRow(Graphics& gr, int r, const RectF& row, int nav, bool dim169
   std::wstring value = setting == 1    ? QualityLabel(v, false)
                        : setting == -3 ? kPresetNames[v]
                        : setting == -2 ? (v ? L"Classic" : L"Screenshots")
+                       : setting == -20 ? (v ? L"Classic" : L"New")
+                       : setting == -21 ? (v ? L"On" : L"Off")
                        : setting == -4 ? ui::ThemeAt(static_cast<ui::ThemeKind>(v)).name
                        : setting == -5 ? (v == 1 ? ThemeLight() : v == 2 ? L"Dark" : L"Auto")
                        : setting == -6 ? (v ? L"On" : L"Off")
@@ -4056,7 +4185,7 @@ void PaintAbout(Graphics& gr) {
   // (the artwork notice belongs to the Legal section: it follows the legal text, 72 px under the section's top; y is 78 below it now)
   Body(gr, L"Artwork shown in the launcher is read from your own disc on your PC and is never distributed.", RectF(kIn0, y - 6, w, 24), pal.text, 15);
   // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
-  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
+  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kShownVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
   Button(gr, kAboutDiag, RectF(kIn0 + 458, 540, 240, 32), L"Copy Diagnostics", -1, 2, 18);
   Button(gr, kAboutFeedback, RectF(kIn0 + 706, 540, 214, 32), L"Send Feedback", -1, 3, 18);
   const float rowY = 540 + 32 + static_cast<float>(hp2layout::kGapS);
@@ -4768,7 +4897,7 @@ void PaintUpdatePrompt(Graphics& gr) {
       tag = std::wstring(g.rel.tag.begin(), g.rel.tag.end());
     }
     Section(gr, L"Update available", b.X + 28, b.Y + 20, b.Width - 56);
-    Body(gr, F(L"Version {0} is available (you have {1}). Install it now?", {tag, kVersion}), RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
+    Body(gr, F(L"Version {0} is available (you have {1}). Install it now?", {tag, kShownVersion}), RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
     st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 40), 14, pal.dim, Align::Left, true);
     Button(gr, kUpdNow, RectF(b.X + 28, b.Y + 170, 564, 44), L"Install now", 0, 0, 22);
     Button(gr, kUpdLater, RectF(b.X + 28, b.Y + 220, 564, 44), L"Install later", 1, 0, 22);
@@ -4860,7 +4989,7 @@ void PaintPrompt(Graphics& gr) {
 // The page inside the panel (the part a page transition moves).
 void PaintPageBody(Graphics& gr) {
   switch (g.page) {
-    case Page::Home: PaintHome(gr); break;
+    case Page::Home: g.cfg.layout == 0 ? PaintHomeNew(gr) : PaintHome(gr); break;
     case Page::Display: case Page::Performance: case Page::Audio: case Page::Launcher: PaintSettings(gr); PaintSettingsPlate(gr); break;
     case Page::Controls: PaintControls(gr); PaintSettingsPlate(gr, L"Select a box and press a key or button for it. Esc cancels, Delete clears a key."); break;
     case Page::Saves: PaintSaves(gr); break;
@@ -4903,6 +5032,7 @@ void PtBegin(Page from, Page to) {
   pt.eng.Cancel();
   pt.running = false;
   const pagetrans::Style s = PtStyle();
+  if (g.cfg.layout == 0 && (from == Page::Home || to == Page::Home)) return;  // (that screen's panel has another size)
   if (s == pagetrans::Style::Off || g.wizard || g.cw <= 0 || g.ch <= 0) return;
   PtLayout();
   auto widgets = g.widgets;  // (drawing the old page registers its controls: the frame in progress keeps its own)
@@ -4996,10 +5126,11 @@ void PaintUi(Graphics& gr) {
     PaintPageTitle(gr, kPageTitles[static_cast<int>(g.page)]);
     if (g.overSlides) {  // over the photos the page needs a darker plate to stay readable
       SolidBrush plate{Color(pal.plate)};
-      gr.FillRectangle(&plate, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
+      gr.FillRectangle(&plate, RectF(PanelLeft(), kPanelY, kPanelR - PanelLeft(), kPanelB - kPanelY));
     }
-    st::Panel(gr, RectF(kPanelX, kPanelY, kPanelR - kPanelX, kPanelB - kPanelY));
-    PaintRail(gr);
+    st::Panel(gr, RectF(PanelLeft(), kPanelY, kPanelR - PanelLeft(), kPanelB - kPanelY));
+    if (!NewHome()) PaintRail(gr);
+    else DiscLogo(gr, RectF(kPanelR - 324, 58, 300, 54));
     if (PtRunning()) PtPaint(gr);
     else PaintPageBody(gr);
     if (g.viewer >= 0 && g.viewer < static_cast<int>(g.shots.size())) PaintViewer(gr);
@@ -5654,7 +5785,7 @@ void ChangeOption(int id, int delta) {
     ui::Save(g.set); IniDirty();
   } else if (kRows[row].setting < 0) {
     SaveConfig(g.paths, g.cfg);
-    if (kRows[row].setting == -4 || kRows[row].setting == -5) ApplyTheme();
+    if (kRows[row].setting == -4 || kRows[row].setting == -5 || kRows[row].setting == -20) ApplyTheme();
     if (kRows[row].setting == -9) g.dirty = true;
     if (kRows[row].setting == -15) DiscArtToggled();
   } else {
@@ -5706,7 +5837,7 @@ std::wstring EnvVar(const wchar_t* name) {
 }
 feedback::Sys CollectSystem() {
   feedback::Sys s;
-  s.launcher = kVersion;
+  s.launcher = kShownVersion;
   s.serial = L"SLUS-20362";
   s.profile = g.cfg.profile ? L"PlayStation 2 Native Edition" : L"Enhanced";
   using RtlFn = LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -5908,7 +6039,7 @@ void OnUpdateChecked(bool ok) {
     if (g.updManual) Toast(F(L"The update check failed: {0}", {Widen(err)}));
     return;
   }
-  if (!update::ShouldOffer(r, Narrow(kVersion), g.updManual ? std::string() : Narrow(g.cfg.skippedUpdate))) {
+  if (!update::ShouldOffer(r, Narrow(kShownVersion), g.updManual ? std::string() : Narrow(g.cfg.skippedUpdate))) {
     if (g.updManual) Toast(L"You have the latest version.");
     return;
   }
@@ -6131,6 +6262,12 @@ bool DropFill(int id, Drop& d) {
         const bool lock = k == kExtreme && ExtremeLocked();
         add(QualityLabel(k, true), !lock, lock ? L"needs 6 GB video memory" : L"", k == g.recommended);
       }
+    } else if (setting == -20) {
+      add(L"New");
+      add(L"Classic");
+    } else if (setting == -21) {
+      add(L"Off");
+      add(L"On");
     } else if (setting == -2) {
       add(L"Screenshots");
       add(L"Classic");
@@ -6248,7 +6385,7 @@ void DropApply(int id, int idx) {
     ui::Save(g.set); IniDirty();
   } else if (setting < 0) {
     SaveConfig(g.paths, g.cfg);
-    if (setting == -4 || setting == -5) ApplyTheme();
+    if (setting == -4 || setting == -5 || setting == -20) ApplyTheme();
     if (setting == -9) g.dirty = true;
     if (setting == -15) DiscArtToggled();
   } else {
@@ -6524,9 +6661,15 @@ bool RefuseRestoreWhileGameRuns() {
 }
 
 void Activate(int id) {
+  if (id == kHomeStraight) {
+    g.cfg.straightToGame = g.cfg.straightToGame ? 0 : 1;
+    SaveConfig(g.paths, g.cfg);
+    g.dirty = true;
+    return;
+  }
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
   if (id >= kSetGroup && id < kSetGroup + static_cast<int>(hp2groups::kCount)) return ToggleGroup(id - kSetGroup);
-  if (id >= kSetRow && id < kSetRow + kRowCount) {
+  if (id >= kSetRow && id < kSetRow + kRowCount && kRows[id - kSetRow].page == g.page) {
     if (RowLocked(kRows[id - kSetRow].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
     return OpenDrop(id);
   }
@@ -6853,6 +6996,7 @@ void CtlTabMove(int delta) {
 
 void Input(In in) {
   g.dirty = true;
+  CancelAutoStart();
   if (in == In::PrevTab || in == In::NextTab) {  // tabs: ignored (not queued) under a modal (ADR 0037 A); otherwise the page cycle
     if (g.wizard && g.oobeOn && IsOobeScreen(g.step) && !g.prompt && g.drop.id < 0) {  // the OOBE's steps: LB / Q back, RB / E next
       if (g.step == Step::Controls) return CtlTabMove(in == In::NextTab ? 1 : -1);  // (on Controls they switch the tabs; Back / Next are buttons)
@@ -6996,13 +7140,15 @@ void Input(In in) {
         if (g.step == Step::Disc) g.step = Step::Welcome;
         return;
       }
-      if (!g.focusRail) GoPage(g.page, true);
+      if (!g.focusRail && !NewHome()) GoPage(g.page, true);
+      else if (g.cfg.layout == 0 && g.page != Page::Home) GoPage(Page::Home, false);  // (New: back from the menu goes home)
       return;
     default: return;
   }
 }
 
 void ClickAt(float x, float y, bool click) {
+  if (click) CancelAutoStart();
   if (g.ren.active) return;  // (the rename box takes everything)
   if (g.drop.id >= 0) return DropMouse(x, y, click);  // an open list: hover, choose, or close it
   for (const Widget& w : g.widgets) {
@@ -7163,6 +7309,12 @@ void DiscArtToggled() {
   StartDiscArt();
 }
 
+void CancelAutoStart() {
+  if (g.autoStartAt == 0) return;
+  g.autoStartAt = 0;
+  Toast(L"Staying in the launcher.");
+}
+
 void JobDone(Job job) {
   IniDirty();
   const std::wstring error = g.job.Error();
@@ -7176,6 +7328,10 @@ void JobDone(Job job) {
         Play();
       } else {
         StartBrandingQuiet();
+        if (g.autoStartAt < 0) {  // (only a prepared game with nothing to ask goes on by itself)
+          g.autoStartAt = g.pkg == Pkg::Ok && !g.prompt ? Clock() + 2.0 : 0;
+          if (g.autoStartAt > 0) Toast(L"Starting the game... press any key to stay here.");
+        }
       }
       return;
     case Job::Copy:
@@ -7405,6 +7561,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_TIMER: {
       PollController();
+      if (g.autoStartAt > 0) {
+        if (g.prompt || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) CancelAutoStart();
+        else if (Clock() >= g.autoStartAt) {
+          g.autoStartAt = 0;
+          Play();
+        }
+      }
       if (g.wizard && g.step == Step::Disc && Clock() - g.drivesAt > 2.0) {  // the disc appears when it is inserted/mounted
         auto drives = FindDiscDrives();
         g.drivesAt = Clock();
@@ -8067,6 +8230,7 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; int oobe = 0; };  // oobe: 1 the first-run flow (a valid disc), 2 the same on a 120 Hz display  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
+      {L"home-classic", false, Step::Welcome, Page::Home}, {L"home-problem", false, Step::Welcome, Page::Home}, {L"home-classic-problem", false, Step::Welcome, Page::Home}, {L"home-prepare", false, Step::Welcome, Page::Home},
       {L"home", false, Step::Welcome, Page::Home},          {L"display", false, Step::Welcome, Page::Display}, {L"performance", false, Step::Welcome, Page::Performance}, {L"audio", false, Step::Welcome, Page::Audio}, {L"launcher", false, Step::Welcome, Page::Launcher}, {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"screenshots-selected", false, Step::Welcome, Page::Screenshots}, {L"screenshots-delete-armed", false, Step::Welcome, Page::Screenshots},
@@ -8125,6 +8289,16 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
   for (const Screen& s : screens) {
     if (only && std::find(only->begin(), only->end(), s.name) == only->end()) continue;
     g.pkg = pkg0;
+    const int layout0 = g.cfg.layout;
+    const std::wstring problem0 = g.problem;
+    {
+      const std::wstring nm = s.name;
+      if (nm.rfind(L"home-classic", 0) == 0) g.cfg.layout = 1;
+      if (nm.find(L"-problem") != std::wstring::npos) g.problem = i18n::F(L"The game stopped: {0}", {L"the graphics driver stopped responding"});
+      if (nm == L"home-prepare") g.pkg = Pkg::Stale;
+    }
+    ApplyTheme();
+    fx.still = true;
     g.controller = s.pad >= 0 ? s.pad != 0 : defaultPad;
     g.wizard = s.wizard;
     g.step = s.step;
@@ -8326,6 +8500,8 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
     g.cfg.upscalerAll = savedUp[0];
     g.cfg.upscalerUi = savedUp[1];
     g.cfg.upscalerWorld = savedUp[2];
+    g.cfg.layout = layout0;
+    g.problem = problem0;
     if (g.widgets.empty()) {
       fwprintf(stderr, L"screen %ls has no controls\n", s.name);
       ++failures;
@@ -8493,9 +8669,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (argc >= 3 && std::wstring(argv[1]) == L"--branding-test") return BrandingTest(argc, argv);
   HANDLE single = nullptr;
   if (!selftest && !screenshot) {  // one launcher at a time: a second start brings the first to the front
-    single = CreateMutexW(nullptr, TRUE, L"HotPursuit2PC.Launcher");
+    single = CreateMutexW(nullptr, TRUE, kWindowClass);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-      if (HWND other = FindWindowW(L"HotPursuit2PC.Launcher", nullptr)) {
+      if (HWND other = FindWindowW(kWindowClass, nullptr)) {
         ShowWindow(other, SW_SHOW);
         SetForegroundWindow(other);
       }
@@ -8535,7 +8711,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wc.hIconSm = appid::Load(GetSystemMetrics(SM_CXSMICON));
   if (!wc.hIcon) wc.hIcon = MakeIcon(32);
   if (!wc.hIconSm) wc.hIconSm = MakeIcon(16);
-  wc.lpszClassName = L"HotPursuit2PC.Launcher";
+  wc.lpszClassName = kWindowClass;
   RegisterClassExW(&wc);
   // Logical 1280x720 at the monitor's scale, kept inside the work area.
   const UINT dpi = GetDpiForSystem();
@@ -8591,7 +8767,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       g.cfg.iso = L"D:\\Very Long Folder Name For Game Backups\\Console Disc Images\\Racing Games Collection\\Original Retail Dumps\\Need for Speed - Hot Pursuit 2 (USA).iso";
       g.drives = {{L"E:\\", L"NFSHP2_DISC_BACKUP", true}, {L"F:\\", L"", false}};  // (not this PC's drives)
       // The screens whose text depends on the PC: "performance" has the preset row focused, "performance-lowvram" the quality row.
-      const std::vector<std::wstring> hardwareScreens = {L"home",         L"performance",  L"performance-lowvram", L"textures-generating", L"textures-memory",
+      const std::vector<std::wstring> hardwareScreens = {L"home", L"home-classic", L"home-problem", L"performance",  L"performance-lowvram", L"textures-generating", L"textures-memory",
                                                          L"oobe-profile", L"oobe-summary", L"setup"};
       for (int lang = 0; lang < i18n::kLangCount; ++lang) {
         if (only >= 0 && lang != only) continue;
@@ -8649,6 +8825,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   } else if (g.disc.state == DiscState::Ok) {
     GoPage(Page::Home, false);
     RefreshLists();
+    if (g.cfg.straightToGame && argc < 2 && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0) g.autoStartAt = -1;  // (waits for the check)
     CheckPackage();
   } else {
     StartWizard(Step::Welcome);
