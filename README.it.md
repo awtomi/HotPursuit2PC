@@ -71,7 +71,7 @@ emulatore in mezzo.
 
 **Scarica e gioca**, senza strumenti di compilazione:
 
-1. Prendi **`HotPursuit2PC-v0.6.0-win64.zip`** dall'**[ultima versione](https://github.com/awtomi/HotPursuit2PC/releases/latest)** ed estrailo dove vuoi.
+1. Prendi **`HotPursuit2PC-v0.6.1-win64.zip`** dall'**[ultima versione](https://github.com/awtomi/HotPursuit2PC/releases/latest)** ed estrailo dove vuoi.
 2. Avvia **`HotPursuit2Launcher.exe`**. I programmi non sono firmati, quindi Windows potrebbe chiedere prima:
    *Ulteriori informazioni* → *Esegui comunque*.
 3. Metti **il tuo disco** nel lettore (o monta la tua `.iso`). Il launcher lo copia, lo verifica e traduce il gioco
@@ -260,6 +260,7 @@ KOFI-END -->
 
 ## Obiettivi Futuri
 
+- **v0.6.1 — Stabile o Nightly:** un canale di aggiornamento nella sezione Versioni della pagina disco e configurazione. Stabile è il predefinito; Nightly prova versioni preliminari nella stessa cartella con gli stessi salvataggi, e tornare a Stabile ripristina l'ultima versione pubblicata.
 - **v0.6.0 — Informazioni di gara più nitide, correzioni per il 16:9 e gare più fluide:** testo più nitido ed elementi dell'HUD ridisegnati, correzioni per il 16:9, meno fotogrammi persi e scatti, scrittura più sicura della memory card e rifiuto chiaro dei dischi non supportati.
 - **v0.7.0 — Supporto Multi-Regione e Dischi Demo (un obiettivo, non ancora disponibile):** Compatibilità con tutte le edizioni commerciali (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asia/Giappone/Corea**) e i **dischi Demo PS2** (demo singole, riviste/OPM e chiosco) tramite rilevamento dell'eseguibile da `SYSTEM.CNF` e tabelle di patch basate su firme.
 - **In seguito (ancora senza numero di versione) — Ricerca Ray Tracing / Path Tracing:** Studio di fattibilità e implementazione sperimentale di illuminazione e riflessi accelerati via hardware intercettando geometria e matrici pre-VU1 (`hp2code.dll`) sulle GPU compatibili.

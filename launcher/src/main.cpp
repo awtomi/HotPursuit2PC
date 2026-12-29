@@ -100,6 +100,7 @@
 #include "shortcuts.h"
 #include "ui_scale.h"
 #include "units.h"
+#include "switch_backup.h"
 #include "updater.h"
 #include "userdata.h"
 #include "versions.h"
@@ -112,6 +113,13 @@ using i18n::T;
 namespace {
 
 constexpr const wchar_t* kVersion = HP2_VERSION_W;  // project(VERSION) in CMakeLists.txt
+#define HP2_STR2(x) L#x
+#define HP2_STR(x) HP2_STR2(x)
+#ifdef HP2_NIGHTLY  // launcher/nightly.txt: shown, and compared by the update check (a nightly is older than its release)
+constexpr const wchar_t* kShownVersion = HP2_VERSION_W L"-nightly." HP2_STR(HP2_NIGHTLY);
+#else
+constexpr const wchar_t* kShownVersion = HP2_VERSION_W;
+#endif
 constexpr const wchar_t* kRepoUrl = L"https://github.com/awtomi/HotPursuit2PC";
 constexpr const wchar_t* kGuideUrl = L"https://github.com/awtomi/HotPursuit2PC/blob/main/docs/GETTING-STARTED.md";
 constexpr const wchar_t* kIssuesUrl = L"https://github.com/awtomi/HotPursuit2PC/issues";
@@ -152,7 +160,7 @@ enum : int {
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizBack, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
   kUpdNow, kUpdLater, kUpdSkip, kOldMove, kOldKeep, kOldBring,                            // the update prompt, the older-versions prompt
-  kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon,
+  kSetupCaches = 960, kSetupUpdate, kSetupOlder, kSetupArt, kSetupIcon, kSetupChannel,
   kStorFolder = 980, kStorRefresh, kStorCache, kStorHd, kStorBrand,  // the Storage page
   kFbSystem = 970, kFbLog, kFbOpen, kFbCopy, kFbClose, kHomeFeedback, kAboutFeedback, kAboutDiag,  // the feedback modal and the buttons that open it
   // the OOBE steps (clear of kShot's range 1000..101000)
@@ -285,6 +293,9 @@ struct App {
   // updates and older versions (updater.h, versions.h): the worker threads only fill these and post a message
   std::mutex updM;
   update::Release rel;     // the release on offer (updM)
+  bool relDowngrade = false;              // it is the way back from a nightly to stable
+  std::vector<update::Release> found;     // the last check's releases (updM)
+  int foundChannel = 0;                   // the channel they were asked for (updM)
   std::string updError;    // (updM)
   bool updManual = false;  // the check was asked for by the player (a "you have the latest" answer is shown)
   std::atomic<bool> updBusy{false}, updCancel{false};
@@ -2011,7 +2022,7 @@ void PaintTitleBar(Graphics& gr) {
   gr.FillRectangle(&dark, 0.0f, 0.0f, kW, kTitleH);
   Chevrons(gr, 14, 9, 15, pal.orange, 2, 0.35f);
   st::Outlined(gr, L"HotPursuit2PC", RectF(42, 0, 200, kTitleH), st::HeaderFamily(), FontStyleBold, 17, pal.silver, Align::Left, 0.0f, 0.0f);
-  st::Plain(gr, std::wstring(L"v") + kVersion, RectF(42 + st::ItemWidth(gr, L"HotPursuit2PC", 17) + 8, 0, 200, kTitleH), 13, pal.faint);  // (beside the name, whatever face and size it has)
+  st::Plain(gr, std::wstring(L"v") + kShownVersion, RectF(42 + st::ItemWidth(gr, L"HotPursuit2PC", 17) + 8, 0, 200, kTitleH), 13, pal.faint);  // (beside the name, whatever face and size it has)
   const float bw = 46;
   for (int i = 0; i < 2; ++i) {
     const float x = kW - bw * (2 - i);
@@ -3856,11 +3867,12 @@ void PaintSetup(Graphics& gr) {
            1, 2, 21, g.cacheBytes != 0, Align::Center, Weight::Danger);  // (confirms with "press again")
     const RectF head(kIn0, gridY + gridH + hp2layout::kGapS, 910, static_cast<float>(hp2layout::kRowH));
     const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kVersions), head, 2, 0);
-    GroupHeader(gr, hp2groups::kVersions, 2, versionsOpen, head, hf, std::wstring());
+    GroupHeader(gr, hp2groups::kVersions, 3, versionsOpen, head, hf, std::wstring());
     if (versionsOpen) {
       const auto vc = hp2layout::HStack({kIn0, head.GetBottom() + hp2layout::kGapS, 910, 42}, 3, static_cast<float>(hp2layout::kGapM));
       Button(gr, kSetupUpdate, ToRectF(vc[0]), L"Check for Updates", 3, 0, 21, !g.updBusy);
       Button(gr, kSetupOlder, ToRectF(vc[1]), L"Older Versions", 3, 1, 21);
+      Button(gr, kSetupChannel, ToRectF(vc[2]), g.cfg.updateChannel == 1 ? L"Channel: Nightly" : L"Channel: Stable", 3, 2, 21, !g.updBusy);
     }
     // the collapsible Storage group (Open Data Folder, Refresh, what the data folder holds and the deletes; closed by default)
     const float storY = (versionsOpen ? 608.0f : 554.0f) + grown;
@@ -4035,7 +4047,7 @@ void PaintAbout(Graphics& gr) {
   // (the artwork notice belongs to the Legal section: it follows the legal text, 72 px under the section's top; y is 78 below it now)
   Body(gr, L"Artwork shown in the launcher is read from your own disc on your PC and is never distributed.", RectF(kIn0, y - 6, w, 24), pal.text, 15);
   // the version line and Send Feedback, then (kGapS lower) the row of links: all Secondary, 16 px apart
-  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
+  st::Plain(gr, F(L"HotPursuit2PC {0}  ·  MIT license", {kShownVersion}), RectF(kIn0, 548, 400, 24), 14, pal.faint);
   Button(gr, kAboutDiag, RectF(kIn0 + 458, 540, 240, 32), L"Copy Diagnostics", -1, 2, 18);
   Button(gr, kAboutFeedback, RectF(kIn0 + 706, 540, 214, 32), L"Send Feedback", -1, 3, 18);
   const float rowY = 540 + 32 + static_cast<float>(hp2layout::kGapS);
@@ -4744,9 +4756,12 @@ void PaintUpdatePrompt(Graphics& gr) {
       std::lock_guard l(g.updM);
       tag = std::wstring(g.rel.tag.begin(), g.rel.tag.end());
     }
-    Section(gr, L"Update available", b.X + 28, b.Y + 20, b.Width - 56);
-    Body(gr, F(L"Version {0} is available (you have {1}). Install it now?", {tag, kVersion}), RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
-    st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 40), 14, pal.dim, Align::Left, true);
+    Section(gr, g.relDowngrade ? L"Return to stable" : L"Update available", b.X + 28, b.Y + 20, b.Width - 56);
+    Body(gr, F(g.relDowngrade ? L"The latest stable version is {0} (you have {1}). Install it? Your saves and settings stay."
+                              : L"Version {0} is available (you have {1}). Install it now?",
+               {tag, kShownVersion}),
+         RectF(b.X + 28, b.Y + 58, b.Width - 56, 64), pal.body, 19);
+    st::Plain(gr, L"The download is checked against its SHA-256 before anything is installed.", RectF(b.X + 28, b.Y + 120, b.Width - 56, 48), 14, pal.dim, Align::Left, true);
     Button(gr, kUpdNow, RectF(b.X + 28, b.Y + 170, 564, 44), L"Install now", 0, 0, 22);
     Button(gr, kUpdLater, RectF(b.X + 28, b.Y + 220, 564, 44), L"Install later", 1, 0, 22);
     Button(gr, kUpdSkip, RectF(b.X + 28, b.Y + 270, 564, 44), L"Skip and don't remind me again", 2, 0, 22);
@@ -5683,7 +5698,7 @@ std::wstring EnvVar(const wchar_t* name) {
 }
 feedback::Sys CollectSystem() {
   feedback::Sys s;
-  s.launcher = kVersion;
+  s.launcher = kShownVersion;
   s.serial = L"SLUS-20362";
   s.profile = g.cfg.profile ? L"PlayStation 2 Native Edition" : L"Enhanced";
   using RtlFn = LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -5837,7 +5852,7 @@ void FeedbackActivate(int id) {
       Toast(L"Feedback summary copied to clipboard.");
       break;
     case kFbOpen: {
-      const feedback::Link l = feedback::BuildUrl(L"Feedback / Bug report (HotPursuit2PC " + std::wstring(kVersion) + L")", g.fbSystem, g.fbSysText,
+      const feedback::Link l = feedback::BuildUrl(L"Feedback / Bug report (HotPursuit2PC " + std::wstring(kShownVersion) + L")", g.fbSystem, g.fbSysText,
                                                   g.fbLog, g.fbLines, g.fbMissing);
       if (l.dropped) Toast(F(L"{0} older log line(s) left out of the link; Copy Summary has them all.", {std::to_wstring(l.dropped)}));
       OpenUrl(l.url.c_str());
@@ -5862,36 +5877,48 @@ void StartUpdateCheck(bool manual) {
   const HWND wnd = g.wnd;
   std::error_code installedEc;
   const bool installed = fs::exists(g.paths.dir / L"installed.flag", installedEc);
-  g.updWorker = std::thread([wnd, installed] {
+  const int channel = g.cfg.updateChannel;
+  g.updWorker = std::thread([wnd, installed, channel] {
     std::string json, err;
-    update::Release r;
-    const bool ok = update::FetchLatest(json, err) && update::ParseRelease(json, r, err, installed);
+    std::vector<update::Release> list;
+    const bool ok = update::FetchReleases(static_cast<update::Channel>(channel), json, err) && update::ParseReleaseList(json, list, err, installed);
     {
       std::lock_guard l(g.updM);
       g.updError = err;
-      if (ok) g.rel = r;
+      g.found = std::move(list);
+      g.foundChannel = channel;
     }
     PostMessageW(wnd, kUpdateChecked, ok ? 1 : 0, 0);
   });
 }
 void OnUpdateChecked(bool ok) {
   g.updBusy = false;
-  update::Release r;
+  std::vector<update::Release> list;
   std::string err;
+  int channel = 0;
   {
     std::lock_guard l(g.updM);
-    r = g.rel;
+    list = g.found;
+    channel = g.foundChannel;
     err = g.updError;
   }
+  if (channel != g.cfg.updateChannel) return StartUpdateCheck(g.updManual);  // (switched while it ran)
   if (!ok) {
     if (g.updManual) Toast(F(L"The update check failed: {0}", {Widen(err)}));
     return;
   }
-  if (!update::ShouldOffer(r, Narrow(kVersion), g.updManual ? std::string() : Narrow(g.cfg.skippedUpdate))) {
+  update::Offer offer;
+  if (!update::ChooseOffer(list, Narrow(kShownVersion), static_cast<update::Channel>(channel), g.updManual ? std::string() : Narrow(g.cfg.skippedUpdate),
+                           offer)) {
     if (g.updManual) Toast(L"You have the latest version.");
     return;
   }
   if (g.prompt) return;  // another prompt is up: it is offered again at the next start
+  {
+    std::lock_guard l(g.updM);
+    g.rel = offer.release;
+  }
+  g.relDowngrade = offer.downgrade;
   OpenKindPrompt(1, kUpdLater);
 }
 // "Install now": downloads the asset, checks its SHA-256 (a release that states none is refused) and only then hands it over.
@@ -5933,12 +5960,25 @@ void OnUpdateInstalled(int code) {
   if (code == 2) return Toast(L"The download does not match its SHA-256: it was not installed.");
   if (code == 3) return Toast(L"The release does not state a SHA-256: it was not installed.");
   const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
+  {  // the card and the settings are copied aside before another build takes over; without that copy nothing is installed
+    fs::path made;
+    std::wstring problem;
+    if (!switchbackup::Make(g.paths.data, made, problem))
+      return Toast(F(L"Your saves could not be backed up, so nothing was installed: {0}", {problem}));
+    std::wstring tag;
+    {
+      std::lock_guard l(g.updM);
+      tag = Widen(g.rel.tag);
+    }
+    g.cfg.backupFor = !tag.empty() && (tag[0] == L'v' || tag[0] == L'V') ? tag.substr(1) : tag;
+    SaveConfig(g.paths, g.cfg);
+  }
   if (file.extension() == L".exe") {  // the installer (installer\hp2.iss): it closes this launcher itself
     ShellExecuteW(g.wnd, L"open", file.c_str(), nullptr, file.parent_path().c_str(), SW_SHOWNORMAL);
     return Toast(F(L"Update verified: the installer {0} is starting.", {name}));
   }
   OpenFolder(file.parent_path());
-  Toast(F(L"Update verified: unzip {0} next to this folder, then start the new copy and choose to bring your saves.", {name}));
+  Toast(F(L"Update verified: close the launcher, then unzip {0} into this folder and replace its files. Your saves and settings stay.", {name}));
 }
 // After an update (a different version than the last run): older versions next to this one are offered for archiving.
 void OfferOlderVersions(bool manual) {
@@ -5950,8 +5990,15 @@ void OfferOlderVersions(bool manual) {
   if (!g.prompt) OpenKindPrompt(2, kOldKeep);
 }
 void CheckVersionChange() {
-  if (g.cfg.lastVersion == kVersion || g.prompt) return;
-  g.cfg.lastVersion = kVersion;
+  if (g.cfg.lastVersion == kShownVersion || g.prompt) return;
+  // another build than last time (also one installed by hand): keep a copy, unless the updater just made one for it
+  if (!g.cfg.lastVersion.empty() && g.cfg.backupFor != kShownVersion) {
+    fs::path made;
+    std::wstring problem;
+    switchbackup::Make(g.paths.data, made, problem);
+  }
+  g.cfg.backupFor.clear();
+  g.cfg.lastVersion = kShownVersion;
   SaveConfig(g.paths, g.cfg);
   OfferOlderVersions(false);
 }
@@ -5975,7 +6022,7 @@ void BringFromOlder() {
   std::string log;
   if (!userdata::BringData(from, g.paths.data, log)) return Toast(L"The older copy's data could not be copied. Nothing of it was changed.");
   g.cfg = LoadConfig(g.paths);
-  g.cfg.lastVersion = kVersion;
+  g.cfg.lastVersion = kShownVersion;
   g.set = ui::Load();
   g.ctl = ctl::Load(g.ini);
   i18n::Set(g.set.language);
@@ -6675,6 +6722,11 @@ void Activate(int id) {
     case kStorBrand:
     case kStorHd: return StorageDelete(id);
     case kSetupUpdate: return StartUpdateCheck(true);
+    case kSetupChannel:  // and a check at once: on Stable with a nightly installed it offers the way back
+      g.cfg.updateChannel = g.cfg.updateChannel == 1 ? 0 : 1;
+      SaveConfig(g.paths, g.cfg);
+      g.dirty = true;
+      return StartUpdateCheck(true);
     case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexImport: return ImportEsrgan();
@@ -8080,6 +8132,8 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       {L"wizard-welcome-pad", true, Step::Welcome, Page::Home, 0, 8, 1},
       {L"home-nodisc", false, Step::Welcome, Page::Home}, {L"setup-nodisc", false, Step::Welcome, Page::Setup},
       {L"prompt-older-saves", false, Step::Welcome, Page::Home},
+      {L"setup-versions", false, Step::Welcome, Page::Setup}, {L"setup-versions-nightly", false, Step::Welcome, Page::Setup},
+      {L"prompt-update", false, Step::Welcome, Page::Home}, {L"prompt-stable", false, Step::Welcome, Page::Home},
       {L"home-oldgpu", false, Step::Welcome, Page::Home, 0, 8, -1, 2},
       // the first-run experience (OOBE part 2): language, quick profile (normal / 120 Hz display / a weak PC), effects, summary, the disc screens' Back / Skip
       {L"oobe-language", true, Step::Language, Page::Home, 0, 8, -1, 0, 1}, {L"oobe-profile", true, Step::Profile, Page::Home, 0, 8, -1, 0, 1},
@@ -8135,6 +8189,14 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
     }
     if (screenName == L"home-nodisc" || screenName == L"setup-nodisc") g.disc.state = DiscState::Missing;
     const std::wstring detail0 = g.disc.detail;
+    const int channel0 = g.cfg.updateChannel;
+    if (screenName == L"setup-versions-nightly") g.cfg.updateChannel = 1;
+    if (screenName == L"prompt-update" || screenName == L"prompt-stable") {
+      g.rel.tag = "v0.6.2-nightly.10";
+      g.relDowngrade = screenName == L"prompt-stable";
+      g.prompt = true;
+      g.promptKind = 1;
+    }
     if (screenName == L"setup-nodisc")  // (a long refusal of the disc: the clip audit checks it is shown whole)
       g.disc.detail = i18n::F(L"{0} is not as on the North American disc (SLUS-20362): another release, or an incomplete or damaged copy.", {L"NFSHP2/IRX243/LGDEV.IRX"});
     if (screenName == L"oobe-summary-hd" || screenName == L"oobe-summary-nospace") {  // the HD textures question / no room for them
@@ -8162,6 +8224,7 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
     const int savedRecommended = g.recommended;
     const unsigned savedGroups = g.cfg.groupsOpen;
     if (std::wstring(s.name) == L"setup-storage") g.cfg.groupsOpen |= 1u << hp2groups::kStorage;  // (the Storage group of Setup open)
+    if (screenName.rfind(L"setup-versions", 0) == 0) g.cfg.groupsOpen |= 1u << hp2groups::kVersions;
     const int savedTarget = g.cfg.upscaleTarget;
     const std::string savedUp[3] = {g.cfg.upscalerAll, g.cfg.upscalerUi, g.cfg.upscalerWorld};
     if (s.tex == 12 || s.tex == 17) g.cfg.upscaleTarget = 1;  // (All: the offer needs a run that uses the tool)
@@ -8285,6 +8348,13 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
     g.oobeCtlChosen = false;
     g.oobePadMask = 0;
     g.oobeKey = 0;
+    g.cfg.updateChannel = channel0;
+    if (screenName == L"prompt-update" || screenName == L"prompt-stable") {
+      g.rel = {};
+      g.relDowngrade = false;
+      g.prompt = false;
+      g.promptKind = 0;
+    }
     if (screenName == L"prompt-older-saves") {
       g.older.clear();
       g.prompt = false;

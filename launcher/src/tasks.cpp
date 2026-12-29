@@ -302,6 +302,8 @@ Config LoadConfig(const Paths& p) {
   c.checkUpdates = ReadIni(p, L"updates", L"check") == L"off" ? 0 : 1;
   c.skippedUpdate = ReadIni(p, L"updates", L"skipped_tag");
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
+  c.updateChannel = ReadIni(p, L"updates", L"channel") == L"nightly" ? 1 : 0;
+  c.backupFor = ReadIni(p, L"updates", L"backup_for");
   c.oobe.version = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"version"), 0, 1000));
   c.oobe.step = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"step"), 0, 1000));
   c.oobe.completed = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"completed"), 0, 1000));
@@ -368,6 +370,8 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"updates", L"check", c.checkUpdates ? L"on" : L"off");
   WriteIni(p, L"updates", L"skipped_tag", c.skippedUpdate);
   WriteIni(p, L"updates", L"last_version", c.lastVersion);
+  WriteIni(p, L"updates", L"channel", c.updateChannel == 1 ? L"nightly" : L"stable");
+  WriteIni(p, L"updates", L"backup_for", c.backupFor);
 }
 
 DiscCheck QuickCheck(const fs::path& folder) {

@@ -34,6 +34,12 @@ add_executable(hp2-frontend WIN32 "${CMAKE_CURRENT_BINARY_DIR}/hp2-launcher.rc" 
                "${PROJECT_SOURCE_DIR}/native/src/bc7.cpp" "${PROJECT_SOURCE_DIR}/native/src/upscale.cpp")  # the prepared texture cache's status (ADR 0024)
 set_target_properties(hp2-frontend PROPERTIES OUTPUT_NAME HotPursuit2Launcher)
 target_include_directories(hp2-frontend PRIVATE "${PROJECT_SOURCE_DIR}/native/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# Nightly builds: launcher/nightly.txt holds N of the tag v<version>-nightly.N (tools/nightly.ps1). No file: a release build.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/nightly.txt")
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/nightly.txt" hp2_nightly LIMIT_COUNT 1)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nightly.txt")
+  target_compile_definitions(hp2-frontend PRIVATE HP2_NIGHTLY=${hp2_nightly})
+endif()
 target_link_libraries(hp2-frontend PRIVATE hp2_build_flags hp2assets user32 gdi32 gdiplus dwmapi advapi32 shell32 ole32 bcrypt dxgi windowscodecs winhttp version)
 
 if(BUILD_TESTING)
@@ -94,6 +100,9 @@ if(BUILD_TESTING)
   target_include_directories(test_upscaler_sources PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_updater SOURCES tests/test_updater.cpp src/updater.cpp LIBS winhttp bcrypt)
   target_include_directories(test_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The copy of the card and the settings before one build gives way to another.
+  hp2_add_test(test_switch_backup SOURCES tests/test_switch_backup.cpp "${PROJECT_SOURCE_DIR}/native/src/userdata.cpp" LIBS advapi32 shell32)
+  target_include_directories(test_switch_backup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")
   hp2_add_test(test_versions SOURCES tests/test_versions.cpp src/versions.cpp src/cache_clean.cpp src/recycle.cpp src/updater.cpp LIBS winhttp bcrypt shell32)
   target_include_directories(test_versions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   # The HD generation's ETA tracker (hp2-texup's plan / work lines in, a monotonic countdown out).

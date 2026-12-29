@@ -71,7 +71,7 @@ juego de PS2, convertido en un programa de Windows de verdad: código x64 nativo
 
 **Descarga y juega**, sin herramientas de compilación:
 
-1. Baja **`HotPursuit2PC-v0.6.0-win64.zip`** de la **[última versión](https://github.com/awtomi/HotPursuit2PC/releases/latest)** y descomprímelo donde quieras.
+1. Baja **`HotPursuit2PC-v0.6.1-win64.zip`** de la **[última versión](https://github.com/awtomi/HotPursuit2PC/releases/latest)** y descomprímelo donde quieras.
 2. Abre **`HotPursuit2Launcher.exe`**. Los programas no están firmados, así que Windows puede preguntar antes: *Más
    información* → *Ejecutar de todas formas*.
 3. Pon **tu propio disco** en la unidad (o monta tu `.iso`). El launcher lo copia y lo comprueba, y traduce el juego
@@ -260,6 +260,7 @@ KOFI-END -->
 
 ## Metas a Futuro
 
+- **v0.6.1 — Estable o Nightly:** un canal de actualización en Disco y configuración > Versiones. Estable es el predeterminado; Nightly prueba versiones preliminares en la misma carpeta y con las mismas partidas, y volver a Estable regresa a la última versión publicada.
 - **v0.6.0 — Información en carrera más nítida, arreglos en 16:9 y carreras más fluidas:** texto más nítido y gráficos del HUD redibujados, arreglos en 16:9, menos fotogramas perdidos y tirones, escritura más segura de la memory card y rechazo claro de los discos no compatibles.
 - **v0.7.0 — Soporte Multi-Región y Discos Demo (un objetivo, todavía no disponible):** Compatibilidad con todas las variantes comerciales del juego (**USA `SLUS-20362`**, **Europa/PAL `SLES-50731`**, **Asia/Japón/Corea**) y **discos Demo de PS2** (demos individuales, revistas/OPM y kiosco) mediante detección de ejecutable por `SYSTEM.CNF` y tablas de parches por firma.
 - **Más adelante (todavía sin número de versión) — Investigación de Ray Tracing / Path Tracing:** Estudio de viabilidad e implementación experimental de iluminación y reflejos acelerados por hardware interceptando geometría y matrices previas a VU1 (`hp2code.dll`) en GPUs compatibles.
