@@ -64,6 +64,13 @@ inline void AxisLimit(float a0, float a1, float ua, float s, float inset, float&
   hi = p < q ? q : p;
 }
 
+// A vertex's sample limits (u min, v min, u max, v max) where nothing sets them (1x, nearest filter), and the mark of a quad that shows
+// an even letter (ADR 0054). The mark is read from the upper limit: the lower one is just as negative on a quad without limits, and at 1x
+// every letter was drawn from the wrong texture. The pixel shader's `even` is the same test.
+constexpr float kNoLimits[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+constexpr float kEvenLetter = -4096.0f;
+constexpr bool ShowsEvenLetter(const float (&lim)[4]) { return lim[2] < -1000.0f; }
+
 // Soft outlines cut by a sprite's texture rectangle (the HUD's glyphs: the rectangle ends in the middle of the outline's fade,
 // the texels just outside it are empty). Per side: how many texels (0..2) the rectangle may grow. Only when the rectangle's
 // own edge texel row/column has some alpha (`edgeHasAlpha`) and the next texel(s) outside it, inside the texture, are fully

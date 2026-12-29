@@ -518,7 +518,7 @@ POut PS(VOut i) {
       haloF = pow(clamp(1.0 - hd0, 0.0, 1.0), 2.5);
     }
     float4 t;
-    const bool even = fontc.w != 0 && fontc.x < 8 && i.lim.x < -1000.0;  // (SettleText marks the quad)
+    const bool even = fontc.w != 0 && fontc.x < 8 && i.lim.z < -1000.0;  // gpuscale::ShowsEvenLetter (SettleText marks the quad)
     if (even) {
       t = GlyphShape(own, max(float2(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-4));
     } else if (misc.w != 0) {
@@ -680,9 +680,9 @@ using gpuscale::kFontMenuBit;
 using gpuscale::kHudSharpBit;
 struct GpuVertex {
   float x, y, z, r, g, b, a, s, t, q, u, v;
-  float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits; kEvenLetter first: see SettleText
+  float lim[4];  // bilinear sample limits in texels (u min, v min, u max, v max): see Limits; kEvenLetter: see SettleText
 };
-constexpr float kEvenLetter = -4096.0f;  // lim[0] of a quad that shows the distance texture (the shader's `even`)
+using gpuscale::kEvenLetter;  // all of lim, on a quad that shows the distance texture (the shader's `even`)
 
 struct Target {
   u32 page = 0, fbw = 0;
@@ -3144,7 +3144,7 @@ bool MakeKey(const State& st, const Texture& tex, Key& k) {
 
 GpuVertex Gv(const Vertex& v) {
   return {v.x, v.y, static_cast<float>(static_cast<double>(v.z) / 4294967296.0), v.r, v.g, v.b, v.a, v.s, v.t, v.q, v.u, v.v,
-          {-1e9f, -1e9f, 1e9f, 1e9f}};
+          {gpuscale::kNoLimits[0], gpuscale::kNoLimits[1], gpuscale::kNoLimits[2], gpuscale::kNoLimits[3]}};
 }
 
 // The automatic HD filter's second look at a front-end menu draw: the shader keeps it when it has no perspective (q = 1 on every

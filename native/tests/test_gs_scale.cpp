@@ -1416,4 +1416,16 @@ TEST(radar_cells_are_spaced_evenly_first_and_last_stay) {
   CHECK(RadarCellEvenDx(HudBox{244.f, 253.f, 398.f, 425.f}, 16, 16) == 0.f);
 }
 
+TEST(only_a_marked_quad_shows_an_even_letter) {
+  CHECK(!gpuscale::ShowsEvenLetter(gpuscale::kNoLimits));  // 1x: no limits are set, and the letter keeps its atlas
+  const float marked[4] = {gpuscale::kEvenLetter, gpuscale::kEvenLetter, gpuscale::kEvenLetter, gpuscale::kEvenLetter};
+  CHECK(gpuscale::ShowsEvenLetter(marked));
+  for (const float u : {0.0f, 100.0f, 1023.0f}) {  // a letter of 11 pixels anywhere in an atlas, both ways round
+    float lim[4] = {};
+    gpuscale::AxisLimit(173.0f, 184.0f, u, 1.6f, 0.0f, lim[0], lim[2]);
+    gpuscale::AxisLimit(68.0f, 93.0f, u, -1.1f, 0.5f, lim[1], lim[3]);
+    CHECK(!gpuscale::ShowsEvenLetter(lim));
+  }
+}
+
 MINITEST_MAIN()
