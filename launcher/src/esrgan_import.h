@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace hp2esrgan {
 namespace fs = std::filesystem;
@@ -106,6 +107,10 @@ bool ValidateInstall(const fs::path& dir, std::wstring* missing = nullptr);
 // the upscale model import.
 Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& root, const Limits& limits, std::atomic<bool>* cancel,
                   const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detail);
+
+// Renames `from` to `to`, trying again for up to 2 s while something else holds a file inside (access denied or sharing
+// violation): a virus scanner or the search indexer does for a moment after the files were written.
+void RenameRetry(const fs::path& from, const fs::path& to, std::error_code& ec);
 
 // Extracts + validates + swaps. Never touches installDir before the staged copy is complete and valid.
 Result Import(const Options& o);

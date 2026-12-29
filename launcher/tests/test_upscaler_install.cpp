@@ -1,12 +1,14 @@
 // Upscaler install flow (upscaler_install.h): download behind an injected fake file source (no network), SHA-256 verification, staging, the
 // swap that keeps the previous install, install.ini written last, import of a local zip / folder, cancel, unsafe names, state probing.
 // Synthetic files; the registry entries are injected, except where the real pinned Real-ESRGAN entry is checked (with a fake source).
+#include <windows.h>
 #include <process.h>
 
 #include <atomic>
 #include <cstdint>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "esrgan_import.h"
@@ -462,6 +464,35 @@ TEST(a_failed_swap_or_ini_write_restores_the_previous_install) {
   CHECK(!r.previous.empty() && Exists(r.previous / "marker.txt"));
   CHECK(r.previous.string().find("_to_delete") != std::string::npos);
   CHECK(!Exists(data / "tools" / "nomos8ksc" / "marker.txt"));
+  Drop(data.parent_path());
+}
+
+// A virus scanner or the indexer holds fresh files for a moment, and a folder cannot be renamed then: the swap waits for it.
+TEST(a_briefly_held_file_does_not_fail_the_swap) {
+  const fs::path data = Scratch("held") / "data";
+  FakeSource first{F().modelZip};
+  CHECK(Install(Opts(data, "nomos8ksc", &first)).status == Status::Ok);
+  Options o = Opts(data, "nomos8ksc", nullptr);
+  o.localSource = F().modelZip;
+  std::vector<std::thread> holders;
+  int held = 0;
+  const auto hold = [&](const fs::path& file) {  // no FILE_SHARE_DELETE, as a scanner opens it
+    const HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    ++held;
+    holders.emplace_back([h] { Sleep(300), CloseHandle(h); });
+  };
+  o.progress = [&](double f, const std::wstring&) {
+    if (f != 0.97) return;  // verified, about to swap
+    hold(data / "tools" / "nomos8ksc" / "4xNomos8kSC-x4.bin");
+    hold(data / "tools" / ".staging" / "nomos8ksc" / "inst" / "4xNomos8kSC-x4.bin");
+  };
+  const Result r = Install(o);
+  for (std::thread& t : holders) t.join();
+  CHECK_EQ(held, 2);
+  CHECK(r.status == Status::Ok);
+  CHECK(!r.previous.empty() && Exists(r.previous));
+  CHECK(Probe(PlacesOf(data), Entry("nomos8ksc"), F().table) != upscalers::InstallState::NotInstalled);
   Drop(data.parent_path());
 }
 

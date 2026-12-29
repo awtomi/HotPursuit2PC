@@ -83,7 +83,7 @@ fs::path MoveToDelete(const fs::path& tools, const fs::path& from, const std::ws
   for (int n = 0; n < 100; ++n) {
     const fs::path to = dir / (name + L"-" + stamp + (n ? L"-" + std::to_wstring(n) : std::wstring()));
     if (fs::exists(to, ec)) continue;
-    fs::rename(from, to, ec);
+    hp2esrgan::RenameRetry(from, to, ec);
     if (!ec) return to;
     return {};
   }
@@ -301,7 +301,7 @@ Result Install(const Options& o) {
       else return fail(Status::Incomplete, missing);
     }
     fs::remove(inst, ec);  // (an empty folder: the content is renamed into its place)
-    fs::rename(root, inst, ec);
+    hp2esrgan::RenameRetry(root, inst, ec);
     if (ec) return fail(Status::WriteFailed, Wide(o.id));
   } else {
     for (const hp2models::FileSpec& f : u->files) {
@@ -328,10 +328,10 @@ Result Install(const Options& o) {
   const auto restore = [&] {
     if (!r.previous.empty()) {
       std::error_code e2;
-      fs::rename(r.previous, dest, e2);
+      hp2esrgan::RenameRetry(r.previous, dest, e2);
     }
   };
-  fs::rename(o.testFailSwap ? staging / L"missing" : inst, dest, ec);
+  hp2esrgan::RenameRetry(o.testFailSwap ? staging / L"missing" : inst, dest, ec);
   if (ec) {
     restore();
     return fail(Status::WriteFailed, Wide(o.id));

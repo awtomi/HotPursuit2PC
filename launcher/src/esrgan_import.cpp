@@ -349,8 +349,13 @@ std::wstring Stamp() {
   return std::to_wstring(t);
 }
 
-// Renaming a folder fails with "access denied" while anything holds a handle on a file inside it, and a virus scanner or the
-// search indexer does for a moment after the files were written. A short retry makes that transient state invisible.
+void Remove(const fs::path& root, const fs::path& dir) {  // our own staging folder only
+  std::error_code ec;
+  if (hp2storage::IsInsideRoot(root, dir)) fs::remove_all(dir, ec);
+}
+
+}  // namespace
+
 void RenameRetry(const fs::path& from, const fs::path& to, std::error_code& ec) {
   for (int attempt = 0; attempt < 40; ++attempt) {
     fs::rename(from, to, ec);
@@ -358,13 +363,6 @@ void RenameRetry(const fs::path& from, const fs::path& to, std::error_code& ec) 
     Sleep(50);
   }
 }
-
-void Remove(const fs::path& root, const fs::path& dir) {  // our own staging folder only
-  std::error_code ec;
-  if (hp2storage::IsInsideRoot(root, dir)) fs::remove_all(dir, ec);
-}
-
-}  // namespace
 
 bool Sha256Hex(const fs::path& file, std::string& hex) {
   std::ifstream in(file, std::ios::binary);
