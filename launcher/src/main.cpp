@@ -6701,6 +6701,13 @@ bool RefuseRestoreWhileGameRuns() {
   return true;
 }
 
+// The row of kRows a control id stands for on the page shown, or -1. The rows' ids (kSetRow + row) reach into other pages' button ids
+// (kSaveBackup .. kSaveDataFolder), so the range alone does not make an id a row.
+int SettingRowOf(int id) {
+  const int row = id - kSetRow;
+  return row >= 0 && row < kRowCount && kRows[row].page == g.page ? row : -1;
+}
+
 void Activate(int id) {
   if (id == kHomeStraight) {
     g.cfg.straightToGame = g.cfg.straightToGame ? 0 : 1;
@@ -6710,8 +6717,8 @@ void Activate(int id) {
   }
   if (id >= kRail && id < kRail + static_cast<int>(Page::Count)) return GoPage(static_cast<Page>(id - kRail), false);
   if (id >= kSetGroup && id < kSetGroup + static_cast<int>(hp2groups::kCount)) return ToggleGroup(id - kSetGroup);
-  if (id >= kSetRow && id < kSetRow + kRowCount && kRows[id - kSetRow].page == g.page) {
-    if (RowLocked(kRows[id - kSetRow].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
+  if (const int row = SettingRowOf(id); row >= 0) {
+    if (RowLocked(kRows[row].setting)) return Toast(L"Fixed by PlayStation 2 Native Edition - switch to Enhanced on Home to change it");
     return OpenDrop(id);
   }
   if (id >= kSaveRow && id < kSaveRow + 50) {
@@ -8528,6 +8535,12 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       PaintAll(gr);
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
+    if (screenName == L"saves")  // the Memory Card page's buttons must act as themselves, not open a settings list
+      for (int id = kSaveBackup; id <= kSaveDataFolder; ++id)
+        if (SettingRowOf(id) >= 0) {
+          fwprintf(stderr, L"saves page: button %d is taken as a settings row\n", id);
+          ++failures;
+        }
     hdRetry = {};
     g.texBad = false;
     g.job.total = 0;

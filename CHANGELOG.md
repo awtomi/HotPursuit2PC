@@ -18,6 +18,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ### Changed
 - A portable copy is updated in its own folder: close the launcher and unzip the download over it (before: unzip next to it, which made a second copy).
 
+### Fixed
+- Memory Card page: **Back Up Now**, **Export Backup**, **Open Saves Folder**, **Open Data Folder** and **Restore From a .zip** did not do their job; each opened a list of another page's setting (most of them a sound volume). Present in 0.6.0.
+
 ## [0.6.0] — 2026-12-28
 
 ### Added
