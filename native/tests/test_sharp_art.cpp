@@ -143,7 +143,7 @@ texup::ArtImage Icons() {
     for (int y = f.y0; y < f.y0 + 22; ++y)
       for (int x = f.x0; x < f.x0 + 22; ++x)
         if (std::hypot(static_cast<float>(x) + 0.5f - f.cx, static_cast<float>(y) + 0.5f - f.cy) <= 11.0f) set(x, y, kGrey);
-    set(f.x0 + 5, f.y0 + 10, kRed);  // the symbol's colour is read from the cell
+    set(f.x0 + 5, f.y0 + 10, kRed);  // the atlas.s accent texel: kept out of the body.s shade
   }
   for (int y = 60; y < 100; ++y) {
     for (int x = 80; x < 100; ++x) set(x, y, (x + y) % 2 ? kGrey : kDarkGrey);  // a dithered body
@@ -172,7 +172,7 @@ TEST(icon_face_disc_is_round) {
   }
 }
 
-TEST(icon_ring_has_one_width_and_the_atlas_colour) {
+TEST(icon_ring_has_one_width_and_the_disc_red) {
   const texup::ArtImage a = Icons();
   for (int k = 0; k < 16; ++k) {
     const float t = static_cast<float>(k) * 0.3927f;
@@ -185,10 +185,47 @@ TEST(icon_ring_has_one_width_and_the_atlas_colour) {
   CHECK_EQ(At(a, 39.5f, 42.5f) & 0xFFFFFFu, kGrey & 0xFFFFFFu);  // inside the ring: the body
 }
 
-TEST(icon_cross_fades_only_to_the_right) {
+TEST(icon_cross_is_blue_and_fades_only_to_the_right) {
   const texup::ArtImage a = Icons();
-  CHECK_EQ(At(a, 9.0f, 235.0f), kRed);                         // left arm: the atlas's colour
-  CHECK(std::abs(Red(At(a, 16.4f, 235.2f)) - 162) <= 3);      // right arm: 189 + (90 - 189) * 0.4 * 3.6 / 5.3
+  CHECK_EQ(At(a, 9.0f, 235.0f) & 0xFFFFFFu, 0xFF805Au);  // left arm: (90, 128, 255)
+  CHECK(std::abs(static_cast<int>((At(a, 16.4f, 235.2f) >> 16) & 0xFF) - 238) <= 3);  // right arm: 255 + (90 - 255) * 0.15 * 3.6 / 5.3
+}
+
+// CIELAB delta E (1976) of two built texels, as seen (deutan false) or with deuteranopia (Machado 2009, severity 1).
+double DeltaE(std::uint32_t p, std::uint32_t q, bool deutan) {
+  const auto lab = [deutan](std::uint32_t t, double* out) {
+    double c[3];
+    for (int k = 0; k < 3; ++k) {
+      const double v = ((t >> (8 * k)) & 0xFF) / 255.0;
+      c[k] = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    }
+    if (deutan) {
+      const double r = c[0], g = c[1], b = c[2];
+      c[0] = std::clamp(0.367322 * r + 0.860646 * g - 0.227968 * b, 0.0, 1.0);
+      c[1] = std::clamp(0.280085 * r + 0.672501 * g + 0.047413 * b, 0.0, 1.0);
+      c[2] = std::clamp(-0.011820 * r + 0.042940 * g + 0.968881 * b, 0.0, 1.0);
+    }
+    const auto f = [](double x) { return x > 216.0 / 24389 ? std::cbrt(x) : (24389.0 / 27 * x + 16) / 116; };
+    const double x = f((0.4124564 * c[0] + 0.3575761 * c[1] + 0.1804375 * c[2]) / 0.95047),
+                 y = f(0.2126729 * c[0] + 0.7151522 * c[1] + 0.0721750 * c[2]),
+                 z = f((0.0193339 * c[0] + 0.1191920 * c[1] + 0.9503041 * c[2]) / 1.08883);
+    out[0] = 116 * y - 16, out[1] = 500 * (x - y), out[2] = 200 * (y - z);
+  };
+  double a[3], b[3];
+  lab(p, a), lab(q, b);
+  return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+TEST(icon_face_symbols_are_four_distinct_colours_of_one_width) {
+  const texup::ArtImage a = Icons();
+  // a point on the left part of each symbol (no fade there): triangle's base, ring, square's left side, cross's arm
+  const std::uint32_t c[4] = {At(a, 36.0f, 18.0f), At(a, 33.05f, 42.5f), At(a, 8.7f, 210.0f), At(a, 9.0f, 235.0f)};
+  for (const texup::IconFace& f : texup::kIconFaces) CHECK_EQ(f.width, texup::kIconStroke);
+  for (int i = 0; i < 4; ++i)
+    for (int j = i + 1; j < 4; ++j) {
+      CHECK(DeltaE(c[i], c[j], false) > 40);
+      CHECK(DeltaE(c[i], c[j], true) > 30);
+    }
 }
 
 TEST(icon_dither_is_smoothed) {

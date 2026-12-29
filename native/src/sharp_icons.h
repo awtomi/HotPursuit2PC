@@ -3,7 +3,9 @@
 //   - the silhouette is a B-spline cut of the alpha (the four face buttons: a true disc with an even black rim);
 //   - the dithered greys are smoothed by a small Gaussian over the body texels only, so outlines and letters do not bleed into them;
 //   - black lines and white letters / arrows are B-spline cuts of their own, laid on top;
-//   - the four PlayStation symbols are drawn again as a ring / lines of one width, in the atlas's own red and blue.
+//   - the four PlayStation symbols are drawn again as a ring / lines of one width, in four colours. The disc art has only two
+//     (triangle = cross and circle = square, the same RGB), so the triangle is green, the cross blue, the square pink and the
+//     circle keeps the disc's red (report 131: told apart by hue and lightness, with colour blindness too);
 // The result is straight RGB plus, in alpha, the signed distance to the silhouette (128 + 64 x texels, inside positive, never 0).
 // A helper texel of 0 means: draw what is drawn today (outside every picture, and the wheel and pedals, which came out worse).
 #pragma once
@@ -20,7 +22,7 @@ constexpr float kIconRim = 1.1f;        // texels: the face buttons' black rim
 constexpr float kIconSigma = 0.6f;      // texels: the Gaussian that removes the dither (a checkerboard keeps 12 % of its swing)
 constexpr float kIconFaceSigma = 0.7f;  // the same under the four face buttons, whose bodies hold no detail (3 %)
 constexpr float kIconDiscRadius = 11.0f;
-constexpr float kIconBlueLift = 1.07f;  // the blue symbols today: about 140, 210, 228 (the texels: 131, 197, 213)
+constexpr float kIconStroke = 2.0f;     // texels: the line width of all four face symbols
 // The wheel and the pedals: fine black detail that the cuts turn into blobs. They stay as they are drawn today.
 constexpr int kIconKeepX = 52, kIconKeepY = 167;  // every texel right of and below this point
 
@@ -34,20 +36,21 @@ struct IconFace {
   float half;              // the symbol's half width, for the fade
   float width;             // line width
   float fade;              // how far the symbol's right side goes toward the body's shade (the original is lit from the left)
+  float rgb[3];            // the symbol's colour
   int lines;
   IconPoint p[4][2];
 };
 constexpr IconFace kIconFaces[4] = {
     // triangle
-    {28, 4, 39.0f, 15.0f, 0.0f, 39.6f, 14.6f, 6.6f, 1.8f, 0.35f, 3,
+    {28, 4, 39.0f, 15.0f, 0.0f, 39.6f, 14.6f, 6.6f, kIconStroke, 0.15f, {110, 232, 110}, 3,
      {{{39.8f, 8.4f}, {33.4f, 18.0f}}, {{33.4f, 18.0f}, {45.8f, 18.0f}}, {{45.8f, 18.0f}, {39.8f, 8.4f}}, {{0, 0}, {0, 0}}}},
     // circle
-    {28, 32, 39.0f, 43.0f, 6.45f, 39.5f, 42.5f, 7.5f, 2.0f, 0.0f, 0, {}},
+    {28, 32, 39.0f, 43.0f, 6.45f, 39.5f, 42.5f, 7.5f, kIconStroke, 0.0f, {189, 90, 90}, 0, {}},
     // square
-    {2, 200, 13.0f, 211.0f, 0.0f, 13.5f, 210.5f, 5.5f, 1.4f, 0.2f, 4,
+    {2, 200, 13.0f, 211.0f, 0.0f, 13.5f, 210.5f, 5.5f, kIconStroke, 0.15f, {255, 175, 228}, 4,
      {{{8.7f, 205.8f}, {18.3f, 205.8f}}, {{18.3f, 205.8f}, {18.3f, 215.2f}}, {{18.3f, 215.2f}, {8.7f, 215.2f}}, {{8.7f, 215.2f}, {8.7f, 205.8f}}}},
     // cross
-    {2, 228, 13.0f, 239.0f, 0.0f, 12.8f, 238.8f, 5.3f, 1.8f, 0.4f, 2,
+    {2, 228, 13.0f, 239.0f, 0.0f, 12.8f, 238.8f, 5.3f, kIconStroke, 0.15f, {90, 128, 255}, 2,
      {{{7.6f, 233.6f}, {18.0f, 244.0f}}, {{18.0f, 233.6f}, {7.6f, 244.0f}}, {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}}},
 };
 
@@ -274,19 +277,10 @@ inline bool BuildIcons(const std::vector<std::uint32_t>& rgba, int w, int h, flo
         toward(ink, 1 - smooth(kIconRim - 0.15f, kIconRim + 0.15f, dist));
         const float on = smooth(-0.13f, 0.13f, IconSymbolSd(*face, u, v));
         if (on > 0) {
-          float sym[3] = {0, 0, 0};
-          int n = 0;
-          for (int ty = face->y0; ty < std::min(face->y0 + 22, h); ++ty)  // (the first accent texel's colour: the cell has one)
-            for (int tx = face->x0; tx < std::min(face->x0 + 22, w) && n == 0; ++tx)
-              if (cls[static_cast<std::size_t>(ty) * w + tx] == kAccent) {
-                for (int k = 0; k < 3; ++k) sym[k] = col[(static_cast<std::size_t>(ty) * w + tx) * 3 + k];
-                n = 1;
-              }
-          if (sym[2] > sym[0])  // the blue symbols: as bright as they are drawn today
-            for (int k = 0; k < 3; ++k) sym[k] = std::min(255.0f, sym[k] * kIconBlueLift);
           const float shade = face->fade * std::clamp((u - face->sx) / face->half, 0.0f, 1.0f);
-          for (int k = 0; k < 3; ++k) sym[k] += (c[k] - sym[k]) * shade;
-          if (n) toward(sym, on);
+          float sym[3];
+          for (int k = 0; k < 3; ++k) sym[k] = face->rgb[k] + (c[k] - face->rgb[k]) * shade;
+          toward(sym, on);
         }
       } else if (shape.drawn) {
         if (shape.texelWhite && A > 1e-4f) toward(lift, smooth(0.34f, 0.54f, Wh / A));

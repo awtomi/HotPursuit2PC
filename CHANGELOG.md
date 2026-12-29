@@ -21,6 +21,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Even spacing: letters stand where the text's own pen puts them, no longer cut to whole columns ("Pl ayer 1"), and pairs with too much or too little white are corrected. Lines keep their width. The point and the colon of race times stand closer.
 - The screen titles ("Main Menu", "World Racing" and the others in that large italic letter) are drawn just as sharp.
 - Redrawn sharp: the mini-map, the rear-view mirror frame, the X and stars panel, the dial numbers and the button icons. They are prepared in the background, so the first moments of a race can still show the old art.
+- Controller buttons: the triangle is green, the cross blue, the square pink and the circle red, so each is told apart at a glance. The disc's own pictures give triangle and cross the same blue, and circle and square the same red. In the redrawn icons this needs 3x internal resolution or higher.
 - Arrest picture (BUSTED): it shows the PC's date and time, with the month in full.
 - When the memory card holds no save yet, the game's autosave is turned on (not under the PlayStation 2 Native Edition profile). An existing save keeps its own choice. Progress is kept only with autosave on or after a save by hand. Saving a career from start to finish has not been tested.
 - Autosave overwrites the save without asking; the save before it is kept. Saving by hand (Options > Save/Load) still asks, and the PlayStation 2 Native Edition profile asks before every autosave, as the console did.
