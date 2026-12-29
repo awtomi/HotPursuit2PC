@@ -483,6 +483,7 @@ const Row kRows[] = {
     {L"prepared textures need preparing again", L"hay que volver a preparar las texturas", L"é preciso preparar as texturas de novo",
      L"les textures doivent être préparées à nouveau", L"Texturen müssen neu vorbereitet werden", L"le texture vanno preparate di nuovo"},
     {L"not prepared", L"sin preparar", L"não preparadas", L"non préparées", L"nicht vorbereitet", L"non preparate"},
+    {L"out of date", L"desactualizadas", L"desatualizadas", L"obsolètes", L"veraltet", L"non aggiornate"},
     {L"Prepare Textures again so the game loads the new ones without stutter.",
      L"Vuelve a pulsar «Preparar texturas» para que el juego cargue las nuevas sin tirones.",
      L"Use \"Preparar texturas\" de novo para o jogo carregar as novas sem travadas.",

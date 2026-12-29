@@ -29,6 +29,9 @@ struct Image {
   std::uint32_t levels = 1;    // level n is (w >> n) x (h >> n); the last one has the texture's own size
   std::uint32_t format = 0;    // 0: RGBA texels; 1: BC7 blocks (4 words per 4x4 block, rows of blocks; the prepared cache, ADR 0024)
   std::vector<std::uint32_t> texels;
+  // Format 1, a crop picture from the prepared cache: per level, the blocks PadToFull puts beyond the picture (bc7::EncodeEdges),
+  // level 0 first. Empty: the last block is repeated.
+  std::vector<std::uint32_t> edge;
 };
 
 // Hashing is needed (dump mode, or a replacement folder with images). Reads the settings on the first call.
@@ -95,7 +98,7 @@ bool FindCropKey(const std::uint32_t* rgba, std::uint32_t tw, std::uint32_t th, 
 bool AutoWanted();
 bool AutoRequest(std::uint64_t hash, std::uint32_t w, std::uint32_t h, const std::shared_ptr<const std::uint32_t[]>& original, std::uint64_t refresh);
 // Pads a replacement (all its levels, RGBA or BC7) to padW x padH texture texels times its scale, repeating the last
-// row / column (of blocks for BC7).
+// row / column (BC7: the image's edge blocks, which hold them; without those, the last block).
 void PadToFull(Image& img, std::uint32_t padW, std::uint32_t padH);
 // The F1 menu's HD Textures row, at run time (hd_option.h): enabled=false (Original 1x / Off) finds and makes no replacement, the pack
 // on disk is untouched; `scale` (2, 4, 8) sets the real-time upscaler's factor. Returns false when `enabled` could not be honoured: the
@@ -127,8 +130,10 @@ std::wstring DumpName(std::uint64_t hash, std::uint32_t w, std::uint32_t h);
 // A replacement of iw x ih for a texture of w x h: its scale (1, 2, 4, 8 or 16, the same both ways), or 0 if unusable.
 std::uint32_t ReplacementScale(std::uint32_t iw, std::uint32_t ih, std::uint32_t w, std::uint32_t h);
 // Level 0 in `img.texels` (img.w x img.h, img.scale set): appends the mip levels down to the texture's own size (2 x 2
-// box average, rounded).
-void BuildMips(Image& img);
+// box average, rounded). Colour is weighted by alpha, so that the hidden colour of transparent texels does not reach a
+// visible one; where all four alphas are 0 it is the plain mean (textures drawn without alpha show it). `plainColour`: the
+// plain mean everywhere (a restored texture: its hidden colour is drawn, and even alpha 1 would else decide the whole block).
+void BuildMips(Image& img, bool plainColour = false);
 
 // A replacement (level 0 of `img`) against the texture it replaces (`original`, img.w / img.scale x img.h / img.scale, RGBA,
 // GS alpha), each original texel against the average of the img.scale x img.scale it became.
@@ -163,6 +168,17 @@ bool WrapBroken(const Image& img, const std::uint32_t* original);
 // Whether an earlier rule (1: before texcache::kWrapRule2, 2: before kWrapRule3) took the original for tiling along an axis where
 // today's does not, or has a line today's rule leaves unblended: a prepared copy made under it may have one edge blended into the other.
 bool WrapRuleChanged(const std::uint32_t* original, std::uint32_t w, std::uint32_t h, int rule);
+// One replacement's level 0 (in `img`) made ready, the same way on every path (the PNG at run time, the prepared cache, the
+// real-time upscaler): checked against `original` (as for CheckReplacement; null: no check, no restore, no wrap), hidden
+// colour restored, edges made to tile, then - only with `bleed`, and only if the restore did not run, so that it is not written
+// over - the visible colour bled into the transparent texels, then the mips (plain colour means when restored: the hidden colour
+// is then the game's own). The cache builder passes `bleed` false: the game draws the colour under alpha 0 of some textures.
+// `rejected`: the alpha is unlike the texture's; `img` is unchanged.
+struct Prepared {
+  ReplacementCheck check;
+  bool rejected = false, restored = false, wrapped = false, bled = false;
+};
+Prepared PrepareReplacement(Image& img, const std::uint32_t* original, bool mayReject = true, bool bleed = true);
 // Drops the top `n` levels of an image with its mips built (load-time mip skip, the pack quality setting: a 4x replacement
 // becomes 2x for n = 1, a quarter of the memory): w, h, scale and levels follow; the texture's own size level always stays.
 void DropTopLevels(Image& img, std::uint32_t n);

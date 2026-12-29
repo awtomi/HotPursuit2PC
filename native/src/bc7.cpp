@@ -336,6 +336,20 @@ void EncodeImage(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h, st
     }
 }
 
+void EncodeEdges(const std::uint32_t* rgba, std::uint32_t w, std::uint32_t h, std::uint8_t* blocks) {
+  const u32 bw = (w + 3) / 4, bh = (h + 3) / 4;
+  for (u32 n = 0; n < bh + bw + 1; ++n) {
+    u32 t[16];
+    for (u32 y = 0; y < 4; ++y)
+      for (u32 x = 0; x < 4; ++x) {
+        const u32 px = n < bh || n == bh + bw ? w - 1 : std::min((n - bh) * 4 + x, w - 1);
+        const u32 py = n < bh ? std::min(n * 4 + y, h - 1) : h - 1;
+        t[y * 4 + x] = rgba[static_cast<std::size_t>(py) * w + px];
+      }
+    EncodeBlock(t, blocks + static_cast<std::size_t>(n) * 16);
+  }
+}
+
 void DecodeImage(const std::uint8_t* blocks, std::uint32_t w, std::uint32_t h, std::uint32_t* rgba) {
   const u32 bw = (w + 3) / 4, bh = (h + 3) / 4;
   for (u32 by = 0; by < bh; ++by)

@@ -95,6 +95,77 @@ TEST(mips_down_to_the_texture_size) {
   CHECK_EQ(img.texels[41], 0x80402010u);
 }
 
+TEST(mips_weight_colour_by_alpha) {
+  // 4 x 2 at 2x. Left block: two opaque red texels, two hidden green ones. Right block: all four hidden.
+  texpack::Image img;
+  img.w = 4;
+  img.h = 2;
+  img.scale = 2;
+  img.texels = {0x800000FFu, 0x0000FF00u, 0x00000010u, 0x00000020u,
+                0x0000FF00u, 0x800000FFu, 0x00000030u, 0x00000041u};
+  texpack::BuildMips(img);
+  REQUIRE(img.texels.size() == 10u);
+  CHECK_EQ(img.texels[8], 0x400000FFu);  // colour of the visible texels only; alpha is the plain mean of the four
+  CHECK_EQ(img.texels[9], 0x00000028u);  // nothing visible: the plain mean (a texture drawn without alpha shows it)
+}
+
+TEST(prepare_keeps_restored_colour_and_bleeds_only_without_a_restore) {
+  // the forest's dirt shoulder: the lower half is hidden dirt colour, the 2x copy lost it
+  std::uint32_t orig[16];
+  for (int i = 0; i < 16; ++i) orig[i] = i < 8 ? 0x802A2A2Au : 0x00405060u;
+  texpack::Image img;
+  img.w = img.h = 8;
+  img.scale = 2;
+  img.texels.assign(64, 0x802A2A2Au);
+  for (int i = 32; i < 64; ++i) img.texels[i] = 0;
+  texpack::Image restored = img;
+  REQUIRE(texpack::RestoreHiddenColour(restored, orig));
+  texpack::Image made = img;
+  const texpack::Prepared p = texpack::PrepareReplacement(made, orig);
+  CHECK(p.restored && !p.bled && !p.rejected);
+  CHECK_EQ(made.levels, 2u);
+  REQUIRE(made.texels.size() == 80u);
+  for (int i = 0; i < 64; ++i) CHECK_EQ(made.texels[i], restored.texels[i]);  // nothing written over the restored colour
+  // a cut-out whose hidden colour is the texture's own (black): no restore, so the bleed runs
+  for (int i = 8; i < 16; ++i) orig[i] = 0;
+  texpack::Image cut = img;
+  const texpack::Prepared q = texpack::PrepareReplacement(cut, orig);
+  CHECK(!q.restored && q.bled && !q.rejected);
+  CHECK_EQ(cut.texels[32], 0x002A2A2Au);  // the neighbour's colour, alpha still 0
+  texpack::Image kept = img;  // the cache builder's way: no bleed, the hidden colour stays
+  CHECK(!texpack::PrepareReplacement(kept, orig, true, false).bled);
+  CHECK_EQ(kept.texels[32], 0u);
+  // another picture's alpha: refused, nothing built
+  texpack::Image wrong = img;
+  for (auto& t : wrong.texels) t &= 0x00FFFFFFu;
+  const std::vector<std::uint32_t> before = wrong.texels;
+  CHECK(texpack::PrepareReplacement(wrong, orig).rejected);
+  CHECK(wrong.texels == before);
+}
+
+TEST(restored_texture_mips_are_plain_means) {
+  // As above, with one fine texel of alpha 1 (a mask edge) in a hidden 2x2 block: it must not decide the block's colour.
+  std::uint32_t orig[16];
+  for (int i = 0; i < 16; ++i) orig[i] = i < 8 ? 0x802A2A2Au : 0x00405060u;
+  texpack::Image img;
+  img.w = img.h = 8;
+  img.scale = 2;
+  img.texels.assign(64, 0x802A2A2Au);
+  for (int i = 32; i < 64; ++i) img.texels[i] = 0;
+  img.texels[32] = 0x01C8C8C8u;
+  REQUIRE(texpack::PrepareReplacement(img, orig).restored);
+  REQUIRE(img.texels.size() == 80u);
+  std::uint32_t mean = 0;  // (alpha (1 + 0 + 0 + 0 + 2) / 4 = 0)
+  for (int c = 0; c < 24; c += 8) {
+    std::uint32_t s = 0;
+    for (const int i : {32, 33, 40, 41}) s += (img.texels[static_cast<std::size_t>(i)] >> c) & 0xFFu;
+    mean |= ((s + 2) / 4) << c;
+  }
+  CHECK_EQ(img.texels[32], 0x01C8C8C8u);
+  CHECK(mean != 0x00C8C8C8u);
+  CHECK_EQ(img.texels[72], mean);  // level 1, column 0, row 2
+}
+
 TEST(mip_skip_drops_the_top_levels) {
   texpack::Image img;
   img.w = 8;
@@ -445,6 +516,28 @@ TEST(pad_to_full_repeats_the_last_row_and_column) {
   CHECK_EQ(bc.texels[(1 * 8 + 2) * 4 + 1], (1u * 4 + 2) * 10 + 1);  // inside
   CHECK_EQ(bc.texels[(1 * 8 + 7) * 4 + 3], (1u * 4 + 3) * 10 + 3);  // right of the picture: the last block of its row
   CHECK_EQ(bc.texels[(8 * 4) * 4 + (1 * 4 + 3) * 4], (16u + 1 * 2 + 1) * 10);  // level 1, block (3, 1): the picture's block (1, 1)
+}
+
+TEST(pad_to_full_uses_the_edge_blocks_when_it_has_them) {
+  texpack::Image bc;  // 8x8 picture at 1x: 2x2 blocks, padded to 16x16 texels = 4x4 blocks
+  bc.w = bc.h = 8;
+  bc.format = 1;
+  for (std::uint32_t b = 0; b < 4; ++b)
+    for (std::uint32_t k = 0; k < 4; ++k) bc.texels.push_back(b * 10 + k);
+  // the edge blocks: the right column (2), the bottom row (2), the corner
+  for (std::uint32_t b = 0; b < 5; ++b)
+    for (std::uint32_t k = 0; k < 4; ++k) bc.edge.push_back(1000 + b * 10 + k);
+  texpack::PadToFull(bc, 16, 16);
+  REQUIRE(bc.texels.size() == 64u);
+  const auto at = [&](std::uint32_t bx, std::uint32_t by) { return bc.texels[(by * 4 + bx) * 4]; };
+  CHECK_EQ(at(1, 1), 30u);    // inside
+  CHECK_EQ(at(2, 0), 1000u);  // right of the picture
+  CHECK_EQ(at(3, 1), 1010u);
+  CHECK_EQ(at(0, 2), 1020u);  // below it
+  CHECK_EQ(at(1, 3), 1030u);
+  CHECK_EQ(at(2, 2), 1040u);  // both
+  CHECK_EQ(at(3, 3), 1040u);
+  CHECK(bc.edge.empty());
 }
 
 // The runtime (one process-wide state: set the environment first, ask once): crop keys, folder choice, the real-time upscaler.

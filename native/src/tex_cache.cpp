@@ -103,6 +103,11 @@ std::size_t LevelWords(std::uint32_t format, std::uint32_t w, std::uint32_t h, s
   return format == kBc7 ? static_cast<std::size_t>((lw + 3) / 4) * ((lh + 3) / 4) * 4 : static_cast<std::size_t>(lw) * lh;
 }
 
+std::size_t EdgeWords(std::uint32_t w, std::uint32_t h, std::uint32_t l) {
+  const u32 lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+  return (static_cast<std::size_t>((lw + 3) / 4) + (lh + 3) / 4 + 1) * 4;
+}
+
 // ---- Reader ----
 Reader::~Reader() { Close(); }
 
@@ -138,9 +143,12 @@ bool Reader::Open(const fs::path& path) {
   LARGE_INTEGER size{};
   GetFileSizeEx(f, &size);
   const u64 fileBytes = static_cast<u64>(size.QuadPart);
+  // (layout 1 has no index checksum: every bound is compared so that no sum can wrap around)
   if (fileBytes < sizeof(Header) || !ReadAt(f, 0, &header_, sizeof header_) || std::memcmp(header_.magic, kMagic, 8) != 0 ||
-      header_.version != kVersion || header_.encoder != kEncoderVersion || header_.indexOffset < sizeof(Header) ||
-      header_.indexOffset + static_cast<u64>(header_.count) * sizeof(IndexEntry) != fileBytes) {
+      !((header_.version == kVersion && header_.encoder == kEncoderVersion) ||
+        (header_.version == kOldVersion && header_.encoder == kOldEncoderVersion)) ||
+      header_.indexOffset < sizeof(Header) || static_cast<u64>(header_.count) * sizeof(IndexEntry) > fileBytes ||
+      header_.indexOffset != fileBytes - static_cast<u64>(header_.count) * sizeof(IndexEntry)) {
     Close();
     return false;
   }
@@ -149,8 +157,13 @@ bool Reader::Open(const fs::path& path) {
     Close();
     return false;
   }
+  if (!outdated() && texpack::Hash(reinterpret_cast<const u32*>(index_.data()), static_cast<u32>(index_.size() * sizeof(IndexEntry) / 4), 1) !=
+                         header_.reserved[1]) {
+    Close();
+    return false;
+  }
   for (const IndexEntry& e : index_)
-    if (e.offset + e.bytes > header_.indexOffset || e.levels == 0 || e.levels > 16 || e.format > kBc7) {
+    if (e.bytes > header_.indexOffset || e.offset > header_.indexOffset - e.bytes || e.levels == 0 || e.levels > 16 || e.format > kBc7) {
       Close();
       return false;
     }
@@ -190,7 +203,10 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
   // Where each level starts; the last one (the texture's own size) checks an unchecked entry against the texture.
   std::size_t at[17] = {};
   for (u32 l = 0; l < e.levels; ++l) at[l + 1] = at[l] + LevelWords(e.format, e.w, e.h, l);
-  if (at[e.levels] != words.size()) return Use::Png;
+  const bool edges = e.format == kBc7 && (e.flags & kEdgeBlocks);
+  std::size_t edgeWords = 0;
+  for (u32 l = 0; edges && l < e.levels; ++l) edgeWords += EdgeWords(e.w, e.h, l);
+  if (at[e.levels] + edgeWords != words.size()) return Use::Png;
   if (!(e.flags & kChecked) && original) {
     const u32 last = e.levels - 1, lw = std::max(1u, e.w >> last), lh = std::max(1u, e.h >> last);
     texpack::Image own;
@@ -220,6 +236,12 @@ Use Load(const Reader& r, const IndexEntry& e, std::uint32_t w, std::uint32_t h,
   img->scale = std::max(1u, static_cast<u32>(e.scale) >> skip);
   img->levels = e.levels - skip;
   img->format = e.format;
+  if (edges) {
+    std::size_t from = at[e.levels];
+    for (u32 l = 0; l < skip; ++l) from += EdgeWords(e.w, e.h, l);
+    img->edge.assign(words.begin() + static_cast<std::ptrdiff_t>(from), words.end());
+    words.resize(at[e.levels]);
+  }
   if (skip) words.erase(words.begin(), words.begin() + static_cast<std::ptrdiff_t>(at[skip]));
   img->texels = std::move(words);
   out = std::move(img);
@@ -253,12 +275,13 @@ Status Check(const fs::path& texRoot) {
   s.valid = r.Open(file);
   if (!s.valid) return s;
   s.entries = r.header().count;
+  s.outdated = r.outdated();
   for (const IndexEntry& e : r.entries())
     for (int i = 0; i < 5; ++i)
       if (e.scale == (1 << i)) ++s.byScale[i];
   for (const Source& src : sources)
     if (const IndexEntry* e = r.Find(src.hash); e && e->stamp == src.stamp) ++s.current;
-  s.upToDate = r.header().fingerprint == Fingerprint(sources) && s.current == s.sources && r.header().reserved[0] == GeneratedProfile(texRoot);
+  s.upToDate = !s.outdated && r.header().fingerprint == Fingerprint(sources) && s.current == s.sources && r.header().reserved[0] == GeneratedProfile(texRoot);
   return s;
 }
 

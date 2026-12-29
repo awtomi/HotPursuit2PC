@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <io.h>
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +42,8 @@ std::vector<u32> FromFile(const std::vector<u32>& bgra) {  // BGRA (file alpha) 
   return out;
 }
 
+bool IsPow2(u32 v) { return v && (v & (v - 1)) == 0; }
+
 // One replacement: decoded, checked against the game's texture when its dump is there, mipmapped, encoded.
 void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
   m.e.hash = s.hash;
@@ -76,33 +79,34 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
   bgra.clear();
   bgra.shrink_to_fit();
   std::uint8_t flags = 0;
-  if (!dump.empty()) {  // the game's own texture: the same checks as when the game loads the PNG
+  std::vector<u32> original;  // the game's own texture, when its dump is there: the same checks as when the game loads the PNG
+  if (!dump.empty()) {
     u32 dw = 0, dh = 0;
     std::vector<u32> d;
     if (texpack::ReadPng(dump, dw, dh, d) && dw == ow && dh == oh) {
-      const std::vector<u32> original = FromFile(d);
-      if (texpack::Hash(original.data(), ow, oh) == s.hash) {
+      original = FromFile(d);
+      if (texpack::Hash(original.data(), ow, oh) == s.hash)
         flags |= kChecked | kWrapRule2 | kWrapRule3;
-        const texpack::ReplacementCheck c = texpack::CheckReplacement(img, original.data());
-        if (c.alphaDiff > texpack::kAlphaDiffLimit) {
-          m.e.flags = kChecked | kRejected;
-          m.e.w = iw;
-          m.e.h = ih;
-          m.e.scale = static_cast<std::uint8_t>(scale);
-          m.note = name + L" not used: its alpha differs from the texture's";
-          return;
-        }
-        if (texpack::RestoreHiddenColour(img, original.data())) flags |= kRestored;
-        if (texpack::SeamlessWrap(img, original.data())) flags |= kRestored;
-      }
+      else
+        original.clear();
     }
   }
-  for (u32 v : img.texels)
-    if ((v >> 24) == 0) {
+  // (never bled: the game draws the colour under alpha 0 of some textures, the forest's road shoulder)
+  const texpack::Prepared p = texpack::PrepareReplacement(img, original.empty() ? nullptr : original.data(), true, false);
+  if (p.rejected) {
+    m.e.flags = kChecked | kRejected;
+    m.e.w = iw;
+    m.e.h = ih;
+    m.e.scale = static_cast<std::uint8_t>(scale);
+    m.note = name + L" not used: its alpha differs from the texture's";
+    return;
+  }
+  if (p.restored || p.wrapped) flags |= kRestored;
+  for (std::size_t i = 0; i < static_cast<std::size_t>(iw) * ih; ++i)
+    if ((img.texels[i] >> 24) == 0) {
       flags |= kZeroAlpha;
       break;
     }
-  texpack::BuildMips(img);
   const bool bc = useBc7 && iw % 4 == 0 && ih % 4 == 0;
   m.e.w = iw;
   m.e.h = ih;
@@ -137,6 +141,17 @@ void Make(const Source& s, const std::wstring& dump, bool useBc7, Made& m) {
       m.psnr = -1;
       m.e.format = kRgba8;
       m.data = std::move(img.texels);
+    } else if (!IsPow2(ow) || !IsPow2(oh)) {  // (a crop picture: the game pads it to its GS texture)
+      std::size_t edge = m.data.size();
+      for (u32 l = 0; l < img.levels; ++l) m.data.resize(m.data.size() + EdgeWords(iw, ih, l));
+      std::size_t from = 0;
+      for (u32 l = 0; l < img.levels; ++l) {
+        const u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
+        bc7::EncodeEdges(img.texels.data() + from, lw, lh, reinterpret_cast<std::uint8_t*>(m.data.data() + edge));
+        from += static_cast<std::size_t>(lw) * lh;
+        edge += EdgeWords(iw, ih, l);
+      }
+      m.e.flags |= kEdgeBlocks;
     }
   } else {
     m.data = std::move(img.texels);
@@ -162,7 +177,7 @@ BuildResult Build(const BuildOptions& o) {
   for (const Source& s : sources) r.sourceBytes += fs::file_size(s.path, ec);
   const u32 settings = o.bc7 ? 0u : static_cast<u32>(kSettingRgba8);
   Reader old;  // entries of an earlier build whose PNG is unchanged are copied, not made again
-  if (!old.Open(out) || old.header().settings != settings) old.Close();
+  if (!old.Open(out) || old.outdated() || old.header().settings != settings) old.Close();
 
   fs::create_directories(out.parent_path(), ec);
   const fs::path part = out.wstring() + L".part";
@@ -290,8 +305,11 @@ BuildResult Build(const BuildOptions& o) {
     h.indexOffset = at;
     h.count = n;
     h.dataBytes = at - sizeof h;
+    h.reserved[1] = texpack::Hash(reinterpret_cast<const u32*>(index.data()), static_cast<u32>(index.size() * sizeof(IndexEntry) / 4), 1);
     writeOk = std::fwrite(index.data(), sizeof(IndexEntry), index.size(), f) == index.size() && std::fseek(f, 0, SEEK_SET) == 0 &&
               std::fwrite(&h, sizeof h, 1, f) == 1;
+    // (on the disk before the rename: otherwise a power cut could leave the new name on half a file)
+    writeOk = writeOk && std::fflush(f) == 0 && FlushFileBuffers(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(f)))) != 0;
   } else {
     writeOk = false;
   }
