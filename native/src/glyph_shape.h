@@ -101,6 +101,13 @@ struct FontData {
 constexpr float kNoGap = 1e9f;
 void IndexShapes(FontData& f);     // fills `at`
 int FindShape(const FontData& f, float u0, float v0, float u1);  // index of the letter whose rectangle a quad shows, -1: none
+// A letter whose top or bottom rows the game left out (it cuts text at the edge of a menu's panel, so the first row of a small-text menu
+// loses its top two): `top` and `bottom` are the texel rows the whole letter would have. shape -1: not such a letter.
+struct CutLetter {
+  int shape = -1;
+  float top = 0, bottom = 0;
+};
+CutLetter FindCutShape(const FontData& f, float u0, float v0, float u1, float v1);
 
 // Fitted outlines are kept between runs (the fit takes minutes): load returns the bytes saved before, save stores them.
 struct Store {

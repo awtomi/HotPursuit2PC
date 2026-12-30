@@ -18,6 +18,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ### Fixed
 - "PRESS START", the line of text under the menus, "LOADING..." and the memory card messages were soft and unevenly spaced at 1080p and 1440p: they now use the same sharp, even letters as at 4K.
 - The same letters: the right leg of R, K and k ended in a curve; its foot is square again, as in the game's own font ("PRESS START").
+- Menus with small text (Setup, Options): the first line ("Opponents") kept the old, unevenly spaced letters. The game cuts its top two texel rows at the panel's edge; cut letters are now recognised too.
 - Select Car at 16:9: the manufacturer logos fade out under the left arrow as in the original, instead of being cut off while still bright.
 - Select Car at 16:9: the brand strip, its arrows and the "Cars Unlocked / NFS Points" line keep their 4:3 distance to the right edge, and the orange divider between car classes no longer disappears behind a logo.
 - Select Car at 16:9: the white box stands around the selected manufacturer again (it stayed 64 columns to the left of the strip).

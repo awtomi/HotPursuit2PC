@@ -1242,7 +1242,19 @@ int FindShape(const FontData& f, float u0, float v0, float u1) {
   const auto it = std::lower_bound(f.at.begin(), f.at.end(), key);
   if (it == f.at.end() || *it != key) return -1;
   const int i = f.atShape[static_cast<std::size_t>(it - f.at.begin())];
-  return std::abs(u1 - u0 - At(f.shapes, i).t.w) <= 1.01f ? i : -1;  // (a letter cut off at a window's edge is left alone)
+  return std::abs(u1 - u0 - At(f.shapes, i).t.w) <= 1.01f ? i : -1;  // (a letter cut off at a window's side is left alone)
+}
+
+CutLetter FindCutShape(const FontData& f, float u0, float v0, float u1, float v1) {
+  const auto on = [](float at, float edge) { return at - edge > -0.25f && at - edge < 0.75f; };  // (quads sit on the texel or on its middle)
+  for (std::size_t i = 0; i < f.shapes.size(); ++i) {
+    const TableGlyph& t = f.shapes[i].t;
+    const float v = static_cast<float>(t.v), w = static_cast<float>(t.w), h = static_cast<float>(t.h);
+    if (!on(u0, static_cast<float>(t.u)) || std::abs(u1 - u0 - w) > 1.01f || v1 - v0 < h / 3 || v1 - v0 >= h) continue;
+    if (on(v1, v + h) && v0 > v) return {static_cast<int>(i), v1 - h, v1};
+    if (on(v0, v) && v1 < v + h) return {static_cast<int>(i), v0, v0 + h};
+  }
+  return {};
 }
 
 namespace {

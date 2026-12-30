@@ -1344,7 +1344,8 @@ std::vector<GpuVertex> g_verts;
 // SettleText then puts its letters in their places, all in g_verts, so nothing is held back and the drawing order never changes.
 struct TextLetter {
   float gx0 = 0, gx1 = 0;                  // the quad as the game drew it, GS pixels
-  float x0 = 0, x1 = 0, y0 = 0, y1 = 0;    // and after the 16:9 placement
+  float x0 = 0, x1 = 0, y0 = 0, y1 = 0;    // and after the 16:9 placement (the rows of the whole letter)
+  float cut0 = -1e9f, cut1 = 1e9f;         // the rows shown of a letter cut at the top or bottom
   int shape = -1;
   int n = 0;                               // vertices noted
   u32 vert[6] = {};
@@ -5054,7 +5055,18 @@ bool ReadLetter(const State& st, const GpuVertex* g, int n, float gx0, float gx1
   }
   const glyphs::FontData& f = *g_even[g_textFont - 1].data;
   out.shape = glyphs::FindShape(f, u0, v0, u1);
-  if (out.shape < 0 || std::fabs(v1 - v0 - f.shapes[static_cast<std::size_t>(out.shape)].t.h) > 1.01f) return false;
+  out.cut0 = -1e9f;
+  out.cut1 = 1e9f;
+  if (out.shape < 0 || std::fabs(v1 - v0 - f.shapes[static_cast<std::size_t>(out.shape)].t.h) > 1.01f) {
+    const glyphs::CutLetter cut = glyphs::FindCutShape(f, u0, v0, u1, v1);
+    if (cut.shape < 0) return false;
+    const float rows = (out.y1 - out.y0) / (v1 - v0);  // (a texel)
+    out.shape = cut.shape;
+    out.cut0 = out.y0;
+    out.cut1 = out.y1;
+    out.y0 -= (v0 - cut.top) * rows;
+    out.y1 += (cut.bottom - v1) * rows;
+  }
   out.gx0 = gx0;
   out.gx1 = gx1;
   return true;
@@ -5124,13 +5136,14 @@ void SettleText() {
       for (int k = 0; k < l.n; ++k) g_verts[l.vert[k]].x += left - l.x0;
       continue;
     }
-    const float X0 = left + s.ox * sx, Y0 = l.y0 + s.oy * sy, X1 = X0 + s.tw / S * sx, Y1 = Y0 + s.th / S * sy;
+    const float X0 = left + s.ox * sx, X1 = X0 + s.tw / S * sx, top = l.y0 + s.oy * sy;
+    const glyphs::TileRows rows = glyphs::CutRows({top, top + s.th / S * sy, s.ty, s.ty + s.th}, l.cut0, l.cut1);
     for (int k = 0; k < l.n; ++k) {
       GpuVertex& v = g_verts[l.vert[k]];
       const bool right = (l.corner[k] & 1) != 0, bottom = (l.corner[k] & 2) != 0;
       v.x = right ? X1 : X0;
-      v.y = bottom ? Y1 : Y0;
-      const float u = s.tx + (right ? s.tw : 0.0f), w = s.ty + (bottom ? s.th : 0.0f);
+      v.y = bottom ? rows.y1 : rows.y0;
+      const float u = s.tx + (right ? s.tw : 0.0f), w = bottom ? rows.t1 : rows.t0;
       if (g_text.fst) {
         v.u = u;
         v.v = w;

@@ -371,6 +371,23 @@ TEST(only_whole_letters_are_recognised) {
   CHECK_EQ(glyphs::FindShape(f, t.u, t.v, t.u + 3), -1);
   CHECK_EQ(glyphs::FindShape(f, -5, 0, 3), -1);
 }
+
+TEST(letters_cut_at_a_panels_top_or_bottom_are_recognised) {
+  const glyphs::FontData f = BlockFont();
+  const glyphs::TableGlyph& t = f.shapes[3].t;
+  const float u0 = t.u + .5f, u1 = u0 + t.w, v0 = t.v + .5f, v1 = v0 + t.h;
+  const glyphs::CutLetter top = glyphs::FindCutShape(f, u0, v0 + 2, u1, v1), bottom = glyphs::FindCutShape(f, u0, v0, u1, v1 - 2.3f);
+  CHECK_EQ(top.shape, 3);     // ("Opponents", the first row of Setup)
+  CHECK_EQ(bottom.shape, 3);
+  CHECK(std::abs(top.top - v0) < .01f && std::abs(top.bottom - v1) < .01f && std::abs(bottom.top - v0) < .01f && std::abs(bottom.bottom - v1) < .01f);
+  CHECK_EQ(glyphs::FindCutShape(f, u0, v0 + 1, u1, v1 - 1).shape, -1);         // (both ends: another picture)
+  CHECK_EQ(glyphs::FindCutShape(f, u0, v1 - t.h * .2f, u1, v1).shape, -1);     // (too little of it to tell its size)
+  CHECK_EQ(glyphs::FindCutShape(f, u0 + 3, v0 + 2, u1, v1).shape, -1);
+  // the part that shows keeps its place, whole letters are not touched
+  const glyphs::TileRows cut = glyphs::CutRows({66, 90, 100, 148}, 68, 91), whole = glyphs::CutRows({66, 90, 100, 148}, -1e9f, 1e9f);
+  CHECK(cut.y0 == 68 && cut.y1 == 90 && std::abs(cut.t0 - 104) < .01f && std::abs(cut.t1 - 148) < .01f);
+  CHECK(whole.y0 == 66 && whole.y1 == 90 && whole.t0 == 100 && whole.t1 == 148);
+}
 MINITEST_MAIN()
 
 TEST(a_line_shows_its_letters_from_the_size_its_outline_needs) {

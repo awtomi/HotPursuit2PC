@@ -60,6 +60,15 @@ inline bool LineShows(const FontSpec& spec, double wide, double texels, double r
   return texels > 0 && std::min(wide / texels, rowsPerTexel) * pixelsPerColumn >= LeastPixels(spec);
 }
 
+// A letter's tile on rows [y0, y1] with its samples [t0, t1], cut to the rows the game shows of the letter.
+struct TileRows {
+  float y0, y1, t0, t1;
+};
+inline TileRows CutRows(TileRows r, float from, float to) {
+  const float perRow = r.y1 > r.y0 ? (r.t1 - r.t0) / (r.y1 - r.y0) : 0.0f, y0 = std::clamp(r.y0, from, to), y1 = std::clamp(r.y1, from, to);
+  return {y0, y1, r.t0 + (y0 - r.y0) * perRow, r.t0 + (y1 - r.y0) * perRow};
+}
+
 // What a pair's step changes by, texels: nothing within a fifth of the usual white, most of the excess beyond it.
 inline double PairCorrection(double gap, double usual, double capHeight) {
   const double tol = .2 * usual, cap = .23 * capHeight;
