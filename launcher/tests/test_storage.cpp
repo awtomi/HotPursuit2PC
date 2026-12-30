@@ -63,6 +63,25 @@ TEST(storage_classify_every_category) {
   CHECK(ClassifyRelative(L"C:/cache/shaders/a.bin") == Category::Other);
 }
 
+// An update unzipped where it was downloaded is a copy of the program with saves of its own: "Delete all cache" keeps it.
+TEST(storage_a_copy_unzipped_in_the_downloads_is_not_cache) {
+  const fs::path r = Scratch(), d = r / L"updates" / L"downloads", copy = d / L"HotPursuit2PC-v0.6.2-win64";
+  Put(d / L"HotPursuit2PC-v0.6.2-win64.zip", 100);
+  Put(d / L"HotPursuit2PC-v0.6.2-setup.exe.part", 10);
+  Put(d / L"HotPursuit2Launcher.exe", 1);  // unzipped flat
+  Put(d / L"saves" / L"mc0" / L"s.bin", 1);
+  Put(copy / L"HotPursuit2Launcher.exe", 1);  // unzipped into a folder of its own
+  Put(copy / L"saves" / L"mc0" / L"s.bin", 1);
+  const std::vector<fs::path> t = CollectTargets(r, Category::Cache);
+  CHECK_EQ(t.size(), static_cast<std::size_t>(2));
+  for (const fs::path& p : t) CHECK(p.parent_path() == d && IsUpdateDownload(p.filename().wstring()));
+  CHECK_EQ(MeasureTargets(r, Category::Cache).bytes, static_cast<std::uint64_t>(110));
+  CHECK_EQ(Measure(r).at(Category::Cache).bytes, static_cast<std::uint64_t>(110));
+  CHECK(ClassifyRelative(L"updates/downloads/HotPursuit2PC-v0.6.2-win64/saves/mc0/s.bin") == Category::Other);
+  CHECK(ClassifyRelative(L"updates/downloads/x/y-setup.exe") == Category::Other);
+  Drop(r);
+}
+
 TEST(storage_deletable_predicate) {
   CHECK(IsDeletable(Category::Cache));
   CHECK(IsDeletable(Category::HdTextures));
@@ -78,7 +97,7 @@ TEST(storage_measure_sizes_and_counts) {
   const fs::path r = Scratch();
   Put(r / L"cache" / L"shaders" / L"a.bin", 100);
   Put(r / L"cache" / L"shaders" / L"b.bin", 50);
-  Put(r / L"updates" / L"downloads" / L"u.zip", 1000);
+  Put(r / L"updates" / L"downloads" / L"HotPursuit2PC-v0.6.2-win64.zip", 1000);
   Put(r / L"hp2native.log", 5);
   Put(r / L"cache" / L"hd-pack.hp2tc", 4000);
   Put(r / L"textures" / L"replace" / L"auto" / L"t.png", 300);
@@ -151,7 +170,8 @@ TEST(storage_junction_is_not_followed) {
 
 // The shared lists (storage.h) agree with the classifier: whatever the launcher removes is deletable, and only that.
 TEST(storage_shared_lists_match_classifier) {
-  for (const RelDir& d : kCacheDirs) CHECK(ClassifyRelative(fs::path(d.a) / d.b / L"x.bin") == Category::Cache);
+  CHECK(ClassifyRelative(fs::path(kCacheDirs[0].a) / kCacheDirs[0].b / L"x.bin") == Category::Cache);
+  CHECK(ClassifyRelative(fs::path(kCacheDirs[1].a) / kCacheDirs[1].b / L"x-win64.zip") == Category::Cache);
   for (const auto& d : kHdGeneratedDirs) {
     const fs::path rel = fs::path(L"textures") / HdGeneratedPath(L"", d) / L"x.png";
     CHECK(ClassifyRelative(rel) == Category::HdTextures);
@@ -228,7 +248,7 @@ TEST(storage_collect_targets_are_deletable_only) {
   const fs::path r = Scratch();
   Put(r / L"cache" / L"shaders" / L"a.bin", 10);
   Put(r / L"cache" / L"hd-pack.hp2tc", 100);
-  Put(r / L"updates" / L"downloads" / L"u.zip", 20);
+  Put(r / L"updates" / L"downloads" / L"HotPursuit2PC-v0.6.2-win64.zip", 20);
   Put(r / L"hp2native.log", 5);
   Put(r / L"textures" / L"replace" / L"auto" / L"t.png", 30);
   Put(r / L"textures" / L"dump" / L"d.png", 40);

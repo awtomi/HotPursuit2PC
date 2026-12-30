@@ -4,6 +4,7 @@
   (hp2-texup), plus the license, the third-party notices, the changelog and a short read-me. No game files go in it,
   and no Real-ESRGAN program or model (the launcher's optional HD Textures step uses a copy the player installs).
 .DESCRIPTION
+  0. refuses a version that is not the one in the sources (a release while launcher\nightly.txt exists: check-release-version.ps1);
   1. builds the release preset (unless -NoBuild; the recompiler needs LLVM, see tools/install-native.ps1);
   2. copies HotPursuit2Launcher.exe, nfshp2.exe, hp2recomp.exe and hp2-texup.exe into .cache\dist\HotPursuit2PC-v<version>-win64\;
   3. adds README.txt, LICENSE.txt, CHANGELOG.md, THIRD-PARTY-NOTICES.txt (LLVM and LLD, which hp2recomp.exe contains, and
@@ -33,6 +34,10 @@ if ($Installer -and (-not $IsccPath -or -not (Test-Path -LiteralPath $IsccPath -
   throw "-Installer needs -IsccPath <full path to ISCC.exe of Inno Setup 6>; it was not given or does not exist: '$IsccPath'. ISCC is never searched for."
 }
 
+# a final version is never built while launcher\nightly.txt makes it a nightly (tools/check-release-version.ps1)
+. (Join-Path $PSScriptRoot 'check-release-version.ps1')
+Test-ReleaseVersion -Version $Version -Repo $repo
+
 if (-not $NoBuild) {
   $build = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') -Preset dist -NoTest 2>&1  # dist = release without the dev-only HUD (HP2_DEV_HUD=OFF, ADR 0042)
   if ($LASTEXITCODE -ne 0) { $build | Select-String -Pattern 'error|FAILED' | Select-Object -First 15; throw 'The release build failed.' }
@@ -45,6 +50,7 @@ $files = @(
   (Join-Path $bin 'native\hp2-texup.exe')
 )
 foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Not built: $f" } }
+Test-LauncherVersion -Version $Version -Launcher $files[0]  # (with -NoBuild it can be an earlier build)
 # the test-only autopilot (ADR 0049) never ships: checked on the very executable that goes into the zip
 $exeText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $bin 'native\nfshp2.exe')))
 if ($exeText.Contains('HP2-AUTOPILOT-TEST-ONLY') -or $exeText.Contains('HP2_AUTOPILOT') -or $exeText.Contains('HP2_REPLAY')) { throw 'The release executable contains the test-only autopilot.' }

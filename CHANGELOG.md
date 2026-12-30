@@ -14,6 +14,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ### Changed
 - Car paint textures are no longer sent to Real-ESRGAN (it redrew badges), and a result the model smooths too much is replaced by the classic filter.
 - The release check refuses game textures and texture packs inside packages.
+- The release check refuses a final version whose launcher would call itself a nightly (launcher/nightly.txt still there), a wrong number, and a launcher left from an earlier build.
 
 ### Fixed
 - "PRESS START", the line of text under the menus, "LOADING..." and the memory card messages were soft and unevenly spaced at 1080p and 1440p: they now use the same sharp, even letters as at 4K.
@@ -32,6 +33,14 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Select Car at 16:9: the car's figures (Square / X) stay in one piece in the middle; their letters were drawn beside their bars.
 - HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.
 - HD textures: smooth dark pictures (the empty platform shown while the car changes) came out as a few flat bands. "Retry Low-Quality Textures" makes them again, once, in a pack made earlier.
+- The copy of the memory card made at the first start of another version: when it fails, the Home page now says so, the launcher does not go straight to the game, and the next start tries again (it was silent and never tried again).
+- That copy is made before the new version changes any setting, also when a question is open at the start or the version before kept no number. A copy that fails halfway leaves nothing behind, the settings files are checked like the card, and a card that cannot be read is no longer taken for an empty one.
+- The copy made before an update was trusted for good: if the update was cancelled, a later install of that version by hand made no new one. It now counts only while it holds the card exactly as it is.
+- Updating a portable copy: the launcher opened its downloads folder and said "unzip into this folder", which made a second copy there, without your saves. The checked zip is now put next to the program, a message names that folder and stays until you close it, and then the folder opens with the zip selected.
+- "Delete all cache" and "Clean Caches" remove only the update files the launcher downloaded. A copy of the program unzipped in the downloads folder went with them, with any saves made in it.
+- An update that finished downloading while the game was open started its setup over the running game. It now waits until the game is closed.
+- With "go straight to the game" and "close the launcher after the game" both on, the offer of a new version opened behind the game and was never seen. The launcher now stays open after the game when it has something to ask.
+- "Starting the game... press any key to stay here" took only the keys the menu uses. Every key, mouse button and controller input stops it now, and Enter or A no longer starts the game at once.
 
 ## [0.6.1] — 2026-12-29
 

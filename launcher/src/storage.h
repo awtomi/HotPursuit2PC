@@ -44,6 +44,10 @@ struct RelDir {
   const wchar_t* c;  // nullptr when the folder has two parts
 };
 inline constexpr RelDir kCacheDirs[] = {{L"cache", L"shaders", nullptr}, {L"updates", L"downloads", nullptr}};
+// Of <data root>\\updates\\downloads only the files the updater itself put there are regenerable: a release's setup or zip, by its name
+// (updater.cpp picks assets by these endings), also while it is being written. A copy of the program unzipped there is the player's,
+// with saves of its own once it was started.
+inline bool IsUpdateDownload(std::wstring name);
 // Folders whose generated files ClearHdTextures removes (relative to the TEXTURES root = <data root>\textures).
 inline constexpr const wchar_t* kHdGeneratedDirs[][2] = {{L"disc", nullptr}, {L"replace", L"disc"}, {L"replace", L"auto"}};
 // Folders of <data root>\textures the Storage page's "Delete all HD textures" removes (generated, dumped, archived, replacements).
@@ -98,6 +102,12 @@ inline bool EndsWith(const std::wstring& n, const wchar_t* s) {
 }
 }  // namespace detail
 
+inline bool IsUpdateDownload(std::wstring name) {
+  name = detail::Lower(std::move(name));
+  if (detail::EndsWith(name, L".part")) name.resize(name.size() - 5);
+  return detail::EndsWith(name, L"-setup.exe") || detail::EndsWith(name, L"-win64.zip");
+}
+
 // Category of a path RELATIVE to the data root. Unknown or escaping ("..") paths are Other (so never deletable).
 inline Category ClassifyRelative(const fs::path& rel) {
   using namespace detail;
@@ -115,7 +125,7 @@ inline Category ClassifyRelative(const fs::path& rel) {
   if (EndsWith(last, L".iso") || a == L"rom") return Category::Disc;
   if (p.size() == 1 && (a == L"nfshp2.exe" || a == L"hotpursuit2native.exe" || a == L"hp2code.dll")) return Category::BaseGame;
   for (const RelDir& d : kCacheDirs)
-    if (two && a == d.a && p[1] == d.b) return Category::Cache;
+    if (two && a == d.a && p[1] == d.b) return &d != &kCacheDirs[1] || (p.size() == 3 && IsUpdateDownload(last)) ? Category::Cache : Category::Other;
   if (a == L"cache") {
     const std::wstring prep = kHdPrepared;
     if (two && (p[1] == prep || p[1] == prep + L".part")) return Category::HdTextures;
@@ -208,7 +218,14 @@ inline std::vector<fs::path> CollectTargets(const fs::path& root, Category c) {
     if (fs::exists(fs::symlink_status(p, ec)) && !fs::is_symlink(p, ec)) out.push_back(p);
   };
   if (c == Category::Cache) {
-    for (const RelDir& d : kCacheDirs) add(DirPath(root, d));
+    add(DirPath(root, kCacheDirs[0]));
+    const fs::path downloads = DirPath(root, kCacheDirs[1]);  // the updater's files one by one: the folder and anything else in it stay
+    std::error_code de;
+    if (fs::is_directory(downloads, de) && !fs::is_symlink(downloads, de))
+      for (fs::directory_iterator it(downloads, de), end; !de && it != end; it.increment(de)) {
+        std::error_code e2;
+        if (it->is_regular_file(e2) && IsUpdateDownload(it->path().filename().wstring())) add(it->path());
+      }
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
       std::error_code e2;
       if (it->is_regular_file(e2) && detail::EndsWith(detail::Lower(it->path().filename().wstring()), L".log")) add(it->path());

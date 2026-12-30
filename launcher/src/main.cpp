@@ -84,6 +84,7 @@
 #include "upscaler_sources.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
+#include "launch_flow.h"
 #include "layout.h"
 #include "nav_repeat.h"
 #include "hwinfo.h"
@@ -102,6 +103,7 @@
 #include "ui_scale.h"
 #include "units.h"
 #include "switch_backup.h"
+#include "update_handoff.h"
 #include "updater.h"
 #include "userdata.h"
 #include "versions.h"
@@ -305,7 +307,10 @@ struct App {
   int foundChannel = 0;                   // the channel they were asked for (updM)
   std::string updError;    // (updM)
   bool updManual = false;  // the check was asked for by the player (a "you have the latest" answer is shown)
+  std::wstring backupProblem;  // why the copy before this version's first start failed ("" none): it is tried again at the next start
   std::atomic<bool> updBusy{false}, updCancel{false};
+  bool updInstalling = false;  // an update the player asked for is on its way (download, check, waiting for the game to end)
+  bool updWaiting = false;     // it is ready and waits for the game to end (updBusy stays set, so g.rel stays its release)
   std::thread updWorker;
   std::vector<versions::Installed> older;
   std::uint64_t cacheBytes = 0;  // what Clean Caches would free (RefreshCaches)
@@ -2435,7 +2440,7 @@ void PaintHome(Graphics& gr) {
     Section(gr, L"Something went wrong", rx, 396, rw);
     st::Cell(gr, RectF(rx, 424, rw, 70), false);
     st::Mark(gr, rx + 10, 436, 18, false);
-    st::Plain(gr, g.problem, RectF(rx + 38, 428, rw - 50, 62), 15, pal.text, Align::Left, true);
+    st::Plain(gr, g.problem, RectF(rx + 38, 426, rw - 50, 66), 15, pal.text, Align::Left, true);
     // (About has the same two actions; they stay here too, Secondary, while there is a problem to report)
     Button(gr, kHomeLog, RectF(rx, 494 + hp2layout::kGapS, 220, 40), L"Open Log", 2, 0, 20);
     Button(gr, kHomeReport, RectF(rx + 220 + hp2layout::kGapS, 494 + hp2layout::kGapS, 250, 40), L"Report a Problem", 2, 1, 20);
@@ -6127,7 +6132,7 @@ void OnUpdateChecked(bool ok) {
 void StartUpdateInstall() {
   if (g.updBusy) return;
   if (g.updWorker.joinable()) g.updWorker.join();
-  g.updBusy = true;
+  g.updBusy = g.updInstalling = true;
   g.updCancel = false;
   update::Release r;
   {
@@ -6150,37 +6155,62 @@ void StartUpdateInstall() {
     PostMessageW(wnd, kUpdateInstalled, static_cast<WPARAM>(code), 0);
   });
 }
+void ShowInFolder(const fs::path& file) {  // Explorer with the file selected
+  const std::wstring arg = L"/select,\"" + file.wstring() + L"\"";
+  ShellExecuteW(g.wnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+}
+// The text of a problem in the player's language; one that names a file keeps the name behind the translated part.
+std::wstring ProblemText(const std::wstring& problem) {
+  const auto at = problem.find(L": ");
+  if (at == std::wstring::npos) return T(problem.c_str());
+  return T(problem.substr(0, at + 2).c_str()) + problem.substr(at + 2);
+}
 void OnUpdateInstalled(int code) {
-  g.updBusy = false;
   std::wstring name, err;
+  std::string sha256;
   {
     std::lock_guard l(g.updM);
     name = Widen(g.rel.name);
     err = Widen(g.updError);
+    sha256 = g.rel.sha256;
   }
+  const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
+  // Not while the game runs: it holds the card that is copied here and the files the setup replaces, and the setup would close it
+  // in the middle of a race. WM_TIMER comes back when it has ended.
+  if (code == 0 && hp2::GameRunning(g.game)) {
+    if (!g.updWaiting) Toast(L"The update is ready. It is installed when you close the game.");
+    g.updWaiting = true;
+    return;
+  }
+  if (g.updWaiting && code == 0 && !update::VerifySha256(file, sha256)) code = 2;  // (time has passed since the check)
+  g.updBusy = g.updInstalling = g.updWaiting = false;
   if (code == 1) return Toast(F(L"The update download failed: {0}", {err}));
   if (code == 2) return Toast(L"The download does not match its SHA-256: it was not installed.");
   if (code == 3) return Toast(L"The release does not state a SHA-256: it was not installed.");
-  const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
   {  // the card and the settings are copied aside before another build takes over; without that copy nothing is installed
     fs::path made;
     std::wstring problem;
     if (!switchbackup::Make(g.paths.data, made, problem))
-      return Toast(F(L"Your saves could not be backed up, so nothing was installed: {0}", {problem}));
+      return Toast(F(L"Your saves could not be backed up, so nothing was installed: {0}", {ProblemText(problem)}));
     std::wstring tag;
     {
       std::lock_guard l(g.updM);
       tag = Widen(g.rel.tag);
     }
     g.cfg.backupFor = !tag.empty() && (tag[0] == L'v' || tag[0] == L'V') ? tag.substr(1) : tag;
+    g.cfg.backupName = made.empty() ? std::wstring() : made.lexically_relative(g.paths.data / L"saves").wstring();
     SaveConfig(g.paths, g.cfg);
   }
   if (file.extension() == L".exe") {  // the installer (installer\hp2.iss): it closes this launcher itself
     ShellExecuteW(g.wnd, L"open", file.c_str(), nullptr, file.parent_path().c_str(), SW_SHOWNORMAL);
     return Toast(F(L"Update verified: the installer {0} is starting.", {name}));
   }
-  OpenFolder(file.parent_path());
-  Toast(F(L"Update verified: close the launcher, then unzip {0} into this folder and replace its files. Your saves and settings stay.", {name}));
+  // A portable copy: the player unzips it over the program. The zip is put there and shown there, never in the downloads folder (a
+  // copy unzipped in that one starts with no saves). A message box, before Explorer covers this window: a toast would go unread.
+  const fs::path zip = update::PlaceNextToProgram(file, g.paths.dir);
+  MessageBoxW(g.wnd, F(L"Update verified. Close the launcher, then unzip {0} into {1} and replace the files there. Your saves and settings stay.", {name, L"\"" + g.paths.dir.wstring() + L"\""}).c_str(),
+              T(L"Update available"), MB_OK | MB_ICONINFORMATION);
+  ShowInFolder(zip);
 }
 // After an update (a different version than the last run): older versions next to this one are offered for archiving.
 void OfferOlderVersions(bool manual) {
@@ -6191,15 +6221,27 @@ void OfferOlderVersions(bool manual) {
   }
   if (!g.prompt) OpenKindPrompt(2, kOldKeep);
 }
+// Another build than last time (also one installed by hand): the card and the settings are copied before this one changes anything of
+// them, so this runs right after the settings are read.
+void BackupAtVersionChange() {
+  switchbackup::Marker marker{g.cfg.backupFor, g.cfg.backupName};
+  g.backupProblem.clear();
+  if (switchbackup::AtStart(g.paths.data, g.cfg.lastVersion, kShownVersion, marker, g.backupProblem) != switchbackup::Start::Failed) g.backupProblem.clear();
+  if (marker.version == g.cfg.backupFor && marker.name == g.cfg.backupName) return;
+  g.cfg.backupFor = marker.version;
+  g.cfg.backupName = marker.name;
+  SaveConfig(g.paths, g.cfg);
+}
 void CheckVersionChange() {
-  if (g.cfg.lastVersion == kShownVersion || g.prompt) return;
-  // another build than last time (also one installed by hand): keep a copy, unless the updater just made one for it
-  if (!g.cfg.lastVersion.empty() && g.cfg.backupFor != kShownVersion) {
-    fs::path made;
-    std::wstring problem;
-    switchbackup::Make(g.paths.data, made, problem);
+  if (g.cfg.lastVersion == kShownVersion) return;
+  if (!g.backupProblem.empty()) {  // said on the Home page, and the launcher stays; the version counts as new until a copy was made
+    g.autoStartAt = 0;
+    g.problem = F(L"Your saves could not be backed up: {0}", {ProblemText(g.backupProblem)});
+    return Toast(g.problem);
   }
+  if (g.prompt) return;  // (the older versions are offered at the next start)
   g.cfg.backupFor.clear();
+  g.cfg.backupName.clear();
   g.cfg.lastVersion = kShownVersion;
   SaveConfig(g.paths, g.cfg);
   OfferOlderVersions(false);
@@ -6630,11 +6672,9 @@ void ShotsCopy() {
   Toast(std::wstring(CopyImageToClipboard(g.shots[static_cast<std::size_t>(t[0])]) ? T(L"Copied to the clipboard.") : T(L"Could not copy the picture.")));
 }
 
-void ShotsShow() {  // Explorer with the (first) picture selected
+void ShotsShow() {
   const std::vector<int> t = ShotTargets();
-  if (t.empty()) return;
-  const std::wstring arg = L"/select,\"" + g.shots[static_cast<std::size_t>(t[0])].wstring() + L"\"";
-  ShellExecuteW(g.wnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+  if (!t.empty()) ShowInFolder(g.shots[static_cast<std::size_t>(t[0])]);
 }
 
 void ShotsDelete() {
@@ -7324,10 +7364,12 @@ void PollController() {
     for (auto& r : tabRep) r.Reset();
     return;
   }
+  bool anyPress = false;  // any input of the controller, also the ones the launcher has no use for (triggers, sticks, Back)
   {  // waiting for a controller input for a binding: the first new press is it (6 seconds, then it gives up)
     static ctl::PadState before;
     const ctl::PadState now{st.Gamepad.wButtons, st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger, st.Gamepad.sThumbLX,
                             st.Gamepad.sThumbLY, st.Gamepad.sThumbRX, st.Gamepad.sThumbRY};
+    anyPress = ctl::NewlyPressed(now, before) != ctl::kNone;
     if (g.wizard && g.step == Step::Controls) {  // the first-run test: which inputs are held now lights their labels (no write, no file)
       std::uint32_t mask = 0;
       for (int s = 1; s < ctl::kSourceCount; ++s)
@@ -7370,6 +7412,7 @@ void PollController() {
   const bool stepLB = tabRep[0].Step(nowMs, (b & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0) != 0;
   const bool stepRB = tabRep[1].Step(nowMs, (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0) != 0;
   prev = b;
+  if (g.autoStartAt > 0 && anyPress) return CancelAutoStart();  // (the press only stops the countdown: A would start the game)
   if (stepDir[0]) Input(In::Up);
   if (stepDir[1]) Input(In::Down);
   if (stepDir[2]) Input(In::Left);
@@ -7632,11 +7675,16 @@ void GameEnded() {
   if (g.hd.method != 0 && g.pkg == Pkg::Ok && !g.job.running && !g.paths.texup.empty() && g.texCache.sources > 0 && !g.texCache.upToDate &&
       g.cfg.afterGame != 1)
     StartTextureCache(g.job, g.paths, g.wnd, kJobDone);
-  if (g.problem.empty() && g.cfg.afterGame == 1) {
+  if (launchflow::CloseAfterGame(g.cfg.afterGame == 1, !g.problem.empty(), g.prompt, g.updInstalling)) {
     DestroyWindow(g.wnd);
     return;
   }
+  const int asked = g.focus;
   GoPage(Page::Home, false);
+  if (g.prompt) {  // (a question that opened while the game ran keeps its focus)
+    g.focus = asked;
+    g.promptFocus = -1;
+  }
   ShowWindow(g.wnd, SW_SHOW);
   SetForegroundWindow(g.wnd);
   g.dirty = true;
@@ -7659,6 +7707,18 @@ void WakeTimer() {
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  static WPARAM stopKey = 0;  // the key that stopped the countdown: held down, its repeats do nothing either
+  if (m == WM_KEYUP) stopKey = 0;
+  if (m == WM_KEYDOWN && stopKey == w && (l & (1 << 30)) != 0) return 0;
+  if (g.autoStartAt != 0 && launchflow::IsPress(m)) {
+    const bool only = launchflow::OnlyStops(m, g.autoStartAt);
+    CancelAutoStart();
+    if (only) {
+      stopKey = w;
+      WakeTimer();
+      return 0;
+    }
+  }
   switch (m) {
     case WM_NCCALCSIZE:
       if (w) return 0;  // the whole window is client area: the launcher draws its own title bar
@@ -7696,6 +7756,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           Play();
         }
       }
+      if (g.updWaiting && !hp2::GameRunning(g.game)) OnUpdateInstalled(0);
       if (g.wizard && g.step == Step::Disc && Clock() - g.drivesAt > 2.0) {  // the disc appears when it is inserted/mounted
         auto drives = FindDiscDrives();
         g.drivesAt = Clock();
@@ -8358,7 +8419,7 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; int oobe = 0; };  // oobe: 1 the first-run flow (a valid disc), 2 the same on a 120 Hz display  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
-      {L"home-classic", false, Step::Welcome, Page::Home}, {L"home-problem", false, Step::Welcome, Page::Home}, {L"home-classic-problem", false, Step::Welcome, Page::Home}, {L"home-prepare", false, Step::Welcome, Page::Home},
+      {L"home-classic", false, Step::Welcome, Page::Home}, {L"home-problem", false, Step::Welcome, Page::Home}, {L"home-classic-problem", false, Step::Welcome, Page::Home}, {L"home-problem-backup", false, Step::Welcome, Page::Home}, {L"home-classic-problem-backup", false, Step::Welcome, Page::Home}, {L"home-prepare", false, Step::Welcome, Page::Home},
       {L"home", false, Step::Welcome, Page::Home},          {L"display", false, Step::Welcome, Page::Display}, {L"performance", false, Step::Welcome, Page::Performance}, {L"audio", false, Step::Welcome, Page::Audio}, {L"launcher", false, Step::Welcome, Page::Launcher}, {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"screenshots-selected", false, Step::Welcome, Page::Screenshots}, {L"screenshots-delete-armed", false, Step::Welcome, Page::Screenshots},
@@ -8428,6 +8489,9 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       const std::wstring nm = s.name;
       if (nm.rfind(L"home-classic", 0) == 0) g.cfg.layout = 1;
       if (nm.find(L"-problem") != std::wstring::npos) g.problem = i18n::F(L"The game stopped: {0}", {L"the graphics driver stopped responding"});
+      if (nm.find(L"-problem-backup") != std::wstring::npos)
+        g.problem = i18n::F(L"Your saves could not be backed up: {0}",
+                            {ProblemText(L"A copy does not match its original: BASLUS-20362HP2\\BASLUS-20362HP2")});
       if (nm == L"home-prepare") g.pkg = Pkg::Stale;
     }
     ApplyTheme();
@@ -8851,6 +8915,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     userdata::MigrateFirstRun(migration);
   }
   g.cfg = LoadConfig(g.paths);
+  if (!selftest && !screenshot) BackupAtVersionChange();
   g.env = ui::ReadEnv();  // light / dark and the accent as Windows says now (System UI, Auto)
   ApplyTheme();
   {

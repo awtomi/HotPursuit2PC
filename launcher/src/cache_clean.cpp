@@ -14,10 +14,7 @@ std::wstring Lower(std::wstring s) {
   return s;
 }
 
-bool CacheExtension(const fs::path& f) {
-  const std::wstring e = Lower(f.extension().wstring());
-  return e == L".bin" || e == L".tmp" || e == L".part" || e == L".zip" || e == L".exe";
-}
+bool UpdateFile(const fs::path& f) { return hp2storage::IsUpdateDownload(f.filename().wstring()); }  // (not a program unzipped there)
 
 struct Place {
   const hp2storage::RelDir* dir;  // the shared list (storage.h), same order as the labels below
@@ -30,7 +27,7 @@ bool ShaderFile(const fs::path& f) {
 }
 const Place kPlaces[] = {
     {&hp2storage::kCacheDirs[0], L"Shader cache", ShaderFile},
-    {&hp2storage::kCacheDirs[1], L"Update downloads", CacheExtension},
+    {&hp2storage::kCacheDirs[1], L"Update downloads", UpdateFile},
 };
 
 bool SamePath(const fs::path& a, const fs::path& b) { return Lower(a.lexically_normal().wstring()) == Lower(b.lexically_normal().wstring()); }
