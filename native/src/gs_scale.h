@@ -907,11 +907,19 @@ inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
 // textures up to 64 rows high: the white box's is 128x64), one rigid group from column 185 on. Letters are never part of it: font sheets
 // have 256 rows or more.
 inline bool SelectCarFont(unsigned /*texW*/, unsigned texH) { return texH > 64; }
+// SelectCarBottomLogo: what scrolls in the strip: a brand logo (tex 64x64, rows 375..397) or a class divider (8x8).
+inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH, float frameH) {
+  const float k = frameH / 448.f;
+  return ((texW == 64 && texH == 64) || (texW == 8 && texH == 8)) && y0 >= 374.f * k && y1 <= 398.f * k;
+}
 inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   if (SelectCarFont(texW, texH)) return false;
   const float s = frameW / 512.f, k = frameH / 448.f;
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  // (a logo or divider is the strip's wherever it has scrolled to: one half out under the '<' starts left of column 185, and the
+  // screen's corner rule took it 64 columns to the left)
+  if (SelectCarBottomLogo(y0, y1, texW, texH, frameH)) return true;
   // (x1 up to 1.25 frames: the off-window logos (463..575 at 512) belong to the group too, so they collapse instead of staying unshifted)
   return x0 >= 185.f * s - 0.5f && x1 <= frameW * 1.25f && y0 >= 364.f * k && y1 <= 420.f * k;
 }
@@ -972,11 +980,6 @@ inline bool SelectCarInfoPanel(float x0, float x1, float y0, float y1, unsigned 
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   const float s = frameW / 512.f, k = frameH / 448.f;
   return texW == 16 && texH == 16 && std::fabs(x0 - 187.f * s) <= 1.f * s && std::fabs(x1 - 289.f * s) <= 1.f * s && y0 >= 371.f * k && y1 <= 399.f * k;
-}
-// SelectCarBottomLogo: a brand logo of the carousel (tex 64x64, rows 375..397).
-inline bool SelectCarBottomLogo(float y0, float y1, unsigned texW, unsigned texH, float frameH) {
-  const float k = frameH / 448.f;
-  return texW == 64 && texH == 64 && y0 >= 374.f * k && y1 <= 398.f * k;
 }
 // The span the carousel's logos show in (pre-shift columns), as in 4:3: from the '<' (194..206) to the '>' (405..416) with the selected
 // brand in the white box (289..314) between them, the outer logos fading under the arrows. The game draws more logos further out.

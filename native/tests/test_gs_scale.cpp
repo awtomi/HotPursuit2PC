@@ -843,6 +843,8 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(bar(290.f, 313.f, 375.f, 397.f, 64, 64) == 64.f);   // the selected brand
   CHECK(bar(289.f, 314.f, 372.f, 398.f, 128, 64) == 64.f);  // the white box around it (a 128x64 picture: it stayed behind once)
   CHECK(bar(557.f, 575.f, 375.f, 397.f, 64, 64) == 64.f);   // (off-window logo past the frame edge: in the group, collapses)
+  CHECK(bar(173.f, 196.f, 375.f, 397.f, 64, 64) == 64.f && bar(150.f, 173.f, 375.f, 397.f, 64, 64) == 64.f && bar(180.f, 189.f, 375.f, 397.f, 8, 8) == 64.f);  // (scrolled out under the '<')
+  CHECK(SelectCarBottomLogo(375.f, 397.f, 8, 8, 448.f) && !SelectCarBottomLogo(375.f, 397.f, 16, 16, 448.f) && !SelectCarBottomLogo(387.f, 406.f, 64, 64, 448.f));
   CHECK(bar(194.f, 206.f, 375.f, 397.f, 16, 16) == 64.f);   // '<'
   CHECK(bar(405.f, 416.f, 375.f, 397.f, 16, 16) == 64.f);   // '>': 32 columns from the edge, as in 4:3
   CHECK(512.f - (416.f + bar(405.f, 416.f, 375.f, 397.f, 16, 16)) == 448.f - 416.f);
