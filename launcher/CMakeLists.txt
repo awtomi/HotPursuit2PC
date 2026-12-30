@@ -128,6 +128,11 @@ if(BUILD_TESTING)
   # "Go straight to the game": what stops the countdown, and when the launcher closes after the game.
   hp2_add_test(test_launch_flow SOURCES tests/test_launch_flow.cpp LIBS user32)
   target_include_directories(test_launch_flow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # The release guard: no final version is packaged as a nightly, nor the other way round.
+  find_program(HP2_PWSH pwsh)
+  if(HP2_PWSH)
+    add_test(NAME test_release_version COMMAND "${HP2_PWSH}" -NoProfile -File "${PROJECT_SOURCE_DIR}/tools/check-release-version.ps1" -SelfTest)
+  endif()
   # No restore of a memory card backup while the game runs.
   hp2_add_test(test_restore_guard SOURCES tests/test_restore_guard.cpp "${PROJECT_SOURCE_DIR}/native/src/i18n.cpp" LIBS user32)
   target_include_directories(test_restore_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${PROJECT_SOURCE_DIR}/native/src")

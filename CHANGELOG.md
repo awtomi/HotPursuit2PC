@@ -14,6 +14,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 ### Changed
 - Car paint textures are no longer sent to Real-ESRGAN (it redrew badges), and a result the model smooths too much is replaced by the classic filter.
 - The release check refuses game textures and texture packs inside packages.
+- The release check refuses a final version whose launcher would call itself a nightly (launcher/nightly.txt still there), a wrong number, and a launcher left from an earlier build.
 
 ### Fixed
 - "PRESS START", the line of text under the menus, "LOADING..." and the memory card messages were soft and unevenly spaced at 1080p and 1440p: they now use the same sharp, even letters as at 4K.
