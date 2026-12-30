@@ -890,14 +890,15 @@ inline float LightStripShift(float stripX0, float stripX1, float frameW) { retur
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
 // SelectCarGridU: the top grid's texture coordinate at column x beside the strip, where `uEdge` is the strip's own on that `edge`. Its
-// lines are 14.3777 texels apart, not a whole number across the picture, so neither a copy nor a mirror of the whole strip meets
-// them: the side shows the part of the strip seven lines further in, and every line stands where the next one is due. `dudx` in the
-// units of u, `texel` one texel in those units. 64 columns are less than seven lines: it never leaves the picture.
-inline constexpr float kSelectCarGridPitch = 14.3777f;
+// 36 lines are about 14.38 texels apart (each up to 2 off), not a whole number across the picture, so neither a copy nor a mirror of
+// the whole strip meets them: the side shows the part of the strip seven lines further in, set so that the first line past the join
+// is one spacing from the last one before it. `dudx` in the units of u, `texel` one texel in those units. 64 columns are less than
+// seven lines: it never leaves the picture.
+inline constexpr float kSelectCarGridPitch = 14.38f, kSelectCarGridInLow = 102.4f, kSelectCarGridInHigh = 99.9f;  // (at u 0, at u 512)
 inline bool SelectCarGridPicture(unsigned texW, unsigned texH) { return texW == 512 && (texH == 384 || texH == 512); }
 inline float SelectCarGridU(float uEdge, float edge, float x, float dudx, float texel, bool left) {
-  const float in = 7.f * kSelectCarGridPitch * texel * (dudx < 0.f ? -1.f : 1.f);
-  return uEdge + (x - edge) * dudx + (left ? in : -in);
+  const bool low = left == (dudx >= 0.f);  // (the join is at the picture's u 0 end)
+  return uEdge + (x - edge) * dudx + (low ? kSelectCarGridInLow : -kSelectCarGridInHigh) * texel;
 }
 // TileU: a texture coordinate that runs on past the quad's edge with the quad's own slope.
 inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }

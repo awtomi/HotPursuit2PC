@@ -1,4 +1,5 @@
 // Internal resolution limits (ADR 0020): the largest scale that fits Direct3D 11's texture size limit.
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -929,15 +930,32 @@ TEST(select_car_empty_turntable_moves_with_the_scene) {
 TEST(select_car_grid_lines_run_on_past_the_band) {
   using namespace gpuscale;
   CHECK(SelectCarGridPicture(512, 384) && SelectCarGridPicture(512, 512) && !SelectCarGridPicture(256, 256));
-  const float P = kSelectCarGridPitch, dudx = 512.f / 384.f;
-  const auto phase = [&](float u) { const float p = std::fmod(u + 100.f * P, P); return std::fmin(p, P - p); };  // (distance to a line, lines at k * P)
+  const float dudx = 512.f / 384.f;
+  const float lines[] = {5.6f, 20.2f, 34.5f, 48.8f, 63.4f, 77.6f, 93.6f, 108.2f, 408.9f, 423.4f, 437.6f, 452.2f, 466.5f, 480.8f, 494.5f, 508.9f};  // (measured)
   for (const bool mirrored : {false, true}) {
     const float d = mirrored ? -dudx : dudx, uL = mirrored ? 512.f : 0.f, uR = mirrored ? 0.f : 512.f;
-    for (float x = 0.f; x <= 64.f; x += 0.5f) {
+    std::vector<float> at;  // the columns of the lines from 0 to 512, the strip's own ones near the joins included
+    for (const float l : lines) {
+      const float strip = 64.f + (l - uL) / d;
+      if (strip >= 64.f && strip <= 448.f) at.push_back(strip);
+      for (const bool left : {true, false}) {
+        const float edge = left ? 64.f : 448.f, u0 = SelectCarGridU(left ? uL : uR, edge, edge, d, 1.f, left), x = edge + (l - u0) / d;
+        if (left ? x >= 0.f && x < 64.f : x > 448.f && x <= 512.f) at.push_back(x);
+      }
+    }
+    std::sort(at.begin(), at.end());
+    int sides = 0;
+    for (std::size_t i = 1; i < at.size(); ++i) {
+      if (at[i - 1] > 100.f && at[i] < 400.f) continue;
+      if (at[i] - at[i - 1] > 100.f) continue;  // (the middle lines are not listed)
+      ++sides;
+      CHECK(std::fabs(at[i] - at[i - 1] - kSelectCarGridPitch / dudx) < 1.3f);  // the texture's own unevenness, no more
+      if ((at[i - 1] < 64.f && at[i] >= 64.f) || (at[i - 1] <= 448.f && at[i] > 448.f)) CHECK(std::fabs(at[i] - at[i - 1] - kSelectCarGridPitch / dudx) < 0.2f);  // the joins
+    }
+    CHECK(sides >= 17);
+    for (float x = 0.f; x <= 64.f; x += 0.5f) {  // inside the picture: no wrap, no clamp
       const float u = SelectCarGridU(uL, 64.f, x, d, 1.f, true), w = SelectCarGridU(uR, 448.f, 448.f + x, d, 1.f, false);
-      CHECK(u >= 0.f && u <= 512.f && w >= 0.f && w <= 512.f);  // inside the picture: no wrap, no clamp
-      CHECK(std::fabs(phase(u) - phase(uL + (x - 64.f) * d)) < 0.01f);  // the lines are where the strip's own spacing puts them
-      CHECK(std::fabs(phase(w) - phase(uR + x * d)) < 0.01f);
+      CHECK(u >= 0.f && u <= 512.f && w >= 0.f && w <= 512.f);
     }
   }
   // the same in STQ units (one texel = q / 512)
