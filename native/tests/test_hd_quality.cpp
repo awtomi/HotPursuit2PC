@@ -81,6 +81,13 @@ TEST(should_retry_matrix) {
   }
   const Entry ok = E("A-64x64", 4, "glyph", "ok", "cpu");
   CHECK(!ShouldRetry(&ok, 4, 64, 64));  // glyph / few-colour / flat are not low
+  Entry few = E("A-64x64", 4, "fewcolour", "ok", "cpu");
+  CHECK(!ShouldRetry(&few, 4, 64, 64));  // made by this version
+  few.encoder = "texup-0.5.5";
+  CHECK(ShouldRetry(&few, 4, 64, 64));   // may be banded: once more
+  Entry oldGlyph = ok;
+  oldGlyph.encoder = "texup-0.5.5";
+  CHECK(!ShouldRetry(&oldGlyph, 4, 64, 64));  // other classes are not touched
   const Entry low = E("A-64x64", 4, "photo", "low", "cpu");
   CHECK(ShouldRetry(&low, 4, 64, 64));
   const Entry tiny = E("A-8x64", 4, "cpu-tiny", "low", "cpu");

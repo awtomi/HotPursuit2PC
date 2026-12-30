@@ -353,7 +353,29 @@ float Narrow(float x, float width) {
 
 }  // namespace
 
+namespace {
+// More than kFewRealColours distinct visible colours (alpha apart): shading, not flat art. A dark ramp's steps are all within
+// kFewRadius of a few seeds (0..47 merged into four), and rendered as flat art it came out as bands.
+constexpr std::size_t kFewRealColours = 32;
+bool TooManyColours(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h) {
+  const std::size_t count = static_cast<std::size_t>(w) * h;
+  if (bgra.size() < count) return false;  // (BuildFew refuses it)
+  std::array<std::uint32_t, kFewRealColours> seen{};
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    if ((bgra[i] >> 24) < kFewAlphaCut) continue;
+    const std::uint32_t c = bgra[i] & 0xFFFFFFu;
+    const auto end = seen.begin() + static_cast<std::ptrdiff_t>(n);
+    if (std::find(seen.begin(), end, c) != end) continue;
+    if (n == kFewRealColours) return true;
+    seen[n++] = c;
+  }
+  return false;
+}
+}  // namespace
+
 bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours) {
+  if (TooManyColours(bgra, w, h)) return false;
   FewPalette pal;
   std::vector<std::int8_t> idx;
   return BuildFew(bgra, w, h, maxColours, pal, idx);
@@ -758,7 +780,7 @@ bool UpscaleFewColour(const std::vector<std::uint32_t>& bgra, std::uint32_t w, s
   if (scale < 2 || scale > 8 || w == 0 || h == 0 || static_cast<std::uint64_t>(w) * h * scale * scale > kFewMaxOut) return false;
   FewPalette pal;
   std::vector<std::int8_t> idx;
-  if (!BuildFew(bgra, w, h, kFewMax, pal, idx)) return false;
+  if (TooManyColours(bgra, w, h) || !BuildFew(bgra, w, h, kFewMax, pal, idx)) return false;
   RenderFew(bgra, w, h, scale, pal, idx, out);
   return true;
 }

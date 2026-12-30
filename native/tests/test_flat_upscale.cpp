@@ -42,6 +42,22 @@ TEST(gate_accepts_a_glyph_and_rejects_a_gradient) {
   CHECK_EQ(keep.size(), 3u);  // untouched when not applicable
 }
 
+// The empty Select Car platform: an opaque dark ramp. Its 48 greys are within reach of four seeds, which gave four flat bands.
+TEST(gate_rejects_an_opaque_dark_ramp) {
+  std::vector<std::uint32_t> ramp(48 * 16);
+  for (std::size_t i = 0; i < ramp.size(); ++i) ramp[i] = 0xFF000000u | static_cast<std::uint32_t>(i % 48) * 0x010101u;  // 0..47
+  CHECK(!texup::IsFewColourFlat(ramp, 48, 16));
+  std::vector<std::uint32_t> keep = {1};
+  CHECK(!texup::UpscaleFewColour(ramp, 48, 16, 4, keep));
+  CHECK_EQ(keep.size(), 1u);
+  const std::vector<std::uint32_t> big = texup::Upscale(ramp, 48, 16, 4, texup::Filter::Lanczos);  // what the tool does instead
+  int step = 0;
+  for (std::size_t x = 8; x < 184; ++x) step = std::max(step, Dist(big[8 * 192 + x], big[8 * 192 + x - 1]));
+  CHECK(step <= 2);  // no step of a band
+  for (std::uint32_t& v : ramp) v = 0xFF000000u | (v & 0xFFu) / 2 * 0x010101u;  // 24 colours: still flat art
+  CHECK(texup::IsFewColourFlat(ramp, 48, 16));
+}
+
 TEST(gate_ignores_faint_alpha_and_merges_noise) {
   std::vector<std::uint32_t> t = TwoColourGlyph();
   t[0] = 0x0F123456u;                 // alpha 15: not art

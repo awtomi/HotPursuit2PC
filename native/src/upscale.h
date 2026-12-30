@@ -50,7 +50,8 @@ struct KindStats {
 Kind Classify(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, KindStats* stats = nullptr);
 
 // Few-colour flat art (fonts, icons, logos): true when the texels with alpha >= 16 hold at most `maxColours` (1..8) distinct colours
-// once near-duplicates (within 16 per channel: dither, compression noise) are merged; alpha is coverage, not a colour. Empty
+// once near-duplicates (within 16 per channel: dither, compression noise) are merged; alpha is coverage, not a colour. More than
+// 32 distinct colours before the merge is shading (a dark ramp merges into a few and would come out as bands): false. Empty
 // (everything transparent) is not applicable.
 bool IsFewColourFlat(const std::vector<std::uint32_t>& bgra, std::uint32_t w, std::uint32_t h, int maxColours = 8);
 // Vector-style enlargement of such art (`scale` 2..8): each palette colour's coverage mask (alpha-weighted, 1x) is enlarged

@@ -31,7 +31,9 @@
 namespace hdquality {
 
 inline constexpr const char* kHeader = "# hp2-quality v1";
-inline constexpr const char* kEncoderVersion = "texup-0.5.5";
+inline constexpr const char* kEncoderVersion = "texup-0.5.6";
+// The first version that keeps smooth dark pictures out of the few-colour class (upscale.cpp, kFewRealColours).
+inline constexpr const char* kFewColourFixedIn = "texup-0.5.6";
 
 struct Entry {
   std::string key;
@@ -162,6 +164,8 @@ inline bool ShouldRetry(const Entry* e, std::uint32_t targetScale, std::uint32_t
   if (!e) return true;
   if (e->scale < TargetFor(*e, targetScale)) return true;
   if (e->result == "lanczos-fallback" || e->result == "rejected" || e->result == "missing") return true;
+  // a few-colour result of an earlier version may be banded: made again once (the new record carries this version)
+  if (e->cls == "fewcolour" && e->encoder < kFewColourFixedIn) return true;
   if (e->result == "low") return !(e->cls == "cpu-tiny" && (origW < 16 || origH < 16));
   return false;
 }
