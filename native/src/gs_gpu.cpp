@@ -4003,6 +4003,33 @@ void QueueStrip(const State& st, const GpuVertex* g, int n, float xa, float xb, 
   g_strips.push_back(s);
 }
 
+// The band [x0, x1] beside a quad (or a triangle) that ends on column `edge`: one quad from the vertices on that edge, so its colours
+// are the edge's, top to bottom, flat across; `at(vertex, x)` sets what changes with x. A triangle with one vertex there adds none
+// (the other half of its quad does).
+template <class At>
+void QueueSide(const State& st, const GpuVertex* g, int n, float edge, float x0, float x1, At&& at) {
+  for (int t = 0; t + 2 < n; t += 3) {
+    const GpuVertex* e[3];
+    int k = 0;
+    for (int i = 0; i < 3; ++i)
+      if (std::fabs(g[t + i].x - edge) <= 0.5f) e[k++] = &g[t + i];
+    if (k != 2) continue;
+    const auto corner = [&](const GpuVertex* from, float x) {
+      GpuVertex v = *from;
+      v.x = x;
+      at(v, x);
+      return v;
+    };
+    Strip s;
+    s.st = st;
+    s.st.scissor = (s.st.scissor & ~0x07FF07FFull) | (511ull << 16);
+    s.n = 6;
+    s.v[0] = corner(e[0], x0); s.v[1] = corner(e[0], x1); s.v[2] = corner(e[1], x0);
+    s.v[3] = s.v[1]; s.v[4] = corner(e[1], x1); s.v[5] = s.v[2];
+    g_strips.push_back(s);
+  }
+}
+
 // Whether the edge a quad is extended from is flat across x: the texture column at that edge (over the rows the quad shows) is one
 // colour, so repeating it looks like more of the same (panels, rules, header bars); a picture's edge would smear. An untextured
 // quad, or one whose texture coordinate does not change along x, is always flat.
@@ -4749,28 +4776,23 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     return true;
   }
   if (tex.pix && ((st.prim >> 4) & 1) && gpuscale::SelectCarTopStrip(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {
-    // side copies: translated by one strip width with U running on (repeat), not mirrored: the grid's vertical lines continue unbroken
+    // the sides: the grid's lines run on at their own spacing, in the brightness the strip has at that edge (gpuscale::SelectCarGridU)
     const bool fst = ((st.prim >> 8) & 1) != 0;
     int lo = 0, hi = 0;
     for (int i = 1; i < n; ++i) { if (g[i].x < g[lo].x) lo = i; if (g[i].x > g[hi].x) hi = i; }
-    const float dudx = xb - xa > 0.01f ? ((fst ? g[hi].u - g[lo].u : g[hi].s - g[lo].s) / (xb - xa)) : 0.f;
-    for (int side = 0; side < 2; ++side) {
-      Strip c;
-      c.st = st;
-      c.n = n;
-      c.st.clamp &= ~3ull;  // (WMS = REPEAT)
-      const float edge = side == 0 ? xa : xb;
-      const float tdx = gpuscale::SelectCarTileDx(xa, xb, side == 0);
-      for (int i = 0; i < n; ++i) {
-        c.v[i] = g[i];
-        c.v[i].x = g[i].x + tdx;
-        if (fst) c.v[i].u = gpuscale::TileU(g[i].u, tdx, dudx);
-        else c.v[i].s = gpuscale::TileU(g[i].s, tdx, dudx);
-      }
-      const std::uint64_t cut = static_cast<std::uint64_t>(std::max(0.f, std::floor(edge + 0.5f)));
-      c.st.scissor = (c.st.scissor & ~0x07FF07FFull) | (side == 0 ? (cut ? cut - 1 : 0) << 16 : (cut | (511ull << 16)));
-      g_strips.push_back(c);
+    const float dudx = (fst ? g[hi].u - g[lo].u : g[hi].s - g[lo].s) / (xb - xa);
+    const float texel = fst ? 1.f : g[lo].q / static_cast<float>(1u << ((st.tex0 >> 26) & 15));
+    const bool lines = gpuscale::SelectCarGridPicture(tex.w, tex.h);  // (another picture: it only repeats)
+    State side = st;
+    if (!lines) side.clamp &= ~3ull;  // (WMS = REPEAT)
+    for (const bool left : {true, false}) {
+      const float edge = left ? xa : xb, seam = gpuscale::StripSeamX(xa, xb, !left);
+      QueueSide(side, g, n, edge, left ? 0.f : seam, left ? seam : 512.f, [&](GpuVertex& v, float x) {
+        float& u = fst ? v.u : v.s;
+        u = lines ? gpuscale::SelectCarGridU(u, edge, x, dudx, texel, left) : gpuscale::TileU(u, x - edge, dudx);
+      });
     }
+    st.scissor = (st.scissor & ~0x07FF07FFull) | std::max<std::uint64_t>(st.scissor & 0x7FF, 64) | (std::min<std::uint64_t>((st.scissor >> 16) & 0x7FF, 447) << 16);
   }
   return false;
 }

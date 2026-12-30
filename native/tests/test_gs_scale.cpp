@@ -896,7 +896,6 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarPodiumEdge(0.f, 237.5f, 512.f) == -1 && SelectCarPodiumEdge(439.2f, 511.9f, 512.f) == 1);
   CHECK(SelectCarPodiumEdge(378.9f, 463.9f, 512.f) == 0);
   // top strip side copies: translated by one width, U runs on with the same slope (phase continues)
-  CHECK(SelectCarTileDx(64.f, 448.f, true) == -384.f && SelectCarTileDx(64.f, 448.f, false) == 384.f);
   const float dudx = 1024.f / 384.f;
   CHECK(std::fabs(TileU(1024.f, 384.f, dudx) - 2048.f) < 1e-3f);  // right copy starts where the strip's U ends
   CHECK(std::fabs(TileU(0.f, -384.f, dudx) + 1024.f) < 1e-3f);
@@ -908,6 +907,24 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
 }
 
 // Bottom left of Select Car: pieces as logged (Help on Select Car; the now-playing box on the main menu, which is the same box).
+TEST(select_car_grid_lines_run_on_past_the_band) {
+  using namespace gpuscale;
+  CHECK(SelectCarGridPicture(512, 384) && SelectCarGridPicture(512, 512) && !SelectCarGridPicture(256, 256));
+  const float P = kSelectCarGridPitch, dudx = 512.f / 384.f;
+  const auto phase = [&](float u) { const float p = std::fmod(u + 100.f * P, P); return std::fmin(p, P - p); };  // (distance to a line, lines at k * P)
+  for (const bool mirrored : {false, true}) {
+    const float d = mirrored ? -dudx : dudx, uL = mirrored ? 512.f : 0.f, uR = mirrored ? 0.f : 512.f;
+    for (float x = 0.f; x <= 64.f; x += 0.5f) {
+      const float u = SelectCarGridU(uL, 64.f, x, d, 1.f, true), w = SelectCarGridU(uR, 448.f, 448.f + x, d, 1.f, false);
+      CHECK(u >= 0.f && u <= 512.f && w >= 0.f && w <= 512.f);  // inside the picture: no wrap, no clamp
+      CHECK(std::fabs(phase(u) - phase(uL + (x - 64.f) * d)) < 0.01f);  // the lines are where the strip's own spacing puts them
+      CHECK(std::fabs(phase(w) - phase(uR + x * d)) < 0.01f);
+    }
+  }
+  // the same in STQ units (one texel = q / 512)
+  CHECK(std::fabs(SelectCarGridU(0.f, 64.f, 32.f, dudx / 512.f, 1.f / 512.f, true) * 512.f - SelectCarGridU(0.f, 64.f, 32.f, dudx, 1.f, true)) < 1e-2f);
+}
+
 TEST(select_car_song_box_and_help_keep_the_left_margin) {
   using namespace gpuscale;
   const auto corner = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h, float box) { return SelectCarLeftCornerShift(x0, x1, y0, y1, w, h, box, 512.f, 448.f); };

@@ -19,6 +19,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - "PRESS START", the line of text under the menus, "LOADING..." and the memory card messages were soft and unevenly spaced at 1080p and 1440p: they now use the same sharp, even letters as at 4K.
 - Select Car at 16:9: the manufacturer logos fade out under the left arrow as in the original, instead of being cut off while still bright.
 - Select Car at 16:9: the brand strip, its arrows and the "Cars Unlocked / NFS Points" line keep their 4:3 distance to the right edge, and the orange divider between car classes no longer disappears behind a logo.
+- Select Car at 16:9: the grid along the top keeps its line spacing and brightness out to both edges.
 - Select Car at 16:9: the now-playing box and Help stay at the left edge while a song's name shows (they jumped to the old 4:3 border).
 - Select Car: Square (X on an Xbox controller) opens the car's figures; one press opened and closed them at once, so only the voice was heard.
 - Select Car at 16:9: the car's figures (Square / X) stay in one piece in the middle; their letters were drawn beside their bars.

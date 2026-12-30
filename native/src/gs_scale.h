@@ -889,9 +889,17 @@ inline float LightStripShift(float stripX0, float stripX1, float frameW) { retur
 // SelectCarMirrorX: the x of a vertex of the top strip's mirrored copy. The axis is the centre of the band's edge column (edge - 0.5 on
 // the right, edge + 0.5 on the left), not the column boundary, so the edge column is not repeated (that doubled the grid line).
 inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (left ? edge + 0.5f : edge - 0.5f) - x; }
-// SelectCarTileDx / TileU: the top strip's side copies are TRANSLATED by one strip width (not mirrored) and their U keeps running with
-// the strip's own slope (repeat wrap), so the grid's vertical lines continue across the join without a cut or a reversed phase.
-inline float SelectCarTileDx(float xa, float xb, bool left) { return left ? -(xb - xa) : (xb - xa); }
+// SelectCarGridU: the top grid's texture coordinate at column x beside the strip, where `uEdge` is the strip's own on that `edge`. Its
+// lines are 14.3777 texels apart, not a whole number across the picture, so neither a copy nor a mirror of the whole strip meets
+// them: the side shows the part of the strip seven lines further in, and every line stands where the next one is due. `dudx` in the
+// units of u, `texel` one texel in those units. 64 columns are less than seven lines: it never leaves the picture.
+inline constexpr float kSelectCarGridPitch = 14.3777f;
+inline bool SelectCarGridPicture(unsigned texW, unsigned texH) { return texW == 512 && (texH == 384 || texH == 512); }
+inline float SelectCarGridU(float uEdge, float edge, float x, float dudx, float texel, bool left) {
+  const float in = 7.f * kSelectCarGridPitch * texel * (dudx < 0.f ? -1.f : 1.f);
+  return uEdge + (x - edge) * dudx + (left ? in : -in);
+}
+// TileU: a texture coordinate that runs on past the quad's edge with the quad's own slope.
 inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
 
 // SelectCarBottomBar: the brand strip (logos, both arrows, the class dividers, the white box, the shade over the logos: rows 372..398,
