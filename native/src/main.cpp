@@ -3063,8 +3063,9 @@ void CarInfoLog() {
   static const bool on = [] { const char* e = std::getenv("HP2_CARINFO_LOG"); return e && std::atoi(e) != 0; }();
   static int lines = 0;
   if (!on || lines >= 400) return;
-  std::uint32_t object = 0, node = Rd<std::uint32_t>(0x002F9530);
-  for (int i = 0; i < 128 && node && node % 4 == 0 && InRam(node, 24); ++i, node = Rd<std::uint32_t>(node))
+  constexpr std::uint32_t kHead = 0x002F9530;  // (a ring: the last node points back to it)
+  std::uint32_t object = 0, node = Rd<std::uint32_t>(kHead);
+  for (int i = 0; i < 128 && node && node != kHead && node % 4 == 0 && InRam(node, 24); ++i, node = Rd<std::uint32_t>(node))
     if (Rd<std::uint32_t>(node + 8) == 33) { object = Rd<std::uint32_t>(node + 20); break; }
   if (object % 4 != 0 || !object || !InRam(object, 108)) object = 0;
   struct View { std::uint32_t object = 0, open = 0; float fade = 0, target = 0; bool operator==(const View&) const = default; } now;
