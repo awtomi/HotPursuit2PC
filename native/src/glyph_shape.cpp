@@ -650,6 +650,41 @@ class Polygon {
     }
   }
 
+  // A rounding much longer on one side than on the other is mostly no rounding but a short straight edge that Simplify() took for one
+  // (a leg that kicks out at the foot). The edge goes back in, with sharp corners, where that is as close to the picture: the atlas's
+  // letters end their strokes in straight cuts.
+  void Unround() {
+    constexpr double kUneven = 3.0, kLeast = 4.0, kTie = 1.03;
+    Improve(5);
+    for (int l = 0; l < Count(loops); ++l)
+      for (int i = 0; i < Count(At(loops, l)); ++i) {
+        const Edge x = At(At(loops, l), i);
+        const double a = std::abs(x.a), b = std::abs(x.b);
+        if (std::max(a, b) < kLeast || std::max(a, b) < kUneven * std::min(a, b)) continue;
+        Polygon g = Copy();
+        Edges& E = At(g.loops, l);
+        Trace(E, nullptr, 1);
+        const Edge& next = At(E, (i + 1) % Count(E));
+        const P2 v = At(E, i).e;
+        // (the curve leaves its two edges slowly: the straight edge in its place is shorter)
+        const P2 from = v - At(E, i).Dir() * (a * .75), to = v + next.Dir() * (b * .75), mid = (from + to) * .5;
+        Edge n;
+        n.kind = 2;
+        n.rx = mid.x;
+        n.ry = mid.y;
+        n.ang = std::atan2(to.y - from.y, to.x - from.x);
+        At(E, i).a = At(E, i).b = 0;
+        E.insert(E.begin() + i + 1, n);
+        if (!g.Valid()) continue;
+        g.Improve(25);
+        if (g.rms > rms * kTie) continue;
+        loops = std::move(g.loops);
+        rms = g.rms;
+        ++i;
+      }
+    Improve(1);
+  }
+
   // Corners rounded by less than `below` between level and upright edges become sharp; with `acute`, pointed ones too.
   void Sharpen(double below, bool acute) {
     for (Edges& E : loops)
@@ -982,6 +1017,7 @@ Loops FitPolygon(const Cell& cell, double slant, double& rms, int& edges) {
   p.Simplify(8);
   p.cutMax = 9;
   p.Simplify(25);
+  p.Unround();
   rms = p.rms;
   edges = p.EdgeCount();
   return p.Outline(12);
@@ -1259,7 +1295,7 @@ void MakeGaps(FontData& f, const std::vector<double>& baseline, const std::vecto
 }
 
 // ---- the store: 'HP2G', version, checksum of the rest, atlas cells' checksum, count; per letter: shape, loops, points ----
-constexpr std::uint32_t kStoreMagic = 0x47325048u, kStoreVersion = 1;
+constexpr std::uint32_t kStoreMagic = 0x47325048u, kStoreVersion = 2;  // 2: the feet of R, K and k
 std::uint32_t Checksum(const void* data, std::size_t n) {
   std::uint32_t h = 2166136261u;
   const auto* p = static_cast<const std::uint8_t*>(data);
@@ -1350,6 +1386,7 @@ void FitItalic(FontData& f, const std::vector<Cell>& cells, const std::vector<in
     p.Simplify(8);
     p.cutMax = 9;
     p.Simplify(25);
+    p.Unround();
     const Polygon saved = p;
     p.Sharpen(2.0, true);
     p.Improve(10);
