@@ -900,6 +900,14 @@ inline float SelectCarGridU(float uEdge, float edge, float x, float dudx, float 
   const bool low = left == (dudx >= 0.f);  // (the join is at the picture's u 0 end)
   return uEdge + (x - edge) * dudx + (low ? kSelectCarGridInLow : -kSelectCarGridInHigh) * texel;
 }
+// SelectCarGridSeam: the column where the side takes over from the strip. The picture's last texels at u 512 are cut out (alpha down to
+// 0, at the screen's edge in 4:3; a dark notch in every line here), so there the side starts three columns early, under the last
+// vertical line (its own line falls on that one), where the thicker line pieces of that cell end too.
+inline constexpr float kSelectCarGridTrim = 3.f;
+inline float SelectCarGridSeam(float seam, float dudx, bool left) {
+  if (left == (dudx >= 0.f)) return seam;  // (the join at u 0 is whole)
+  return left ? seam + kSelectCarGridTrim : seam - kSelectCarGridTrim;
+}
 // TileU: a texture coordinate that runs on past the quad's edge with the quad's own slope.
 inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
 

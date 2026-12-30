@@ -965,6 +965,11 @@ TEST(select_car_grid_lines_run_on_past_the_band) {
       CHECK(u >= 0.f && u <= 512.f && w >= 0.f && w <= 512.f);
     }
   }
+  // the end at u 512 is cut out in the picture: the side starts under the last line, and has its own line where that one is
+  CHECK(SelectCarGridSeam(448.f, dudx, false) == 445.f && SelectCarGridSeam(64.f, dudx, true) == 64.f);
+  CHECK(SelectCarGridSeam(448.f, -dudx, false) == 448.f && SelectCarGridSeam(64.f, -dudx, true) == 67.f);
+  const float own = 64.f + 508.9f / dudx, other = 448.f + (408.9f - SelectCarGridU(512.f, 448.f, 448.f, dudx, 1.f, false)) / dudx;
+  CHECK(std::fabs(own - other) < 0.2f && own > 445.f && own < 446.f);
   // the same in STQ units (one texel = q / 512)
   CHECK(std::fabs(SelectCarGridU(0.f, 64.f, 32.f, dudx / 512.f, 1.f / 512.f, true) * 512.f - SelectCarGridU(0.f, 64.f, 32.f, dudx, 1.f, true)) < 1e-2f);
 }

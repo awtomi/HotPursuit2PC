@@ -4854,14 +4854,17 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     const bool lines = gpuscale::SelectCarGridPicture(tex.w, tex.h);  // (another picture: it only repeats)
     State side = st;
     if (!lines) side.clamp &= ~3ull;  // (WMS = REPEAT)
+    float from = 64.f, to = 448.f;  // the columns the strip itself keeps
     for (const bool left : {true, false}) {
-      const float edge = left ? xa : xb, seam = gpuscale::StripSeamX(xa, xb, !left);
+      const float edge = left ? xa : xb, seam = lines ? gpuscale::SelectCarGridSeam(gpuscale::StripSeamX(xa, xb, !left), dudx, left) : gpuscale::StripSeamX(xa, xb, !left);
+      if (lines) (left ? from : to) = seam;
       QueueSide(side, g, n, edge, left ? 0.f : seam, left ? seam : 512.f, [&](GpuVertex& v, float x) {
         float& u = fst ? v.u : v.s;
         u = lines ? gpuscale::SelectCarGridU(u, edge, x, dudx, texel, left) : gpuscale::TileU(u, x - edge, dudx);
       });
     }
-    st.scissor = (st.scissor & ~0x07FF07FFull) | std::max<std::uint64_t>(st.scissor & 0x7FF, 64) | (std::min<std::uint64_t>((st.scissor >> 16) & 0x7FF, 447) << 16);
+    st.scissor = (st.scissor & ~0x07FF07FFull) | std::max<std::uint64_t>(st.scissor & 0x7FF, static_cast<std::uint64_t>(from)) |
+                 (std::min<std::uint64_t>((st.scissor >> 16) & 0x7FF, static_cast<std::uint64_t>(to) - 1) << 16);
   }
   return false;
 }
