@@ -4677,6 +4677,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
+  if (gpuscale::SelectCarInfoPanel(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH)) return true;  // (centred: stays where it is)
   // (a2) the brand strip and the line under it: rigid, at their 4:3 distance from the right edge
   if (const float dt = gpuscale::SelectCarCountersShift(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH); dt != 0.f) {
     for (int i = 0; i < n; ++i) g[i].x += dt;  // ("Cars Unlocked / NFS Points", letter by letter)

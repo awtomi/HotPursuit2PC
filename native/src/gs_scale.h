@@ -924,6 +924,16 @@ inline float SelectCarCountersShift(float x0, float x1, float y0, float y1, unsi
   const bool letter = SelectCarFont(texW, texH) && x1 - x0 <= 32.f * s;
   return letter && x0 >= 200.f * s && x1 <= 456.f * s && y0 >= 404.f * k && y1 <= 430.f * k ? ShiftRightKeepMargin(frameW * 0.875f, frameW) : 0.f;
 }
+// SelectCarInfoPanel: the car's figures (Square: Top Speed, 0-60, Power), shown in place of the strip: letters of the 128x256 font
+// (columns 185..320, rows 366..418) over three bars (16x16, columns 184..322). It is centred in 4:3, so it is never moved.
+inline bool SelectCarInfoPanel(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (texW == 128 && texH == 256) return x0 >= 184.f * s && x1 <= 330.f * s && y0 >= 364.f * k && y1 <= 420.f * k;
+  return texW == 16 && texH == 16 && std::fabs(x0 - 184.f * s) <= s && std::fabs(x1 - 322.f * s) <= s && y1 - y0 >= 13.f * k && y1 - y0 <= 15.f * k &&
+         y0 >= 368.f * k && y1 <= 417.f * k;
+}
 // SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16).
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   const float s = frameW / 512.f, k = frameH / 448.f;

@@ -860,6 +860,16 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(line(166.f, 173.f, 408.f, 427.f, 128, 256) == 0.f && line(113.f, 120.f, 402.f, 424.f, 256, 256) == 0.f);
   CHECK(line(215.f, 218.f, 398.f, 417.f, 128, 256) == 0.f && line(280.f, 286.f, 399.f, 418.f, 128, 256) == 0.f);
   CHECK(line(290.f, 313.f, 375.f, 397.f, 64, 64) == 0.f && line(209.f, 217.f, 407.f, 426.f, 16, 16) == 0.f);
+  // the info panel (Square), every logged row of it: letters and bars stay together
+  const auto info = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h) { return SelectCarInfoPanel(x0, x1, y0, y1, w, h, 512.f, 448.f); };
+  CHECK(info(185.f, 193.f, 366.f, 385.f, 128, 256) && info(314.f, 320.f, 366.f, 385.f, 128, 256));
+  CHECK(info(185.f, 191.f, 383.f, 402.f, 128, 256) && info(304.f, 310.f, 383.f, 402.f, 128, 256));
+  CHECK(info(185.f, 192.f, 398.f, 417.f, 128, 256) && info(308.f, 314.f, 399.f, 418.f, 128, 256));
+  CHECK(info(184.f, 322.f, 369.f, 383.f, 16, 16) && info(184.f, 322.f, 386.f, 400.f, 16, 16) && info(184.f, 322.f, 402.f, 416.f, 16, 16));
+  CHECK(info(370.f, 386.f, 738.f, 770.f, 128, 256) == false);  // (left of the panel at 1024)
+  CHECK(!info(290.f, 313.f, 375.f, 397.f, 64, 64) && !info(194.f, 206.f, 375.f, 397.f, 16, 16) && !info(258.f, 267.f, 375.f, 397.f, 8, 8));
+  CHECK(!info(187.f, 289.f, 372.f, 398.f, 16, 16) && !info(63.f, 187.f, 372.f, 398.f, 16, 16) && !info(314.f, 422.f, 372.f, 398.f, 16, 16));
+  CHECK(!info(209.f, 217.f, 407.f, 426.f, 128, 256));  // "Cars Unlocked"
   // segment 187..289 (16x16): only that piece; logos 64x64 rows 375..397
   CHECK(SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
   CHECK(!SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 64, 64, 512.f, 448.f));
