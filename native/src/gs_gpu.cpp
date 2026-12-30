@@ -502,7 +502,10 @@ float4 GlyphShape(float2 st, float2 fw) {
   const float d = lerp(lerp(GlyphDistance(p), GlyphDistance(p + int2(1, 0)), w.x), lerp(GlyphDistance(p + int2(0, 1)), GlyphDistance(p + int2(1, 1)), w.x), w.y);
   const float ppt = samples / sqrt(fw.x * fw.y);  // output pixels a texel
   const float g = floor(222.0 * saturate(d * ppt + 0.5) + 0.5);
-  return float4(g, g, g, floor(saturate((d + outline) * ppt + 0.5) * fontc.y + 0.5));
+  // Few pixels a texel: up to half a pixel more outline, so two neighbours' outlines meet instead of leaving a grey line of background.
+  // (The distances end 3 texels out: no wider than what leaves nothing there, or the whole quad would show.)
+  const float seal = max(min(0.5 * saturate((1.9 - ppt) / 0.3), (3.0 - outline) * ppt - 0.55), 0.0);
+  return float4(g, g, g, floor(saturate((d + outline) * ppt + 0.5 + seal) * fontc.y + 0.5));
 }
 struct POut { float4 c : SV_Target0; float4 f : SV_Target1; };
 POut PS(VOut i) {
@@ -5048,6 +5051,25 @@ void SettleText() {
   }
   g_text.letters.clear();
 }
+// A menu quad of a font atlas that is drawn with the old letters although the even ones are ready: why, once a row (12 lines at most).
+void NoteOldLetter(const State& st, const Texture& tex, const GpuVertex* g, int n) {
+  static std::set<std::pair<int, int>> seen;
+  if (seen.size() >= 12 || !(st.scissor & kHudSharpBit) || !tex.pix || tex.w < 128 || tex.h < 256 || !UiFrameNow()) return;
+  const auto it = g_textures.find(tex.pix.get());
+  if (it == g_textures.end() || it->second.sharpFont == 0 || it->second.sharpFont > texup::kSharpFontCount || !g_evenOn.On(it->second.sharpFont - 1)) return;
+  float x0, x1, y0, y1;
+  Bounds(g, n, x0, x1, y0, y1);
+  if (!seen.insert({it->second.sharpFont, static_cast<int>(y0)}).second) return;
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  std::string at;
+  for (int i = 0; i < n && i < 3; ++i) {
+    char line[128];
+    const float q = g[i].q != 0 ? g[i].q : 1.0f;
+    std::snprintf(line, sizeof line, " (%.3f %.3f z %.6f q %.6f u %.4f v %.4f)", g[i].x, g[i].y, g[i].z, g[i].q, fst ? g[i].u : g[i].s / q * tex.w, fst ? g[i].v : g[i].t / q * tex.h);
+    at += line;
+  }
+  DiagNote("old letters: atlas %016llX n %d fst %d text path %d scale %d%s", static_cast<unsigned long long>(texup::kSharpFonts[it->second.sharpFont - 1].hash), n, fst ? 1 : 0, g_textFont, g_scale, at.c_str());
+}
 // Add, for a primitive that may be a letter.
 void AddText(const State& s2, const Texture& tex, const GpuVertex* g, int n) {
   const u64 before = g_drawSerial;
@@ -5143,6 +5165,7 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
   const bool text = g_textFont != 0 && ReadLetter(s2, g, 3, gx0, gx1, gy0, gy1);
+  if (!text) NoteOldLetter(s2, tex, g, 3);
   Limits(s2, tex, g, 3, g);
   SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 3);
   if (text) AddText(s2, tex, g, 3);
@@ -5187,6 +5210,7 @@ void Sprite(const State& st, const Texture& tex, const Vertex& a, const Vertex& 
   HaloLog(st, tex, g);
   SoftHalo(s2, tex, g);
   const bool text = g_textFont != 0 && ReadLetter(s2, g, 6, gx0, gx1, gy0, gy1);
+  if (!text) NoteOldLetter(s2, tex, g, 6);
   Limits(s2, tex, g, 6, g);
   SelectCarTrace(path, s2, tex, gx0, gx1, gy0, gy1, g, 6);
   if (text) AddText(s2, tex, g, 6);

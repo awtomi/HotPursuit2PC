@@ -23,7 +23,8 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
   (`texup::FromNextFrame`, also for the sharp fonts and icons): it used to change inside the first letter, between its two triangles,
   and that letter was torn for one frame.
 - **Fallback.** Anything missing (font, table, a letter that does not fit, a quad that is not a whole letter, too few output
-  pixels a texel, `glyphs::LineShows`: 1.6, less for the fonts with a thick outline, 0.8 for the wide italic; one answer a line) leaves the text as before. The TM sign keeps its atlas picture. `HP2_GLYPH_SHAPES=0` turns the
+  pixels a texel, `glyphs::LineShows`: 1.6, less for the fonts with a thick outline, 0.8 for the wide italic; one answer a line) leaves the text as before; in a
+  menu the log says why (`old letters:`, once a row). Below 1.9 pixels a texel the outline is up to half a pixel wider, so neighbours' outlines meet. The TM sign keeps its atlas picture. `HP2_GLYPH_SHAPES=0` turns the
   change off, `HP2_GLYPH_SPACING=0` only the places; `HP2_FONT_SHARP=0` and `text_sharp=0` (PlayStation 2 Native Edition) include it.
 - **Nothing copyrighted is stored here.** The repository holds numbers only (scales, slants, widths). The fitted italic is kept in the
   player's data folder (`cache\letters.bin`), bound to the atlas by checksum. The launcher makes it as the end of Prepare
