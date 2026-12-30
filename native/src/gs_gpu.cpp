@@ -3915,7 +3915,7 @@ void HudFrameEnd() {
   g_fePrev = g_feCur;
   if (g_feCur >= 10) g_feSeen = g_frames;
   g_feShown = FeActive();
-  g_gridShown = g_gridSeen != 0 && g_frames <= g_gridSeen + 30;  // (a long window: the side bars do not toggle with a page change)
+  g_gridShown = (g_gridSeen != 0 && g_frames <= g_gridSeen + 30) || screenstate::KeepsGamePlaces(g_screenHash);  // (a long window: the side bars do not toggle with a page change)
   g_feCur = 0;
   gpuscale::HudBox runs[16];
   const int k = gpuscale::KeepRuns(g_hudBoxes.data(), static_cast<int>(g_hudBoxes.size()), runs, 16, 512.f);
@@ -4255,7 +4255,7 @@ bool UiAnchor(State& st, const Texture& tex, GpuVertex* g, int n) {
   // HP2_UI_NOSHIFT=1: no +-64 column shift of anything on the title screen (A/B for the top-right "Press Start" artifact).
   static const bool noShiftEnv = std::getenv("HP2_UI_NOSHIFT") != nullptr;
   static const std::uint32_t kTitleShift = screenstate::Hash("Title Screen");
-  const bool holdShift = noShiftEnv && g_screenHash == kTitleShift;
+  const bool holdShift = (noShiftEnv && g_screenHash == kTitleShift) || screenstate::KeepsGamePlaces(g_screenHash);
   if (static const bool logoLog = [] { const char* e = std::getenv("HP2_TITLE_LOG"); return e && std::atoi(e) != 0; }(); logoLog && g_screenHash == kTitleShift && xb - xa >= 256.f && yb - ya >= 64.f) {
     // HP2_TITLE_LOG=1: once per unique hash, every large quad (>= 256 x 64) on the title screen, to name the logo
     static std::set<std::uint64_t> seenLogo;

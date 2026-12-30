@@ -56,6 +56,11 @@ inline std::uint32_t Hash(const char* s) {  // FNV-1a; 0 for no screen
   return h ? h : 1u;
 }
 
+// "Select Car2P" in a 16:9 picture: each half has its own column of colours and block of figures, and only parts of them reach a corner
+// of the picture (the colours below row 100 moved out, those above it not), so the whole screen keeps the game's places. Its edges are
+// black: no matched side bars either (they showed the cars' colours, mirrored, as a strip beside the black).
+inline bool KeepsGamePlaces(std::uint32_t screen) { return screen == Hash("Select Car2P"); }
+
 // The pause menu and its pages ("Pause Menu", "PauseOptions", ...): a menu over the frozen race.
 inline bool IsPause(const char* s) { return s && std::strncmp(s, "Pause", 5) == 0; }
 

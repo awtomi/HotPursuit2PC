@@ -27,6 +27,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Select Car at 16:9: the empty turntable shown while a car loads stands where the car's own does and is no longer cut off at the left, nor followed by a faint strip to the edge of the screen.
 - Select Car at 16:9: the grid along the top keeps its line spacing and brightness out to both edges, without a notch where the 4:3 picture ended.
 - Select Car at 16:9: the now-playing box and Help stay at the left edge while a song's name shows (they jumped to the old 4:3 border).
+- Select Car for two players at 16:9: the colour columns and the "Power" line stay in one piece (parts of them were moved to the edges), and the strip of colour at the right is gone.
 - Select Car: Square (X on an Xbox controller) opens the car's figures; one press opened and closed them at once, so only the voice was heard.
 - Select Car at 16:9: the car's figures (Square / X) stay in one piece in the middle; their letters were drawn beside their bars.
 - HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.

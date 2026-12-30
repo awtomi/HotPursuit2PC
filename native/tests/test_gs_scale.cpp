@@ -974,6 +974,11 @@ TEST(select_car_grid_lines_run_on_past_the_band) {
   CHECK(std::fabs(SelectCarGridU(0.f, 64.f, 32.f, dudx / 512.f, 1.f / 512.f, true) * 512.f - SelectCarGridU(0.f, 64.f, 32.f, dudx, 1.f, true)) < 1e-2f);
 }
 
+TEST(two_player_select_car_keeps_the_games_places) {
+  CHECK(screenstate::KeepsGamePlaces(screenstate::Hash("Select Car2P")));
+  for (const char* other : {"Select Car", "Select Track", "New Main Menu", "Title Screen", "Pause Menu", ""}) CHECK(!screenstate::KeepsGamePlaces(screenstate::Hash(other)));
+}
+
 TEST(select_car_song_box_and_help_keep_the_left_margin) {
   using namespace gpuscale;
   const auto corner = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h, float box) { return SelectCarLeftCornerShift(x0, x1, y0, y1, w, h, box, 512.f, 448.f); };
