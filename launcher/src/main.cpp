@@ -308,6 +308,8 @@ struct App {
   bool updManual = false;  // the check was asked for by the player (a "you have the latest" answer is shown)
   std::wstring backupProblem;  // why the copy before this version's first start failed ("" none): it is tried again at the next start
   std::atomic<bool> updBusy{false}, updCancel{false};
+  bool updInstalling = false;  // an update the player asked for is on its way (download, check, waiting for the game to end)
+  bool updWaiting = false;     // it is ready and waits for the game to end (updBusy stays set, so g.rel stays its release)
   std::thread updWorker;
   std::vector<versions::Installed> older;
   std::uint64_t cacheBytes = 0;  // what Clean Caches would free (RefreshCaches)
@@ -6129,7 +6131,7 @@ void OnUpdateChecked(bool ok) {
 void StartUpdateInstall() {
   if (g.updBusy) return;
   if (g.updWorker.joinable()) g.updWorker.join();
-  g.updBusy = true;
+  g.updBusy = g.updInstalling = true;
   g.updCancel = false;
   update::Release r;
   {
@@ -6163,17 +6165,27 @@ std::wstring ProblemText(const std::wstring& problem) {
   return T(problem.substr(0, at + 2).c_str()) + problem.substr(at + 2);
 }
 void OnUpdateInstalled(int code) {
-  g.updBusy = false;
   std::wstring name, err;
+  std::string sha256;
   {
     std::lock_guard l(g.updM);
     name = Widen(g.rel.name);
     err = Widen(g.updError);
+    sha256 = g.rel.sha256;
   }
+  const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
+  // Not while the game runs: it holds the card that is copied here and the files the setup replaces, and the setup would close it
+  // in the middle of a race. WM_TIMER comes back when it has ended.
+  if (code == 0 && hp2::GameRunning(g.game)) {
+    if (!g.updWaiting) Toast(L"The update is ready. It is installed when you close the game.");
+    g.updWaiting = true;
+    return;
+  }
+  if (g.updWaiting && code == 0 && !update::VerifySha256(file, sha256)) code = 2;  // (time has passed since the check)
+  g.updBusy = g.updInstalling = g.updWaiting = false;
   if (code == 1) return Toast(F(L"The update download failed: {0}", {err}));
   if (code == 2) return Toast(L"The download does not match its SHA-256: it was not installed.");
   if (code == 3) return Toast(L"The release does not state a SHA-256: it was not installed.");
-  const fs::path file = g.paths.data / L"updates" / L"downloads" / name;
   {  // the card and the settings are copied aside before another build takes over; without that copy nothing is installed
     fs::path made;
     std::wstring problem;
@@ -7723,6 +7735,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           Play();
         }
       }
+      if (g.updWaiting && !hp2::GameRunning(g.game)) OnUpdateInstalled(0);
       if (g.wizard && g.step == Step::Disc && Clock() - g.drivesAt > 2.0) {  // the disc appears when it is inserted/mounted
         auto drives = FindDiscDrives();
         g.drivesAt = Clock();

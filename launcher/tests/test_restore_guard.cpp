@@ -56,4 +56,19 @@ TEST(both_restore_actions_refuse_while_the_game_runs) {
   i18n::Set(i18n::kEnglish);
 }
 
+TEST(an_update_waits_for_the_game_to_end) {
+  const std::string main = Source("launcher/src/main.cpp");
+  const auto at = main.find("void OnUpdateInstalled(int code) {"), wait = main.find("if (code == 0 && hp2::GameRunning(g.game)) {", at);
+  REQUIRE(at != std::string::npos && wait != std::string::npos);
+  CHECK(wait < main.find("switchbackup::Make(", at));  // before the card is copied
+  CHECK(wait < main.find("ShellExecuteW(", at));       // and before the setup starts
+  CHECK(main.find("if (g.updWaiting && !hp2::GameRunning(g.game)) OnUpdateInstalled(0);") != std::string::npos);
+  for (int lang = 0; lang < i18n::kLangCount; ++lang) {
+    if (lang == i18n::kEnglish) continue;
+    i18n::Set(lang);
+    CHECK(std::wstring(i18n::T(L"The update is ready. It is installed when you close the game.")) != L"The update is ready. It is installed when you close the game.");
+  }
+  i18n::Set(i18n::kEnglish);
+}
+
 MINITEST_MAIN()
