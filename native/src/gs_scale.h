@@ -915,14 +915,14 @@ inline unsigned SelectCarShiftedScissorX1(unsigned scisX1, float frameW) {
 inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   return SelectCarBottomBar(x0, x1, y0, y1, texW, texH, frameW, frameH) ? ShiftRightKeepMargin(frameW * 0.875f, frameW) : 0.f;
 }
-// SelectCarBottomTextShift: the "Cars Unlocked / NFS Points" text block (x 185..320, rows 366..418, tex 128x256): own shift, centre
-// 252.5 -> 450.5 (x 383..518). 0 when the piece is not that block.
-inline float SelectCarBottomTextShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+// SelectCarCountersShift: the "Cars Unlocked / NFS Points" line under the strip (letters from column 209 on, rows 407..426): it keeps
+// its 4:3 distance to the right edge, like the strip. 0 for anything else.
+inline float SelectCarCountersShift(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   const float s = frameW / 512.f, k = frameH / 448.f;
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
-  const bool text = x0 >= 184.f * s && x0 <= 186.f * s && x1 - x0 >= 130.f * s && x1 - x0 <= 140.f * s && y0 >= 364.f * k && y1 <= 420.f * k && y1 - y0 >= 40.f * k;
-  return text ? 224.f * s : 0.f;  // (centre 252.5 -> 476.5: no overlap with the shifted carousel 379..514, text centred under it)
+  const bool letter = SelectCarFont(texW, texH) && x1 - x0 <= 32.f * s;
+  return letter && x0 >= 200.f * s && x1 <= 456.f * s && y0 >= 404.f * k && y1 <= 430.f * k ? ShiftRightKeepMargin(frameW * 0.875f, frameW) : 0.f;
 }
 // SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16).
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {

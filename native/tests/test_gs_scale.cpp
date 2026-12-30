@@ -854,10 +854,12 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(bar(63.f, 187.f, 372.f, 398.f, 16, 16) == 0.f);
   CHECK(bar(0.f, 100.f, 380.f, 410.f, 16, 16) == 0.f);
   CHECK(bar(0.f, 237.5f, 274.8f, 292.9f, 128, 128) == 0.f);  // podium is not the carousel
-  // text block: own shift 198 (centre 252.5 -> 450.5); other pieces 0
-  CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 224.f);
-  CHECK(SelectCarBottomTextShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 0.f);
-  CHECK(SelectCarBottomTextShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
+  // "Cars Unlocked / NFS Points": every letter +64; the song box's letters and Help, the info panel and the strip are not that line
+  const auto line = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h) { return SelectCarCountersShift(x0, x1, y0, y1, w, h, 512.f, 448.f); };
+  CHECK(line(209.f, 217.f, 407.f, 426.f, 128, 256) == 64.f && line(372.f, 380.f, 407.f, 426.f, 128, 256) == 64.f && line(428.f, 435.f, 408.f, 427.f, 128, 256) == 64.f);
+  CHECK(line(166.f, 173.f, 408.f, 427.f, 128, 256) == 0.f && line(113.f, 120.f, 402.f, 424.f, 256, 256) == 0.f);
+  CHECK(line(215.f, 218.f, 398.f, 417.f, 128, 256) == 0.f && line(280.f, 286.f, 399.f, 418.f, 128, 256) == 0.f);
+  CHECK(line(290.f, 313.f, 375.f, 397.f, 64, 64) == 0.f && line(209.f, 217.f, 407.f, 426.f, 16, 16) == 0.f);
   // segment 187..289 (16x16): only that piece; logos 64x64 rows 375..397
   CHECK(SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
   CHECK(!SelectCarBottomSegment(187.f, 289.f, 372.f, 398.f, 64, 64, 512.f, 448.f));
