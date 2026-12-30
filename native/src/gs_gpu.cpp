@@ -4700,9 +4700,14 @@ void SelectCarTable(State& st, GpuVertex* g, int n, float xa, float xb) {
   const bool fst = ((st.prim >> 8) & 1) != 0;
   const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), perColumn = 512.f / (xb - xa);
   const auto setU = [&](GpuVertex& v, float u) { if (fst) v.u = u; else v.s = u / tw * v.q; };
-  QueueSide(st, g, n, xa, 0.f, xa, [&](GpuVertex& v, float x) { setU(v, gpuscale::SelectCarTableU((x - xa) * perColumn)); });
+  const float end = std::max(0.f, gpuscale::SelectCarTableEnd(xa, perColumn));
+  QueueSide(st, g, n, xa, end, xa, [&](GpuVertex& v, float x) { setU(v, gpuscale::SelectCarTableU((x - xa) * perColumn)); });
+  if (end > 0.f) QueueSide(st, g, n, xa, 0.f, end, [&](GpuVertex& v, float x) {
+    setU(v, gpuscale::kSelectCarTableLast);
+    if (x < end) v.r = v.g = v.b = 0.f;
+  });
   QueueSide(st, g, n, xb, xb, 512.f, [&](GpuVertex& v, float x) {
-    setU(v, 511.5f);
+    setU(v, gpuscale::kSelectCarTableLast);
     if (x > xb) v.r = v.g = v.b = 0.f;
   });
   g_gridSeen = g_frames + 1;  // (both sides are covered: no side bars, ADR 0019)

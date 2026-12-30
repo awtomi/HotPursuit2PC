@@ -1029,6 +1029,10 @@ inline bool SelectCarTableQuad(float x0, float x1, float y0, float y1) {
   return x0 >= 62.f && x0 <= 66.f && x1 >= 440.f && x1 <= 456.f && y0 <= 2.f && y1 >= 446.f;
 }
 inline float SelectCarTableU(float u) { return 2.f * 229.f - u; }
+// SelectCarTableEnd: the column where the mirrored half runs out, with the picture's left edge at `xa` and `perColumn` texels a column.
+// From there to the frame's edge its last texel (3 of 255 in the pool's rows) goes down to black, like on the right side.
+inline constexpr float kSelectCarTableLast = 511.5f;
+inline float SelectCarTableEnd(float xa, float perColumn) { return xa - (kSelectCarTableLast - SelectCarTableU(0.f)) / perColumn; }
 // SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
 inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }
 // ForceLinearTex1: TEX1 with MMAG = linear (bit 5) and MMIN = linear (bits 6..8 = 1).

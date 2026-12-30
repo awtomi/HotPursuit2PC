@@ -927,7 +927,11 @@ TEST(select_car_empty_turntable_moves_with_the_scene) {
   const float pool = 64.f + 229.f * 0.75f + kSelectCarCentre;
   CHECK(std::fabs(pool - 256.f) < 2.f);  // the pool of light: the middle of the frame
   CHECK(SelectCarTableU(229.f) == 229.f && SelectCarTableU(0.f) == 458.f);  // the join: the texel as far from the pool on the other side
-  CHECK(SelectCarTableU(-54.f) == 512.f);  // the picture's end; the last columns hold it
+  CHECK(SelectCarTableU(-54.f) == 512.f);  // the picture's end
+  {  // from the picture's last texel on, the left side fades to black (it was a strip of 3 of 255 to the screen's edge)
+    const float xa = 64.f + 18.5f, per = 512.f / 384.f, end = SelectCarTableEnd(xa, per);
+    CHECK(end > 42.f && end < 43.f && std::fabs(SelectCarTableU((end - xa) * per) - kSelectCarTableLast) < 0.01f);
+  }
 }
 
 TEST(select_car_grid_lines_run_on_past_the_band) {
