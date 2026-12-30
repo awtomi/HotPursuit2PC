@@ -904,8 +904,9 @@ inline float SelectCarGridU(float uEdge, float edge, float x, float dudx, float 
 inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
 
 // SelectCarBottomBar: the brand strip (logos, both arrows, the class dividers, the white box, the shade over the logos: rows 372..398,
-// textures up to 64x64), one rigid group from column 185 on. Letters (font sheets are larger) are never part of it.
-inline bool SelectCarFont(unsigned texW, unsigned texH) { return texW > 64 || texH > 64; }
+// textures up to 64 rows high: the white box's is 128x64), one rigid group from column 185 on. Letters are never part of it: font sheets
+// have 256 rows or more.
+inline bool SelectCarFont(unsigned /*texW*/, unsigned texH) { return texH > 64; }
 inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   if (SelectCarFont(texW, texH)) return false;
   const float s = frameW / 512.f, k = frameH / 448.f;

@@ -841,6 +841,7 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   // the brand strip: +64, the 4:3 distance to the right edge (logged pieces of the 512-column frame)
   const auto bar = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h) { return SelectCarBottomBarShift(x0, x1, y0, y1, w, h, 512.f, 448.f); };
   CHECK(bar(290.f, 313.f, 375.f, 397.f, 64, 64) == 64.f);   // the selected brand
+  CHECK(bar(289.f, 314.f, 372.f, 398.f, 128, 64) == 64.f);  // the white box around it (a 128x64 picture: it stayed behind once)
   CHECK(bar(557.f, 575.f, 375.f, 397.f, 64, 64) == 64.f);   // (off-window logo past the frame edge: in the group, collapses)
   CHECK(bar(194.f, 206.f, 375.f, 397.f, 16, 16) == 64.f);   // '<'
   CHECK(bar(405.f, 416.f, 375.f, 397.f, 16, 16) == 64.f);   // '>': 32 columns from the edge, as in 4:3
