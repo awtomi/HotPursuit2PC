@@ -11,6 +11,8 @@ The owner approved new shapes, outline 1.0x and spacing on comparison sheets (re
   installed fonts (GDI `GetGlyphOutlineW`, unhinted), each letter laid over the atlas's by the smallest squared coverage error, one
   baseline a line. The wide italic (1B3F) is no installed font: each letter is fitted to the player's atlas as straight edges with
   rounded corners, the alphabet is brought to one set of heights, stem widths and corner radii, and accents share one shape.
+  A rounding over three times longer on one side than on the other is a short straight edge (the feet of R, K and k), and is put back as one
+  where the atlas agrees as well with it (to 3 %).
 - **Drawing.** `glyph_shape.cpp` turns the outlines into one signed distance texture an atlas (8 samples a texel, 9D21 4). The shader
   (`GlyphShape`) takes the fill's edge at distance 0 and the outline's at the atlas's own median width, one output pixel wide each.
 - **Places.** `glyph_space.h` reads the pen back from a line's quads and the font's table in the game's memory (found by its name hash,

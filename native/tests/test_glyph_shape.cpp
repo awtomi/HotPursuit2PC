@@ -179,6 +179,21 @@ TEST(polygon_fit_gives_straight_edges_back) {
   CHECK(std::abs(x1 - 17.7) < .1);
 }
 
+// A slanted leg whose left side turns upright just above the foot: the foot's corner stays a corner, not one long curve.
+TEST(polygon_fit_keeps_the_foot_of_a_kicked_leg_square) {
+  const glyphs::Loops leg = {{{12.0, 4}, {18.6, 4}, {11.76, 28}, {6.3, 28}, {6.3, 24}}};
+  const glyphs::Cell c = CellOf(leg, 26, 32);
+  double rms = 1;
+  int edges = 0;
+  const glyphs::Loops got = glyphs::FitPolygon(c, .285, rms, edges);
+  REQUIRE(got.size() == 1);
+  CHECK(rms < .03);
+  CHECK_EQ(edges, 5);
+  double nearest = 99;
+  for (const glyphs::P2& p : got[0]) nearest = std::min(nearest, std::hypot(p.x - 6.3, p.y - 28));
+  CHECK(nearest < .05);
+}
+
 TEST(a_missing_font_is_not_replaced) {
   glyphs::Loops out;
   CHECK(!glyphs::FaceOutline(L"No Such Font HP2", L'A', out));
