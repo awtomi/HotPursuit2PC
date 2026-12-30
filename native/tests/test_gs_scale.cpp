@@ -845,7 +845,6 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(SelectCarLeftArrow(248.f, 256.f, 375.f, 397.f, 8, 512.f, 448.f) && !SelectCarLeftArrow(337.f, 359.f, 375.f, 397.f, 64, 512.f, 448.f));
   CHECK(!SelectCarLeftArrow(187.f, 289.f, 372.f, 398.f, 16, 512.f, 448.f));  // (the bar segment is not the arrow)
   CHECK(SelectCarLeftArrow(244.f, 252.f, 376.f, 396.f, 0, 512.f, 448.f));  // (untextured triangle arrow: tme 0)
-  CHECK(SelectCarSegmentRight(SelectCarBottomBarShift(314.f, 422.f, 372.f, 398.f, 512.f, 448.f), 512.f) == 314.f + 51.f);  // (no gap: 187..365 meets 365..563)
   CHECK(SelectCarCarouselLayer(0.0040f, false, 0, 0, 64, 512.f) && SelectCarCarouselLayer(0.0040f, true, 8, 8, 64, 512.f));
   CHECK(!SelectCarCarouselLayer(0.0003f, true, 512, 512, 0, 512.f));  // (the 3D car: z 0.0003, tex 512x512, scissor 0..511)
   CHECK(!SelectCarCarouselLayer(0.0020f, false, 0, 0, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, true, 512, 512, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, false, 0, 0, 0, 512.f));
@@ -877,8 +876,9 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(CarouselLogoInside(180.f, 203.f, 512.f));  // (scrolling: partly under the '<', clipped by the scissor)
   CHECK(!CarouselLogoInside(165.f, 188.f, 512.f) && !CarouselLogoInside(430.f, 453.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
   CHECK(CarouselLogoInside(580.f, 626.f, 1024.f) && !CarouselLogoInside(860.f, 906.f, 1024.f));
-  // dark bar segment: right edge joins the shifted 314 segment (365)
-  CHECK(SelectCarSegmentRight(51.f, 512.f) == 365.f && SelectCarSegmentRight(102.f, 1024.f) == 730.f);
+  // the shade over the logos left of the white box moves as they do, so each is as dark as in 4:3; the rest up to it is filled
+  CHECK(SelectCarBottomBarShift(187.f, 289.f, 372.f, 398.f, 512.f, 448.f) == SelectCarBottomBarShift(198.f, 221.f, 375.f, 397.f, 512.f, 448.f));
+  CHECK(SelectCarSegmentFillX(187.f, 187.f, 51.f) == 187.f && SelectCarSegmentFillX(289.f, 187.f, 51.f) == 187.f + 51.f);
   // podium piece 0..237.5 keeps its X; others do not
   CHECK(SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));
   CHECK(!SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 64, 64, 512.f, 448.f) && !SelectCarPodiumKeep(439.2f, 511.9f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));

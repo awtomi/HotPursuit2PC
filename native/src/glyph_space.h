@@ -50,6 +50,16 @@ inline double ClockSlot(const FontData& f) {
 }
 constexpr double kSeparatorPart = .6;  // of a slot
 
+// The least output pixels a texel at which a font's even letters are drawn: its outline must be a line of its own, 1.75 pixels wide; 1.6 for
+// the thin-outlined fonts, whose texels are the limit. A fixed 1.6 left the italic (1B3F, outline 2.16) as the game drew it at 3x and 4x in
+// the bar under the menus and in PRESS START (1.2 pixels a texel at 4x): soft, cut at the sides and unevenly spaced.
+inline double LeastPixels(const FontSpec& spec) { return std::min(1.6, 1.75 / spec.outline); }
+// Whether a line shows its even letters. wide: its quads' widths together, columns; texels: their rectangles' widths together. One answer
+// a line: letters cut to whole columns differ, and a line half in one look and half in the other is the worst of both.
+inline bool LineShows(const FontSpec& spec, double wide, double texels, double rowsPerTexel, double pixelsPerColumn) {
+  return texels > 0 && std::min(wide / texels, rowsPerTexel) * pixelsPerColumn >= LeastPixels(spec);
+}
+
 // What a pair's step changes by, texels: nothing within a fifth of the usual white, most of the excess beyond it.
 inline double PairCorrection(double gap, double usual, double capHeight) {
   const double tol = .2 * usual, cap = .23 * capHeight;

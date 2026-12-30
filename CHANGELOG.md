@@ -16,6 +16,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - The release check refuses game textures and texture packs inside packages.
 
 ### Fixed
+- "PRESS START", the line of text under the menus, "LOADING..." and the memory card messages were soft and unevenly spaced at 1080p and 1440p: they now use the same sharp, even letters as at 4K.
+- Select Car at 16:9: the manufacturer logos fade out under the left arrow as in the original, instead of being cut off while still bright.
 - HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.
 
 ## [0.6.1] — 2026-12-29

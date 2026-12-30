@@ -357,3 +357,15 @@ TEST(only_whole_letters_are_recognised) {
   CHECK_EQ(glyphs::FindShape(f, -5, 0, 3), -1);
 }
 MINITEST_MAIN()
+
+TEST(a_line_shows_its_letters_from_the_size_its_outline_needs) {
+  // the wide italic under the menus, columns and rows a texel as drawn: shown at 3x (1080p) and 4x (1440p) too, not at 2x
+  const glyphs::FontSpec& italic = glyphs::kFontSpecs[2];
+  const auto bar = [&](double scale) { return glyphs::LineShows(italic, .297 * 300, 300, .465, scale); };
+  CHECK(!bar(2) && bar(3) && bar(4) && bar(6) && bar(8));
+  for (const int thin : {0, 1, 3}) {  // the thin-outlined fonts: 1.6 pixels a texel as before
+    CHECK(glyphs::LeastPixels(glyphs::kFontSpecs[thin]) == 1.6);
+    CHECK(!glyphs::LineShows(glyphs::kFontSpecs[thin], 39, 100, .8, 4) && glyphs::LineShows(glyphs::kFontSpecs[thin], 41, 100, .8, 4));
+  }
+  CHECK(!glyphs::LineShows(italic, 0, 0, 1, 4));
+}

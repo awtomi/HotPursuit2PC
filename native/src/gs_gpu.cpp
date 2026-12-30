@@ -4680,9 +4680,19 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   }
   if (const float dx = gpuscale::SelectCarBottomBarShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f) {
     if (gpuscale::SelectCarBottomSegment(xa, xb, ya, yb, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
-      const float right = gpuscale::SelectCarSegmentRight(dx, 512.f);
-      for (int i = 0; i < n; ++i) if (g[i].x > xa + 0.5f) g[i].x = right;  // (left edge anchored on 187, right edge joins the shifted 314 segment)
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+      Strip fill;
+      fill.st = st;
+      fill.n = n;
+      int left = 0;
+      for (int i = 1; i < n; ++i) if (g[i].x < g[left].x) left = i;
+      for (int i = 0; i < n; ++i) {
+        fill.v[i] = g[i];
+        fill.v[i].x = gpuscale::SelectCarSegmentFillX(g[i].x, xa, dx);
+        fill.v[i].r = g[left].r; fill.v[i].g = g[left].g; fill.v[i].b = g[left].b; fill.v[i].a = g[left].a;
+        g[i].x += dx;
+      }
+      g_strips.push_back(fill);
       return true;
     }
     if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
@@ -4998,14 +5008,23 @@ void SettleText() {
   for (const TextLetter& l : g_text.letters) quads.push_back({l.shape, l.gx0, l.gx1});
   const std::vector<glyphs::Placed>* at = EvenSpacingOn() ? &placer->Place(f, quads, g_text.gy0) : nullptr;
   const float S = static_cast<float>(glyphs::kFontSpecs[g_text.font].samples);
+  // Too few pixels a texel for the shapes to show: the whole line stays as it was.
+  double wide = 0, texels = 0;
+  for (const TextLetter& l : g_text.letters) {
+    wide += static_cast<double>(l.x1) - l.x0;
+    texels += f.shapes[static_cast<std::size_t>(l.shape)].t.w;
+  }
+  const TextLetter* const front = g_text.letters.empty() ? nullptr : &g_text.letters.front();
+  if (!front || !glyphs::LineShows(glyphs::kFontSpecs[g_text.font], wide, texels, (static_cast<double>(front->y1) - front->y0) / f.shapes[static_cast<std::size_t>(front->shape)].t.h, g_scale)) {
+    g_text.letters.clear();
+    return;
+  }
   for (std::size_t i = 0; i < g_text.letters.size(); ++i) {
     const TextLetter& l = g_text.letters[i];
     const glyphs::Shape& s = f.shapes[static_cast<std::size_t>(l.shape)];
     const float kx = (l.x1 - l.x0) / (l.gx1 - l.gx0);  // the 16:9 placement moves, and may scale, the whole string
     const float left = at ? l.x0 + (static_cast<float>((*at)[i].x) - l.gx0) * kx : l.x0;
     const float sx = at ? static_cast<float>((*at)[i].scale) * kx : (l.x1 - l.x0) / s.t.w, sy = (l.y1 - l.y0) / s.t.h;
-    // Too few pixels a texel for a shape to show (1x, 2x): the letters stay as they were.
-    if (std::min(sx, sy) * static_cast<float>(g_scale) < 1.6f) continue;
     if (!s.drawn) {  // (the TM sign: as it was, on the pen of its string)
       for (int k = 0; k < l.n; ++k) g_verts[l.vert[k]].x += left - l.x0;
       continue;

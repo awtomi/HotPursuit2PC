@@ -943,7 +943,7 @@ inline float SelectCarBottomTextShift(float x0, float x1, float y0, float y1, fl
   const bool text = x0 >= 184.f * s && x0 <= 186.f * s && x1 - x0 >= 130.f * s && x1 - x0 <= 140.f * s && y0 >= 364.f * k && y1 <= 420.f * k && y1 - y0 >= 40.f * k;
   return text ? 224.f * s : 0.f;  // (centre 252.5 -> 476.5: no overlap with the shifted carousel 379..514, text centred under it)
 }
-// SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16): its left edge stays on 187, only the right edge moves.
+// SelectCarBottomSegment: the bar segment x 187..289, rows 372..398 (tex 16x16).
 inline bool SelectCarBottomSegment(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   const float s = frameW / 512.f, k = frameH / 448.f;
   return texW == 16 && texH == 16 && std::fabs(x0 - 187.f * s) <= 1.f * s && std::fabs(x1 - 289.f * s) <= 1.f * s && y0 >= 371.f * k && y1 <= 399.f * k;
@@ -962,8 +962,10 @@ inline bool CarouselLogoInside(float x0, float x1, float frameW) {
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   return x1 > kCarouselLeft * s && x0 < kCarouselRight * s;
 }
-// SelectCarSegmentRight: new right edge of the bar segment 187..289: joins the shifted 314..422 segment (314*s + dx) without a gap.
-inline float SelectCarSegmentRight(float dx, float frameW) { return 314.f * (frameW / 512.f) + dx; }
+// The bar segment 187..289 is the shade the logos fade under towards the '<': black on its left edge, clear beside the white box. It moves
+// with the logos at its own width (stretched, it left the logo under the '<' several times too bright); SelectCarSegmentFillX is the x of a
+// vertex of the piece that covers the columns it leaves free, x0 .. x0 + dx, in the colour of its left edge.
+inline float SelectCarSegmentFillX(float x, float x0, float dx) { return x > x0 + 0.5f ? x0 + dx : x0; }
 // SelectCarPodiumKeep: the podium piece x 0..237.5, rows 274.8..292.9 (tex 128x128) stays at its original X (no outward extension).
 inline bool SelectCarPodiumKeep(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
   const float s = frameW / 512.f, k = frameH / 448.f;
