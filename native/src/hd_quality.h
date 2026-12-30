@@ -166,11 +166,13 @@ inline bool ShouldRetry(const Entry* e, std::uint32_t targetScale, std::uint32_t
   return false;
 }
 
-// Moves an obsolete result to <textures>\_to_delete\<oldScale>x\ (<textures> = the replace folder's parent). Never overwrites, never
+// Moves an obsolete result to <textures>\_to_delete\<oldScale>x\ (<textures> = the replace folder's parent; `replaceDir` is that
+// folder or its sub-folder of generated files, replace\disc: the archive must not end up inside replace). Never overwrites, never
 // deletes: a taken name gets "-1", "-2"...; if the move fails the original stays where it is (false). `moved` gets the new path.
 inline bool MoveToDelete(const std::filesystem::path& existing, const std::filesystem::path& replaceDir, std::uint32_t oldScale, std::filesystem::path* moved = nullptr) {
   std::error_code ec;
-  const std::filesystem::path base = (replaceDir.has_filename() ? replaceDir : replaceDir.parent_path()).parent_path();
+  std::filesystem::path base = (replaceDir.has_filename() ? replaceDir : replaceDir.parent_path()).parent_path();
+  if (_wcsicmp(base.filename().c_str(), L"replace") == 0) base = base.parent_path();
   const std::filesystem::path dir = base / L"_to_delete" / (std::to_wstring(oldScale) + L"x");
   std::filesystem::create_directories(dir, ec);
   if (!std::filesystem::exists(dir, ec)) return false;

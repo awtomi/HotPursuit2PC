@@ -8,6 +8,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Fixed
+- HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.
+
 ## [0.6.1] — 2026-12-29
 
 ### Added

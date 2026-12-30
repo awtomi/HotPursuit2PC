@@ -94,6 +94,9 @@ struct Source {
 // root and any other sub-folder) > replace\disc\ (made from the disc by the launcher) > replace\auto\ (made while playing).
 constexpr int kRankAuto = 0, kRankDisc = 1, kRankUser = 2;
 int RankOf(const fs::path& relativeToReplaceDir);
+// A "_to_delete" folder: put aside, never read. hp2-texup --upgrade used to put the textures it had just replaced in
+// replace\_to_delete, where they counted as the player's own files and hid the new ones (the title logo, 0.6.2-nightly.1).
+bool IsArchiveDir(const fs::path& dir);
 // The replace folder's PNGs as the game picks them (recursive; the highest rank wins a hash, then a later file), sorted by
 // hash. `skipRanks`: a bit mask (1 << kRank*) of ranks left out before the choice (the game's HD method).
 std::vector<Source> ScanReplace(const fs::path& replaceDir, unsigned skipRanks = 0);

@@ -740,6 +740,16 @@ TEST(folder_precedence_user_over_disc_over_auto_and_method_filter) {  // ADR 002
   only = texcache::ScanReplace(p.root / L"replace");
   REQUIRE(only.size() == 1);
   CHECK_EQ(only[0].rank, texcache::kRankUser);
+  // archived files never count, in any depth or case (else they pass for the player's own and hide the new ones)
+  fs::remove(p.root / L"replace" / L"sub" / name, ec);  // (this test's own file)
+  fs::create_directories(p.root / L"replace" / L"_to_delete" / L"4x", ec);
+  fs::create_directories(p.root / L"replace" / L"sub" / L"_To_Delete", ec);
+  put(L"_to_delete\\4x", Enlarge(a, 8, 8, false));
+  put(L"sub\\_To_Delete", Enlarge(a, 8, 8, false));
+  only = texcache::ScanReplace(p.root / L"replace");
+  REQUIRE(only.size() == 1);
+  CHECK_EQ(only[0].rank, texcache::kRankDisc);
+  put(L"sub", Enlarge(a, 8, 8, false));
   // the method's filter: disc skips auto, real time skips disc; the player's files always stay
   CHECK_EQ(static_cast<int>(texcache::ScanReplace(p.root / L"replace", 1u << texcache::kRankAuto)[0].rank), static_cast<int>(texcache::kRankUser));
   fs::remove(p.root / L"replace" / L"sub" / name, ec);  // (this test's own file)

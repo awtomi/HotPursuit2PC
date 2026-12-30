@@ -106,6 +106,11 @@ TEST(move_to_delete_never_overwrites_and_keeps_original_on_failure) {
   CHECK_EQ(moved, root / "_to_delete" / "2x" / "A-4x4-1.png");
   CHECK_EQ(Get(root / "_to_delete" / "2x" / "A-4x4.png"), std::string("first"));
   CHECK_EQ(Get(moved), std::string("second"));
+  // the launcher's folder of generated files, replace\disc: beside replace, not inside it (the game reads replace's sub-folders)
+  Put(replace / "disc" / "C-4x4.png", "generated");
+  CHECK(MoveToDelete(replace / "disc" / "C-4x4.png", replace / "disc", 4, &moved));
+  CHECK_EQ(moved, root / "_to_delete" / "4x" / "C-4x4.png");
+  CHECK(!fs::exists(replace / "_to_delete"));
   // a missing source fails and nothing appears or disappears
   CHECK(!MoveToDelete(replace / "nothing.png", replace, 2));
   // a failed move keeps the original: the destination folder cannot be made (a file is in its place)

@@ -276,7 +276,7 @@ void Init() {
   if (replace) {  // the glyph list: next to the replacements (replace\glyphs.txt, replace\<sub-folder>\glyphs.txt) or in the pack's root
     std::vector<std::filesystem::path> lists = {root / L"glyphs.txt", root / L"replace" / L"glyphs.txt"};
     for (const auto& d : std::filesystem::directory_iterator(root / L"replace", ec))
-      if (d.is_directory(ec)) lists.push_back(d.path() / L"glyphs.txt");
+      if (d.is_directory(ec) && !texcache::IsArchiveDir(d.path())) lists.push_back(d.path() / L"glyphs.txt");
     for (const auto& l : lists) {
       std::FILE* f = _wfopen(l.c_str(), L"rb");
       if (!f) continue;

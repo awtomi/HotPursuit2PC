@@ -41,11 +41,17 @@ int RankOf(const fs::path& rel) {
   return first == L"disc" ? kRankDisc : first == L"auto" ? kRankAuto : kRankUser;
 }
 
+bool IsArchiveDir(const fs::path& dir) { return _wcsicmp(dir.filename().c_str(), L"_to_delete") == 0; }
+
 std::vector<Source> ScanReplace(const fs::path& replaceDir, unsigned skipRanks) {
   std::unordered_map<u64, Source> found;
   std::error_code ec;
   if (fs::is_directory(replaceDir, ec))
     for (auto it = fs::recursive_directory_iterator(replaceDir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+      if (it->is_directory(ec) && IsArchiveDir(it->path())) {
+        it.disable_recursion_pending();
+        continue;
+      }
       if (!it->is_regular_file(ec)) continue;
       std::wstring ext = it->path().extension().wstring();
       std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
