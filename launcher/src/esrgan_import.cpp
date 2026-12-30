@@ -564,7 +564,7 @@ bool RecycleArchive(const fs::path& archive) {
 // Reads `zip` (stored + deflate), judges every entry first (names, links, encryption, size caps), then extracts into `staging` (created
 // here after the judging, removed again on any failure). Shared by Import and the model import (upscale_models.cpp).
 Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& root, const Limits& limits, std::atomic<bool>* cancel,
-                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detailOut) {
+                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detailOut, const Judge* judge) {
   const auto cancelled = [&] { return cancel && cancel->load(); };
   const auto report = [&](double f, const std::wstring& w) {
     if (progress) progress(f, w);
@@ -601,7 +601,10 @@ Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& 
     if (e.method == 0 && e.csize != e.usize) return fail(Status::Corrupt, shown);
     total += e.usize;
     if (total > limits.maxTotal) return fail(Status::TooBig, L"total size");
+    if (judge && judge->entry && !judge->entry(e.rel, e.usize)) return fail(Status::Unsafe, shown);
   }
+
+  if (judge && judge->accepted && !judge->accepted()) return fail(Status::Unsafe);
 
   // Pass 2: extract into the staging folder.
   fs::create_directories(staging.parent_path(), ec);

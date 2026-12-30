@@ -8,6 +8,13 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 
 ## [Unreleased]
 
+### Added
+- Nightly builds only, a developer tool: "Import texture pack (.zip)" on the HD Textures page.
+
+### Changed
+- Car paint textures are no longer sent to Real-ESRGAN (it redrew badges), and a result the model smooths too much is replaced by the classic filter.
+- The release check refuses game textures and texture packs inside packages.
+
 ### Fixed
 - HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.
 

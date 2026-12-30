@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -96,7 +97,7 @@ bool IsOpticalDrive(const fs::path& folder);
 std::uint64_t DiscBytes();  // total size of the manifest's files
 
 // ---- background work, one at a time ----
-enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding, ModelImport, UpscalerInstall };
+enum class Job { None, Copy, Verify, Prepare, CheckPackage, Backup, Restore, HdGenerate, TextureCache, EsrganImport, Branding, ModelImport, UpscalerInstall, TexturePackImport };
 struct Progress {
   std::atomic<Job> job{Job::None};
   std::atomic<bool> running{false}, cancel{false};
@@ -139,6 +140,9 @@ int CountTextures(const fs::path& folder);  // .png files in a folder
 // previous install became); on failure the error. `result` is the hp2esrgan::Status.
 // `zip` is a .zip (own reader) or a .rar (Windows tar.exe). `recycleArchive`: send that one file to the Recycle Bin after a successful import.
 bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done, bool recycleArchive = false);
+// Developer tool (texpack_import.h): a texture pack .zip into <textures>\replace\best. `gameRunning` is asked before the start and before
+// the swap. Job::TexturePackImport; Cancel works until the swap. The caller prepares the textures afterwards (StartTextureCache).
+bool StartTexturePackImport(Progress& pr, const Paths& p, const fs::path& zip, std::function<bool()> gameRunning, void* window, unsigned done);
 // Extra upscale models (upscale_models.h): the .param of the installed allowlisted model `id` under <data>\upscale-models\; empty: not installed.
 fs::path FindUpscaleModel(const Paths& p, std::string_view id);
 // "Add upscale model...": installs the allowlisted ncnn pair found in `source` (a folder or a .zip) into <data>\upscale-models\ after verifying

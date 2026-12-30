@@ -9,6 +9,34 @@
 using texup::Method;
 using texup::Model;
 
+TEST(car_skin_sizes_never_go_to_the_model) {
+  CHECK(texup::IsCarSkin(512, 320) && texup::IsCarSkin(120, 80) && texup::IsCarSkin(128, 80));
+  CHECK(!texup::IsCarSkin(512, 512) && !texup::IsCarSkin(128, 128) && !texup::IsCarSkin(320, 512));
+}
+
+TEST(detail_kept_tells_a_smoothed_result_from_a_faithful_one) {
+  const std::uint32_t w = 32, h = 32, k = 4;
+  std::vector<std::uint32_t> orig(w * h), same(w * h * k * k), smooth(w * h * k * k, 0xFF808080u);
+  for (std::uint32_t y = 0; y < h; ++y)
+    for (std::uint32_t x = 0; x < w; ++x) orig[y * w + x] = (x + y) % 2 ? 0xFFA0A0A0u : 0xFF606060u;  // grain
+  for (std::uint32_t y = 0; y < h * k; ++y)
+    for (std::uint32_t x = 0; x < w * k; ++x) same[y * w * k + x] = orig[(y / k) * w + x / k];
+  CHECK(texup::DetailKept(orig, w, h, same, k) > 0.99);
+  CHECK(!texup::LosesDetail(texup::DetailKept(orig, w, h, same, k)));
+  CHECK(texup::DetailKept(orig, w, h, smooth, k) < 0.01);
+  CHECK(texup::LosesDetail(texup::DetailKept(orig, w, h, smooth, k)));
+  // nothing to judge by: a flat original, a transparent one, a result of the wrong size
+  const std::vector<std::uint32_t> flat(w * h, 0xFF808080u), clear(w * h, 0x00808080u);
+  CHECK(texup::DetailKept(flat, w, h, smooth, k) < 0);
+  CHECK(texup::DetailKept(clear, w, h, smooth, k) < 0);
+  CHECK(texup::DetailKept(orig, w, h, flat, k) < 0);
+  CHECK(!texup::LosesDetail(-1.0));
+  CHECK(texup::LosesDetail(0.49) && !texup::LosesDetail(0.5));
+  // the record of a kept Lanczos result is not made again by --retry-model-change
+  CHECK(!texup::ModelChanged("detail", "ok", Model::Std));
+  CHECK(!texup::ModelChanged("skin", "ok", Model::Std));
+}
+
 TEST(parse_method_words) {
   Method m = Method::Balanced;
   CHECK(texup::ParseMethod(L"standard", m) && m == Method::Standard);

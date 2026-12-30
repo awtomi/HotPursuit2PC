@@ -12,6 +12,7 @@
 #include "hwinfo.h"
 #include "i18n.h"
 #include "tex_cache.h"
+#include "texpack_import.h"
 #include "upscale_models.h"
 #include "upscaler_install.h"
 #include "ui_scale.h"
@@ -779,6 +780,46 @@ fs::path FindRealesrgan(const Paths& p, const Config& c) {
     if (fs::is_regular_file(exe, ec) && fs::is_directory(dir / L"models", ec)) return exe;
   }
   return {};
+}
+
+bool StartTexturePackImport(Progress& pr, const Paths& p, const fs::path& zip, std::function<bool()> gameRunning, void* window, unsigned done) {
+  if (!Begin(pr, Job::TexturePackImport)) return false;
+  g_worker = std::thread([&pr, p, zip, gameRunning, window, done] {
+    hp2texpack::Options o;
+    o.zip = zip;
+    o.textures = p.textures;
+    o.cancel = &pr.cancel;
+    o.gameRunning = gameRunning;
+    o.progress = [&pr](double f, const std::wstring& what) {
+      pr.fraction = f;
+      pr.SetStatus(i18n::F(L"Importing: {0}", {what}));
+    };
+    pr.SetStatus(i18n::T(L"Checking the texture pack"));
+    const hp2texpack::Result r = hp2texpack::Import(o);
+    using S = hp2texpack::Status;
+    std::wstring err;
+    switch (r.status) {
+      case S::Ok: break;
+      case S::Cancelled: err = i18n::T(L"Import cancelled. Nothing was changed."); break;
+      case S::GameRunning: err = i18n::T(L"Close the game before importing textures."); break;
+      case S::OpenFailed: err = i18n::T(L"The zip could not be read."); break;
+      case S::Corrupt:
+      case S::Unsupported: err = i18n::F(L"The texture pack zip is damaged or of a kind the launcher does not read ({0}). Nothing was changed.", {r.detail}); break;
+      case S::Unsafe:
+      case S::BadName: err = i18n::F(L"Not a texture pack: {0} is not a texture name of the game. Nothing was changed.", {r.detail}); break;
+      case S::BadImage: err = i18n::F(L"Not a texture pack: {0} is not a PNG of the size its name says. Nothing was changed.", {r.detail}); break;
+      case S::TooBig: err = i18n::F(L"The zip is larger than expected ({0}). Nothing was installed.", {r.detail}); break;
+      case S::NoSpace: err = i18n::F(L"Not enough free space to import the textures: about {0} GB are needed.", {std::to_wstring((r.need + diskneed::kGB - 1) / diskneed::kGB)}); break;
+      case S::Empty: err = i18n::T(L"The zip holds no textures. Nothing was changed."); break;
+      case S::WriteFailed: err = i18n::F(L"The textures could not be written ({0}). Nothing was changed.", {r.detail}); break;
+    }
+    if (r.status == S::Ok) {
+      pr.fraction = 1;
+      pr.SetStatus(i18n::F(L"{0} textures imported", {std::to_wstring(r.files)}));
+    }
+    Finish(pr, err, window, done);
+  });
+  return true;
 }
 
 bool StartEsrganImport(Progress& pr, const Paths& p, const fs::path& zip, void* window, unsigned done, bool recycleArchive) {

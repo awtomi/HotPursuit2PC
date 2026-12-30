@@ -1068,6 +1068,14 @@ int wmain(int argc, wchar_t** argv) {
         return;
       }
     }
+    if (filter != L"nearest" && texup::IsCarSkin(job.w, job.h)) {  // never the model, never the flat-art filters (upscale_method.h)
+      std::vector<std::uint32_t> skin = texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Lanczos);
+      skin = texup::WithAlpha(skin, texup::Upscale(job.bgra, job.w, job.h, scale, texup::Filter::Bilinear));
+      if (finish(name, std::move(skin), job.w * scale, job.h * scale, "skin", "ok", "cpu")) bump(made);
+      else bump(failed);
+      step(i);
+      return;
+    }
     bool isTiny = false, lanczosByChoice = false;
     if (filter == L"esrgan" || (filter == L"auto" && kind == texup::Kind::Photo)) {
       const texup::Model pick = pickModel(name, job.bgra, job.w, job.h);
@@ -1438,6 +1446,9 @@ int wmain(int argc, wchar_t** argv) {
         std::fwprintf(stderr, L"%ls: %ls: Lanczos instead\n", j.name.c_str(), v == hw::Verdict::Missing ? L"no 4x result" : L"result rejected");
         rgb = plainOf(k);
       }
+      // a model result that smoothed the texture away is not used (not the logos: theirs are redrawn below)
+      const bool soft = v == hw::Verdict::Ok && !j.logo && texup::LosesDetail(texup::DetailKept(j.bgra, j.w, j.h, rgb, 4));
+      if (soft) rgb = plainOf(k);
       std::vector<std::uint32_t> big;
       if (j.logo) {  // always 4x, then the small print again
         big = texup::WithAlpha(rgb, texup::Upscale(j.bgra, j.w, j.h, 4, texup::Filter::Bilinear));
@@ -1473,7 +1484,8 @@ int wmain(int argc, wchar_t** argv) {
       }
       const std::string device = st[k].viaRetry || (gpu >= 0 && gpu == safeGpu) ? "safe-d3d12" : gpu >= 0 ? "native-" + std::to_string(gpu) : "tool-default";
       const std::uint32_t fileScale = j.logo ? texup::kLogoScale : scale;
-      if (finish(j.name, std::move(big), j.w * fileScale, j.h * fileScale, j.logo ? texup::kLogoClass : "photo", v == hw::Verdict::Ok ? texup::ResultWord(j.model) : v == hw::Verdict::Rejected ? "rejected" : "missing", device, fileScale)) bump(made);
+      // (its own class: a kept Lanczos result is neither retried as weak nor as "made by another model")
+      if (finish(j.name, std::move(big), j.w * fileScale, j.h * fileScale, j.logo ? texup::kLogoClass : soft ? "detail" : "photo", soft ? "ok" : v == hw::Verdict::Ok ? texup::ResultWord(j.model) : v == hw::Verdict::Rejected ? "rejected" : "missing", device, fileScale)) bump(made);
       else bump(failed);
       std::vector<std::uint32_t>().swap(st[k].rgb);  // (what this texture held is freed now)
       std::vector<std::uint32_t>().swap(st[k].plain);

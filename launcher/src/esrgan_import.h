@@ -102,11 +102,19 @@ bool IsSafeEntryName(std::string_view name, std::string* relative = nullptr);
 // True when `dir` holds realesrgan-ncnn-vulkan.exe and models\realesrgan-x4plus.param + .bin (what hp2-texup runs). `missing` names the first absent item.
 bool ValidateInstall(const fs::path& dir, std::wstring* missing = nullptr);
 
+// The caller's own rules, on top of the reader's guards, all applied before anything is written. `entry`: every file (not folders),
+// which may be given another place in the staging folder; false refuses the zip (Status::Unsafe). `accepted`: after the last entry;
+// false refuses it too.
+struct Judge {
+  std::function<bool(std::string& relative, std::uint64_t size)> entry;
+  std::function<bool()> accepted;
+};
+
 // Reads a zip (own reader: stored + deflate, zip-slip / bomb guards) and extracts it into `staging` (created after every entry was judged,
 // removed on failure; `staging` must be inside `root`). Status Ok or one of the zip failures (detail: the entry). Used by Import and by
 // the upscale model import.
 Status ExtractZip(const fs::path& zip, const fs::path& staging, const fs::path& root, const Limits& limits, std::atomic<bool>* cancel,
-                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detail);
+                  const std::function<void(double, const std::wstring&)>& progress, unsigned* files, std::wstring* detail, const Judge* judge = nullptr);
 
 // Renames `from` to `to`, trying again for up to 2 s while something else holds a file inside (access denied or sharing
 // violation): a virus scanner or the search indexer does for a moment after the files were written.

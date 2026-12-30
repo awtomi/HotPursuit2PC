@@ -158,7 +158,7 @@ enum : int {
   kAboutProject = 80, kAboutGuide, kAboutReport, kAboutLog,
   kTexMethod = 900, kTexFolder, kTexGenerate, kTexClear, kTexOpen, kTexScale, kTexVram, kTexRam, kTexGuide, kGuideClose, kTexGpu, kTexUsage, kTexRetry, kTexImport, kTexGithub, kTexRecycle, kTexQuarantine, kTexUpscaler, kTexAddModel, kTexUpAll, kTexUpUi, kTexUpWorld, kTexActAll, kTexActUi, kTexActWorld,
   kTexImpAll, kTexImpUi, kTexImpWorld, kTexGhAll, kTexGhUi, kTexGhWorld, kTexMvAll, kTexMvUi, kTexMvWorld,  // per slot: Import from Downloads, GitHub page, Move to tools
-  kTexImportPth, kTexOmdb, kTexImprove, kImproveYes, kImproveNo,                                                                                  // Import .pth model..., OpenModelDB page
+  kTexImportPth, kTexOmdb, kTexImprove, kImproveYes, kImproveNo, kTexPackImport,                                                                                  // Import .pth model..., OpenModelDB page
   kCtlPad = 600, kCtlKeys, kCtlRestoreKeys, kCtlRestorePad, kCtlMenuConfirm, kCtlGlyphs, kCtlCell = 700,  // + action * 4 + column (key 1, key 2, pad 1, pad 2)
   kWizStart = 90, kWizFolder, kWizPlay, kWizLauncher, kWizRetry, kWizIso, kWizBack, kWizDrive = 300,  // + drive
   kPromptOn = 950, kPromptKeep,                                                           // the first-start Reduce animations and effects prompt
@@ -347,6 +347,7 @@ struct App {
   int makeScale = 4;          // the HD scale of the running / last Generate
   bool playAfterHd = false;   // Play was pressed while HD textures were being made (asked once)
   fs::path esrganZip;         // an unknown-build Real-ESRGAN zip waiting for the second press (kTexImport armed)
+  bool packImport = false;    // a texture pack import is followed by Prepare Textures (its progress stays on the HD Textures page)
   std::string esrganHash;     // its SHA-256
   std::wstring texResult;     // how the last HD texture run ended
   bool texBad = false;
@@ -1504,6 +1505,49 @@ std::wstring PickIsoFile() {  // the system's file chooser filtered to disc imag
   dlg->Release();
   g.dirty = true;
   return result;
+}
+
+// The developer tool of the nightly builds (texpack_import.h): a texture pack .zip into textures\replace\best, then Prepare Textures.
+fs::path PickTexturePack() {
+  fs::path result;
+  IFileOpenDialog* dlg = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return result;
+  DWORD opts = 0;
+  dlg->GetOptions(&opts);
+  dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+  const std::wstring zips = T(L"Texture packs (.zip)");
+  const COMDLG_FILTERSPEC types[] = {{zips.c_str(), L"*.zip"}};
+  dlg->SetFileTypes(1, types);
+  dlg->SetTitle(T(L"Import texture pack (.zip)"));
+  if (SUCCEEDED(dlg->Show(g.wnd))) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dlg->GetResult(&item))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = path;
+        CoTaskMemFree(path);
+      }
+      item->Release();
+    }
+  }
+  dlg->Release();
+  g.dirty = true;
+  return result;
+}
+void ImportTexturePack() {
+  if (g.job.running && g.job.job != Job::CheckPackage) return;
+  if (hp2::GameRunning(g.game)) {
+    g.texBad = true;
+    g.texResult = T(L"Close the game before importing textures.");
+    return Toast(g.texResult);
+  }
+  const fs::path zip = PickTexturePack();
+  if (zip.empty()) return;
+  g.armed = -1;
+  g.texResult.clear();
+  g.texBad = false;
+  // (the job asks for the game's window; a game this launcher started is refused above)
+  if (StartTexturePackImport(g.job, g.paths, zip, [] { return hp2::GameRunning(nullptr); }, g.wnd, kJobDone)) g.focus = kJobCancel;
 }
 
 // A memory card backup (.zip) chosen with the system's file chooser, starting in the exports folder; empty when cancelled.
@@ -3537,7 +3581,8 @@ void PaintTextures(Graphics& gr) {
   const float availW = (kIn1 - kIn0) / vw.s;
   const bool narrow = uiscale::StackColumns(kIn1 - kIn0, 924.0f, vw.s);
   const float x = kIn0, w = narrow ? availW : 576, rh = 32;
-  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport) || JobIs(Job::UpscalerInstall);
+  const bool busy = JobIs(Job::HdGenerate) || JobIs(Job::EsrganImport) || JobIs(Job::ModelImport) || JobIs(Job::UpscalerInstall) ||
+                    JobIs(Job::TexturePackImport) || (g.packImport && JobIs(Job::TextureCache));
   auto row =[&](int id, int r, float y, const std::wstring& label, std::wstring value, bool option) {
     const RectF rc(x, y, w, rh - 3);
     const RectF box = option ? ValueBox(gr, rc, value, 21, x + 270) : RectF();
@@ -3685,16 +3730,27 @@ void PaintTextures(Graphics& gr) {
     }
   }
   const bool advOpen = hp2groups::IsOpen(g.cfg.groupsOpen, hp2groups::kAdvanced) || g.armed == kTexClear || g.armed == kTexImport;  // (an armed Clear or Import stays in sight)
+#ifdef HP2_NIGHTLY  // the developer tool: a ready-made texture pack from a .zip (nightly builds only, said under the button)
+  {
+    flowEnd += hp2layout::kGapM;
+    Button(gr, kTexPackImport, RectF(x, flowEnd, std::min(availW, 520.0f), 38), L"Import texture pack (.zip)", 9 + rg, 0, 19, !anyJob && !g.game, Align::Left);
+    flowEnd += 38.0f + 4.0f;
+    const std::wstring warn = T(L"Developer tool, for testing: it adds a texture pack you made from your own disc. Not a supported feature.");
+    const float warnW = std::min(900.0f, availW), warnH = st::PlainHeight(gr, warn, warnW, 14) + 4.0f;
+    Body(gr, warn, RectF(x, flowEnd, warnW, warnH), pal.orangeHi, 14);
+    flowEnd += warnH;
+  }
+#endif
   const RectF advHead(x, flowEnd + hp2layout::kGapM, std::min(w, 600.0f), static_cast<float>(hp2layout::kRowH));
   {
-    const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kAdvanced), advHead, 9 + rg, 0);
+    const bool hf = Add(kSetGroup + static_cast<int>(hp2groups::kAdvanced), advHead, 10 + rg, 0);
     GroupHeader(gr, hp2groups::kAdvanced, 4, advOpen, advHead, hf, std::wstring());
   }
   float contentEnd = advHead.GetBottom();
   if (advOpen) {
     const float gap = static_cast<float>(hp2layout::kGapS);
     float ay = advHead.GetBottom() + gap;
-    int nr = 10 + rg;
+    int nr = 11 + rg;
     {  // Upscaler manager (ADR 0037 B): the target, then one (All) or two (Custom) upscaler rows with their state, tag and action
       const upscalers::Target tg = upscalers::TargetFromIndex(g.cfg.upscaleTarget);
       row(kTexUpscaler, nr++, ay, L"Upscale target", TargetLabel(tg), true);
@@ -6895,6 +6951,7 @@ void Activate(int id) {
     case kSetupOlder: return OfferOlderVersions(true);
     case kTexFolder: return ChooseEsrganFolder();
     case kTexImport: return ImportEsrgan();
+    case kTexPackImport: return ImportTexturePack();
     case kTexGithub: return OpenEsrganGithub();
     case kTexImprove: return Improve();
     case kImproveYes: return DownloadUpscaler();
@@ -7483,12 +7540,30 @@ void JobDone(Job job) {
       g.texResult = error.empty() ? g.job.Status() : error;
       if (const bool chain = g.improving; g.improving = false, chain && error.empty() && !g.game) return ImproveGenerate();
       return Toast(g.texResult);
+    case Job::TexturePackImport: {
+      RefreshTextures();
+      g.texBad = !error.empty();
+      g.texResult = error.empty() ? g.job.Status() : error;
+      if (error.empty() && !g.paths.texup.empty() && StartTextureCache(g.job, g.paths, g.wnd, kJobDone)) {
+        g.packImport = true;
+        g.focus = kJobCancel;
+      }
+      return Toast(g.texResult);
+    }
     case Job::TextureCache:
       RefreshTextures();
       g.prepBad = false;
       if (error.empty()) g.prepResult = F(L"Done: {0}", {g.job.Status()});
       else if (g.job.cancel) g.prepResult = L"Cancelled. Nothing was changed: the game uses the textures as before.";
       else g.prepResult = error, g.prepBad = true;
+      if (const bool imported = g.packImport; g.packImport = false, imported) {  // (the end of a texture pack import: said on this page)
+        g.texBad = !error.empty() && !g.job.cancel;
+        g.texResult = error.empty() ? std::wstring(T(L"Texture pack imported and prepared."))
+                      : g.job.cancel ? std::wstring(T(L"The textures are imported. Preparing them was cancelled: the game reads the files as they are."))
+                                     : error;
+        if (HdOriginal()) g.texResult += L" " + std::wstring(T(L"HD Scale is set to Original: choose 2x, 4x or 8x to see them."));
+        return Toast(g.texResult);
+      }
       return Toast(g.prepResult);
     case Job::Prepare:
       if (!error.empty()) {
@@ -8311,6 +8386,9 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       {L"textures-upscaler-custom", false, Step::Welcome, Page::Textures, 7},  {L"textures-upscaler-all", false, Step::Welcome, Page::Textures, 8},
       {L"textures-upscaler-ui", false, Step::Welcome, Page::Textures, 9},      {L"textures-upscaler-world", false, Step::Welcome, Page::Textures, 10},
       {L"textures-upscaler-off", false, Step::Welcome, Page::Textures, 11},
+#ifdef HP2_NIGHTLY
+      {L"textures-import", false, Step::Welcome, Page::Textures, 1},  // (the developer-tool button, focused so that it is in view)
+#endif
       {L"wizard-welcome", true, Step::Welcome, Page::Home}, {L"wizard-disc", true, Step::Disc, Page::Home},
       {L"wizard-copy", true, Step::Copy, Page::Home},       {L"wizard-prepare", true, Step::Prepare, Page::Home},
       {L"wizard-ready", true, Step::Ready, Page::Home},
@@ -8413,6 +8491,9 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
     g.job.SetStatus(s.step == Step::Copy ? L"" : L"Compiling the game's code for your processor");
     if (IsSettingsPage(s.page)) g.focus = kSetRow + FirstRowOf(s.page);
     if (std::wstring(s.name).rfind(L"textures-memory", 0) == 0) g.focus = kTexVram;
+#ifdef HP2_NIGHTLY
+    if (std::wstring(s.name) == L"textures-import") g.focus = kTexPackImport;
+#endif
     g.freeDisk = 100ull << 30;  // (the 8x HD scale's disk gate open, whatever this PC has)
     g.vramBytes = static_cast<std::uint64_t>(s.vramGiB) << 30;  // (both states of the 16x choice)
     const hw::HwProfile savedProfile = g.profile;
@@ -8533,6 +8614,10 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       Bitmap b(g.cw, g.ch, PixelFormat32bppARGB);
       Graphics gr(&b);
       PaintAll(gr);
+#ifdef HP2_NIGHTLY
+      if (pass == 0 && std::wstring(s.name) == L"textures-import")  // (below the fold: scrolled into view)
+        if (const Widget* w = Find(kTexPackImport)) vw.scroll = vw.target = std::clamp(vw.scroll + w->r.Y - (vw.vp.Y + 40), 0.0f, vw.maxScroll);
+#endif
       if (pass == 1 && outDir) b.Save((*outDir / (std::wstring(L"launcher-") + s.name + L".png")).c_str(), &png);
     }
     if (screenName == L"saves")  // the Memory Card page's buttons must act as themselves, not open a settings list

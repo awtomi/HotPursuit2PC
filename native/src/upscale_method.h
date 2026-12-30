@@ -3,7 +3,9 @@
 #pragma once
 #include "upscale_class.h"
 
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -182,5 +184,61 @@ inline bool ModelChanged(const std::string& recordedClass, const std::string& re
   const char* want = wanted == Model::Lanczos ? "ok" : ResultWord(wanted);
   return recordedResult != want;
 }
+
+// ---- What the model must not be used for (Tomi's report of 2026-12-30: blurred grass, broken badges on the BMW M5) ----------
+
+// The sizes of the disc's car paint textures: the 512x320 body skin and its small second part (120x80, police 128x80). The model
+// turns their badges, a few texels wide, into invented shapes: they are always enlarged with Lanczos.
+inline bool IsCarSkin(std::uint32_t w, std::uint32_t h) {
+  return (w == 512 && h == 320) || (w == 128 && h == 80) || (w == 120 && h == 80);
+}
+
+// A model result that keeps less than this share of the original's fine detail is replaced by the Lanczos enlargement. Measured on
+// the owner's pack: results judged good keep 0.63 (5th percentile) to 0.86 (median); the ones judged blurred by eye (ground, rock,
+// trees, fences, also two that came out black) keep 0.31 at the median, under 0.48 for 95 of 100. Lanczos keeps 0.74.
+inline constexpr double kMinDetailKept = 0.5;
+inline constexpr double kMinDetail = 1.0;  // (luma levels: below this the original has no detail to judge by)
+
+// Root mean square of luma minus its 3x3 mean, over the neighbourhoods that are opaque everywhere; -1 with fewer than 64 of them.
+inline double FineDetail(const std::vector<double>& luma, const std::vector<char>& opaque, std::uint32_t w, std::uint32_t h) {
+  double sum = 0;
+  std::size_t n = 0;
+  for (std::size_t y = 1; y + 1 < h; ++y)
+    for (std::size_t x = 1; x + 1 < w; ++x) {
+      double mean = 0;
+      bool all = true;
+      for (std::size_t j = y - 1; j <= y + 1; ++j)
+        for (std::size_t i = x - 1; i <= x + 1; ++i) all = all && opaque[j * w + i], mean += luma[j * w + i];
+      if (!all) continue;
+      const double e = luma[y * w + x] - mean / 9;
+      sum += e * e;
+      ++n;
+    }
+  return n < 64 ? -1.0 : std::sqrt(sum / static_cast<double>(n));
+}
+
+// `big` (w*k x h*k) averaged back to the original's size: its fine detail over the original's. -1: cannot be judged.
+inline double DetailKept(const std::vector<std::uint32_t>& orig, std::uint32_t w, std::uint32_t h, const std::vector<std::uint32_t>& big, std::uint32_t k) {
+  const std::size_t n = static_cast<std::size_t>(w) * h;
+  if (!k || orig.size() != n || big.size() != n * k * k) return -1.0;
+  const auto lumaOf = [](std::uint32_t p) { return 0.114 * (p & 0xFF) + 0.587 * ((p >> 8) & 0xFF) + 0.299 * ((p >> 16) & 0xFF); };
+  std::vector<double> a(n), b(n);
+  std::vector<char> opaque(n);
+  for (std::size_t y = 0; y < h; ++y)
+    for (std::size_t x = 0; x < w; ++x) {
+      const std::size_t at = y * w + x;
+      a[at] = lumaOf(orig[at]);
+      opaque[at] = (orig[at] >> 24) >= 200;
+      double s = 0;
+      for (std::size_t j = 0; j < k; ++j)
+        for (std::size_t i = 0; i < k; ++i) s += lumaOf(big[(y * k + j) * w * k + x * k + i]);
+      b[at] = s / (static_cast<double>(k) * k);
+    }
+  const double before = FineDetail(a, opaque, w, h);
+  if (before < kMinDetail) return -1.0;
+  return FineDetail(b, opaque, w, h) / before;
+}
+
+inline bool LosesDetail(double kept) { return kept >= 0 && kept < kMinDetailKept; }
 
 }  // namespace texup
