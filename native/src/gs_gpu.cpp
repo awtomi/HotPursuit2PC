@@ -4626,6 +4626,8 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     }
   }
   if (tex.target) return false;
+  const bool tme = ((st.prim >> 4) & 1) != 0;
+  const unsigned texW = tme && tex.pix ? tex.w : 0u, texH = tme && tex.pix ? tex.h : 0u;  // (untextured: the bound texture does not count)
   if (g[0].z < 0.001f) st.scissor = gpuscale::SelectCarSmokeScissor(st.scissor, g[0].z, static_cast<unsigned>(((st.frame >> 16) & 63) * 64));  // (smoke / background: full width, fades at both edges)
   if (((st.prim >> 4) & 1) && tex.pix && gpuscale::SelectCarPodiumPrim(g[0].z, static_cast<unsigned>(st.scissor & 0x7FF), static_cast<unsigned>((st.scissor >> 16) & 0x7FF)))
   {
@@ -4675,13 +4677,13 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
-  // (a2) bottom carousel + "Cars Unlocked / NFS Points": one rigid group, right edge on the colour column's right edge (Help stays)
+  // (a2) the brand strip: one rigid group at its 4:3 distance from the right edge
   if (const float dt = gpuscale::SelectCarBottomTextShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dt != 0.f) {
     for (int i = 0; i < n; ++i) g[i].x += dt;  // (text block: own shift)
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
-  if (const float dx = gpuscale::SelectCarBottomBarShift(xa, xb, ya, yb, 512.f, gpuscale::kFrameH); dx != 0.f) {
+  if (const float dx = gpuscale::SelectCarBottomBarShift(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH); dx != 0.f) {
     if (gpuscale::SelectCarBottomSegment(xa, xb, ya, yb, tex.w, tex.h, 512.f, gpuscale::kFrameH)) {
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
       Strip fill;
@@ -4698,13 +4700,6 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       g_strips.push_back(fill);
       return true;
     }
-    if (gpuscale::SelectCarLeftArrow(xa, xb, ya, yb, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
-        gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f)) {  // '<': flush left of the first (shifted) logo
-      const float da = gpuscale::SelectCarLeftArrowShift(xa, xb, 512.f);
-      for (int i = 0; i < n; ++i) g[i].x += da;
-      st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
-      return true;
-    }
     const bool logo = ((st.prim >> 4) & 1) && gpuscale::SelectCarBottomLogo(ya, yb, tex.w, tex.h, gpuscale::kFrameH);
     {  // HP2_SELECTCAR_LOG=1: what the bar group does with each piece (pre-shift box, dx, kept / collapsed)
       static const bool barLog = [] { const char* e = std::getenv("HP2_SELECTCAR_LOG"); return e && std::atoi(e) != 0; }();
@@ -4714,7 +4709,7 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       }
     }
     const bool inside = !logo || gpuscale::CarouselLogoInside(xa, xb, 512.f);  // (pre-shift test: logos outside the carousel's span collapse)
-    for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, highlight: same shift)
+    for (int i = 0; i < n; ++i) g[i].x += dx;  // (logos, both arrows, dividers, highlight: same shift)
     if (!inside) for (int i = 0; i < n; ++i) { g[i].x = g[0].x; g[i].y = g[0].y; }  // (zero width AND height: no sliver beside '<' or the white box)
     st.scissor = (st.scissor & ~0x07FF07FFull) | (static_cast<std::uint64_t>(gpuscale::SelectCarShiftedScissorX1(511u, 512.f)) << 16);  // ('>' and the bar draw whole: >= 564)
     if (logo && inside) {  // logos stay clipped to the shifted span
@@ -5143,14 +5138,11 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
   const Box box = {gx0, gx1, gy0, gy1};
   g_handOver.moved = false;
   const char* path = "hud";
-  // (the '<' arrow is a real triangle, not half of an axis quad: the Select Car carousel rule takes it by its box)
-  const bool carArrow = gpuscale::SelectCarLeftArrow(gx0, gx1, gy0, gy1, tex.pix ? tex.w : 0u, 512.f, gpuscale::kFrameH) &&
-                        gpuscale::SelectCarCarouselLayer(g[0].z, ((st.prim >> 4) & 1) != 0, tex.pix ? tex.w : 0u, tex.pix ? tex.h : 0u, static_cast<unsigned>(st.scissor & 0x7FF), 512.f);
 #ifdef HP2_AUTOPILOT
   if (HalfOfAxisQuad(g)) NoteShape(tex, g, 3);
 #endif
   if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
-  else if ((HalfOfAxisQuad(g) || carArrow) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
+  else if (HalfOfAxisQuad(g) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
 #ifdef HP2_AUTOPILOT
     ++g_selcarMoved;
 #endif

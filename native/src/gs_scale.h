@@ -894,45 +894,26 @@ inline float SelectCarMirrorX(float x, float edge, bool left) { return 2.f * (le
 inline float SelectCarTileDx(float xa, float xb, bool left) { return left ? -(xb - xa) : (xb - xa); }
 inline float TileU(float u, float dx, float dudx) { return u + dx * dudx; }
 
-// SelectCarBottomBar: the bottom carousel (brand logos, arrows, highlight, bar segments: rows 372..398) and the "Cars Unlocked / NFS
-// Points" text (rows 366..418). Everything from column 185 on (Help, at x < 185, stays); one rigid group.
-inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, float frameW, float frameH) {
+// SelectCarBottomBar: the brand strip (logos, both arrows, the class dividers, the white box, the shade over the logos: rows 372..398,
+// textures up to 64x64), one rigid group from column 185 on. Letters (font sheets are larger) are never part of it.
+inline bool SelectCarFont(unsigned texW, unsigned texH) { return texW > 64 || texH > 64; }
+inline bool SelectCarBottomBar(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  if (SelectCarFont(texW, texH)) return false;
   const float s = frameW / 512.f, k = frameH / 448.f;
   if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
   if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
   // (x1 up to 1.25 frames: the off-window logos (463..575 at 512) belong to the group too, so they collapse instead of staying unshifted)
   return x0 >= 185.f * s - 0.5f && x1 <= frameW * 1.25f && y0 >= 364.f * k && y1 <= 420.f * k;
 }
-// SelectCarLeftArrow: the carousel's '<' (pre-shift x ~ 240..336, <= 16 columns wide, rows 375..397, any texture but the 64x64 logos).
-inline bool SelectCarLeftArrow(float x0, float x1, float y0, float y1, unsigned texW, float frameW, float frameH) {
-  const float s = frameW / 512.f, k = frameH / 448.f;
-  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
-  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
-  return texW != 64 && x0 >= 240.f * s && x1 <= 336.f * s && x1 - x0 <= 16.f * s && y0 >= 374.f * k && y1 <= 398.f * k;
-}
-// SelectCarCarouselLayer: the carousel UI layer only (z 0.0030..0.0050, SelectCar bar scissor x0 >= 60*s, untextured or a tiny texture):
-// never the 3D car (z 0.0003, tex 512x512, scissor 0..511). Required on top of SelectCarLeftArrow for the '<'.
-inline bool SelectCarCarouselLayer(float z, bool tme, unsigned texW, unsigned texH, unsigned scisX0, float frameW) {
-  const float s = frameW / 512.f;
-  return z >= 0.0030f && z <= 0.0050f && static_cast<float>(scisX0) >= 60.f * s && (!tme || (texW <= 16 && texH <= 16));
-}
-// SelectCarShiftedScissorX1: the right scissor of a shifted carousel / bar piece: at least 564*s, so '>' (505..514) and the bar (63..563) draw whole.
+// SelectCarShiftedScissorX1: the right scissor of a shifted carousel / bar piece: at least 564*s, so the shade right of the '>' (486..576) reaches the frame's edge.
 inline unsigned SelectCarShiftedScissorX1(unsigned scisX1, float frameW) {
   const unsigned m = static_cast<unsigned>(564.f * (frameW / 512.f));
   return scisX1 > m ? scisX1 : m;
 }
-// SelectCarLeftArrowShift: the dx that puts the '<' flush left of the first logo (its left edge on 379*s; the 8-column arrow ends on 387*s).
-inline float SelectCarLeftArrowShift(float x0, float x1, float frameW) {
-  return 379.f * (frameW / 512.f) - (x0 < x1 ? x0 : x1);
-}
-// AlignRightEdge: the dx that puts a group's right edge on `anchor`.
-inline float AlignRightEdge(float anchor, float groupRight) { return anchor - groupRight; }
-// SelectCarBottomBarShift: the group's right edge (the > arrow, column 509 in the shot) lands on the colour column's right edge
-// (column 425 + the colour column's own shift, ShiftRightKeepMargin(448, frameW)). 0 when the piece is not part of the group.
-inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, float frameW, float frameH) {
-  if (!SelectCarBottomBar(x0, x1, y0, y1, frameW, frameH)) return 0.f;
-  const float s = frameW / 512.f;
-  return AlignRightEdge(560.f * s, 509.f * s);
+// SelectCarBottomBarShift: the strip keeps its 4:3 distance to the picture's right edge (the '>' ends 32 columns from it: 416 -> 480).
+// 0 when the piece is not part of the strip.
+inline float SelectCarBottomBarShift(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  return SelectCarBottomBar(x0, x1, y0, y1, texW, texH, frameW, frameH) ? ShiftRightKeepMargin(frameW * 0.875f, frameW) : 0.f;
 }
 // SelectCarBottomTextShift: the "Cars Unlocked / NFS Points" text block (x 185..320, rows 366..418, tex 128x256): own shift, centre
 // 252.5 -> 450.5 (x 383..518). 0 when the piece is not that block.

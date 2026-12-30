@@ -837,28 +837,23 @@ TEST(select_car_letterbox_runs_edge_to_edge) {
 
 TEST(select_car_bottom_bar_podium_and_tiling) {
   using namespace gpuscale;
-  // bottom carousel group: right edge 509 -> 560*s, dx 51 at s=1; Help (x < 185) untouched
-  CHECK(SelectCarBottomBarShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 51.f);
-  CHECK(SelectCarBottomBarShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 51.f);  // (the caller tests the text block's own shift first)
-  CHECK(SelectCarBottomBarShift(422.f, 512.f, 372.f, 398.f, 512.f, 448.f) == 51.f);
-  CHECK(SelectCarBottomBarShift(557.f, 575.f, 375.f, 397.f, 512.f, 448.f) == 51.f);  // (off-window logo past the frame edge: in the group, collapses)
-  CHECK(SelectCarLeftArrow(248.f, 256.f, 375.f, 397.f, 8, 512.f, 448.f) && !SelectCarLeftArrow(337.f, 359.f, 375.f, 397.f, 64, 512.f, 448.f));
-  CHECK(!SelectCarLeftArrow(187.f, 289.f, 372.f, 398.f, 16, 512.f, 448.f));  // (the bar segment is not the arrow)
-  CHECK(SelectCarLeftArrow(244.f, 252.f, 376.f, 396.f, 0, 512.f, 448.f));  // (untextured triangle arrow: tme 0)
-  CHECK(SelectCarCarouselLayer(0.0040f, false, 0, 0, 64, 512.f) && SelectCarCarouselLayer(0.0040f, true, 8, 8, 64, 512.f));
-  CHECK(!SelectCarCarouselLayer(0.0003f, true, 512, 512, 0, 512.f));  // (the 3D car: z 0.0003, tex 512x512, scissor 0..511)
-  CHECK(!SelectCarCarouselLayer(0.0020f, false, 0, 0, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, true, 512, 512, 64, 512.f) && !SelectCarCarouselLayer(0.0040f, false, 0, 0, 0, 512.f));
+  // the brand strip: +64, the 4:3 distance to the right edge (logged pieces of the 512-column frame)
+  const auto bar = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h) { return SelectCarBottomBarShift(x0, x1, y0, y1, w, h, 512.f, 448.f); };
+  CHECK(bar(290.f, 313.f, 375.f, 397.f, 64, 64) == 64.f);   // the selected brand
+  CHECK(bar(557.f, 575.f, 375.f, 397.f, 64, 64) == 64.f);   // (off-window logo past the frame edge: in the group, collapses)
+  CHECK(bar(194.f, 206.f, 375.f, 397.f, 16, 16) == 64.f);   // '<'
+  CHECK(bar(405.f, 416.f, 375.f, 397.f, 16, 16) == 64.f);   // '>': 32 columns from the edge, as in 4:3
+  CHECK(512.f - (416.f + bar(405.f, 416.f, 375.f, 397.f, 16, 16)) == 448.f - 416.f);
+  CHECK(bar(422.f, 512.f, 372.f, 398.f, 16, 16) == 64.f && bar(314.f, 334.f, 372.f, 398.f, 16, 16) == 64.f);
+  // the class divider (8x8, 9 columns) goes with the logos wherever it scrolls to (at 240..336 it was taken for the '<')
+  CHECK(bar(454.f, 463.f, 375.f, 397.f, 8, 8) == 64.f && bar(313.f, 322.f, 375.f, 397.f, 8, 8) == 64.f && bar(258.f, 267.f, 375.f, 397.f, 8, 8) == 64.f);
+  CHECK(bar(290.f, 296.f, 375.f, 394.f, 128, 256) == 0.f && bar(290.f, 296.f, 375.f, 394.f, 256, 256) == 0.f);  // letters are not the strip
+  CHECK(bar(290.f, 313.f, 375.f, 397.f, 0, 0) == 64.f);     // an untextured piece
+  CHECK(SelectCarBottomBarShift(580.f, 626.f, 750.f, 794.f, 64, 64, 1024.f, 896.f) == 128.f);
   CHECK(SelectCarShiftedScissorX1(511, 512.f) >= 564 && SelectCarShiftedScissorX1(900, 512.f) == 900 && SelectCarShiftedScissorX1(511, 1024.f) >= 1128);
-  CHECK(SelectCarLeftArrowShift(248.f, 256.f, 512.f) == 131.f && SelectCarLeftArrowShift(496.f, 512.f, 1024.f) == 262.f);
-  {  // one shift per primitive: logo 337..453 -> 388..504, '>' 454..463 -> 505..514 (+51, never +102); '<' 248..257 lands on 379..388
-    const float dl = SelectCarBottomBarShift(337.f, 453.f, 375.f, 397.f, 512.f, 448.f), dg = SelectCarBottomBarShift(454.f, 463.f, 375.f, 397.f, 512.f, 448.f);
-    CHECK(337.f + dl == 388.f && 453.f + dl == 504.f && 454.f + dg == 505.f && 463.f + dg == 514.f);
-    CHECK(248.f + SelectCarLeftArrowShift(248.f, 257.f, 512.f) == 379.f && 248.f * 2.f + SelectCarLeftArrowShift(496.f, 514.f, 1024.f) == 758.f);
-  }
-  CHECK(SelectCarBottomBarShift(63.f, 187.f, 372.f, 398.f, 512.f, 448.f) == 0.f);
-  CHECK(SelectCarBottomBarShift(0.f, 100.f, 380.f, 410.f, 512.f, 448.f) == 0.f);
-  CHECK(SelectCarBottomBarShift(0.f, 237.5f, 274.8f, 292.9f, 512.f, 448.f) == 0.f);  // podium is not the carousel
-  CHECK(AlignRightEdge(489.f, 509.f) == -20.f);
+  CHECK(bar(63.f, 187.f, 372.f, 398.f, 16, 16) == 0.f);
+  CHECK(bar(0.f, 100.f, 380.f, 410.f, 16, 16) == 0.f);
+  CHECK(bar(0.f, 237.5f, 274.8f, 292.9f, 128, 128) == 0.f);  // podium is not the carousel
   // text block: own shift 198 (centre 252.5 -> 450.5); other pieces 0
   CHECK(SelectCarBottomTextShift(185.f, 320.f, 366.f, 418.f, 512.f, 448.f) == 224.f);
   CHECK(SelectCarBottomTextShift(290.f, 509.f, 375.f, 397.f, 512.f, 448.f) == 0.f);
@@ -877,8 +872,8 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!CarouselLogoInside(165.f, 188.f, 512.f) && !CarouselLogoInside(430.f, 453.f, 512.f) && !CarouselLogoInside(463.f, 575.f, 512.f));
   CHECK(CarouselLogoInside(580.f, 626.f, 1024.f) && !CarouselLogoInside(860.f, 906.f, 1024.f));
   // the shade over the logos left of the white box moves as they do, so each is as dark as in 4:3; the rest up to it is filled
-  CHECK(SelectCarBottomBarShift(187.f, 289.f, 372.f, 398.f, 512.f, 448.f) == SelectCarBottomBarShift(198.f, 221.f, 375.f, 397.f, 512.f, 448.f));
-  CHECK(SelectCarSegmentFillX(187.f, 187.f, 51.f) == 187.f && SelectCarSegmentFillX(289.f, 187.f, 51.f) == 187.f + 51.f);
+  CHECK(bar(187.f, 289.f, 372.f, 398.f, 16, 16) == bar(198.f, 221.f, 375.f, 397.f, 64, 64));
+  CHECK(SelectCarSegmentFillX(187.f, 187.f, 64.f) == 187.f && SelectCarSegmentFillX(289.f, 187.f, 64.f) == 187.f + 64.f);
   // podium piece 0..237.5 keeps its X; others do not
   CHECK(SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));
   CHECK(!SelectCarPodiumKeep(0.f, 237.5f, 274.8f, 292.9f, 64, 64, 512.f, 448.f) && !SelectCarPodiumKeep(439.2f, 511.9f, 274.8f, 292.9f, 128, 128, 512.f, 448.f));
