@@ -7364,10 +7364,12 @@ void PollController() {
     for (auto& r : tabRep) r.Reset();
     return;
   }
+  bool anyPress = false;  // any input of the controller, also the ones the launcher has no use for (triggers, sticks, Back)
   {  // waiting for a controller input for a binding: the first new press is it (6 seconds, then it gives up)
     static ctl::PadState before;
     const ctl::PadState now{st.Gamepad.wButtons, st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger, st.Gamepad.sThumbLX,
                             st.Gamepad.sThumbLY, st.Gamepad.sThumbRX, st.Gamepad.sThumbRY};
+    anyPress = ctl::NewlyPressed(now, before) != ctl::kNone;
     if (g.wizard && g.step == Step::Controls) {  // the first-run test: which inputs are held now lights their labels (no write, no file)
       std::uint32_t mask = 0;
       for (int s = 1; s < ctl::kSourceCount; ++s)
@@ -7410,6 +7412,7 @@ void PollController() {
   const bool stepLB = tabRep[0].Step(nowMs, (b & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0) != 0;
   const bool stepRB = tabRep[1].Step(nowMs, (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0) != 0;
   prev = b;
+  if (g.autoStartAt > 0 && anyPress) return CancelAutoStart();  // (the press only stops the countdown: A would start the game)
   if (stepDir[0]) Input(In::Up);
   if (stepDir[1]) Input(In::Down);
   if (stepDir[2]) Input(In::Left);
@@ -7704,6 +7707,18 @@ void WakeTimer() {
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  static WPARAM stopKey = 0;  // the key that stopped the countdown: held down, its repeats do nothing either
+  if (m == WM_KEYUP) stopKey = 0;
+  if (m == WM_KEYDOWN && stopKey == w && (l & (1 << 30)) != 0) return 0;
+  if (g.autoStartAt != 0 && launchflow::IsPress(m)) {
+    const bool only = launchflow::OnlyStops(m, g.autoStartAt);
+    CancelAutoStart();
+    if (only) {
+      stopKey = w;
+      WakeTimer();
+      return 0;
+    }
+  }
   switch (m) {
     case WM_NCCALCSIZE:
       if (w) return 0;  // the whole window is client area: the launcher draws its own title bar

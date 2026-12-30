@@ -35,6 +35,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - "Delete all cache" and "Clean Caches" remove only the update files the launcher downloaded. A copy of the program unzipped in the downloads folder went with them, with any saves made in it.
 - An update that finished downloading while the game was open started its setup over the running game. It now waits until the game is closed.
 - With "go straight to the game" and "close the launcher after the game" both on, the offer of a new version opened behind the game and was never seen. The launcher now stays open after the game when it has something to ask.
+- "Starting the game... press any key to stay here" took only the keys the menu uses. Every key, mouse button and controller input stops it now, and Enter or A no longer starts the game at once.
 
 ## [0.6.1] — 2026-12-29
 
