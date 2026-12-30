@@ -34,6 +34,7 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Updating a portable copy: the launcher opened its downloads folder and said "unzip into this folder", which made a second copy there, without your saves. The checked zip is now put next to the program, a message names that folder and stays until you close it, and then the folder opens with the zip selected.
 - "Delete all cache" and "Clean Caches" remove only the update files the launcher downloaded. A copy of the program unzipped in the downloads folder went with them, with any saves made in it.
 - An update that finished downloading while the game was open started its setup over the running game. It now waits until the game is closed.
+- With "go straight to the game" and "close the launcher after the game" both on, the offer of a new version opened behind the game and was never seen. The launcher now stays open after the game when it has something to ask.
 
 ## [0.6.1] — 2026-12-29
 

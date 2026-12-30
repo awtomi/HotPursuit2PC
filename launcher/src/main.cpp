@@ -84,6 +84,7 @@
 #include "upscaler_sources.h"
 #include "hd_quality.h"
 #include "hw_budget.h"
+#include "launch_flow.h"
 #include "layout.h"
 #include "nav_repeat.h"
 #include "hwinfo.h"
@@ -7671,11 +7672,16 @@ void GameEnded() {
   if (g.hd.method != 0 && g.pkg == Pkg::Ok && !g.job.running && !g.paths.texup.empty() && g.texCache.sources > 0 && !g.texCache.upToDate &&
       g.cfg.afterGame != 1)
     StartTextureCache(g.job, g.paths, g.wnd, kJobDone);
-  if (g.problem.empty() && g.cfg.afterGame == 1) {
+  if (launchflow::CloseAfterGame(g.cfg.afterGame == 1, !g.problem.empty(), g.prompt, g.updInstalling)) {
     DestroyWindow(g.wnd);
     return;
   }
+  const int asked = g.focus;
   GoPage(Page::Home, false);
+  if (g.prompt) {  // (a question that opened while the game ran keeps its focus)
+    g.focus = asked;
+    g.promptFocus = -1;
+  }
   ShowWindow(g.wnd, SW_SHOW);
   SetForegroundWindow(g.wnd);
   g.dirty = true;
