@@ -1007,6 +1007,15 @@ inline int SelectCarPodiumEdge(float x0, float x1, float frameW) {
   if (x1 >= frameW - 1.f) return 1;
   return 0;
 }
+// The turntable stands left of the middle in 4:3 too (columns 237.5 of 512 for the car's axis, measured): in the 16:9 picture the whole
+// 3D scene moves right by this many columns, the car keeps its size.
+inline constexpr float kSelectCarCentre = 18.5f;
+// SelectCarScene: a triangle of that 3D scene: every vertex at z < 0.001 (the flat elements are at 0.0039), at z 0 only a textured one
+// (the clears are not). A flat half-quad across the whole band is a full picture (backdrop, transition copy), not part of the scene.
+inline bool SelectCarScene(float zMin, float zMax, bool tme, bool halfQuad, float x0, float x1) {
+  if (!(zMin >= 0.f && zMax < 0.001f) || (zMax <= 0.f && !tme)) return false;
+  return !(halfQuad && x0 <= 70.f && x1 >= 440.f);
+}
 // SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
 inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }
 // ForceLinearTex1: TEX1 with MMAG = linear (bit 5) and MMIN = linear (bits 6..8 = 1).

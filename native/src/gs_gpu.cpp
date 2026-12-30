@@ -4626,35 +4626,17 @@ void HudEdges(State& st, const Texture& tex, GpuVertex* g, int n, const Box* kno
   st.scissor = (st.scissor & ~0x07FF07FFull) | nx0 | (nx1 << 16);
 }
 
-// Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
-// (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
-// to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
-// the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in <exe>.log) so the next run can name it.
-// Returns true when the primitive was moved here and is complete; the strips are queued copies (the quad itself is drawn as it is).
-bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
-  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return !e || std::atoi(e) != 0; }();  // (on; =0 turns it off)
-  static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
-  if (!on || !g_hudEdges || g_screenHash.load() != kSelectCar || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
-  float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y;
-  for (int i = 1; i < n; ++i) {
-    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
-    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
-  }
-  if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && g[0].z <= 0.01f && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {  // (z > 0.01: the 3D car is never a transition quad)
-    // the car change's transition (a frame-buffer copy, TEX0 = FBP, or a texture with hash 0): the whole 16:9 picture, linear filter
-    // (MMAG / MMIN), no alpha test, so no hard edge or pixelated sweep
-    const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
-    if (tex.target || (gt != g_textures.end() && gt->second.fullHash == 0)) {
-      ExtendToEdges(st, g, n);
-      if (ya <= 2.f && yb >= 446.f) g_gridSeen = g_frames + 1;  // (a full-height layer out to both edges, the blueprint grid among them: no side bars, ADR 0019)
-      st.tex1 = (st.tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6);
-      st.test &= ~1ull;
-      return true;
-    }
-  }
-  if (tex.target) return false;
-  const bool tme = ((st.prim >> 4) & 1) != 0;
-  const unsigned texW = tme && tex.pix ? tex.w : 0u, texH = tme && tex.pix ? tex.h : 0u;  // (untextured: the bound texture does not count)
+// (Select Car's 16:9 rules are on; HP2_SELECTCAR_WIDE=0 turns them off)
+bool SelectCarWideOn() {
+  static const bool on = [] { const char* e = std::getenv("HP2_SELECTCAR_WIDE"); return !e || std::atoi(e) != 0; }();
+  return on;
+}
+float SelectCarCentre() {
+  static const float dx = [] { const char* e = std::getenv("HP2_SELECTCAR_CENTER"); return e ? std::clamp(static_cast<float>(std::atof(e)), -64.f, 64.f) : gpuscale::kSelectCarCentre; }();
+  return dx;
+}
+// Select Car's 3D scene, its flat pieces (smoke, podium): the whole frame's scissor, linear filter, and no cut at the frame's side edges.
+void SelectCarPodium(State& st, const Texture& tex, GpuVertex* g, int n, float xa, float xb, float ya, float yb) {
   if (g[0].z < 0.001f) st.scissor = gpuscale::SelectCarSmokeScissor(st.scissor, g[0].z, static_cast<unsigned>(((st.frame >> 16) & 63) * 64));  // (smoke / background: full width, fades at both edges)
   if (((st.prim >> 4) & 1) && tex.pix && gpuscale::SelectCarPodiumPrim(g[0].z, static_cast<unsigned>(st.scissor & 0x7FF), static_cast<unsigned>((st.scissor >> 16) & 0x7FF)))
   {
@@ -4677,6 +4659,55 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
       st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     }
   }
+}
+
+// Select Car's 3D scene (car, turntable, smoke) in a 16:9 picture: moved right so that the car stands in the middle. What the game
+// clipped at the frame's left edge gets that edge held over the columns this leaves. True: a piece of the scene, complete.
+// HP2_SELECTCAR_CENTER=<columns> (18.5; 0: where the game draws it).
+bool SelectCarScene(State& st, const Texture& tex, GpuVertex* g) {
+  static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
+  if (g_screenHash.load() != kSelectCar || !g_hudEdges || ((st.frame >> 16) & 63) != 8 || tex.target || !SelectCarWideOn()) return false;
+  const float dx = SelectCarCentre();
+  if (dx == 0.f) return false;
+  float xa, xb, ya, yb;
+  Bounds(g, 3, xa, xb, ya, yb);
+  const bool half = HalfOfAxisQuad(g);
+  if (!gpuscale::SelectCarScene(std::min({g[0].z, g[1].z, g[2].z}), std::max({g[0].z, g[1].z, g[2].z}), ((st.prim >> 4) & 1) != 0, half, xa, xb)) return false;
+  if (half) SelectCarPodium(st, tex, g, 3, xa, xb, ya, yb);
+  for (int i = 0; i < 3; ++i) g[i].x += dx;
+  if (dx > 0.f && (st.scissor & 0x7FF) == 0) QueueSide(st, g, 3, dx, 0.f, dx, [](GpuVertex&, float) {});
+  return true;
+}
+
+// Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
+// (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
+// to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
+// the screen-space candidates (rect, texture hash, size; 150 lines at most, "selcar:" in <exe>.log) so the next run can name it.
+// Returns true when the primitive was moved here and is complete; the strips are queued copies (the quad itself is drawn as it is).
+bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
+  static const std::uint32_t kSelectCar = screenstate::Hash("Select Car");
+  if (!SelectCarWideOn() || !g_hudEdges || g_screenHash.load() != kSelectCar || ((st.frame >> 16) & 63) != 8 || n > 6) return false;
+  float xa = g[0].x, xb = g[0].x, ya = g[0].y, yb = g[0].y;
+  for (int i = 1; i < n; ++i) {
+    xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
+    ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+  }
+  if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && g[0].z <= 0.01f && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {  // (z > 0.01: the 3D car is never a transition quad)
+    // the car change's transition (a frame-buffer copy, TEX0 = FBP, or a texture with hash 0): the whole 16:9 picture, linear filter
+    // (MMAG / MMIN), no alpha test, so no hard edge or pixelated sweep
+    const auto gt = !tex.target && tex.pix ? g_textures.find(tex.pix.get()) : g_textures.end();
+    if (tex.target || (gt != g_textures.end() && gt->second.fullHash == 0)) {
+      ExtendToEdges(st, g, n);
+      if (ya <= 2.f && yb >= 446.f) g_gridSeen = g_frames + 1;  // (a full-height layer out to both edges, the blueprint grid among them: no side bars, ADR 0019)
+      st.tex1 = (st.tex1 & ~0x1E0ull) | (1ull << 5) | (1ull << 6);
+      st.test &= ~1ull;
+      return true;
+    }
+  }
+  if (tex.target) return false;
+  const bool tme = ((st.prim >> 4) & 1) != 0;
+  const unsigned texW = tme && tex.pix ? tex.w : 0u, texH = tme && tex.pix ? tex.h : 0u;  // (untextured: the bound texture does not count)
+  SelectCarPodium(st, tex, g, n, xa, xb, ya, yb);
   {
     static int logged = 0;
     static std::set<std::array<int, 5>> seen;
@@ -5175,7 +5206,8 @@ void Triangle(const State& st, const Texture& tex, const Vertex v[3]) {
 #ifdef HP2_AUTOPILOT
   if (HalfOfAxisQuad(g)) NoteShape(tex, g, 3);
 #endif
-  if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
+  if (SelectCarScene(s2, tex, g)) { path = "scene"; }
+  else if (Letterbox(st, tex, g, 3)) { ExtendToEdges(s2, g, 3); path = "letterbox"; }
   else if (HalfOfAxisQuad(g) && SelectCarWide(s2, tex, g, 3)) { path = "selcar";
 #ifdef HP2_AUTOPILOT
     ++g_selcarMoved;

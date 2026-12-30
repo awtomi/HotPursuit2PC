@@ -907,6 +907,16 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
 }
 
 // Bottom left of Select Car: pieces as logged (Help on Select Car; the now-playing box on the main menu, which is the same box).
+TEST(select_car_scene_is_centred) {
+  using namespace gpuscale;
+  CHECK(SelectCarScene(0.0003f, 0.0005f, true, false, 205.f, 208.f) && SelectCarScene(0.0003f, 0.0003f, false, false, 100.f, 140.f));
+  CHECK(SelectCarScene(0.0003f, 0.0003f, true, true, 0.f, 237.5f) && SelectCarScene(0.f, 0.f, true, true, 439.2f, 511.9f));  // smoke, podium
+  CHECK(!SelectCarScene(0.f, 0.f, false, true, 0.f, 200.f));             // a clear
+  CHECK(!SelectCarScene(0.0003f, 0.0003f, true, true, 64.f, 448.f));     // a whole picture over the band, or the frame
+  CHECK(!SelectCarScene(0.f, 0.f, true, true, 0.f, 512.f));
+  CHECK(!SelectCarScene(0.0039f, 0.0039f, true, true, 79.f, 189.f) && !SelectCarScene(0.0003f, 0.0039f, true, false, 79.f, 189.f));  // flat elements
+}
+
 TEST(select_car_grid_lines_run_on_past_the_band) {
   using namespace gpuscale;
   CHECK(SelectCarGridPicture(512, 384) && SelectCarGridPicture(512, 512) && !SelectCarGridPicture(256, 256));
