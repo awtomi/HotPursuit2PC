@@ -101,6 +101,7 @@
 #include "pacing.h"
 #include "rumble_ini.h"
 #include "pad_device.h"
+#include "pad_ports.h"  // what the second port is given
 #include "input_gate.h"
 #include "key_steer.h"
 #include "close_ask.h"
@@ -2850,6 +2851,7 @@ void StreamerService(std::uint32_t send, std::uint32_t recv) {
 // ---- pad (libpad's RPC server 80000100): the I/O side keeps a pad data area in the game's memory up to date -------------
 struct PadPort { std::uint32_t address = 0; int type = 0; } g_pad[2];  // type 0: 0x40-byte structs, 1: 0x80-byte structs, 2: extended layout
 std::uint16_t g_padButtons = 0xFFFF;                                   // 0 = pressed
+std::uint16_t g_padButtons2 = 0xFFFF;                                  // the same for the second port (pad_ports.h)
 std::uint8_t g_padAxes[4] = {0x7F, 0x7F, 0x7F, 0x7F};                  // right x, right y, left x, left y
 std::uint8_t g_padPressure[16] = {};                                    // per bit of g_padButtons: 0..255 while pressed
 std::uint64_t g_padOpens = 0;
@@ -2879,7 +2881,7 @@ void PadActDma(std::uint32_t src) {  // an EE -> IOP DMA whose source may be a p
   memcpy(g_padActData[port], b + 12, 6);
 }
 
-void PadWrite(const PadPort& p, int index) {  // fill struct `index` of the pad area
+void PadWrite(const PadPort& p, int index, std::uint16_t buttons) {  // fill struct `index` of the pad area; buttons: 0 = pressed
   if (!p.address || !InRam(p.address, 0x100)) return;
   std::uint8_t* b = g_ram + Phys(p.address) + static_cast<std::size_t>(index) * (p.type == 0 ? 0x40 : 0x80);
   const std::size_t data = p.type == 2 ? 0 : 8;
@@ -2887,15 +2889,15 @@ void PadWrite(const PadPort& p, int index) {  // fill struct `index` of the pad 
   b[data + 1] = 0x79;  // DualShock 2 in pressure mode: id 7, 9 halfwords (buttons, 4 axes, 12 pressures), as the real padman reports
   // libpad reads bytes 2-3 as a little-endian u16 in its own bit order (0x0008 START ... 0x4000 CROSS), the order of g_padButtons:
   // byte 2 = select, L3, R3, start, up, right, down, left; byte 3 = L2, R2, L1, R1, triangle, circle, cross, square
-  b[data + 2] = static_cast<std::uint8_t>(g_padButtons);
-  b[data + 3] = static_cast<std::uint8_t>(g_padButtons >> 8);
+  b[data + 2] = static_cast<std::uint8_t>(buttons);
+  b[data + 3] = static_cast<std::uint8_t>(buttons >> 8);
   for (int i = 0; i < 4; ++i) b[data + 4 + i] = g_padAxes[i];
   {  // pressure bytes (DualShock): right, left, up, down, triangle, circle, cross, square, L1, R1, L2, R2: 0xFF while pressed
     static const std::uint16_t order[12] = {0x20, 0x80, 0x10, 0x40, 0x1000, 0x2000, 0x4000, 0x8000, 0x400, 0x800, 0x100, 0x200};
     for (int i = 0; i < 12; ++i) {
       int bit = 0;
       while ((1u << bit) != order[i]) ++bit;
-      b[data + 8 + i] = (g_padButtons & order[i]) ? 0x00 : (g_padPressure[bit] ? g_padPressure[bit] : 0xFF);
+      b[data + 8 + i] = (buttons & order[i]) ? 0x00 : (g_padPressure[bit] ? g_padPressure[bit] : 0xFF);
     }
   }
   const std::size_t state = p.type == 2 ? 0x70 : 4;
@@ -2927,8 +2929,7 @@ void PadOpen(int port, std::uint32_t address) {
       memcpy(b + 0x50, m, 4);
     }
   }
-  PadWrite(g_pad[port], 0);
-  PadWrite(g_pad[port], 1);
+  for (int i = 0; i < 2; ++i) PadWrite(g_pad[port], i, port == 0 ? g_padButtons : g_padButtons2);
 }
 void PadService(const std::uint32_t* args, std::uint32_t recv, std::uint32_t rsize) {  // args: the call's first eight send words
   std::uint32_t ret[8] = {};
@@ -3054,6 +3055,26 @@ void SendScreenName([[maybe_unused]] std::uint32_t channel) {
     Log("screen-kick: vblank %llu channel %u \"%s\"", static_cast<unsigned long long>(g_vblanks), channel, name);
   }
 #endif
+}
+
+// HP2_CARINFO_LOG=1: Select Car's info view (Square), found through port 0's listener for event 33: its fade, the fade's target and
+// whether it is open, a line per change (400 at most).
+void CarInfoLog() {
+  static const bool on = [] { const char* e = std::getenv("HP2_CARINFO_LOG"); return e && std::atoi(e) != 0; }();
+  static int lines = 0;
+  if (!on || lines >= 400) return;
+  std::uint32_t object = 0, node = Rd<std::uint32_t>(0x002F9530);
+  for (int i = 0; i < 128 && node && node % 4 == 0 && InRam(node, 24); ++i, node = Rd<std::uint32_t>(node))
+    if (Rd<std::uint32_t>(node + 8) == 33) { object = Rd<std::uint32_t>(node + 20); break; }
+  if (object % 4 != 0 || !object || !InRam(object, 108)) object = 0;
+  struct View { std::uint32_t object = 0, open = 0; float fade = 0, target = 0; bool operator==(const View&) const = default; } now;
+  if (object) now = {object, Rd<std::uint32_t>(object + 104), Rd<float>(object + 96), Rd<float>(object + 100)};
+  static View last;
+  if (now == last) return;
+  last = now;
+  ++lines;
+  Log("carinfo: vblank %llu clock %08X object %08X open %u fade %.3f -> %.3f", static_cast<unsigned long long>(g_vblanks), Rd<std::uint32_t>(0x00330C60), now.object, now.open,
+      now.fade, now.target);
 }
 
 // Keyboard and the XInput controller in use (pad_device.h), read at every vertical blank.
@@ -3533,6 +3554,12 @@ void PadPoll() {
   }
 #endif
   g_padButtons = static_cast<std::uint16_t>(~pressed);
+  {
+    static padports::SecondPort second;
+    const bool selectCar = std::strcmp(screenName, "Select Car") == 0;
+    g_padButtons2 = static_cast<std::uint16_t>(~second.Buttons(static_cast<std::uint16_t>(pressed), selectCar));
+    if (selectCar) CarInfoLog();
+  }
   memcpy(g_padAxes, axes, 4);
   for (int b = 0; b < 16; ++b) g_padPressure[b] = pressure[b] ? pressure[b] : 0xFF;
   {  // like the real pad library: every vblank the I/O side fills the other of the two structs and gives it a newer frame number
@@ -3542,7 +3569,7 @@ void PadPoll() {
       const PadPort& p = g_pad[port];
       if (!p.address || !InRam(p.address, 0x100)) continue;
       const int idx = static_cast<int>(frame & 1);
-      PadWrite(p, idx);
+      PadWrite(p, idx, port == 0 ? g_padButtons : g_padButtons2);
       std::uint8_t* b = g_ram + Phys(p.address) + static_cast<std::size_t>(idx) * (p.type == 0 ? 0x40 : 0x80) + (p.type == 2 ? 0x58 : 0);
       memcpy(b, &frame, 4);
     }

@@ -117,6 +117,8 @@ if(BUILD_TESTING)
   target_include_directories(test_hd_gen_parallel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_shader_cache SOURCES tests/test_shader_cache.cpp src/shader_cache.cpp src/userdata.cpp LIBS d3d11)
   target_include_directories(test_shader_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  hp2_add_test(test_pad_ports SOURCES tests/test_pad_ports.cpp)  # Select Car: Square reaches the first port only
+  target_include_directories(test_pad_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_gs_scale SOURCES tests/test_gs_scale.cpp)
   target_include_directories(test_gs_scale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   hp2_add_test(test_auto_scale SOURCES tests/test_auto_scale.cpp)  # automatic internal resolution (header only)
