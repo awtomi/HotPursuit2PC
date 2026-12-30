@@ -866,7 +866,7 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(info(185.f, 191.f, 383.f, 402.f, 128, 256) && info(304.f, 310.f, 383.f, 402.f, 128, 256));
   CHECK(info(185.f, 192.f, 398.f, 417.f, 128, 256) && info(308.f, 314.f, 399.f, 418.f, 128, 256));
   CHECK(info(184.f, 322.f, 369.f, 383.f, 16, 16) && info(184.f, 322.f, 386.f, 400.f, 16, 16) && info(184.f, 322.f, 402.f, 416.f, 16, 16));
-  CHECK(info(370.f, 386.f, 738.f, 770.f, 128, 256) == false);  // (left of the panel at 1024)
+  CHECK(info(370.f, 386.f, 738.f, 770.f, 128, 256) == false);  // (right of the panel)
   CHECK(!info(290.f, 313.f, 375.f, 397.f, 64, 64) && !info(194.f, 206.f, 375.f, 397.f, 16, 16) && !info(258.f, 267.f, 375.f, 397.f, 8, 8));
   CHECK(!info(187.f, 289.f, 372.f, 398.f, 16, 16) && !info(63.f, 187.f, 372.f, 398.f, 16, 16) && !info(314.f, 422.f, 372.f, 398.f, 16, 16));
   CHECK(!info(209.f, 217.f, 407.f, 426.f, 128, 256));  // "Cars Unlocked"
@@ -905,6 +905,28 @@ TEST(select_car_bottom_bar_podium_and_tiling) {
   CHECK(!SelectCarPodiumPrim(0.0039f, 0, 511) && !SelectCarPodiumPrim(0.0003f, 64, 575) && !SelectCarPodiumPrim(0.0001f, 0, 511));
   const unsigned long long t = ForceLinearTex1(0x1FFull);
   CHECK(((t >> 5) & 1) == 1 && ((t >> 6) & 7) == 1);
+}
+
+// Bottom left of Select Car: pieces as logged (Help on Select Car; the now-playing box on the main menu, which is the same box).
+TEST(select_car_song_box_and_help_keep_the_left_margin) {
+  using namespace gpuscale;
+  const auto corner = [](float x0, float x1, float y0, float y1, unsigned w, unsigned h, float box) { return SelectCarLeftCornerShift(x0, x1, y0, y1, w, h, box, 512.f, 448.f); };
+  for (const float box : {0.f, 189.f, 221.f, 300.f}) {  // Help is in the same place whether the box shows or not
+    CHECK(corner(78.f, 94.f, 398.f, 424.f, 128, 256, box) == -64.f && corner(113.f, 120.f, 402.f, 424.f, 256, 256, box) == -64.f);
+    if (box > 0.f) CHECK(corner(79.f, box, 344.f, 428.f, 16, 16, box) == -64.f && corner(79.f, box, 366.f, 385.f, 16, 16, box) == -64.f && corner(79.f, box, 387.f, 406.f, 16, 16, box) == -64.f);  // the panel, its rows
+    CHECK(corner(84.f, 91.f, 366.f, 385.f, 128, 256, box) == -64.f && corner(166.f, 173.f, 408.f, 427.f, 128, 256, box) == -64.f);
+    CHECK(corner(209.f, 217.f, 407.f, 426.f, 128, 256, box) == 0.f);  // "Cars Unlocked"
+    CHECK(corner(198.f, 221.f, 375.f, 397.f, 64, 64, box) == 0.f && corner(194.f, 206.f, 375.f, 397.f, 16, 16, box) == 0.f);  // a logo, '<'
+    CHECK(corner(100.f, 109.f, 375.f, 397.f, 8, 8, box) == 0.f && corner(63.f, 187.f, 372.f, 398.f, 16, 16, box) == 0.f && corner(187.f, 289.f, 372.f, 398.f, 16, 16, box) == 0.f);
+    CHECK(corner(184.f, 322.f, 369.f, 383.f, 16, 16, box) == 0.f);    // a bar of the info panel
+  }
+  // the same letter box is the info panel's, or the song box's once its panel is there
+  CHECK(corner(191.f, 197.f, 366.f, 385.f, 128, 256, 0.f) == 0.f && corner(191.f, 197.f, 366.f, 385.f, 128, 256, 221.f) == -64.f);
+  CHECK(corner(270.f, 276.f, 345.f, 364.f, 128, 256, 300.f) == -64.f && corner(270.f, 276.f, 345.f, 364.f, 128, 256, 221.f) == 0.f);  // a long title
+  CHECK(SelectCarLeftCornerShift(156.f, 188.f, 796.f, 848.f, 128, 256, 0.f, 1024.f, 896.f) == -128.f);
+  CHECK(SelectCarSongPanel(79.f, 189.f, 344.f, 428.f, 16, 16, 512.f, 448.f) && !SelectCarSongPanel(79.f, 189.f, 366.f, 385.f, 16, 16, 512.f, 448.f));
+  CHECK(SelectCarSongPanel(79.f, 300.f, 344.f, 428.f, 16, 16, 512.f, 448.f) && !SelectCarSongPanel(63.f, 187.f, 372.f, 398.f, 16, 16, 512.f, 448.f));
+  CHECK(SelectCarUiLayer(0.0039f, 64) && !SelectCarUiLayer(0.0003f, 0) && !SelectCarUiLayer(0.0039f, 0));
 }
 
 TEST(radar_keeps_aspect_and_anchor) {

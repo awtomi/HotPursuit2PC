@@ -924,6 +924,30 @@ inline float SelectCarCountersShift(float x0, float x1, float y0, float y1, unsi
   const bool letter = SelectCarFont(texW, texH) && x1 - x0 <= 32.f * s;
   return letter && x0 >= 200.f * s && x1 <= 456.f * s && y0 >= 404.f * k && y1 <= 430.f * k ? ShiftRightKeepMargin(frameW * 0.875f, frameW) : 0.f;
 }
+// SelectCarUiLayer: the screen's flat elements (z 0.0039, the band's scissor from column 64); the 3D scene is at z < 0.001.
+inline bool SelectCarUiLayer(float z, unsigned scisX0) { return z >= 0.0030f && z <= 0.0050f && scisX0 >= 60; }
+// SelectCarSongPanel: the now-playing box's flat backing (rows 344..428, 16x16; from column 79 to a few columns
+// past the song's title, so 189 or 221 or more), drawn before its rows and letters.
+inline bool SelectCarSongPanel(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  return texW <= 16 && texH <= 16 && x0 >= 76.f * s && x0 <= 82.f * s && x1 - x0 >= 60.f * s && x1 <= 400.f * s && y0 >= 340.f * k && y0 <= 348.f * k && y1 >= 424.f * k && y1 <= 432.f * k;
+}
+// SelectCarLeftCornerShift: Help (columns 78..120, rows 398..424) and the now-playing box over it (from column 79, rows 344..428)
+// keep their 4:3 distance to the left edge, whether the box shows or not. The strip's pieces and the counters line reach into the
+// same columns and are not theirs; the letters of the info panel do too, in the same rows and font, so there the box itself decides
+// (`boxX1`: the right edge of its panel, already drawn in this frame; 0: no box). 0: not a piece of either.
+inline float SelectCarLeftCornerShift(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float boxX1, float frameW, float frameH) {
+  const float s = frameW / 512.f, k = frameH / 448.f;
+  if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+  if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+  if (x0 < 76.f * s || x1 > (boxX1 > 0.f ? boxX1 + 4.f * s : 184.f * s) || y0 < 335.f * k || y1 > 432.f * k) return 0.f;
+  const bool font = SelectCarFont(texW, texH);
+  if (font && x0 >= 200.f * s && y0 >= 404.f * k) return 0.f;  // "Cars Unlocked"
+  if (!font && y0 >= 371.f * k && y1 <= 399.f * k) return 0.f;  // the strip (the box's own rows are 366..385, 387..406)
+  return -frameW * 0.125f;
+}
 // SelectCarInfoPanel: the car's figures (Square: Top Speed, 0-60, Power), shown in place of the strip: letters of the 128x256 font
 // (columns 185..320, rows 366..418) over three bars (16x16, columns 184..322). It is centred in 4:3, so it is never moved.
 inline bool SelectCarInfoPanel(float x0, float x1, float y0, float y1, unsigned texW, unsigned texH, float frameW, float frameH) {

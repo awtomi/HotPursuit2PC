@@ -4677,6 +4677,17 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
     st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
     return true;
   }
+  // (a1) bottom left: Help and the now-playing box over it (the box covers Help, as in the original: no lift)
+  if (gpuscale::SelectCarUiLayer(g[0].z, static_cast<unsigned>(st.scissor & 0x7FF))) {
+    static std::uint64_t songFrame = ~0ull;  // the drawn frame the now-playing panel was last drawn in, and its right edge
+    static float songX1 = 0.f;
+    if (gpuscale::SelectCarSongPanel(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH)) { songFrame = g_frames; songX1 = xb; }
+    if (const float dl = gpuscale::SelectCarLeftCornerShift(xa, xb, ya, yb, texW, texH, songFrame == g_frames ? songX1 : 0.f, 512.f, gpuscale::kFrameH); dl != 0.f) {
+      for (int i = 0; i < n; ++i) g[i].x += dl;
+      st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+      return true;
+    }
+  }
   if (gpuscale::SelectCarInfoPanel(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH)) return true;  // (centred: stays where it is)
   // (a2) the brand strip and the line under it: rigid, at their 4:3 distance from the right edge
   if (const float dt = gpuscale::SelectCarCountersShift(xa, xb, ya, yb, texW, texH, 512.f, gpuscale::kFrameH); dt != 0.f) {
