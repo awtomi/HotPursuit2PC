@@ -31,6 +31,8 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - The copy of the memory card made at the first start of another version: when it fails, the Home page now says so, the launcher does not go straight to the game, and the next start tries again (it was silent and never tried again).
 - That copy is made before the new version changes any setting, also when a question is open at the start or the version before kept no number. A copy that fails halfway leaves nothing behind, the settings files are checked like the card, and a card that cannot be read is no longer taken for an empty one.
 - The copy made before an update was trusted for good: if the update was cancelled, a later install of that version by hand made no new one. It now counts only while it holds the card exactly as it is.
+- Updating a portable copy: the launcher opened its downloads folder and said "unzip into this folder", which made a second copy there, without your saves. The checked zip is now put next to the program, a message names that folder and stays until you close it, and then the folder opens with the zip selected.
+- "Delete all cache" and "Clean Caches" remove only the update files the launcher downloaded. A copy of the program unzipped in the downloads folder went with them, with any saves made in it.
 
 ## [0.6.1] — 2026-12-29
 

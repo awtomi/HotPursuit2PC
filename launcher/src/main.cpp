@@ -102,6 +102,7 @@
 #include "ui_scale.h"
 #include "units.h"
 #include "switch_backup.h"
+#include "update_handoff.h"
 #include "updater.h"
 #include "userdata.h"
 #include "versions.h"
@@ -6151,6 +6152,10 @@ void StartUpdateInstall() {
     PostMessageW(wnd, kUpdateInstalled, static_cast<WPARAM>(code), 0);
   });
 }
+void ShowInFolder(const fs::path& file) {  // Explorer with the file selected
+  const std::wstring arg = L"/select,\"" + file.wstring() + L"\"";
+  ShellExecuteW(g.wnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+}
 // The text of a problem in the player's language; one that names a file keeps the name behind the translated part.
 std::wstring ProblemText(const std::wstring& problem) {
   const auto at = problem.find(L": ");
@@ -6187,8 +6192,12 @@ void OnUpdateInstalled(int code) {
     ShellExecuteW(g.wnd, L"open", file.c_str(), nullptr, file.parent_path().c_str(), SW_SHOWNORMAL);
     return Toast(F(L"Update verified: the installer {0} is starting.", {name}));
   }
-  OpenFolder(file.parent_path());
-  Toast(F(L"Update verified: close the launcher, then unzip {0} into this folder and replace its files. Your saves and settings stay.", {name}));
+  // A portable copy: the player unzips it over the program. The zip is put there and shown there, never in the downloads folder (a
+  // copy unzipped in that one starts with no saves). A message box, before Explorer covers this window: a toast would go unread.
+  const fs::path zip = update::PlaceNextToProgram(file, g.paths.dir);
+  MessageBoxW(g.wnd, F(L"Update verified. Close the launcher, then unzip {0} into {1} and replace the files there. Your saves and settings stay.", {name, L"\"" + g.paths.dir.wstring() + L"\""}).c_str(),
+              T(L"Update available"), MB_OK | MB_ICONINFORMATION);
+  ShowInFolder(zip);
 }
 // After an update (a different version than the last run): older versions next to this one are offered for archiving.
 void OfferOlderVersions(bool manual) {
@@ -6650,11 +6659,9 @@ void ShotsCopy() {
   Toast(std::wstring(CopyImageToClipboard(g.shots[static_cast<std::size_t>(t[0])]) ? T(L"Copied to the clipboard.") : T(L"Could not copy the picture.")));
 }
 
-void ShotsShow() {  // Explorer with the (first) picture selected
+void ShotsShow() {
   const std::vector<int> t = ShotTargets();
-  if (t.empty()) return;
-  const std::wstring arg = L"/select,\"" + g.shots[static_cast<std::size_t>(t[0])].wstring() + L"\"";
-  ShellExecuteW(g.wnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+  if (!t.empty()) ShowInFolder(g.shots[static_cast<std::size_t>(t[0])]);
 }
 
 void ShotsDelete() {

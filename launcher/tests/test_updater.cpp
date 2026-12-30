@@ -1,8 +1,13 @@
 // The updater's pure parts (updater.h): version compare, the release JSON (canned answers), the SHA-256 check. No network.
+#include <process.h>
+
 #include <cctype>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 
 #include "minitest.h"
+#include "update_handoff.h"
 #include "updater.h"
 
 using namespace update;
@@ -199,6 +204,33 @@ TEST(sha256_file_check) {
   CHECK(!VerifySha256(f.string() + ".missing", abc));
   std::error_code ec;
   std::filesystem::remove(f, ec);
+}
+
+// A portable copy's zip goes next to the program, not left where Clean Caches empties.
+TEST(the_portable_zip_is_placed_next_to_the_program) {
+  namespace fs = std::filesystem;
+  const fs::path base = fs::path(HP2_SOURCE_DIR) / ".cache" / "scratch" / ("handoff-" + std::to_string(_getpid()));
+  const fs::path downloads = base / "updates" / "downloads", program = base / "program", zip = downloads / "HotPursuit2PC-v0.6.2-win64.zip";
+  const auto put = [](const fs::path& f, const char* text) { std::ofstream(f, std::ios::binary) << text; };
+  const auto read = [](const fs::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  fs::create_directories(downloads);
+  fs::create_directories(program);
+  put(zip, "new");
+  put(program / zip.filename(), "old");  // left from an earlier try
+  const fs::path placed = update::PlaceNextToProgram(zip, program);
+  CHECK(placed == program / zip.filename());
+  CHECK_EQ(read(placed), std::string("new"));
+  CHECK(!fs::exists(zip));
+  CHECK(update::PlaceNextToProgram(placed, program) == placed);  // already there
+  CHECK_EQ(read(placed), std::string("new"));
+  put(zip, "again");  // a folder that cannot be written (here: missing) leaves the zip where it is
+  CHECK(update::PlaceNextToProgram(zip, base / "missing") == zip);
+  CHECK_EQ(read(zip), std::string("again"));
+  std::error_code ec;
+  fs::remove_all(base, ec);  // (the test's own folder)
 }
 
 MINITEST_MAIN()

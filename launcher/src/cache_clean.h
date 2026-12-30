@@ -1,6 +1,6 @@
 // Safe cleanup of the launcher's regenerable caches, with sizes. Only two places are ever touched, both inside the player's data root:
 //   <root>\cache\shaders\   compiled shader bytecode (*.bin, *.tmp, *.part): the game compiles them again at the next start
-//   <root>\updates\downloads\   update files the launcher downloaded (installer or zip, *.part)
+//   <root>\updates\downloads\   the installer or zip the launcher downloaded (*-setup.exe, *-win64.zip, *.part), nothing else in it
 // Everything else (saves, screenshots, textures, hp2native.ini, launcher.ini, logs) is never listed and never removed. Like Clear HD
 // Textures this is an explicit exception to "never delete", for regenerable files only; the UI asks for confirmation first.
 #pragma once

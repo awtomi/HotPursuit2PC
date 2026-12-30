@@ -28,6 +28,7 @@ TEST(cache_scan_and_clean_only_regenerable) {
   Put(r / L"cache" / L"shaders" / L"b.bin", 50);
   Put(r / L"cache" / L"shaders" / L"notes.txt", 7);  // not a cache file: stays
   Put(r / L"updates" / L"downloads" / L"x-setup.exe", 1000);
+  Put(r / L"updates" / L"downloads" / L"HotPursuit2Launcher.exe", 60);  // an update unzipped here: the player's copy
   Put(r / L"saves" / L"mc0" / L"slot.bin", 999);  // never listed
   Put(r / L"launcher.ini", 10);
   Put(r / L"hp2native.ini", 10);
@@ -40,6 +41,7 @@ TEST(cache_scan_and_clean_only_regenerable) {
   CHECK_EQ(failed, 0);
   CHECK(!fs::exists(r / L"cache" / L"shaders" / L"a.bin"));
   CHECK(fs::exists(r / L"cache" / L"shaders" / L"notes.txt"));
+  CHECK(fs::exists(r / L"updates" / L"downloads" / L"HotPursuit2Launcher.exe"));
   CHECK(fs::exists(r / L"saves" / L"mc0" / L"slot.bin"));
   CHECK(fs::exists(r / L"launcher.ini"));
   CHECK(fs::exists(r / L"hp2native.ini"));
