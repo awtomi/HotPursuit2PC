@@ -746,6 +746,7 @@ struct GpuTexture {
   std::uint8_t sharpFont = 0;  // reports 93, 100: 1 + index into texup::kSharpFonts (by exact content hash), 0: not one of them
   bool autoWait = false;  // real-time method: not started yet (texpack::AutoRequest is asked again at each use)
   std::uint8_t sign = 0;  // report 108: 0 not looked at, 1 the wrong-way sign, 2 another texture
+  std::uint8_t table = 0;  // Select Car's empty turntable: 0 not looked at, 1 it is, 2 another texture
 };
 struct HdTexture {  // a replacement on the GPU, kept for the rest of the run (by texel hash: re-decoded textures share it)
   ID3D11Texture2D* tex = nullptr;
@@ -4679,6 +4680,33 @@ bool SelectCarScene(State& st, const Texture& tex, GpuVertex* g) {
   return true;
 }
 
+// The empty turntable's picture (its 448 rows; the texture may have 64 empty ones below), hashed once per upload.
+bool IsSelectCarTable(const Texture& tex) {
+  if (!tex.pix || tex.w != 512 || tex.h < 448) return false;
+  const auto it = g_textures.find(tex.pix.get());
+  if (it != g_textures.end() && it->second.table != 0) return it->second.table == 1;
+  const bool table = texpack::Hash(tex.pix.get(), 512, 448) == gpuscale::kSelectCarTableHash;
+  if (it != g_textures.end()) it->second.table = table ? 1 : 2;
+  return table;
+}
+void SelectCarTable(State& st, GpuVertex* g, int n, float xa, float xb) {
+  const float dx = SelectCarCentre();
+  for (int i = 0; i < n; ++i) g[i].x += dx;
+  xa += dx;
+  xb += dx;
+  st.scissor = (st.scissor & ~0x07FF07FFull) | (511ull << 16);
+  st.clamp = (st.clamp & ~3ull) | 1ull;  // (WMS = CLAMP: the fill runs a little past the picture's right end)
+  const bool fst = ((st.prim >> 8) & 1) != 0;
+  const float tw = static_cast<float>(1u << ((st.tex0 >> 26) & 15)), perColumn = 512.f / (xb - xa);
+  const auto setU = [&](GpuVertex& v, float u) { if (fst) v.u = u; else v.s = u / tw * v.q; };
+  QueueSide(st, g, n, xa, 0.f, xa, [&](GpuVertex& v, float x) { setU(v, gpuscale::SelectCarTableU((x - xa) * perColumn)); });
+  QueueSide(st, g, n, xb, xb, 512.f, [&](GpuVertex& v, float x) {
+    setU(v, 511.5f);
+    if (x > xb) v.r = v.g = v.b = 0.f;
+  });
+  g_gridSeen = g_frames + 1;  // (both sides are covered: no side bars, ADR 0019)
+}
+
 // Select Car in a 16:9 picture: HP2_SELECTCAR_WIDE=1 (off by default: the draw selectors come from one 2026-12-02 shot, gpuscale::SelectCar*).
 // (a) the grid strip over the band's top is mirrored out to both frame edges (the FeGrid way); (c) the colour selector on the right moves
 // to keep its distance from the picture's right edge. (b) the brand emblem on the frame's axis has no selector yet: the log below lists
@@ -4691,6 +4719,10 @@ bool SelectCarWide(State& st, const Texture& tex, GpuVertex* g, int n) {
   for (int i = 1; i < n; ++i) {
     xa = std::min(xa, g[i].x); xb = std::max(xb, g[i].x);
     ya = std::min(ya, g[i].y); yb = std::max(yb, g[i].y);
+  }
+  if (((st.prim >> 4) & 1) && !tex.target && gpuscale::SelectCarTableQuad(xa, xb, ya, yb) && IsSelectCarTable(tex)) {
+    SelectCarTable(st, g, n, xa, xb);
+    return true;
   }
   if (((st.prim >> 4) & 1) && (tex.target || tex.pix) && g[0].z <= 0.01f && gpuscale::SelectCarTransitionQuad(xa, xb, ya, yb, 512.f, gpuscale::kFrameH)) {  // (z > 0.01: the 3D car is never a transition quad)
     // the car change's transition (a frame-buffer copy, TEX0 = FBP, or a texture with hash 0): the whole 16:9 picture, linear filter

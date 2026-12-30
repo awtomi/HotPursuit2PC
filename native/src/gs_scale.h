@@ -1016,6 +1016,14 @@ inline bool SelectCarScene(float zMin, float zMax, bool tme, bool halfQuad, floa
   if (!(zMin >= 0.f && zMax < 0.001f) || (zMax <= 0.f && !tme)) return false;
   return !(halfQuad && x0 <= 70.f && x1 >= 440.f);
 }
+// The empty turntable, a picture (512x448) shown over the band while a car loads. It moves with the 3D scene it stands in for. Its
+// pool of light is about texel 229, so beside its left edge the picture's own right half, mirrored about the pool, goes on with the
+// same brightness (SelectCarTableU); its right edge is dark and only fades out.
+inline constexpr std::uint64_t kSelectCarTableHash = 0x6708EDA980C3E67Eull;  // (the texture dump's name)
+inline bool SelectCarTableQuad(float x0, float x1, float y0, float y1) {
+  return x0 >= 62.f && x0 <= 66.f && x1 >= 440.f && x1 <= 456.f && y0 <= 2.f && y1 >= 446.f;
+}
+inline float SelectCarTableU(float u) { return 2.f * 229.f - u; }
 // SelectCarPodiumPrim: the podium's floor / left strip / circular mesh: whole-frame scissor (0..511) and z in [0.0002, 0.0006].
 inline bool SelectCarPodiumPrim(float z, unsigned scisX0, unsigned scisX1) { return scisX0 == 0 && scisX1 == 511 && z >= 0.0002f && z <= 0.0006f; }
 // ForceLinearTex1: TEX1 with MMAG = linear (bit 5) and MMIN = linear (bits 6..8 = 1).

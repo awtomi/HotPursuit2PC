@@ -917,6 +917,15 @@ TEST(select_car_scene_is_centred) {
   CHECK(!SelectCarScene(0.0039f, 0.0039f, true, true, 79.f, 189.f) && !SelectCarScene(0.0003f, 0.0039f, true, false, 79.f, 189.f));  // flat elements
 }
 
+TEST(select_car_empty_turntable_moves_with_the_scene) {
+  using namespace gpuscale;
+  CHECK(SelectCarTableQuad(64.f, 448.f, 0.f, 448.f) && !SelectCarTableQuad(64.f, 448.f, 0.f, 108.f) && !SelectCarTableQuad(0.f, 512.f, 0.f, 448.f));
+  const float pool = 64.f + 229.f * 0.75f + kSelectCarCentre;
+  CHECK(std::fabs(pool - 256.f) < 2.f);  // the pool of light: the middle of the frame
+  CHECK(SelectCarTableU(229.f) == 229.f && SelectCarTableU(0.f) == 458.f);  // the join: the texel as far from the pool on the other side
+  CHECK(SelectCarTableU(-54.f) == 512.f);  // the picture's end; the last columns hold it
+}
+
 TEST(select_car_grid_lines_run_on_past_the_band) {
   using namespace gpuscale;
   CHECK(SelectCarGridPicture(512, 384) && SelectCarGridPicture(512, 512) && !SelectCarGridPicture(256, 256));
