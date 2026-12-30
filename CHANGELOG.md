@@ -28,6 +28,9 @@ you need your own disc of the North American PS2 release (SLUS-20362).
 - Select Car at 16:9: the car's figures (Square / X) stay in one piece in the middle; their letters were drawn beside their bars.
 - HD textures made again (the logos of "Press Start" and the main menu, the letters, and every other one) were hidden by the earlier files: these went to textures\replace\_to_delete, inside the folder the game reads, and counted as the player's own. The game no longer reads a _to_delete folder, and earlier files go to textures\_to_delete.
 - HD textures: smooth dark pictures (the empty platform shown while the car changes) came out as a few flat bands. "Retry Low-Quality Textures" makes them again, once, in a pack made earlier.
+- The copy of the memory card made at the first start of another version: when it fails, the Home page now says so, the launcher does not go straight to the game, and the next start tries again (it was silent and never tried again).
+- That copy is made before the new version changes any setting, also when a question is open at the start or the version before kept no number. A copy that fails halfway leaves nothing behind, the settings files are checked like the card, and a card that cannot be read is no longer taken for an empty one.
+- The copy made before an update was trusted for good: if the update was cancelled, a later install of that version by hand made no new one. It now counts only while it holds the card exactly as it is.
 
 ## [0.6.1] — 2026-12-29
 

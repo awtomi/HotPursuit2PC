@@ -307,6 +307,7 @@ Config LoadConfig(const Paths& p) {
   c.lastVersion = ReadIni(p, L"updates", L"last_version");
   c.updateChannel = ReadIni(p, L"updates", L"channel") == L"nightly" ? 1 : 0;
   c.backupFor = ReadIni(p, L"updates", L"backup_for");
+  c.backupName = ReadIni(p, L"updates", L"backup_name");
   c.oobe.version = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"version"), 0, 1000));
   c.oobe.step = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"step"), 0, 1000));
   c.oobe.completed = static_cast<int>(std::clamp<std::int64_t>(ReadIniInt(p, L"oobe", L"completed"), 0, 1000));
@@ -377,6 +378,7 @@ void SaveConfig(const Paths& p, const Config& c) {
   WriteIni(p, L"updates", L"last_version", c.lastVersion);
   WriteIni(p, L"updates", L"channel", c.updateChannel == 1 ? L"nightly" : L"stable");
   WriteIni(p, L"updates", L"backup_for", c.backupFor);
+  WriteIni(p, L"updates", L"backup_name", c.backupName);
 }
 
 DiscCheck QuickCheck(const fs::path& folder) {
@@ -1583,7 +1585,7 @@ std::vector<SaveEntry> ListBackups(const Paths& p) {
   std::vector<SaveEntry> out;
   std::error_code ec;
   for (const auto& d : fs::directory_iterator(SavesFolder(p) / L"backups", ec)) {  // folders: manual and automatic backups
-    if (!d.is_directory(ec)) continue;
+    if (!d.is_directory(ec) || d.path().extension() == L".part") continue;  // (.part: a copy that was cut short)
     SaveEntry s{d.path().filename().wstring()};
     s.path = d.path();
     s.time = ToTimeT(d.last_write_time(ec));

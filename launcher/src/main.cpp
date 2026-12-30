@@ -305,6 +305,7 @@ struct App {
   int foundChannel = 0;                   // the channel they were asked for (updM)
   std::string updError;    // (updM)
   bool updManual = false;  // the check was asked for by the player (a "you have the latest" answer is shown)
+  std::wstring backupProblem;  // why the copy before this version's first start failed ("" none): it is tried again at the next start
   std::atomic<bool> updBusy{false}, updCancel{false};
   std::thread updWorker;
   std::vector<versions::Installed> older;
@@ -2435,7 +2436,7 @@ void PaintHome(Graphics& gr) {
     Section(gr, L"Something went wrong", rx, 396, rw);
     st::Cell(gr, RectF(rx, 424, rw, 70), false);
     st::Mark(gr, rx + 10, 436, 18, false);
-    st::Plain(gr, g.problem, RectF(rx + 38, 428, rw - 50, 62), 15, pal.text, Align::Left, true);
+    st::Plain(gr, g.problem, RectF(rx + 38, 426, rw - 50, 66), 15, pal.text, Align::Left, true);
     // (About has the same two actions; they stay here too, Secondary, while there is a problem to report)
     Button(gr, kHomeLog, RectF(rx, 494 + hp2layout::kGapS, 220, 40), L"Open Log", 2, 0, 20);
     Button(gr, kHomeReport, RectF(rx + 220 + hp2layout::kGapS, 494 + hp2layout::kGapS, 250, 40), L"Report a Problem", 2, 1, 20);
@@ -6150,6 +6151,12 @@ void StartUpdateInstall() {
     PostMessageW(wnd, kUpdateInstalled, static_cast<WPARAM>(code), 0);
   });
 }
+// The text of a problem in the player's language; one that names a file keeps the name behind the translated part.
+std::wstring ProblemText(const std::wstring& problem) {
+  const auto at = problem.find(L": ");
+  if (at == std::wstring::npos) return T(problem.c_str());
+  return T(problem.substr(0, at + 2).c_str()) + problem.substr(at + 2);
+}
 void OnUpdateInstalled(int code) {
   g.updBusy = false;
   std::wstring name, err;
@@ -6166,13 +6173,14 @@ void OnUpdateInstalled(int code) {
     fs::path made;
     std::wstring problem;
     if (!switchbackup::Make(g.paths.data, made, problem))
-      return Toast(F(L"Your saves could not be backed up, so nothing was installed: {0}", {problem}));
+      return Toast(F(L"Your saves could not be backed up, so nothing was installed: {0}", {ProblemText(problem)}));
     std::wstring tag;
     {
       std::lock_guard l(g.updM);
       tag = Widen(g.rel.tag);
     }
     g.cfg.backupFor = !tag.empty() && (tag[0] == L'v' || tag[0] == L'V') ? tag.substr(1) : tag;
+    g.cfg.backupName = made.empty() ? std::wstring() : made.lexically_relative(g.paths.data / L"saves").wstring();
     SaveConfig(g.paths, g.cfg);
   }
   if (file.extension() == L".exe") {  // the installer (installer\hp2.iss): it closes this launcher itself
@@ -6191,15 +6199,27 @@ void OfferOlderVersions(bool manual) {
   }
   if (!g.prompt) OpenKindPrompt(2, kOldKeep);
 }
+// Another build than last time (also one installed by hand): the card and the settings are copied before this one changes anything of
+// them, so this runs right after the settings are read.
+void BackupAtVersionChange() {
+  switchbackup::Marker marker{g.cfg.backupFor, g.cfg.backupName};
+  g.backupProblem.clear();
+  if (switchbackup::AtStart(g.paths.data, g.cfg.lastVersion, kShownVersion, marker, g.backupProblem) != switchbackup::Start::Failed) g.backupProblem.clear();
+  if (marker.version == g.cfg.backupFor && marker.name == g.cfg.backupName) return;
+  g.cfg.backupFor = marker.version;
+  g.cfg.backupName = marker.name;
+  SaveConfig(g.paths, g.cfg);
+}
 void CheckVersionChange() {
-  if (g.cfg.lastVersion == kShownVersion || g.prompt) return;
-  // another build than last time (also one installed by hand): keep a copy, unless the updater just made one for it
-  if (!g.cfg.lastVersion.empty() && g.cfg.backupFor != kShownVersion) {
-    fs::path made;
-    std::wstring problem;
-    switchbackup::Make(g.paths.data, made, problem);
+  if (g.cfg.lastVersion == kShownVersion) return;
+  if (!g.backupProblem.empty()) {  // said on the Home page, and the launcher stays; the version counts as new until a copy was made
+    g.autoStartAt = 0;
+    g.problem = F(L"Your saves could not be backed up: {0}", {ProblemText(g.backupProblem)});
+    return Toast(g.problem);
   }
+  if (g.prompt) return;  // (the older versions are offered at the next start)
   g.cfg.backupFor.clear();
+  g.cfg.backupName.clear();
   g.cfg.lastVersion = kShownVersion;
   SaveConfig(g.paths, g.cfg);
   OfferOlderVersions(false);
@@ -8358,7 +8378,7 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
   if (const wchar_t* tu = _wgetenv(L"HP2_LAUNCHER_TEXUSAGE"); tu && *tu) g.cfg.hdGenUsage = std::clamp(_wtoi(tu), 0, hw::kGenUsageCount - 1);  // 0 Maximum .. 5 Background (the HD Textures page's Hardware Usage; layout checks)
   struct Screen { const wchar_t* name; bool wizard; Step step; Page page; int tex = 0; int vramGiB = 8; int pad = -1; int lowEnd = 0; int oobe = 0; };  // oobe: 1 the first-run flow (a valid disc), 2 the same on a 120 Hz display  // lowEnd: 1 a two-core PC with 4 GB and an integrated GPU, 2 a PC whose GPU gives Direct3D 10.1  // pad: 1 / 0 draws the legend of a controller / the keyboard (-1: HP2_LAUNCHER_PAD or the keyboard)  // tex: 1 ready, 2 running with Real-ESRGAN
   const Screen screens[] = {
-      {L"home-classic", false, Step::Welcome, Page::Home}, {L"home-problem", false, Step::Welcome, Page::Home}, {L"home-classic-problem", false, Step::Welcome, Page::Home}, {L"home-prepare", false, Step::Welcome, Page::Home},
+      {L"home-classic", false, Step::Welcome, Page::Home}, {L"home-problem", false, Step::Welcome, Page::Home}, {L"home-classic-problem", false, Step::Welcome, Page::Home}, {L"home-problem-backup", false, Step::Welcome, Page::Home}, {L"home-classic-problem-backup", false, Step::Welcome, Page::Home}, {L"home-prepare", false, Step::Welcome, Page::Home},
       {L"home", false, Step::Welcome, Page::Home},          {L"display", false, Step::Welcome, Page::Display}, {L"performance", false, Step::Welcome, Page::Performance}, {L"audio", false, Step::Welcome, Page::Audio}, {L"launcher", false, Step::Welcome, Page::Launcher}, {L"controls", false, Step::Welcome, Page::Controls},
       {L"saves", false, Step::Welcome, Page::Saves},        {L"screenshots", false, Step::Welcome, Page::Screenshots},
       {L"screenshots-selected", false, Step::Welcome, Page::Screenshots}, {L"screenshots-delete-armed", false, Step::Welcome, Page::Screenshots},
@@ -8428,6 +8448,9 @@ int DrawScreens(const fs::path* outDir, const std::vector<std::wstring>* only = 
       const std::wstring nm = s.name;
       if (nm.rfind(L"home-classic", 0) == 0) g.cfg.layout = 1;
       if (nm.find(L"-problem") != std::wstring::npos) g.problem = i18n::F(L"The game stopped: {0}", {L"the graphics driver stopped responding"});
+      if (nm.find(L"-problem-backup") != std::wstring::npos)
+        g.problem = i18n::F(L"Your saves could not be backed up: {0}",
+                            {ProblemText(L"A copy does not match its original: BASLUS-20362HP2\\BASLUS-20362HP2")});
       if (nm == L"home-prepare") g.pkg = Pkg::Stale;
     }
     ApplyTheme();
@@ -8851,6 +8874,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     userdata::MigrateFirstRun(migration);
   }
   g.cfg = LoadConfig(g.paths);
+  if (!selftest && !screenshot) BackupAtVersionChange();
   g.env = ui::ReadEnv();  // light / dark and the accent as Windows says now (System UI, Auto)
   ApplyTheme();
   {
